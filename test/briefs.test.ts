@@ -33,7 +33,7 @@ function desk({ api = "model" as "model" | "keyless" | "scripted", limits = {} a
   const app = new Hono();
   app.onError((error, c) => (error instanceof DeskError ? c.json({ error: error.code, detail: error.message }, error.status as 400) : c.json({ error: "internal" }, 500)));
   const callerOf = (c: Context) => c.req.header("x-test-ip") ?? "203.0.113.7";
-  mountBriefs(app, { advise: screen.advise, limits: limiter(db, () => clock), buckets: { ...DEFAULT_LIMITS, ...limits }, callerOf });
+  mountBriefs(app, { advise: screen.advise, limits: limiter(db, () => clock), buckets: { ...DEFAULT_LIMITS, ...limits }, callerOf, pricing: { prices: { jobMin: 1_000_000n, jobMax: 1_500_000_000n, run: 1_500_000_000n, seat: 3_000_000n }, workerBondBps: 1_000 } });
   const check = async (body: unknown, ip = "203.0.113.7") => {
     const res = await app.request("/v1/briefs/check", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": ip }, body: typeof body === "string" ? body : JSON.stringify(body) });
     return { status: res.status, body: (await res.json()) as Advice & { error?: string; detail?: string } };
@@ -54,6 +54,18 @@ test("a brief the fixed rules decline gets the reason and what to change, and ne
   assert.deepEqual([weekly.body.code, weekly.body.change], ["one_off", 'Ask for one result by one deadline, and name the period it covers, such as "daily closes for October 2026". Standing work is what a seat is for.']);
   assert.equal((await d.check({ product: "seat", brief: "Check the five largest x402 sellers every day and summarize them." })).body.decision, "accepted", "a seat takes standing work");
   assert.equal(d.reviewed.length, 1, "only the seat's brief, which the rules pass, was reviewed");
+});
+
+test("money a brief names at the job's own price or bond is not a purchase; money it asks the agent to spend is held to the caps", async () => {
+  const d = desk({ api: "scripted" });
+  const priced = "We pay 1,500 USDG for this report: compare the three cheapest x402 data sellers for token prices on Base, with links.";
+  assert.deepEqual([(await d.check(job(priced, { amount: "1500" }))).body.decision, (await d.check(job(priced, { amount: "1500" }))).body.code], ["accepted", "rules_passed"], "the job's own price");
+  assert.equal((await d.check(job("You post a 150 USDG bond, and then compare the three cheapest x402 data sellers for token prices on Base, with links.", { amount: "1500" }))).body.decision, "accepted", "the job's own bond, a tenth of its price");
+  assert.equal((await d.check({ product: "run", docsUrl: "https://docs.example.com/start", brief: "We pay 1,500 USDG for this run: follow the quickstart and note where a new customer gets stuck." })).body.decision, "accepted", "a run's price is the desk's");
+  const unpriced = await d.check(job(priced));
+  assert.deepEqual([unpriced.body.code, unpriced.body.reason], ["over_caps", "The brief asks the agent to spend $1500, and one task may spend at most $20."], "without the price the check cannot tell it from a purchase");
+  const buy = await d.check(job("Buy the 100 USDG price dataset from the cheapest x402 data seller and report what it holds, with links.", { amount: "1500" }));
+  assert.deepEqual([buy.body.code, buy.body.reason], ["over_caps", "The brief asks the agent to spend $100, and one task may spend at most $20."], "a purchase above the caps is still declined on a four-figure job");
 });
 
 test("a brief the rules pass is reviewed once, and the answer says what the agent would deliver", async () => {
@@ -151,7 +163,8 @@ test("each refusal has a code and says what to fix", async () => {
   assert.deepEqual(await refused({ product: "run", docsUrl: "https://docs.example.com", brief: BRIEF, ownPayees: Array(21).fill(WALLET) }), [400, "bad_request", "ownPayees: List at most 20 payees."]);
   assert.deepEqual(await refused({ product: "run", docsUrl: "https://docs.example.com", brief: BRIEF, ownPayees: [WALLET], client: WALLET }), [400, "bad_payees", "List payees other than the client. The client's own address always counts as one of its payees."]);
   assert.deepEqual(await refused({ ...job(), client: "0x123" }), [400, "bad_request", "client: Expected an address: 0x and 40 hex characters."]);
-  assert.deepEqual(await refused({ ...job(), amount: "10" }), [400, "bad_request", 'body: Unrecognized key: "amount"']);
+  assert.deepEqual(await refused({ ...job(), deadline: 1_800_000_000 }), [400, "bad_request", 'body: Unrecognized key: "deadline"']);
+  assert.deepEqual(await refused({ ...job(), amount: "ten" }), [400, "bad_request", 'amount: Give the price in USDG as a decimal string, such as "10" or "12.5".']);
   assert.equal(d.reviewed.length, 0);
 });
 

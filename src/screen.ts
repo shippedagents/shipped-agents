@@ -2,7 +2,8 @@ import type { DatabaseSync } from "node:sqlite";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
-import { hashJson } from "@shippedcalls/sdk";
+import { getAddress } from "viem";
+import { hashJson, USDG } from "@shippedcalls/sdk";
 import type { Note } from "./log.ts";
 import type { AssetRule, Policy } from "./policy.ts";
 import type { Terms } from "./quote.ts";
@@ -59,8 +60,11 @@ export function screenSettings(env: NodeJS.ProcessEnv = process.env) {
 
 export type ScreenSettings = ReturnType<typeof screenSettings>;
 
-/** What the fixed rules read of a brief. */
-type Checked = Pick<Terms, "product" | "brief" | "deadline">;
+/**
+ * What the fixed rules read of a brief: with the hire's own amounts in USDG units, its price and a job's bond, when they
+ * are known. Money the brief names at one of those is what the client pays or the agent locks, never a purchase.
+ */
+type Checked = Pick<Terms, "product" | "brief" | "deadline"> & { own?: readonly bigint[] };
 
 /** What the review reads: the terms, or a draft that has no quote and so no price yet. */
 type Reviewed = Pick<Terms, "product" | "title" | "brief" | "docsUrl" | "skills"> & { price?: Terms["price"] };
@@ -71,6 +75,8 @@ export interface Draft {
   title: string;
   brief: string;
   docsUrl: string | null;
+  /** The hire's price and a job's bond in USDG units, when the draft names a price or the desk publishes one. */
+  own: readonly bigint[];
 }
 
 /** Why the model did not read a brief the fixed rules passed, and when asking again is worth it. */
@@ -280,6 +286,8 @@ const units = (value: string, decimals: number): bigint | null => {
 
 /** Amounts are compared at 18 decimals, as the policy's dollar caps are. */
 const scaled = (amount: bigint, decimals: number) => amount * 10n ** BigInt(18 - decimals);
+/** A hire is priced in USDG, at 6 decimals. */
+const USDG_DECIMALS = 6;
 const least = (a: bigint, b: bigint | undefined) => (b !== undefined && b < a ? b : a);
 
 /** The dollar stablecoin rule with the most room: the one a dollar amount in a brief is checked against. */
@@ -368,6 +376,7 @@ function check(terms: Checked, ctx: ScreenContext): Verdict | boolean {
     for (const { amount, rule, dollars } of amountsIn(sentence, ctx.policy)) {
       const caps = capsFor(rule, dollars, ctx.policy);
       const asked = scaled(amount, rule.decimals);
+      if ((dollars || getAddress(rule.asset) === USDG) && terms.own?.some((own) => scaled(own, USDG_DECIMALS) === asked)) continue;
       const say = (value: bigint) => (dollars ? `$${human(value, 18)}` : `${human(value, 18)} ${rule.symbol}`);
       if (asked > caps.perJob) return decline("over_caps", `The brief asks the agent to spend ${say(asked)}, and one task may spend at most ${say(caps.perJob)}.`, "short");
       if (asked > caps.perPayment && PAYMENT.test(sentence) && !SPEND.test(sentence)) return decline("over_caps", `The brief needs one payment of ${say(asked)}, and one payment may be at most ${say(caps.perPayment)}.`, "short");
@@ -544,7 +553,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     return { ...base, decision: "decline", code: a.category === "fits" ? "unclear" : a.category, reason: sentence(a.reason) };
   }
 
-  const draftKey = (draft: Draft) => hashJson({ v: VERSION, model: settings.model, product: draft.product, title: draft.title, brief: draft.brief, docsUrl: draft.docsUrl, policy: describePolicy(policy).assets, maxSeconds });
+  const draftKey = (draft: Draft) => hashJson({ v: VERSION, model: settings.model, product: draft.product, title: draft.title, brief: draft.brief, docsUrl: draft.docsUrl, own: draft.own.map(String), policy: describePolicy(policy).assets, maxSeconds });
 
   function remembered(key: string): Advice | null {
     const hit = advised.get(key);
@@ -561,7 +570,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
 
   async function screen(terms: Terms): Promise<Verdict> {
     const ctx = { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() };
-    const tight = check(terms, ctx);
+    const tight = check({ ...terms, own: [BigInt(terms.price.amount), BigInt(terms.review?.workerBond ?? 0)].filter((units) => units > 0n) }, ctx);
     if (typeof tight !== "boolean") return tight;
     if (!api) return NO_KEY;
     const key = keyOf(terms);
@@ -600,7 +609,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
      */
     async advise(draft: Draft, admit: () => Unreviewed | null): Promise<Advice> {
       const ctx = { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() };
-      const found = check({ product: draft.product, brief: draft.brief, deadline: null }, ctx);
+      const found = check({ product: draft.product, brief: draft.brief, deadline: null, own: draft.own }, ctx);
       if (typeof found !== "boolean") return adviceOf(found);
       if (!api) return scripted ? rulesOnly(SCRIPTED, true) : rulesOnly(KEYLESS, false);
       const key = draftKey(draft);

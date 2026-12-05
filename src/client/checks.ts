@@ -79,6 +79,9 @@ const usdg = (amount: bigint) => {
 };
 export { usdg as formatUsdg };
 
+/** A USDG amount for a person to read, thousands grouped: "1,500" or "1,234.5". Values sent on stay `formatUsdg`. */
+export const usdgText = (amount: bigint) => usdg(amount).replace(/^\d+/, (whole) => whole.replace(/\B(?=(\d{3})+$)/g, ","));
+
 /** A unix time as every line the client writes gives it, such as 2026-12-04 01:36:01Z. */
 export const formatTime = (seconds: number) => new Date(seconds * 1000).toISOString().replace(".000Z", "Z").replace("T", " ");
 

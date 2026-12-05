@@ -87,7 +87,7 @@ test("a brief the desk declines is never signed for, and a desk without the chec
   assert.deepEqual([signer.signed.length, steps], [0, []], "nothing signed, and no step reported");
   assert.equal(desk.requests.filter((r) => r.url.endsWith("/v1/quotes")).length, 0, "no quote asked for");
   assert.deepEqual(checks, [
-    { product: "job", title: "Weekly gas report", brief: jobOf(signer.address).brief, client: signer.address },
+    { product: "job", title: "Weekly gas report", brief: jobOf(signer.address).brief, amount: "10", client: signer.address },
     { product: "run", docsUrl: runOf(signer.address).docsUrl, brief: runOf(signer.address).brief, client: signer.address },
     { product: "seat", brief: seatOf(signer.address).brief, client: signer.address },
   ]);

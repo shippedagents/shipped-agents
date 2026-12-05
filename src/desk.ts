@@ -14,7 +14,7 @@ import { seconds, type Limiter } from "./limits.ts";
 import { scrub, silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
-import type { Policy } from "./policy.ts";
+import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { buildQuote, jobSuffix, messageFromJson, messageToJson, QUOTE_TTL, QuoteError, quoteRequest, SEAT_DAYS, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import { changeFor, type Verdict } from "./screen.ts";
@@ -357,6 +357,16 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /** Whether the agent's bond is in the task's job, as its ledger records it. */
   const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
 
+  /**
+   * The bonds promised to the agent's jobs that are accepted and not bonded yet, funded or not: each counts against the
+   * agent's day of bonds from its accept, so two accepts cannot share one day's room.
+   */
+  const promised = (agentId: string) =>
+    store.tasks
+      .forAgent(agentId)
+      .filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && t.job_ended_at === null && !books(t.agent_id).payments((e) => e.scope === `task:${t.id}` && e.kind === "bond").some((e) => e.status !== "failed"))
+      .reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
+
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
   const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
 
@@ -376,6 +386,22 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
       canFund(row.client, BigInt(terms.price.amount), wallet);
+      // The bond meets the policy's bond rule when it is posted, so it is checked now, with the bonds still promised to
+      // the agent's other accepted jobs, and a client is never asked to fund a job its agent cannot bond. A day of
+      // bonds frees up with time; a bond over the largest one the desk quotes now does not.
+      if (bond > 0n) {
+        try {
+          books(agent.id).previewBond(policy, agent.account.address, bondAuth(agent, id, row.client, bond), promised(row.agent_id));
+        } catch (error) {
+          if (error instanceof PolicyError && error.code === "over_bond_day_cap") {
+            log.warn("desk: the agent's bonds for the day are taken", { agent: agent.row.agent_id, error });
+            const at = error.at;
+            throw new DeskError(503, "agent_unavailable", `${error.message} Nothing was recorded. ${at === null ? "Ask again once the agent's other accepted jobs have started or closed." : `Ask again after ${new Date(at * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}.`}`, at === null ? null : Math.max(1, at - now()));
+          }
+          log.warn("desk: the policy refuses a job's bond", { agent: agent.row.agent_id, error });
+          throw new DeskError(503, "agent_unavailable", `The agent cannot post this job's ${usdg(bond)} bond under the desk's settings now: ${(error as Error).message} Nothing was recorded. Ask for a new quote.`);
+        }
+      }
       // The agent posts a job's bond only when it can start the job at once, and gives up one it cannot start by the
       // time the terms name; so it takes no job that the work it already took on could keep waiting past that time.
       // Only paid runs and funded jobs count: a job accepted and never funded reserves nothing.
@@ -395,16 +421,6 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (why) {
         log.warn("desk: agent cannot take a job", { agent: agent.row.agent_id, why });
         throw new DeskError(503, "agent_unavailable", "The agent cannot open this job right now. Ask again in a few minutes.", 300);
-      }
-      // The bond meets the agent's spending caps when it is posted, so it is checked against them now, with the bonds
-      // still to come, and a client is never asked to fund a job its agent cannot bond.
-      if (bond > 0n) {
-        try {
-          books(agent.id).previewAhead(policy, agent.account.address, bondAuth(agent, id, row.client, bond), owed.reduce((sum, o) => sum + o.bond, 0n));
-        } catch (error) {
-          log.warn("desk: the agent's caps do not cover a job's bond", { agent: agent.row.agent_id, error });
-          throw new DeskError(503, "agent_unavailable", "The agent's spending limits do not cover this job's bond right now, so it cannot take the job. Nothing was recorded. Ask again later, or for a lower price.", 3_600);
-        }
       }
       takeUp(row.client);
       store.tasks.add({ id, product: "job", quote_id: quoteId, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: null, signature, parent: null, brief: null, state: "opening" });

@@ -98,7 +98,7 @@ interface Setting {
   secret: boolean;
 }
 
-const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "HOME", "INIT_CWD", "XDG_CONFIG_HOME"]);
+const IGNORED = new Set(["PATH", "NODE_ENV", "CLIENT_KEY", "REVIEWER", "HOME", "INIT_CWD", "XDG_CONFIG_HOME"]);
 
 /** Sections are comment lines with a blank line on each side; a variable's description is the comments right above it. */
 function settingsOf(): Setting[] {
@@ -150,7 +150,7 @@ const MONEY: Record<string, [string, string | null]> = {
   SA_PRICE_JOB_MAX: ["The highest price a job may be quoted at, in USDG. Required outside development mode.", "`prices.jobMax`"],
   SA_PRICE_RUN: ["The price of a commissioned run, in USDG. Required outside development mode.", "`prices.run`"],
   SA_PRICE_SEAT: ["The price of a month of a seat, in USDG. Required outside development mode.", "`prices.seat`"],
-  SA_CAPS: ["Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base.", "`caps`"],
+  SA_CAPS: ["Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. They hold what an agent buys; a job's bond counts against none of them, and USDG's `perDay` also bounds the bonds an agent locks in a day.", "`caps`"],
   SA_CAPS_TOTAL: ["Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules.", null],
   SA_SEAT_MODEL_CAP: ["What a seat may spend on model use in a month before new work waits for a top-up, in USDG.", "`seats.modelCap`"],
   SA_SEAT_SPEND_CAP: ["What a seat's agent may spend in a month before new work waits for a top-up, in USDG.", "`seats.spendCap`"],

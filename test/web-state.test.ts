@@ -80,9 +80,20 @@ test("format: a time reads the same in every engine, whatever its Intl says", as
   }
 });
 
+test("job form: a new job starts with a second wallet of the client's as its reviewer, and asks for that wallet's address", () => {
+  const form = { ...emptyJob(), title: "Scan", brief: "Find the five largest x402 sellers on Base.", amount: "1500", deadline: NOW + 86_400 };
+  assert.equal(form.reviewer, "wallet");
+  const big = { prices: { jobMin: "1000000", jobMax: "1500000000", run: "1", seat: "1" }, workerBondBps: 1000 };
+  assert.deepEqual(checkJob(form, { config: big, client, now: NOW }), { reviewerWallet: "Paste the address of your second wallet, or choose Shipped's council." });
+  assert.equal(checkJob({ ...form, reviewerWallet: client }, { config: big, client, now: NOW }).reviewerWallet, "This is the wallet that pays, which cannot judge its own job. Paste another wallet of yours, or choose Shipped's council.");
+  assert.deepEqual(checkJob({ ...form, reviewer: "council" }, { config: big, client, now: NOW }), {}, "Shipped's council is still one choice away");
+  assert.equal(checkJob({ ...form, amount: "1500.000001", reviewerWallet: other }, { config: big, client, now: NOW }).amount, "A job pays between 1 USDG and 1,500 USDG on this desk.");
+  assert.deepEqual(jobRequest({ ...form, reviewerWallet: other }, client), { product: "job", client, title: "Scan", brief: "Find the five largest x402 sellers on Base.", amount: "1500", deadline: NOW + 86_400, reviewer: other, visibility: "parties" });
+});
+
 test("job form: Shipped's council reviews no job below the price its fee needs, and a reviewer wallet of your own has no such floor", () => {
   const low = { prices: { jobMin: "1000000", jobMax: "10000000", run: "1", seat: "1" }, workerBondBps: 1000 };
-  const form = { ...emptyJob(), title: "Scan", brief: "Find the five largest x402 sellers on Base.", amount: "1", deadline: NOW + 86_400 };
+  const form = { ...emptyJob(), reviewer: "council" as const, title: "Scan", brief: "Find the five largest x402 sellers on Base.", amount: "1", deadline: NOW + 86_400 };
   const line = "Shipped's council reviews jobs of 2.272728 USDG or more on this desk. Raise the price, or choose a second wallet of yours to review it.";
   assert.equal(checkJob(form, { config: low, client, now: NOW }).amount, line);
   assert.equal(councilShort({ ...form, amount: "2.272727" }, low), line);

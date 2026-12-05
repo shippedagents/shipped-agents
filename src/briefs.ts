@@ -1,5 +1,6 @@
 import type { Context, Hono } from "hono";
 import { z } from "zod";
+import { usdgToUnits } from "@shippedcalls/sdk";
 import type { Bucket, Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Limiter } from "./limits.ts";
@@ -15,7 +16,7 @@ const client = address.optional().describe("The wallet that will sign, when it i
 export const draftRequest = z.discriminatedUnion(
   "product",
   [
-    z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, client }),
+    z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, amount: job.shape.amount.optional().describe("The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase."), client }),
     z.strictObject({ product: z.literal("run"), docsUrl: run.shape.docsUrl, brief: run.shape.brief, ownPayees: run.shape.ownPayees, client }),
     z.strictObject({ product: z.literal("seat"), brief: seat.shape.brief, client }),
   ],
@@ -39,11 +40,20 @@ export const adviceSchema = z.strictObject({
     .describe("Why the model did not read a brief the fixed rules passed. Null when it did, or when the rules declined it."),
 });
 
-/** The title each product's terms carry, so the review reads a draft as it would read the quote. */
-export function draftOf(request: DraftRequest): Draft {
-  if (request.product === "job") return { product: "job", title: request.title, brief: request.brief, docsUrl: null };
-  if (request.product === "run") return { product: "run", title: `Commissioned run of ${new URL(request.docsUrl).host}`, brief: request.brief, docsUrl: request.docsUrl };
-  return { product: "seat", title: "Monthly seat", brief: request.brief, docsUrl: null };
+/** What the desk prices a hire at, as `/v1/config` publishes it. */
+export type Pricing = Pick<Config, "prices" | "workerBondBps">;
+
+/**
+ * The title each product's terms carry, so the review reads a draft as it would read the quote, and the hire's own
+ * amounts: a job's price and bond when the draft names its price, the desk's price for a run or a seat.
+ */
+export function draftOf(request: DraftRequest, { prices, workerBondBps }: Pricing): Draft {
+  if (request.product === "job") {
+    const price = request.amount === undefined ? null : usdgToUnits(request.amount, "amount");
+    return { product: "job", title: request.title, brief: request.brief, docsUrl: null, own: price === null ? [] : [price, (price * BigInt(workerBondBps)) / 10_000n] };
+  }
+  if (request.product === "run") return { product: "run", title: `Commissioned run of ${new URL(request.docsUrl).host}`, brief: request.brief, docsUrl: request.docsUrl, own: [prices.run] };
+  return { product: "seat", title: "Monthly seat", brief: request.brief, docsUrl: null, own: [prices.seat] };
 }
 
 const wait = (s: number) => (s < 120 ? `${s} seconds` : `${Math.ceil(s / 60)} minutes`);
@@ -54,7 +64,7 @@ const wait = (s: number) => (s < 120 ? `${s} seconds` : `${Math.ceil(s / 60)} mi
  * reviews left in their own buckets, kept apart from the reviews a wallet's signatures spend; past any of them the
  * rules answer alone and say why.
  */
-export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf }: { advise: Advise; limits: Limiter; buckets: Pick<Config["limits"], "briefIp" | "briefClient" | "briefAll">; callerOf: (c: Context) => string }) {
+export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf, pricing }: { advise: Advise; limits: Limiter; buckets: Pick<Config["limits"], "briefIp" | "briefClient" | "briefAll">; callerOf: (c: Context) => string; pricing: Pricing }) {
   app.post("/v1/briefs/check", async (c) => {
     const body: unknown = await c.req.json().catch(() => {
       throw new DeskError(400, "bad_request", "The body is not JSON.");
@@ -74,6 +84,6 @@ export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf }: { 
       }
       return null;
     };
-    return c.json(await advise(draftOf(request), admit));
+    return c.json(await advise(draftOf(request, pricing), admit));
   });
 }

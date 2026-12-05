@@ -1,9 +1,9 @@
-import { formatUsdg } from "../src/client/checks.ts";
+import { usdgText } from "../src/client/checks.ts";
 
-/** USDG base units (6 decimals), as a string or bigint, in words a reader expects: "12.5 USDG". */
+/** USDG base units (6 decimals), as a string or bigint, in words a reader expects: "12.5 USDG", "1,500 USDG". */
 export const usdg = (units: string | bigint | null | undefined) => {
   if (units === null || units === undefined || (typeof units === "string" && !/^\d+$/.test(units))) return "Not set";
-  return `${formatUsdg(BigInt(units))} USDG`;
+  return `${usdgText(BigInt(units))} USDG`;
 };
 
 export const short = (address: string | null | undefined) => (address && address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : (address ?? ""));

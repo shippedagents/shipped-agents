@@ -107,12 +107,12 @@ const reply = (content: string) => {
 };
 
 /** With `devWallet`, the desk serves its pages as a scripted desk does: with the development wallet on that key. */
-export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, devWallet }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null; devWallet?: Hex }) {
+export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, devWallet, env = {} }: { browser: Browser; jobs?: JobCall[]; mail?: MailProvider | null; devWallet?: Hex; env?: Record<string, string> }) {
   let screen: Screen | null = null;
   const h: HireWorld = await hireWorld({
     mailProvider: mail,
     // The four settings the desk publishes mail as on with; the stand-in provider is what it sends through.
-    env: { ...(mail ? { SA_EMAIL_PROVIDER: mail.name, SA_EMAIL_API_KEY: "test-mail-key", SA_EMAIL_WEBHOOK_SECRET: "test-mail-webhook-secret", SA_EMAIL_DOMAIN: "mail.agents.test" } : {}), SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 }, quoteIp: { burst: 200, perMinute: 200 }, quoteClient: { burst: 200, perMinute: 200 }, briefIp: { burst: 500, perMinute: 500 }, briefClient: { burst: 500, perMinute: 500 } }) },
+    env: { ...(mail ? { SA_EMAIL_PROVIDER: mail.name, SA_EMAIL_API_KEY: "test-mail-key", SA_EMAIL_WEBHOOK_SECRET: "test-mail-webhook-secret", SA_EMAIL_DOMAIN: "mail.agents.test" } : {}), SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 }, quoteIp: { burst: 200, perMinute: 200 }, quoteClient: { burst: 200, perMinute: 200 }, briefIp: { burst: 500, perMinute: 500 }, briefClient: { burst: 500, perMinute: 500 } }), ...env },
     advise: (draft, admit) => screen!.advise(draft, admit),
     screen: async (terms) => (terms.brief.includes("(declined at signing)") ? { decision: "decline" as const, code: "not_checkable", reason: "No reviewer could check this result against the price.", deliverable: null, caps: null, by: "model" as const, retryAfter: null } : { decision: "take" as const, code: "taken", reason: "Taken.", retryAfter: null }),
   });
@@ -124,6 +124,8 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
   mountWebapp(h.app, { dir, rpc: [RPC], publicUrl: h.config.publicUrl });
   const fetchApp = h.fetcher();
   const funded = new Set<string>();
+  /** The price each job was funded with: the job then holds it and the agent's tenth as its bond. */
+  const fundedWith = new Map<string, bigint>();
   /** Jobs calls that fail once each, as a flaky RPC would. */
   const failJobs = new Set<string>();
   /** What Shipped's registry holds for each wallet, in USDG units, as settled jobs credit it. */
@@ -133,10 +135,11 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
     jobs.push({ op, args });
     if (failJobs.delete(op)) throw new Error("The RPC endpoint did not answer.");
     const id = String(args[0]);
-    if (op === "get") return { id, funded: funded.has(id), escrow: funded.has(id) ? "11000000" : "0", state: funded.has(id) ? "in_progress" : "awaiting_funds" };
+    if (op === "get") return { id, funded: funded.has(id), escrow: funded.has(id) ? String((fundedWith.get(id) ?? 10_000_000n) * 11n / 10n) : "0", state: funded.has(id) ? "in_progress" : "awaiting_funds" };
     if (op === "check") return { ok: true, problems: [] };
     if (op === "fund") {
       funded.add(id);
+      fundedWith.set(id, BigInt((args[1] as { amount: string | bigint }).amount));
       h.fundJob();
       const task = h.store.tasks.inState("awaiting_funds").find((t) => t.job_id === id);
       if (task) h.store.tasks.move(task.id, "awaiting_funds", "working");

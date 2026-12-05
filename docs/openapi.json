@@ -1415,6 +1415,11 @@
                         "minLength": 20,
                         "maxLength": 1500
                       },
+                      "amount": {
+                        "description": "The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase.",
+                        "type": "string",
+                        "pattern": "^\\d+(\\.\\d{1,6})?$"
+                      },
                       "client": {
                         "description": "The wallet that will sign, when it is known. Its own limit applies on top of the address's.",
                         "type": "string",

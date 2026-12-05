@@ -3,7 +3,7 @@ import { getAddress, keccak256, stringToBytes, type Address, type Hash } from "v
 import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { caip10, USDG } from "./chain.ts";
-import { priceFloor } from "./client/checks.ts";
+import { priceFloor, usdgText } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
@@ -199,8 +199,8 @@ export function priceOf(request: QuoteRequest, config: Config): bigint {
   if (request.product === "run") return config.prices.run;
   if (request.product === "seat") return config.prices.seat;
   const amount = usdgToUnits(request.amount, "amount");
-  if (amount < config.prices.jobMin) throw new QuoteError("below_minimum", `A job pays at least ${Number(config.prices.jobMin) / 1e6} USDG.`);
-  if (amount > config.prices.jobMax) throw new QuoteError("above_maximum", `A job pays at most ${Number(config.prices.jobMax) / 1e6} USDG.`);
+  if (amount < config.prices.jobMin) throw new QuoteError("below_minimum", `A job pays at least ${usdgText(config.prices.jobMin)} USDG.`);
+  if (amount > config.prices.jobMax) throw new QuoteError("above_maximum", `A job pays at most ${usdgText(config.prices.jobMax)} USDG.`);
   return amount;
 }
 

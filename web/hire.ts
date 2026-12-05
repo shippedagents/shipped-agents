@@ -15,7 +15,8 @@ export interface JobForm {
   amount: string;
   /** Unix seconds, or null until a date is picked. */
   deadline: number | null;
-  reviewer: "council" | "wallet";
+  /** A second wallet of the client's by default: the buyer judges the work. */
+  reviewer: "wallet" | "council";
   reviewerWallet: string;
   /** Only for a wallet reviewer: the council always reads the report publicly. */
   visibility: Visibility;
@@ -38,7 +39,7 @@ export type Errors = Partial<Record<string, string>>;
 
 export const LIMITS = { title: [3, 96], brief: [20, 1500], payees: 20, skills: 20 } as const;
 
-export const emptyJob = (): JobForm => ({ title: "", brief: "", amount: "", deadline: null, reviewer: "council", reviewerWallet: "", visibility: "parties" });
+export const emptyJob = (): JobForm => ({ title: "", brief: "", amount: "", deadline: null, reviewer: "wallet", reviewerWallet: "", visibility: "parties" });
 export const emptyRun = (): RunForm => ({ docsUrl: "", brief: "", visibility: "public", payees: "" });
 export const emptySeat = (): SeatForm => ({ brief: "", skills: [] });
 
@@ -95,9 +96,9 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   else if (form.deadline <= now + 60) errors.deadline = "Pick a time in the future.";
   if (form.reviewer === "wallet") {
     const wallet = form.reviewerWallet.trim();
-    if (!wallet) errors.reviewerWallet = "Paste the reviewer's wallet address, or choose the council.";
+    if (!wallet) errors.reviewerWallet = "Paste the address of your second wallet, or choose Shipped's council.";
     else if (!isAddress(wallet, { strict: false })) errors.reviewerWallet = "This is not a wallet address. It starts with 0x and has 40 more characters.";
-    else if (client && getAddress(wallet) === client) errors.reviewerWallet = "This is the wallet that pays. Name a second wallet of yours, or choose the council.";
+    else if (client && getAddress(wallet) === client) errors.reviewerWallet = "This is the wallet that pays, which cannot judge its own job. Paste another wallet of yours, or choose Shipped's council.";
   }
   return errors;
 }

@@ -12,7 +12,7 @@ const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03"
 const brief = "Find the five largest x402 sellers on Base and list each with a source.";
 const input = (build: Build, over: Partial<PoseInput> = {}): PoseInput => ({ build, problems: problemsOf(build, { config, client, now: NOW }), verdict: null, recorded: false, paid: false, ...over });
 const pose = (b: Build, over: Partial<PoseInput> = {}) => poseOf(input(b, over));
-const job = (patch: Partial<Build["job"]> = {}): Build => ({ ...emptyBuild(), product: "job", brief, job: { ...emptyBuild().job, title: "Market scan", amount: "5", deadline: NOW + 7 * 86_400, ...patch } });
+const job = (patch: Partial<Build["job"]> = {}): Build => ({ ...emptyBuild(), product: "job", brief, job: { ...emptyBuild().job, title: "Market scan", amount: "5", deadline: NOW + 7 * 86_400, reviewerWallet: reviewer, ...patch } });
 const upload = { name: "price-notes", version: "1.0.0", hash: "0x01" as const, files: 3, warnings: 0, manifest: {} as never, state: "waiting" as const, reason: null };
 
 test("the figure: an empty build shows nothing, and each step brings its parts only once it is answered without a problem", () => {

@@ -344,7 +344,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
     return c.json(quoteView(desk.quote(body, callerOf(c)), config), 201);
   });
-  mountBriefs(app, { advise, limits, buckets: config.limits, callerOf });
+  mountBriefs(app, { advise, limits, buckets: config.limits, callerOf, pricing: config });
   mountHires(app, { store, db: store.db, reads, publicUrl: config.publicUrl });
 
   // A hire picked up again after a restart: the quote as it was issued, where it stands, and the task it became.

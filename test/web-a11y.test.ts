@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DESK, fillJob, getQuote, heading, openStep, pickWallet, reviewAndSign, taskId } from "./web-flows.ts";
+import { DESK, fillJob, getQuote, heading, openStep, pickWallet, reviewAndSign, SECOND_WALLET, taskId } from "./web-flows.ts";
 import { until } from "./desk-world.ts";
 import { ENGINE, launch, MISSING, webWorld, type WebWorld } from "./web-world.ts";
 
@@ -166,6 +166,8 @@ it("a job hired with the keyboard alone: every step reached in order with a visi
   await page.keyboard.type("10");
   await tabTo(page, (f) => f.tag === "button" && f.name === "In 3 days", "a deadline");
   await page.keyboard.press("Enter");
+  await tabTo(page, (f) => f.id === "c-reviewerWallet", "the reviewer wallet, a second wallet of the client's to start with");
+  await page.keyboard.type(SECOND_WALLET);
   await tabTo(page, (f) => f.id === "step-review", "step 06");
   await expand(page);
   await tabTo(page, (f) => f.name === "Connect a wallet and get a quote", "the quote button");

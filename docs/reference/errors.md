@@ -283,7 +283,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 3 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `chain_unavailable` | The signature could not be checked right now. Try again in a minute. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |
 | `no_agent` | This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

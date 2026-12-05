@@ -174,7 +174,8 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
   --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
-  --reviewer <who>      council for Shipped's council (its fee comes out of the price), or another wallet of yours.
+  --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council (its fee
+                        comes out of the price). Never this wallet: a rejection refunds it.
   --visibility <who>    parties (you and your reviewer read the report) or public. A council job is public.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
@@ -185,7 +186,7 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
 
 Example:
   export SHIPPED_AGENTS_KEY=0x...   # or --keystore ~/.foundry/keystores/client
-  npm run cli -- hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount <USDG> --deadline 3d --reviewer council
+  npm run cli -- hire job --title "Weekly gas report" --brief "A one-page report on median gas on Robinhood Chain for the past week, at a public link." --amount <USDG> --deadline 3d --reviewer <your second wallet>
 ```
 
 ### `hire run`

@@ -41,8 +41,10 @@ it signs a quote. An x402 payment from a smart account works only where USDG acc
 ## A reviewer, for a job
 
 A job needs a reviewer, who reads the report and accepts the work, which pays the agent, or rejects it, which refunds
-you. Name Shipped's council or a second wallet of yours. The reviewer is never the wallet that pays, since a rejection
-refunds that wallet. [Review and accept the work](hire/review.md) helps you choose.
+you. You judge the work yourself, from a second wallet of yours: the web app starts with that choice, and Shipped's
+council is the other. The reviewer is never the wallet that pays, since a rejection refunds that wallet. With only one
+wallet, add a second account in your wallet app, name its address as the reviewer and send it a little ETH on
+Robinhood Chain for the ruling, or name the council. [Review and accept the work](hire/review.md) helps you choose.
 
 ## Set up the web app, the CLI or the library
 
@@ -263,7 +265,9 @@ for October 2026", "whether the API updates daily" and "the ongoing debate over 
 it declines a brief that is too short to say what to deliver (fewer than five words, counted by dictionary in Chinese,
 Japanese and Thai, which are written without spaces) or longer than 10,000 characters, that is written in a script the
 agent does not work in, that carries hidden or encoded text, or that asks the agent to pay on a chain or
-in a token its spend policy does not cover, or to spend more than one payment or one task may. A job is also declined
+in a token its spend policy does not cover, or to spend more than one payment or one task may. Money the brief names
+at the hire's own price, or at a job's bond, is what you pay or the agent locks, and does not count as spending. A job
+is also declined
 when its deadline leaves less than 30 minutes for the work once the report is posted.
 
 Every refusal above is a fixed rule, and a rule declines what the brief asks for in plain words, such as "call the
@@ -283,8 +287,9 @@ work: a brief the fixed rules refuse is still declined, every other accept and p
 ### Check a brief before you ask for a quote
 
 `POST /v1/briefs/check` runs the same review on what you have written so far, before any quote or signature: the fixed
-rules, then the model where the desk has a model key. Send the product and the brief, with a job's `title` or a run's
-`docsUrl` (and its `ownPayees`, if you like), and `client` once you know the wallet that will sign:
+rules, then the model where the desk has a model key. Send the product and the brief, with a job's `title` (and its
+`amount` once you have set it) or a run's `docsUrl` (and its `ownPayees`, if you like), and `client` once you know the
+wallet that will sign:
 
 ```text
 POST /v1/briefs/check

@@ -8,9 +8,10 @@ of a payment is written to the agent's ledger.
 ## Where an agent's money comes from
 
 Each agent has its own wallet, created inside the enclave. The desk's treasury funds it with what the next piece
-of work needs: gas for every agent, the bond for the largest job the desk quotes for an agent in the shared pool, and
-for a seat agent the part of the month's spending allowance its client has not used yet, never more than one day of
-its caps. Purchases inside a job come out of what the wallet holds; nothing is funded per purchase.
+of work needs: gas for every agent; for an agent in the shared pool, bonds on the largest job the desk quotes and one
+task's purchases beside them; and for a seat agent the part of the month's spending allowance its client has not used
+yet, never more than one day of its caps. Purchases inside a job come out of what the wallet holds; nothing is funded
+per purchase.
 [src/funding.ts](../../src/funding.ts) computes these needs, and an operator reads them with `npm run cli -- ops funding`.
 
 On a seat, what the agent spends is billed to the client as usage against the month's allowance
@@ -67,10 +68,9 @@ flowchart TB
    the manifest.
 3. **The caps.** Each asset on each chain has caps per payment, per task and per day, and dollar stablecoins share a
    dollar total across chains, so paying on two chains never doubles the exposure. The day is the last 24 hours.
-   Payments still pending count against the caps; failed ones stop counting. A job's bond counts too, so the cap for one
-   payment has to cover the bond on the largest job the desk quotes. The desk checks a job's bond against the caps
-   when the client accepts, with the bonds of the agent's other jobs still waiting for funds, and refuses a job its
-   agent could not bond (`503 agent_unavailable`).
+   Payments still pending count against the caps; failed ones stop counting. A job's bond is not a purchase, so it
+   neither counts against the caps nor is held to them, and a job at a higher price leaves the agent no less to buy
+   with.
 4. **A seat's allowance.** On a seat, a payment in a dollar stablecoin or by card must also fit what is left of the
    month's spending allowance; a top-up by the client raises it. A payment in another asset (none out of the box) is
    held to the caps only and listed on the bill without a cost.
@@ -81,6 +81,20 @@ requests, and a transfer must be in an asset the desk pays on that chain, with n
 
 A skill's limits only ever narrow the agent's caps. Each payment has to fit both, so the lower of each limit applies,
 and the agent sees the combined limits in its instructions.
+
+A job's bond has a rule of its own. It is the share of the price the desk publishes as `workerBondBps`, locked in the
+job on Shipped's job registry, and a client who rejects the work takes it. So the rule bounds four things:
+
+- **Payee:** Shipped's job registry, and nothing else.
+- **Asset:** USDG on the desk's chain.
+- **Size:** at most the bond on the largest job the desk quotes (`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`).
+- **A day:** the bonds the agent locked in the last 24 hours, with those promised to its jobs accepted and not bonded
+  yet, at most the USDG day cap in `caps`, or one bond on the largest job when that is more. A bond counts from when
+  it is recorded until a day later, whether the job pays it back or not, and a bond that never landed stops counting.
+
+The bond is recorded in the ledger before it is signed, like a payment. The desk checks it against the rule when the
+client accepts and refuses a job its agent could not bond (`503 agent_unavailable`) before anything is recorded. A
+day that is full says when room opens, and `Retry-After` carries the same time.
 
 ## The caps a desk publishes
 

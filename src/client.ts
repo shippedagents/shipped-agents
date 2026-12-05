@@ -14,7 +14,7 @@ import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatTime, formatUsdg, sameDesk, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, ShippedError, Unreachable } from "./client/errors.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
@@ -265,8 +265,8 @@ export function createClient(options: ClientOptions = {}) {
   /** Refuses a payment over the caller's ceiling for this call or over what is left of the session's limit. */
   function fits(amount: bigint, ceiling: bigint | null, what: string) {
     if (limit === null && ceiling === null) throw new ShippedError("limit_required", `${what} needs a spending limit: set limit when you create the client, or maxPrice on this call. Nothing was signed.`);
-    if (ceiling !== null && amount > ceiling) throw new OverLimit(ceiling, amount, `${what} costs ${formatUsdg(amount)} USDG, over your ceiling of ${formatUsdg(ceiling)} USDG. Nothing was signed.`);
-    if (limit !== null && spent + amount > limit) throw new OverLimit(limit, spent + amount, `${what} costs ${formatUsdg(amount)} USDG and this client has ${formatUsdg(limit - spent)} USDG of its ${formatUsdg(limit)} USDG limit left. Nothing was signed.`);
+    if (ceiling !== null && amount > ceiling) throw new OverLimit(ceiling, amount, `${what} costs ${usdgText(amount)} USDG, over your ceiling of ${usdgText(ceiling)} USDG. Nothing was signed.`);
+    if (limit !== null && spent + amount > limit) throw new OverLimit(limit, spent + amount, `${what} costs ${usdgText(amount)} USDG and this client has ${usdgText(limit - spent)} USDG of its ${usdgText(limit)} USDG limit left. Nothing was signed.`);
   }
 
   /** Counts a payment against the session's limit before it is signed; the returned function gives it back. */
@@ -305,15 +305,15 @@ export function createClient(options: ClientOptions = {}) {
       const reviewer = review.reviewer === "council" ? "Shipped's council" : review.reviewer;
       lines.push(
         review.bondAfterFunding
-          ? `Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it, and the agent then posts its ${formatUsdg(BigInt(review.workerBond))} USDG bond. Your payment stays locked until ${reviewer} accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you. This sends transactions and needs a little ETH for gas.`
-          : `Fund the Shipped job with ${formatUsdg(price)} USDG once the agent opens it. It stays locked until ${reviewer} accepts the work, and comes back to you if nobody does. This sends transactions and needs a little ETH for gas.`,
+          ? `Fund the Shipped job with ${usdgText(price)} USDG once the agent opens it, and the agent then posts its ${usdgText(BigInt(review.workerBond))} USDG bond. Your payment stays locked until ${reviewer} accepts the work. A rejection credits you your payment and the agent's bond; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you. This sends transactions and needs a little ETH for gas.`
+          : `Fund the Shipped job with ${usdgText(price)} USDG once the agent opens it. It stays locked until ${reviewer} accepts the work, and comes back to you if nobody does. This sends transactions and needs a little ETH for gas.`,
       );
     } else if (t.product === "run") {
-      lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. It moves to the desk when the report is delivered, and comes back to you if the run fails.`);
+      lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. It moves to the desk when the report is delivered, and comes back to you if the run fails.`);
     } else {
       const usage = (t as { bill?: TermsBill | null }).bill?.usage;
-      lines.push(`Pay ${formatUsdg(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
-      if (usage) lines.push(`Of that, ${formatUsdg(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
+      lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
+      if (usage) lines.push(`Of that, ${usdgText(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
     }
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";
@@ -327,7 +327,7 @@ export function createClient(options: ClientOptions = {}) {
    */
   async function screened(request: QuoteInput, signal?: AbortSignal) {
     const { brief, client } = request;
-    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
+    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, amount: request.amount, client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
     const advice = await checkBrief(draft, signal).catch((error: unknown) => {
       if (error instanceof DeskRefusal && error.status === 404) return null;
       throw error;
@@ -346,7 +346,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     const view = await quote(request, signal);
     const hire: Hire = { product: request.product, request, quote: view, signature: null, taskId: null, jobId: null, funded: null };
-    on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${formatUsdg(priceOf(view))} USDG, open until ${formatTime(view.terms.validUntil)}.`, hire });
+    on?.({ step: "quoted", detail: `Quote ${view.quoteId}: agent ${view.terms.agentId}, ${usdgText(priceOf(view))} USDG, open until ${formatTime(view.terms.validUntil)}.`, hire });
     return hire;
   }
 
@@ -433,7 +433,7 @@ export function createClient(options: ClientOptions = {}) {
     const { ok, problems } = await job("fund", (j) => j.check(jobId, agreement), { jobId });
     if (!ok) throw new CheckFailed("job", `Job ${fund.jobId} on chain does not match the terms you signed: ${problems.map((p) => p.message).join(" ")} Nothing was funded.`);
     const refund = charge(price, price, `Funding job ${fund.jobId}`);
-    onProgress?.({ step: "funding", detail: `Funding job ${fund.jobId} with ${formatUsdg(price)} USDG.`, hire });
+    onProgress?.({ step: "funding", detail: `Funding job ${fund.jobId} with ${usdgText(price)} USDG.`, hire });
     try {
       const sent = await job("fund", (j) => j.fund(jobId, agreement, { maxFund: price }), { jobId });
       hire.funded = sent.tx.hash;
@@ -539,7 +539,7 @@ export function createClient(options: ClientOptions = {}) {
     const required = decodePaymentRequiredHeader(header);
     const option = checkRequirement(required, { amount, path, facts: f, till });
     const release = charge(BigInt(option.amount), ceiling, what);
-    onPaying?.(`Paying ${formatUsdg(amount)} USDG to the till ${till}.`);
+    onPaying?.(`Paying ${usdgText(amount)} USDG to the till ${till}.`);
     let payment: string;
     try {
       payment = await authorize(required, option, s, f);
@@ -568,12 +568,12 @@ export function createClient(options: ClientOptions = {}) {
       const why = answer.headers.get("payment-required");
       const code = why ? decodePaymentRequiredHeader(why).error : undefined;
       const reason = (code && X402_REASONS[code]) ?? (code ? `the payment was refused (${code})` : "the payment was refused");
-      throw new DeskRefusal(402, "payment_refused", `The desk refused the payment: ${reason}. The authorization was not used. Check the wallet holds ${formatUsdg(amount)} USDG on chain ${f.chainId}, then pay again.`);
+      throw new DeskRefusal(402, "payment_refused", `The desk refused the payment: ${reason}. The authorization was not used. Check the wallet holds ${usdgText(amount)} USDG on chain ${f.chainId}, then pay again.`);
     }
     const settlement = answer.headers.get("payment-response");
     if (settlement) {
       const result = decodePaymentResponseHeader(settlement) as { transaction?: string };
-      onPaid?.(`Paid ${formatUsdg(amount)} USDG${result.transaction ? ` in ${result.transaction}` : ""}.`);
+      onPaid?.(`Paid ${usdgText(amount)} USDG${result.transaction ? ` in ${result.transaction}` : ""}.`);
     }
     return answer;
   }
@@ -729,8 +729,8 @@ export function createClient(options: ClientOptions = {}) {
       title: `${decision === "accept" ? "Accept" : "Reject"} job ${jobId}`,
       lines: [
         decision === "accept"
-          ? `Accept the work on job ${jobId}: ${formatUsdg(amount)} USDG is released to the agent, less Shipped's fee.`
-          : `Reject the work on job ${jobId}: Shipped's registry credits ${formatUsdg(amount + bond - fee)} USDG to the client ${terms.client}, the price and the agent's bond${fee > 0n ? " less the reviewer's fee" : ""}. The client withdraws it from the registry.`,
+          ? `Accept the work on job ${jobId}: ${usdgText(amount)} USDG is released to the agent, less Shipped's fee.`
+          : `Reject the work on job ${jobId}: Shipped's registry credits ${usdgText(amount + bond - fee)} USDG to the client ${terms.client}, the price and the agent's bond${fee > 0n ? " less the reviewer's fee" : ""}. The client withdraws it from the registry.`,
         `Reason, on the record: ${reason || "none given"}`,
         "This sends a transaction from the reviewer wallet and needs a little ETH for gas.",
       ],
@@ -758,8 +758,8 @@ export function createClient(options: ClientOptions = {}) {
     if (amount === 0n) return { amount, tx: null };
     await confirmed({
       kind: "withdraw",
-      title: `Withdraw ${formatUsdg(amount)} USDG from Shipped's registry`,
-      lines: [`Shipped's job registry holds ${formatUsdg(amount)} USDG for ${s.address} from jobs that settled.`, `Send all of it to ${s.address}. This sends a transaction from that wallet and needs a little ETH for gas.`],
+      title: `Withdraw ${usdgText(amount)} USDG from Shipped's registry`,
+      lines: [`Shipped's job registry holds ${usdgText(amount)} USDG for ${s.address} from jobs that settled.`, `Send all of it to ${s.address}. This sends a transaction from that wallet and needs a little ETH for gas.`],
       pays: 0n,
       details: { amount: amount.toString(), to: s.address },
     });
@@ -909,9 +909,9 @@ export function createClient(options: ClientOptions = {}) {
       const f = await facts();
       const till = tillOf(f);
       fits(total, ceiling, `This top-up`);
-      const proof = await seatAction(agentId, hashJson({ action: "usage.topup", model, spend }), { title: `Top up seat ${agentId}`, lines: [`Sign an order for ${formatUsdg(BigInt(model))} USDG of model use and ${formatUsdg(BigInt(spend))} USDG of spend on seat ${agentId}.`, `Pay ${formatUsdg(total)} USDG over x402 into the desk's till ${till}.`], pays: total });
+      const proof = await seatAction(agentId, hashJson({ action: "usage.topup", model, spend }), { title: `Top up seat ${agentId}`, lines: [`Sign an order for ${usdgText(BigInt(model))} USDG of model use and ${usdgText(BigInt(spend))} USDG of spend on seat ${agentId}.`, `Pay ${usdgText(total)} USDG over x402 into the desk's till ${till}.`], pays: total });
       const { topup } = await api.post<{ topup: { id: string; amount: string; pay: string | null } }>(`/v1/seats/${agentId}/topups`, { model, spend, ...proof });
-      if (BigInt(topup.amount) !== total) throw new CheckFailed("price", `The desk priced the top-up at ${formatUsdg(BigInt(topup.amount))} USDG, not the ${formatUsdg(total)} USDG ordered. Nothing was paid.`);
+      if (BigInt(topup.amount) !== total) throw new CheckFailed("price", `The desk priced the top-up at ${usdgText(BigInt(topup.amount))} USDG, not the ${usdgText(total)} USDG ordered. Nothing was paid.`);
       const answer = await x402(`/v1/seats/${agentId}/topups/${id(topup.id, "top-up")}/pay`, undefined, { amount: total, ceiling, what: "This top-up", s, f, till });
       return api.parse<{ topup: Record<string, unknown> }>(answer, "topup");
     },

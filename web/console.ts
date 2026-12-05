@@ -98,16 +98,23 @@ export interface BriefCheck {
 }
 
 export function draftOf(build: Build): Draft | null {
-  if (build.product === "job") return { product: "job", title: build.job.title.trim(), brief: build.brief.trim() };
+  // A job's price goes with its brief, so money the brief names at the price is read as the price, not a purchase.
+  if (build.product === "job") return { product: "job", title: build.job.title.trim(), brief: build.brief.trim(), ...(unitsOf(build.job.amount) !== null ? { amount: build.job.amount.trim() } : {}) };
   if (build.product === "run") return { product: "run", docsUrl: build.run.docsUrl.trim(), brief: build.brief.trim() };
   if (build.product === "seat") return { product: "seat", brief: build.brief.trim() };
   return null;
 }
 
-/** The desk's answer while it is about the brief as it now stands; null once the client changed what it read. */
+/**
+ * The desk's answer while it is about the brief as it now stands; null once the client changed what it read. A job's
+ * price matters only to a decline over the caps, since the price is what decides whether money the brief names is a
+ * purchase: any other answer holds at any price, and the desk reads the brief again with the terms at signing.
+ */
 export function adviceOf(build: Build): Advice | null {
   const draft = draftOf(build);
-  return draft && build.check && JSON.stringify(build.check.for) === JSON.stringify(draft) ? build.check.advice : null;
+  if (!draft || !build.check) return null;
+  const read = (d: Draft) => JSON.stringify(build.check!.advice.code === "over_caps" ? d : { ...d, amount: undefined });
+  return read(build.check.for) === read(draft) ? build.check.advice : null;
 }
 
 /** A decline as the client reads it, at step 02 and after signing alike: the reason, then what to change. */
@@ -126,6 +133,8 @@ export function declinedAtSigning(build: Build, detail: string): Build {
 }
 
 const DRAFT_KEYS: Record<Draft["product"], string[]> = { job: ["product", "title", "brief"], run: ["product", "docsUrl", "brief"], seat: ["product", "brief"] };
+/** Keys a kept draft may carry besides those: a job's price, once one is typed. */
+const DRAFT_OPTIONAL: Record<Draft["product"], string[]> = { job: ["amount"], run: [], seat: [] };
 
 function restoreCheck(raw: unknown): BriefCheck | null {
   const c = raw as { for?: Record<string, unknown>; advice?: Record<string, unknown> } | null;
@@ -133,7 +142,8 @@ function restoreCheck(raw: unknown): BriefCheck | null {
   const advice = c?.advice;
   if (!draft || !advice || typeof draft.product !== "string" || !(draft.product in DRAFT_KEYS)) return null;
   const keys = DRAFT_KEYS[draft.product as Draft["product"]];
-  if (Object.keys(draft).length !== keys.length || !keys.every((k) => typeof draft[k] === "string")) return null;
+  const optional = DRAFT_OPTIONAL[draft.product as Draft["product"]];
+  if (!keys.every((k) => typeof draft[k] === "string") || !Object.keys(draft).every((k) => keys.includes(k) || (optional.includes(k) && typeof draft[k] === "string"))) return null;
   if ((advice.decision !== "accepted" && advice.decision !== "declined") || typeof advice.reason !== "string" || typeof advice.code !== "string") return null;
   return { for: draft as Draft, advice: advice as unknown as Advice };
 }
@@ -168,7 +178,7 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
       title: text(job.title, 400),
       amount: text(job.amount, 40),
       deadline: saneDue(job.deadline, now),
-      reviewer: job.reviewer === "wallet" ? "wallet" : "council",
+      reviewer: job.reviewer === "council" ? "council" : "wallet",
       reviewerWallet: text(job.reviewerWallet, 64),
       visibility: job.visibility === "public" ? "public" : "parties",
     },

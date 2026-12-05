@@ -174,6 +174,8 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   assert.equal(await read.run(["report", taskId, "--allow-unattested"]), EXIT.ok, read.text());
   assert.match(read.text(), /^  ok    envelope /m);
   assert.match(read.text(), /^  ok    payments /m);
+  assert.match(read.text(), /^  \w+ +0\.25 USDG to 0x[0-9a-fA-F]{40}  /m, "a purchase reads in its token, with the symbol");
+  assert.doesNotMatch(read.text(), /\d units\b/, "never in base units");
   assert.match(read.text(), /NOT FULLY CHECKED: task \S+ report passed .*envelope.*\. enclave failed and was allowed by --allow-unattested\./, "an excused check is named, never counted as passed");
   assert.doesNotMatch(read.text(), /^VERIFIED/m);
 
