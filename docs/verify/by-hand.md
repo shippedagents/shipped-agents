@@ -321,8 +321,8 @@ jq -r .appCompose $E | jq -r .docker_compose_file | grep -nE 'image:|\$|env_file
 
 - the `shipped-agents` service has an `environment:` block, and `SA_DEV` is absent from it or `0`;
 - `allowed_envs` names only secrets a service takes: `SA_ANTHROPIC_API_KEY`, `SA_RPC_URL`, `SA_RPC_URL_<chainId>`,
-  `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` and `SA_BLOCKED_PAYEES` (or its older name `BLOCKED_PAYEES`) for
-  `shipped-agents`, and `CLOUDFLARE_API_TOKEN` for `dstack-ingress`;
+  `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET`, `SA_BLOCKED_PAYEES` (or its older name `BLOCKED_PAYEES`) and
+  `SA_BLOCKED_WALLETS` for `shipped-agents`, and `CLOUDFLARE_API_TOKEN` for `dstack-ingress`;
 - every line that holds `$` or a name `allowed_envs` lists is `NAME: ${NAME}` or `NAME: ${NAME?message}`, in the
   `environment:` of the service that takes that secret (the list form `- NAME=...` fails);
 - no `env_file`, `extends`, `include` or `build` key appears anywhere;

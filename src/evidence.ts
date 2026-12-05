@@ -195,7 +195,7 @@ export const reportDataOf = (data: Hash, purpose: Purpose = "binding") => {
 
 /** The compose service that runs the desk, and the settings it may take from encrypted environment variables. */
 export const SERVICE = "shipped-agents";
-export const SECRET_SETTINGS: readonly string[] = ["SA_ANTHROPIC_API_KEY", "SA_RPC_URL", "SA_EMAIL_API_KEY", "SA_EMAIL_WEBHOOK_SECRET", "SA_ALERT_WEBHOOK_SECRET", "SA_BLOCKED_PAYEES", "BLOCKED_PAYEES"];
+export const SECRET_SETTINGS: readonly string[] = ["SA_ANTHROPIC_API_KEY", "SA_RPC_URL", "SA_EMAIL_API_KEY", "SA_EMAIL_WEBHOOK_SECRET", "SA_ALERT_WEBHOOK_SECRET", "SA_BLOCKED_PAYEES", "BLOCKED_PAYEES", "SA_BLOCKED_WALLETS"];
 
 /** A setting that only ever arrives as an encrypted variable: one of SECRET_SETTINGS, or an RPC URL per chain (SA_RPC_URL_<id>). */
 export const isSecretSetting = (name: string) => SECRET_SETTINGS.includes(name) || /^SA_RPC_URL_\d+$/.test(name);

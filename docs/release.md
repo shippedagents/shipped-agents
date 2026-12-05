@@ -72,6 +72,7 @@ These values are secret, so they reach the CVM as encrypted variables, outside t
 | `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` | the mail provider's key and webhook secret; empty when the desk has no mail |
 | `SA_ALERT_WEBHOOK_SECRET` | the secret, at least 32 characters, that signs each event sent to `SA_ALERT_WEBHOOK_URL`; empty when no alert webhook is set ([Alerts](operate/operations.md#the-alert-webhook)) |
 | `SA_BLOCKED_PAYEES` | the payees agents may never pay |
+| `SA_BLOCKED_WALLETS` | the wallets the desk takes no work from |
 | `CLOUDFLARE_API_TOKEN` | `dstack-ingress`'s token for the DNS challenge |
 
 Every deployment sets `SA_BLOCKED_PAYEES`, a comma-separated list of addresses agents may never pay, or empty to block
@@ -79,6 +80,14 @@ none. An agent's payment to one of them is refused before anything is signed (`p
 one as a payee is not loaded or installed, and the catalog refuses a product that names one. Outside development mode
 the setting is required: the release compose stops the whole app when the encrypted variable is not set at all, and
 the desk refuses to start without it. The list is never written to the compose file, the logs or any public output.
+
+Every deployment also sets `SA_BLOCKED_WALLETS`, a comma-separated list of wallets the desk takes no work from, or
+empty to block none. A client on it is refused at quote, at accept and before a run's or a seat's payment is taken, and
+a reviewer a job names is refused at quote, each with `403 wallet_refused` and "This desk does not take work from this
+wallet" (or "reviewed by this wallet"), before anything is recorded on chain or charged. The answer names no list and
+no reason. The desk's log records each refusal as `desk: refused a wallet` with the wallet, its role and the step,
+and never prints the list. It is required outside development mode, as the payee list is, and changes only with the
+deployment's encrypted variables.
 
 No other encrypted variable may be added. The measured compose admits the secrets in this table and nothing else, each
 only on the line of its own name, and the desk refuses to boot on a compose that admits more

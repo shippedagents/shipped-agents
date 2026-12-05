@@ -25,6 +25,11 @@ export interface Config {
   prices: { jobMin: bigint; jobMax: bigint; run: bigint; seat: bigint };
   workerBondBps: number;
   /**
+   * The most an agent locks in bonds over a day, in USDG units, or null for the USDG day cap or one bond on the largest
+   * job, whichever is more.
+   */
+  bondDay: bigint | null;
+  /**
    * The least time to a job's deadline at which its agent still takes it: the client funds it by the deadline less
    * this, or the agent posts no bond and gives the job up.
    */
@@ -35,6 +40,8 @@ export interface Config {
   caps: AssetRule[];
   /** Payees agents may never pay, or null when the setting is absent. Private: kept in encrypted env, never written to the compose file or any output. */
   blocked: Address[] | null;
+  /** Wallets the desk takes no work from, as client or reviewer, or null when the setting is absent. Private, as `blocked`. */
+  blockedWallets: Address[] | null;
   idleSeats: number;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
@@ -162,6 +169,19 @@ function bondBps(env: NodeJS.ProcessEnv): number {
   return bps;
 }
 
+/**
+ * SA_BOND_DAY: the most an agent locks in bonds over a day, in USDG. Below one bond on the largest job, the agent could
+ * never take a job at the top of the desk's range, so the desk refuses to start.
+ */
+function bondDay(env: NodeJS.ProcessEnv, { jobMax }: Config["prices"], bps: number): bigint | null {
+  if (!env.SA_BOND_DAY) return null;
+  const day = usdgToUnits(env.SA_BOND_DAY, "SA_BOND_DAY");
+  const largest = (jobMax * BigInt(bps)) / 10_000n;
+  const say = (units: bigint) => `${Number(units) / 1e6} USDG`;
+  if (day < largest) throw new Error(`SA_BOND_DAY is ${say(day)}, below the ${say(largest)} bond on the largest job this desk quotes (SA_PRICE_JOB_MAX times SA_WORKER_BOND_BPS), so the agent could never take that job. Set it to at least ${say(largest)}, or leave it unset for the USDG day cap or one such bond, whichever is more.`);
+  return day;
+}
+
 /** The shortest time to a deadline the desk quotes a job for. */
 export const MIN_JOB_LEAD = 3_600;
 
@@ -286,7 +306,7 @@ const list = (value: string | undefined): Address[] =>
  * In a TDX release every setting but the secrets is written into the measured compose (ops/release-compose.ts) and the
  * desk refuses to boot otherwise. Secrets, from encrypted variables only: SA_ANTHROPIC_API_KEY, SA_RPC_URL and each
  * SA_RPC_URL_<id>, SA_EMAIL_API_KEY, SA_EMAIL_WEBHOOK_SECRET, SA_ALERT_WEBHOOK_SECRET, and the blocked payees
- * (SA_BLOCKED_PAYEES or BLOCKED_PAYEES). Everything else here is measured.
+ * (SA_BLOCKED_PAYEES or BLOCKED_PAYEES), and the blocked wallets (SA_BLOCKED_WALLETS). Everything else here is measured.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const caps: AssetRule[] = env.SA_CAPS
@@ -309,6 +329,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // the work time after fund-by.
   const fundByGrace = int(env, "SA_FUND_BY_GRACE_SECONDS", 60, 20, 600);
   const blocked = env.SA_BLOCKED_PAYEES ?? env.BLOCKED_PAYEES;
+  const blockedWallets = env.SA_BLOCKED_WALLETS;
   const trustedProxies = proxies(env.SA_TRUSTED_PROXIES);
   const proxyProtocol = env.SA_PROXY_PROTOCOL ?? "0";
   if (proxyProtocol !== "0" && proxyProtocol !== "1") throw new Error("SA_PROXY_PROTOCOL is 1 or 0.");
@@ -333,6 +354,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const topupMin = usdg(env, "SA_TOPUP_MIN", "1");
   const topupMax = usdg(env, "SA_TOPUP_MAX", "500");
   if (topupMin > topupMax) throw new Error("SA_TOPUP_MIN is above SA_TOPUP_MAX, so no top-up could be ordered.");
+  const priced = prices(env, dev);
+  const bondShare = bondBps(env);
   return {
     dataDir,
     dev,
@@ -345,13 +368,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     registryFromBlock: BigInt(fromBlock),
     revenueWallet: address(env, "SA_REVENUE_WALLET"),
     treasury: address(env, "SA_TREASURY"),
-    prices: prices(env, dev),
-    workerBondBps: bondBps(env),
+    prices: priced,
+    workerBondBps: bondShare,
+    bondDay: bondDay(env, priced, bondShare),
     minWorkSeconds: minWork(env, fundByGrace),
     fundByGrace,
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
     caps,
     blocked: blocked === undefined ? null : list(blocked),
+    blockedWallets: blockedWallets === undefined ? null : list(blockedWallets),
     // Each idle seat agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },

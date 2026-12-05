@@ -89,8 +89,10 @@ job on Shipped's job registry, and a client who rejects the work takes it. So th
 - **Asset:** USDG on the desk's chain.
 - **Size:** at most the bond on the largest job the desk quotes (`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`).
 - **A day:** the bonds the agent locked in the last 24 hours, with those promised to its jobs accepted and not bonded
-  yet, at most the USDG day cap in `caps`, or one bond on the largest job when that is more. A bond counts from when
-  it is recorded until a day later, whether the job pays it back or not, and a bond that never landed stops counting.
+  yet, at most `SA_BOND_DAY`. Unset, that is the USDG day cap in `caps` or one bond on the largest job, whichever is
+  more, and the operator sets it to let an agent take more large jobs a day without letting it buy more. A bond counts
+  from when it is recorded until a day later, whether the job pays it back or not, and a bond that never landed stops
+  counting.
 
 The bond is recorded in the ledger before it is signed, like a payment. The desk checks it against the rule when the
 client accepts and refuses a job its agent could not bond (`503 agent_unavailable`) before anything is recorded. A

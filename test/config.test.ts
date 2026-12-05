@@ -27,6 +27,14 @@ test("SA_PUBLIC_URL has one spelling, the one the client signs: no trailing slas
   }
 });
 
+test("SA_BOND_DAY may not be below one bond on the largest job, and unset leaves the day to the caps", () => {
+  const big = { ...DEV_PRICES, SA_PRICE_JOB_MAX: "1500" };
+  assert.equal(loadConfig(big).bondDay, null);
+  assert.equal(loadConfig({ ...big, SA_BOND_DAY: "300" }).bondDay, 300_000_000n);
+  assert.equal(loadConfig({ ...big, SA_BOND_DAY: "150" }).bondDay, 150_000_000n, "one largest bond is enough");
+  assert.throws(() => loadConfig({ ...big, SA_BOND_DAY: "149.99" }), { message: "SA_BOND_DAY is 149.99 USDG, below the 150 USDG bond on the largest job this desk quotes (SA_PRICE_JOB_MAX times SA_WORKER_BOND_BPS), so the agent could never take that job. Set it to at least 150 USDG, or leave it unset for the USDG day cap or one such bond, whichever is more." });
+});
+
 test("SA_TOPUP_MIN may not be above SA_TOPUP_MAX", () => {
   assert.equal(load({ SA_TOPUP_MIN: "5", SA_TOPUP_MAX: "5" })().seats.topupMin, 5_000_000n);
   assert.throws(load({ SA_TOPUP_MIN: "600" }), /^Error: SA_TOPUP_MIN is above SA_TOPUP_MAX, so no top-up could be ordered\.$/, "against the default maximum of 500");

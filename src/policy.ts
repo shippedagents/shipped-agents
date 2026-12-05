@@ -45,17 +45,23 @@ export interface Policy {
  * A job's bond is a share of its price locked in the job, not a purchase, so the purchase caps neither hold it nor
  * count it. It goes only to Shipped's registry, in one asset, and is at most the bond on the largest job the desk
  * quotes. A client who rejects the work takes the bond, so what an agent locks in bonds over a day is bounded too: by
- * the day cap of the bond's asset, or by one bond on the largest job when that is more.
+ * SA_BOND_DAY when the operator sets it, or else by the day cap of the bond's asset or one bond on the largest job,
+ * whichever is more.
  */
 export interface BondRule {
   chainId: number;
   asset: Address;
   to: Address;
   most: bigint;
+  /** The day's bonds as the operator set them (SA_BOND_DAY); null for the asset's day cap or `most`, whichever is more. */
+  day?: bigint | null;
 }
 
 /** The bond rule of a desk that quotes jobs up to `jobMax` and bonds `workerBondBps` of each price, as a quote does. */
-export const bondRule = ({ chainId, prices, workerBondBps }: { chainId: number; prices: { jobMax: bigint }; workerBondBps: number }): BondRule => ({ chainId, asset: USDG, to: DEEDS, most: (prices.jobMax * BigInt(workerBondBps)) / 10_000n });
+export const bondRule = ({ chainId, prices, workerBondBps, bondDay = null }: { chainId: number; prices: { jobMax: bigint }; workerBondBps: number; bondDay?: bigint | null }): BondRule => ({ chainId, asset: USDG, to: DEEDS, most: (prices.jobMax * BigInt(workerBondBps)) / 10_000n, day: bondDay });
+
+/** A day of bonds: as set, or else the day cap of the bond's asset or one largest bond, whichever is more. */
+export const dayOfBonds = (most: bigint, perDay: bigint, set: bigint | null = null) => set ?? (perDay > most ? perDay : most);
 
 /**
  * A seat's spending allowance as one run starts: `left` dollars at 18 decimals, before the handling fee, for every
@@ -276,12 +282,11 @@ export function checkBond(policy: Policy, spend: Spend, self: Address, { today =
   throw new PolicyError("over_bond_day_cap", `The agent has taken on all the bonds it may lock in a day: ${format(taken, unit)} of ${format(day, unit)}, and this job's bond is ${format(spend.amount, unit)}.`, left <= day ? opens : null);
 }
 
-/** The most an agent locks in bonds over a day: the day cap of the bond's asset, or one largest bond when that is more. */
+/** The most an agent locks in bonds over a day under the policy's bond rule. */
 export function bondDay(policy: Policy): bigint {
   const rule = policy.bond;
   if (!rule) return 0n;
-  const cap = ruleFor(policy, rule.chainId, rule.asset)?.perDay ?? 0n;
-  return cap > rule.most ? cap : rule.most;
+  return dayOfBonds(rule.most, ruleFor(policy, rule.chainId, rule.asset)?.perDay ?? 0n, rule.day);
 }
 
 /** The card limits' side of a card purchase. `value` and `spent` are dollars at 18 decimals. */

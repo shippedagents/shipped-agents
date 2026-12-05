@@ -29,6 +29,10 @@ The **Kind** column says where a setting comes from in a release:
   keeps `SA_PORT` at 8080, and refuses `SA_DEV`, any secret, and any name the desk does not read.
 - Outside development mode the desk does not start without `SA_BLOCKED_PAYEES` among its encrypted variables: the
   payees agents may never pay, comma-separated, or empty to block none.
+- Outside development mode the desk does not start without `SA_BLOCKED_WALLETS` among its encrypted variables: the
+  wallets it takes no work from, as client or reviewer, comma-separated, or empty to block none.
+- The desk does not start with `SA_BOND_DAY` below one bond on the largest job it quotes (`SA_PRICE_JOB_MAX` times
+  `SA_WORKER_BOND_BPS`): the agent could never take that job.
 - Outside development mode the desk does not start without at least one operator wallet in `SA_OPERATORS`: nobody
   could refund, back up or rotate otherwise. A development desk starts without one and logs a warning.
 - Outside development mode the desk does not start without `SA_PUBLIC_URL` set to its https address. Plain http is
@@ -83,14 +87,16 @@ dollars.
 | `SA_PRICE_JOB_MAX` | Desk, measured | Set per desk, published in `/v1/config` as `prices.jobMax` | The highest price a job may be quoted at, in USDG. Required outside development mode. | `src/config.ts` |
 | `SA_PRICE_RUN` | Desk, measured | Set per desk, published in `/v1/config` as `prices.run` | The price of a commissioned run, in USDG. Required outside development mode. | `src/config.ts` |
 | `SA_PRICE_SEAT` | Desk, measured | Set per desk, published in `/v1/config` as `prices.seat` | The price of a month of a seat, in USDG. Required outside development mode. | `src/config.ts` |
-| `SA_WORKER_BOND_BPS` | Desk, measured | `1000` | The agent's bond on a job, in basis points of its price. At most 2000, a fifth of the price. A bond is not held to SA_CAPS' per-payment and per-task caps: it goes only to Shipped's job registry, in USDG, and is at most this share of SA_PRICE_JOB_MAX. What an agent locks in bonds over a day, with those promised to jobs accepted and not bonded yet, is at most its USDG perDay in SA_CAPS, or one such largest bond when that is more. | `src/config.ts` |
+| `SA_WORKER_BOND_BPS` | Desk, measured | `1000` | The agent's bond on a job, in basis points of its price. At most 2000, a fifth of the price. A bond is not held to SA_CAPS: it goes only to Shipped's job registry, in USDG, is at most this share of SA_PRICE_JOB_MAX, and counts against SA_BOND_DAY. | `src/config.ts` |
+| `SA_BOND_DAY` | Desk, measured | none | The most an agent locks in bonds over a rolling day, in USDG, counting the bonds promised to its jobs accepted and not bonded yet. Unset, it is the USDG perDay in SA_CAPS or one bond on the largest job, whichever is more. The desk does not start with a value below one bond on the largest job. | `src/config.ts` |
 | `SA_MIN_WORK_SECONDS` | Desk, measured | `2700` | The least time to a job's deadline at which its agent still takes it, in seconds: a job funded later is given up with nothing posted. By default the shortest deadline the desk quotes, an hour, less SA_DEADLINE_MARGIN_SECONDS, or the least it may be if that is more. At least SA_DEADLINE_MARGIN_SECONDS plus SA_FUND_BY_GRACE_SECONDS plus 300, and at most 604800, seven days. | `src/config.ts` |
 | `SA_REVIEW_WINDOW` | Desk, measured | `259200` | How long a reviewer has after a job's deadline, in seconds: from 3600, an hour, to 2592000, thirty days. | `src/config.ts` |
-| `SA_CAPS` | Desk, measured | Set per desk, published in `/v1/config` as `caps` | Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. They hold what an agent buys; a job's bond counts against none of them, and USDG's `perDay` also bounds the bonds an agent locks in a day. | `src/config.ts` |
+| `SA_CAPS` | Desk, measured | Set per desk, published in `/v1/config` as `caps` | Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. They hold what an agent buys; a job's bond counts against none of them, and while `SA_BOND_DAY` is unset USDG's `perDay` also bounds the bonds an agent locks in a day. | `src/config.ts` |
 | `SA_CAPS_TOTAL` | Desk, measured | Set per desk | Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules. | `src/policy.ts` |
 | `SA_DOLLAR_ASSETS` | Desk, measured | none | Extra dollar stablecoins counted in that total, as chainId:address pairs, comma-separated. | `src/policy.ts` |
 | `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat, at most 20. | `src/config.ts`, `ops/scripted-desk.ts` |
 | `SA_BLOCKED_PAYEES` | Desk, secret | none | Payees agents may never pay, comma-separated. Never written to any output. The name BLOCKED_PAYEES, without the prefix, is read too. Outside development mode the desk does not start without it: set it empty to block none. | `src/config.ts`, `src/evidence.ts` |
+| `SA_BLOCKED_WALLETS` | Desk, secret | none | Wallets the desk takes no work from, comma-separated: refused as the client at quote, accept and payment, and as a named reviewer at quote, with nothing recorded on chain. Never written to any output. Outside development mode the desk does not start without it: set it empty to block none. | `src/config.ts`, `src/evidence.ts` |
 
 ### Chains agents pay on
 

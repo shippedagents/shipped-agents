@@ -146,6 +146,13 @@ All notable changes to this project are recorded here. The format follows
 - A scripted development desk funds its client wallet for its own prices, and its `--check` tour hires its first job
   at the top job price.
 
+- `SA_BOND_DAY` sets what an agent may lock in bonds over a day apart from what it may buy. Unset, it is the USDG day
+  cap or one bond on the largest job, whichever is more, as before; the desk does not start with a value below one such
+  bond.
+- `SA_BLOCKED_WALLETS`, a secret required outside development mode like `SA_BLOCKED_PAYEES`, lists wallets the desk
+  takes no work from: a client at quote, accept and payment, and a reviewer a job names at quote, refused with
+  `403 wallet_refused` before anything is recorded or charged, and logged with the wallet and the step.
+
 ### Removed
 
 - The rule that two hires may not show the same picture. The desk no longer refuses a quote, an accept
