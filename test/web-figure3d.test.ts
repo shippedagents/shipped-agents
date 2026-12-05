@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
 import { FIGURE_VERSION } from "../src/figure/version.ts";
-import { DESK, fillJob, heading, openStep } from "./web-flows.ts";
+import { DESK, fillJob, heading, openStep, SECOND_WALLET } from "./web-flows.ts";
 import { until } from "./desk-world.ts";
 import { launch, webWorld, type WebWorld } from "./web-world.ts";
 
@@ -231,6 +231,7 @@ it("at 1440 by 900 the figure stands whole from the first frame, faint until the
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("10");
   await page.getByRole("button", { name: "In 3 days" }).click();
+  await page.getByLabel("Reviewer wallet").fill(SECOND_WALLET);
   await openStep(page, "skills");
   await page.locator("#step-skills-body").getByRole("button", { name: "Continue" }).click();
   await page.waitForTimeout(2_500);
