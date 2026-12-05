@@ -114,7 +114,14 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
  * engagement to sign, built here from those checked values. Throws CheckFailed naming the first thing that differs,
  * or QuoteExpired when the quote is too close to its end for the next step.
  */
-export function checkQuote(quote: QuoteView, { request, document, signer, facts, now, signed = false }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number; signed?: boolean }): EngagementMessage {
+/** A product as the public catalog lists it, as far as the quote check reads it. */
+export interface CatalogEntry {
+  id: string;
+  version: number;
+  skill: { version: string; hash: string };
+}
+
+export function checkQuote(quote: QuoteView, { request, document, signer, facts, now, signed = false, catalog }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number; signed?: boolean; catalog?: readonly CatalogEntry[] }): EngagementMessage {
   const terms = quote.terms;
   const message = quote.typedData.message;
 
@@ -189,6 +196,12 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   if (terms.catalog !== undefined) {
     if (canonical(terms.catalog.map((p) => p.id)) !== canonical(terms.skills)) fail("request", "The catalog skills the quote names at their versions are not the skills it lists. Nothing was signed.");
     if (terms.catalog.some((p) => !Number.isInteger(p.version) || p.version < 1 || !/^0x[0-9a-f]{64}$/.test(p.hash))) fail("request", "The quote names a catalog skill without a version and a skill hash. Nothing was signed.");
+    // Each at the version the public catalog lists now, with that version's skill: what a client reads before hiring.
+    for (const pin of catalog ? terms.catalog : []) {
+      const listed = catalog!.find((p) => p.id === pin.id) ?? fail("request", `The quote names the catalog skill ${pin.id}, which the catalog does not list. Nothing was signed; ask for a new quote.`);
+      if (listed.version !== pin.version) fail("request", `The quote names ${pin.id} at catalog version ${pin.version}, and the catalog lists version ${listed.version}. Nothing was signed; read the catalog and ask for a new quote.`);
+      if (listed.skill.version !== pin.skillVersion || listed.skill.hash.toLowerCase() !== pin.hash.toLowerCase()) fail("request", `The quote names ${pin.id} at catalog version ${pin.version} with a skill the catalog does not list at that version. Nothing was signed; ask for a new quote.`);
+    }
   }
 
   const domain = quote.typedData.domain as Record<string, unknown>;

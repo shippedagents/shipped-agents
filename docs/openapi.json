@@ -3477,6 +3477,13 @@
                                 "null"
                               ]
                             },
+                            "delivery": {
+                              "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
                             "payment": {
                               "anyOf": [
                                 {
@@ -4884,6 +4891,13 @@
                             "null"
                           ]
                         },
+                        "delivery": {
+                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "payment": {
                           "anyOf": [
                             {
@@ -5281,6 +5295,13 @@
                         },
                         "envelope": {
                           "description": "The report's public envelope: its hashes and attestation, without the body.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "delivery": {
+                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
                           "type": [
                             "string",
                             "null"
@@ -5872,6 +5893,13 @@
                             "null"
                           ]
                         },
+                        "delivery": {
+                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
                         "payment": {
                           "anyOf": [
                             {
@@ -6184,6 +6212,13 @@
                         },
                         "envelope": {
                           "description": "The report's public envelope: its hashes and attestation, without the body.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "delivery": {
+                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
                           "type": [
                             "string",
                             "null"
@@ -6636,6 +6671,13 @@
                     },
                     "envelope": {
                       "description": "The report's public envelope: its hashes and attestation, without the body.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "delivery": {
+                      "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
                       "type": [
                         "string",
                         "null"
@@ -7105,6 +7147,122 @@
           },
           "404": {
             "description": "No evidence with that number.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/delivery": {
+      "get": {
+        "summary": "Step one of a job delivered in two steps (shipped-agents/delivery/v1): an outcome the desk reads from the record (on time, settled payments per asset, paid calls that answered with a success), the delivery time and deadline, the endpoints tried, each checklist section's count and keccak256 as the desk took them from the report, each payment with its transaction, and the hashes that bind the full report. Nothing in it is the agent's own words. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
+        "tags": [
+          "tasks"
+        ],
+        "security": [
+          {
+            "wallet": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Step one, exactly as hashed on the job's evidence."
+          },
+          "400": {
+            "description": "The read proof is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign the read request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the client and the reviewer read step one of this delivery.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not delivered yet, or a report delivered whole with no step one.",
             "content": {
               "application/json": {
                 "schema": {
@@ -15551,6 +15709,13 @@
                               "null"
                             ]
                           },
+                          "delivery": {
+                            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
                           "payment": {
                             "anyOf": [
                               {
@@ -19135,6 +19300,13 @@
           },
           "envelope": {
             "description": "The report's public envelope: its hashes and attestation, without the body.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "delivery": {
+            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
             "type": [
               "string",
               "null"

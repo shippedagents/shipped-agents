@@ -8,7 +8,7 @@ import { CheckFailed, createClient, Declined, describeState, DeskRefusal, OverLi
 import { checkAuthorization, sameDesk } from "../src/client/checks.ts";
 import { jobError, watched } from "../src/client/shipped.ts";
 import { engagementTypedData } from "../src/registry.ts";
-import { fakeDesk, recording, REGISTRY, TILL } from "./fake-desk.ts";
+import { fakeDesk, recording, REGISTRY, TILL, type CatalogListing } from "./fake-desk.ts";
 
 const deadline = () => Math.floor(Date.now() / 1000) + 2 * 86_400;
 const reviewer = privateKeyToAccount(generatePrivateKey()).address;
@@ -241,6 +241,26 @@ test("a job's catalog skills are signed at the version and hash its terms name, 
     assert.match((error as CheckFailed).message, message, what);
     assert.equal(s.signed.length, 0, what);
   }
+});
+
+test("each catalog skill in a quote must be at the version the public catalog lists, with that version's skill, or nothing is signed", async () => {
+  const listings: [string, (p: CatalogListing[]) => CatalogListing[], RegExp][] = [
+    ["a later version listed", (ps) => ps.map((p) => ({ ...p, version: 4 })), /^The quote names tide-prices at catalog version 3, and the catalog lists version 4\. Nothing was signed; read the catalog and ask for a new quote\.$/],
+    ["another skill at that version", (ps) => ps.map((p) => ({ ...p, skill: { ...p.skill, hash: `0x${"6b".repeat(32)}` } })), /^The quote names tide-prices at catalog version 3 with a skill the catalog does not list at that version\. Nothing was signed; ask for a new quote\.$/],
+    ["another skill version", (ps) => ps.map((p) => ({ ...p, skill: { ...p.skill, version: "1.3.0" } })), /with a skill the catalog does not list at that version/],
+    ["a skill the catalog no longer lists", () => [], /^The quote names the catalog skill tide-prices, which the catalog does not list\. Nothing was signed; ask for a new quote\.$/],
+  ];
+  for (const [what, catalog, message] of listings) {
+    const desk = fakeDesk();
+    const { client, signer } = setup({}, desk);
+    desk.tamper.catalog = catalog;
+    const error = await client.hireJob(jobOf(signer.address, { skills: ["tide-prices"] })).then(() => null, (e: unknown) => e);
+    assert.ok(error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
+    assert.match((error as CheckFailed).message, message, what);
+    assert.equal(signer.signed.length, 0, what);
+  }
+  const { client, signer } = setup();
+  assert.equal((await client.hireJob(jobOf(signer.address, { skills: ["tide-prices"] }))).task.state, "awaiting_funds", "and the catalog as quoted is signed for");
 });
 
 /** Serves every quote in v1 terms, title and brief in the open, as a desk from before v2 did. Returns the quote it served last. */

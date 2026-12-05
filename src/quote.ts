@@ -177,6 +177,13 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}) };
 }
 
+/**
+ * Whether a hire is delivered in two steps: a job quoted under v2 terms. Its reviewer rules on step one, and the
+ * report is held until the chain shows an acceptance. A run or a seat is delivered whole, and so is a job whose terms
+ * predate v2, as its client signed for.
+ */
+export const twoStep = (terms: Pick<Terms, "format" | "product">) => terms.product === "job" && terms.format === TERMS_V2;
+
 /** Whether a hire keeps its client's words to its parties: v2 terms that are not public. */
 export const privateHire = (terms: Pick<Terms, "format" | "visibility">) => terms.format === TERMS_V2 && terms.visibility === "parties";
 

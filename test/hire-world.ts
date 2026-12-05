@@ -92,10 +92,14 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
     return { report, envelope: envelopeOf(report, !privateHire(terms)) };
   }
 
-  /** What the worker posts on a delivered job: the envelope's hash for a parties report, the report's otherwise. */
-  async function postEvidence(taskId: string, document: string, kind: "envelope" | "report") {
+  /**
+   * What the worker posts on a delivered job, as the desk's hook makes it: step one's hash for a job delivered in two
+   * steps, the envelope's for another parties report, the report's otherwise.
+   */
+  async function postDelivered(taskId: string) {
     const task = d.store.tasks.get(taskId)!;
-    const data = encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [`${d.config.publicUrl}/v1/tasks/${taskId}/${kind}`, keccak256(stringToBytes(document)) as Hash]);
+    const { uri, hash } = d.desk.hooks.evidenceFor(task, task.report!);
+    const data = encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [uri, hash as Hash]);
     return send(agent, DEEDS, concat([pad(numberToHex(BigInt(task.job_id!)), { size: 32 }), data]));
   }
 
@@ -109,7 +113,7 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
     },
     pay,
     deliver,
-    postEvidence,
+    postDelivered,
     stop: () => {
       d.stop();
       rmSync(dir, { recursive: true, force: true });

@@ -66,6 +66,7 @@ export function taskView(task: TaskRow, { config, store, payments, chainNotice }
     status: at,
     report: task.report ? `${at}/report` : null,
     envelope: task.report ? `${at}/envelope` : null,
+    delivery: task.delivery ? `${at}/delivery` : null,
     payment: payment ? paymentView(payment) : null,
     fund: task.state === "awaiting_funds" ? fundOf(task, terms) : null,
     fundedAt: task.product === "job" ? (task.funded_at ?? null) : null,

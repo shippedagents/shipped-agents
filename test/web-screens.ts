@@ -88,8 +88,8 @@ try {
   await page.getByRole("button", { name: /Fund the job/ }).click();
   await page.getByText("The agent is working.").first().waitFor({ timeout: 20_000 });
   await shot(page, "task-working", "The task while the agent works: the state line, the tracking strip, what happens next.");
-  const { envelope } = await world.deliver(jobTask);
-  await world.postEvidence(jobTask, envelope, "envelope");
+  await world.deliver(jobTask);
+  await world.postDelivered(jobTask);
 
   const ruling = await world.open({ wallet: reviewer });
   await ruling.page.goto(`${DESK}/`);

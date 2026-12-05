@@ -120,8 +120,8 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   assert.deepEqual(jobs.filter((j) => j.op === "fund").map((j) => (j.args[1] as { amount: string }).amount), ["10000000"]);
   assert.ok(client.calls.includes("eth_signTypedData_v4"));
 
-  const { envelope } = await world.deliver(id);
-  await world.postEvidence(id, envelope, "envelope");
+  await world.deliver(id);
+  await world.postDelivered(id);
   await page.getByRole("link", { name: "Read the report" }).click({ timeout: 20_000 });
   await page.getByRole("button", { name: "Sign and read the report" }).click();
   await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });

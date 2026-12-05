@@ -164,6 +164,15 @@ export const ROUTES: Route[] = [
     params: { id: uuid, n: z.string().regex(/^[1-9]\d{0,5}$/) },
     responses: { 200: { description: "The evidence document." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this task's evidence."), 404: problem("No evidence with that number."), ...unchecked },
   },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/delivery",
+    summary: "Step one of a job delivered in two steps (shipped-agents/delivery/v1): an outcome the desk reads from the record (on time, settled payments per asset, paid calls that answered with a success), the delivery time and deadline, the endpoints tried, each checklist section's count and keccak256 as the desk took them from the report, each payment with its transaction, and the hashes that bind the full report. Nothing in it is the agent's own words. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: { 200: { description: "Step one, exactly as hashed on the job's evidence." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read step one of this delivery."), 404: problem("Not delivered yet, or a report delivered whole with no step one."), ...unchecked },
+  },
   { method: "get", path: "/v1/tasks/:id/envelope", summary: "The report's public envelope: its hashes and attestation without the body.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The envelope, exactly as hashed on the job's evidence." }, 404: problem("No report yet.") } },
   {
     method: "post",

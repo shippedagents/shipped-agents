@@ -420,9 +420,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   }
 
   /** Serves what only a task's parties may read when its terms say so: the report and the agent's interim evidence. */
-  async function forParties(c: Context, task: TaskRow, body: string) {
+  async function forParties(c: Context, task: TaskRow, body: string, what?: string) {
     const restricted = desk.termsOf(task).visibility === "parties";
-    if (restricted) await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now() });
+    if (restricted) await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), ...(what ? { what } : {}) });
     return c.body(body, 200, { "content-type": "application/json; charset=utf-8", "cache-control": restricted ? "private, no-store" : "public, max-age=300", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
   }
 
@@ -438,6 +438,13 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const document = /^[1-9]\d{0,5}$/.test(n) ? evidence(task.id, Number(n)) : null;
     if (!document) throw new DeskError(404, "not_found", "The agent posted no evidence with that number on this task.");
     return forParties(c, task, document);
+  });
+
+  // Step one of a job delivered in two steps: what the reviewer rules on, under the report's reading rule.
+  app.get("/v1/tasks/:id/delivery", async (c) => {
+    const task = taskOf(c);
+    if (!task.delivery) throw new DeskError(404, "not_delivered", task.report ? "This task's report is delivered whole, with no step one. Read the report." : "Step one is not ready yet. Follow the task until it is delivered.");
+    return forParties(c, task, task.delivery, "step one of this delivery");
   });
 
   app.get("/v1/tasks/:id/envelope", (c) => {

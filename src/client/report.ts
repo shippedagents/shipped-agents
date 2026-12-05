@@ -1,5 +1,6 @@
 import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAddress, hexToBytes, isAddress, keccak256, parseAbiItem, stringToBytes, TransactionNotFoundError, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { canonical, DEEDS } from "@shippedcalls/sdk";
+import { checkDelivery } from "../delivery.ts";
 import { PRIVATE_SUMMARY, type Deliverable, type Envelope } from "../envelope.ts";
 import { verifyLines, type Line } from "../lines.ts";
 import { readRegistry } from "../registry.ts";
@@ -78,6 +79,8 @@ export interface Expected {
   task: Pick<TaskView, "id" | "product" | "agentId" | "client" | "jobId" | "engagementId">;
   /** The quote's terms hash, when the caller holds the quote. */
   termsHash?: string;
+  /** Step one exactly as served, for a job delivered in two steps: the report must hold every count it shows. */
+  delivery?: string | null;
 }
 
 /**
@@ -149,6 +152,10 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
   ].filter(Boolean);
   add("task", mismatched.length === 0, mismatched.length ? `The report is not this task's. It names another ${mismatched.join(", ")}.` : `The report is task ${t.id}'s, for client ${t.client} and agent ${t.agentId}.`);
   if (expected.termsHash) add("terms", same(d.termsHash, expected.termsHash), same(d.termsHash, expected.termsHash) ? "The report is made under the terms you signed." : "The report names terms other than the ones you signed.");
+  if (expected.delivery) {
+    const problems = checkDelivery(expected.delivery, raw);
+    add("delivery", problems.length === 0, problems.length ? `The report differs from step one: ${problems.join(" ")}` : "The report is the one step one binds, and holds every count step one showed, section by section.");
+  }
   return { checks, report, envelope };
 }
 
@@ -175,6 +182,8 @@ export interface ChainContext {
   registry: Address;
   /** Shipped's job registry contract, where jobs live. Shipped's own unless a test says otherwise. */
   deeds?: Address;
+  /** Step one exactly as served, for a job delivered in two steps: its hash, not the envelope's, is the job's evidence. */
+  delivery?: string | null;
 }
 
 const firstLine = (error: unknown) => (error as Error).message.split("\n")[0]!.slice(0, 160);
@@ -185,7 +194,7 @@ const refused = (error: unknown) => error instanceof BaseError && Boolean(error.
  * What the chain shows: the engagement, the job's evidence hash, and each payment the report lists. A read that fails
  * leaves its check under `notChecked`; only an answer from the chain that does not match the report fails one.
  */
-export async function chainChecks(raw: string, envelopeRaw: string, report: Report, visibility: "public" | "parties", { reads, chainId, registry, deeds = DEEDS }: ChainContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[] }> {
+export async function chainChecks(raw: string, envelopeRaw: string, report: Report, visibility: "public" | "parties", { reads, chainId, registry, deeds = DEEDS, delivery = null }: ChainContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[] }> {
   const checks: Check[] = [];
   const notChecked: Verdict["notChecked"] = [];
   const warnings: string[] = [];
@@ -211,7 +220,8 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
 
   if (d.jobId) {
     await settle("evidence", async () => {
-      const expected = hashOf(visibility === "parties" ? envelopeRaw : raw);
+      const what = delivery ? "step one" : visibility === "parties" ? "envelope" : "report";
+      const expected = hashOf(delivery ?? (visibility === "parties" ? envelopeRaw : raw));
       const from = await blockAt(reads, BigInt(Math.max(0, d.deliveredAt - 600)));
       const head = await reads.getBlockNumber();
       let found: { uri: string; contentHash: Hash } | null = null;
@@ -221,7 +231,6 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
         for (const log of logs) found = { uri: log.args.uri!, contentHash: log.args.contentHash! };
       }
       if (!found) return { ok: false, detail: `The agent posted no evidence on job ${d.jobId} since the delivery.` };
-      const what = visibility === "parties" ? "envelope" : "report";
       return found.contentHash === expected ? { ok: true, detail: `The evidence on job ${d.jobId} is this ${what}'s hash.` } : { ok: false, detail: `The evidence the agent posted on job ${d.jobId} is not this ${what}'s hash.` };
     });
   }

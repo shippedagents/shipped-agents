@@ -40,6 +40,7 @@ import { brokenAt, type PublicEntry } from "../src/checkpoints.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
+import { checkDelivery } from "../src/delivery.ts";
 import { checkReport, PRIVATE_SUMMARY } from "../src/envelope.ts";
 import { readEntries } from "../src/ledger.ts";
 import type { Logger } from "../src/log.ts";
@@ -338,14 +339,20 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.deepEqual(report.deliverable.payments.map((p) => [p.mark, p.amount, p.status]), [["earned", "1000000", "settled"]]);
       const posted = await pub.getLogs({ address: DEEDS, event: parseAbiItem("event EvidencePosted(uint256 indexed deedId, address indexed by, string uri, bytes32 contentHash)"), args: { deedId: BigInt(jobId) }, fromBlock: (await pub.getBlockNumber()) - 50n, toBlock: "latest" });
       assert.equal(posted.length, 1);
-      assert.equal(posted[0]!.args.uri, `${API}/v1/tasks/${taskId}/envelope`);
-      const envelope = await (await fetch(posted[0]!.args.uri!)).text();
-      assert.equal(keccak256(stringToBytes(envelope)), posted[0]!.args.contentHash, "the hash on chain is the served envelope's");
-      assert.ok(!envelope.includes("The rehearsal ran."), "the envelope carries no body");
+      // Step one is the job's evidence: the reviewer reads it on a signature and rules on it.
+      assert.equal(posted[0]!.args.uri, `${API}/v1/tasks/${taskId}/delivery`);
+      assert.equal((await fetch(posted[0]!.args.uri!)).status, 401, "step one needs a party's signature");
+      const stepOne = await (await fetch(posted[0]!.args.uri!, { headers: await signRead(reviewer, taskId, API) })).text();
+      assert.equal(keccak256(stringToBytes(stepOne)), posted[0]!.args.contentHash, "the hash on chain is the served step one's");
+      assert.ok(!stepOne.includes("The rehearsal ran."), "step one carries no body");
+      assert.deepEqual((JSON.parse(stepOne) as { counts: Record<string, number> }).counts, { requests: 0, payments: 1, stuck: 1, endpoints: 0 }, "the desk counted the report");
+      const envelope = await (await fetch(`${API}/v1/tasks/${taskId}/envelope`)).text();
       assert.equal((await fetch(`${API}/v1/tasks/${taskId}/report`)).status, 401, "the report needs a party's signature");
       const party = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(reviewer, taskId, API) });
       assert.equal(party.status, 200);
-      assert.deepEqual(checkReport(await party.text(), envelope), [], "the report the reviewer read is the one the envelope describes");
+      const read = await party.text();
+      assert.deepEqual(checkReport(read, envelope), [], "the report the reviewer read is the one the envelope describes");
+      assert.deepEqual(checkDelivery(stepOne, read), [], "and holds every count step one showed");
 
       await shipped(reviewer).jobs.accept(jobId, "Rehearsal accepted.");
       await drive(taskId, "paid", "the collection and the sweep");

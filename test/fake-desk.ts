@@ -32,6 +32,15 @@ export interface Tamper {
   requirement?: (requirement: Requirement) => Requirement;
   /** Answers a request before the desk does, for transport failures and rate limits. */
   intercept?: (request: Request) => Response | Promise<Response> | null | undefined;
+  /** The public catalog as served: every skill a quote has named, listed at version 3. */
+  catalog?: (products: CatalogListing[]) => CatalogListing[];
+}
+
+/** A product as `GET /v1/catalog` lists it, as far as the client reads it. */
+export interface CatalogListing {
+  id: string;
+  version: number;
+  skill: { name: string; version: string; hash: string; hosts: string[] };
 }
 
 /**
@@ -47,6 +56,7 @@ export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; ti
   const envelopes = new Map<string, string>();
   const requests: Request[] = [];
   const tamper: Tamper = {};
+  const listed = new Set<string>();
   let clock = () => Math.floor(Date.now() / 1000);
 
   const json = (body: unknown, status = 200, headers: Record<string, string> = {}) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
@@ -89,6 +99,10 @@ export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; ti
     const url = new URL(request.url);
     const path = url.pathname;
     const body = request.method === "GET" ? null : ((await request.json().catch(() => null)) as Record<string, unknown> | null);
+    if (path === "/v1/catalog") {
+      const products = [...listed].map((id): CatalogListing => ({ id, version: 3, skill: { name: id, version: "1.2.0", hash: `0x${"5a".repeat(32)}`, hosts: [] } }));
+      return json({ order: "name", products: tamper.catalog ? tamper.catalog(products) : products });
+    }
     if (path === "/v1/config") return json((tamper.config ?? ((c) => c))({ ...publicView(config), ...(till ? { till } : {}) }));
     if (path === "/v1/briefs/check" && request.method === "POST") {
       const parsed = draftRequest.safeParse(body);
@@ -102,6 +116,7 @@ export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; ti
       try {
         // Every catalog skill this stand-in desk is asked for is listed at version 3.
         const pins = parsed.data.product === "run" ? [] : parsed.data.skills.map((id) => ({ id, version: 3, skillVersion: "1.2.0", hash: `0x${"5a".repeat(32)}` }));
+        for (const pin of pins) listed.add(pin.id);
         quote = buildQuote(parsed.data, { config, provider: PROVIDER, agentId: 12n, agentWallet: AGENT_WALLET, now: clock(), registry: REGISTRY, pins });
       } catch (error) {
         if (error instanceof QuoteError) return refuse(400, error.code, error.message);
