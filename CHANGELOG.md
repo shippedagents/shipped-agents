@@ -174,10 +174,11 @@ All notable changes to this project are recorded here. The format follows
 - Staging a skill against a quote answers `409 not_in_terms` alike whether the name or the files differ, and echoes no
   hash.
 - A job quoted under v2 terms is delivered in two steps. At delivery the desk writes step one
-  (`shipped-agents/delivery/v1`, at `/v1/tasks/{id}/delivery` under the report's reading rule): the agent's one-line
-  result, the delivery time against the deadline, the count of each checklist section (requests, payments, stuck
-  points, endpoints) taken by the desk from the report with each section's keccak256, each payment with its
-  transaction, and the hashes binding the full report. Its hash is the job's evidence. The client's report check
+  (`shipped-agents/delivery/v1`, at `/v1/tasks/{id}/delivery` under the report's reading rule), all from the record
+  and none from the agent's words: an outcome (on time, settled payments summed per asset, and how many paid calls
+  answered with a success), the delivery time and deadline, the endpoints tried, the count of each checklist section
+  (requests, payments, stuck points, endpoints) with each section's keccak256, each payment with its transaction, and
+  the hashes binding the full report. The agent's summary stays in the report. Its hash is the job's evidence. The client's report check
   `delivery` recomputes every section from the report and holds it to step one.
 - The client compares each catalog skill a quote names with the public catalog, version and skill hash, and refuses a
   difference before signing.

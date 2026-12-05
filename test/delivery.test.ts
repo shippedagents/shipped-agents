@@ -13,15 +13,18 @@ import { transcript } from "../src/transcript.ts";
 import { until } from "./desk-world.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 
-// Words that sit only in what step one must not show: a request's body, an answer, a stuck point's text and a
-// payment's purpose.
-const MARKS = { body: "Pangolin31aa", answer: "Tapir77bc", stuck: "Kiwi90de", purpose: "Dugong12ef" };
+// Words that sit only in what step one must not show: a request's body, an answer, a stuck point's text, a payment's
+// purpose and the agent's own summary, where an agent puts its best finding.
+const MARKS = { body: "Pangolin31aa", answer: "Tapir77bc", stuck: "Kiwi90de", purpose: "Dugong12ef", summary: "Narwhal44ab" };
 
 const dir = mkdtempSync(join(tmpdir(), "sa-delivery-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
 
-/** A report as the worker stores it, with two requests and an answer each, a fetched page, one payment and a stuck point. */
-function reportWith({ stuck = [`The signup page asked for a phone: ${MARKS.stuck}.`], payments = [{ mark: "commissioned", product: null, chainId: 4663, amount: "1000000", asset: "0x0000000000000000000000000000000000000001", to: "0x00000000000000000000000000000000000000a1", via: null, purpose: `Quote ${MARKS.purpose}`, tx: `0x${"ab".repeat(32)}`, status: "settled" }] } = {}) {
+/**
+ * A report as the worker stores it: two requests and an answer each, a fetched page, two calls paid over x402 (one
+ * answered with a success, one with an error) unless told not to, one payment and a stuck point.
+ */
+function reportWith({ paidCalls = true, stuck = [`The signup page asked for a phone: ${MARKS.stuck}.`], payments = [{ mark: "commissioned", product: null, chainId: 4663, amount: "1000000", asset: "0x0000000000000000000000000000000000000001", to: "0x00000000000000000000000000000000000000a1", via: null, purpose: `Quote ${MARKS.purpose}`, tx: `0x${"ab".repeat(32)}`, status: "settled" }] } = {}) {
   const tx = transcript(join(dir, `${crypto.randomUUID()}.jsonl`), { now: () => 1_800_000_000 });
   tx.add({ type: "brief", text: "Sign up and make a first paid call." });
   tx.add({ type: "tool_call", id: "c1", name: "http_request", input: { url: "https://api.example.com/v1/signup?ref=x", method: "POST", body: MARKS.body, purpose: "Sign up" } });
@@ -30,24 +33,37 @@ function reportWith({ stuck = [`The signup page asked for a phone: ${MARKS.stuck
   tx.add({ type: "tool_result", id: "c2", name: "http_request", ok: false, output: { status: 402 } });
   tx.add({ type: "server_tool", name: "web_fetch", input: { url: "https://docs.example.com/start" }, output: { text: MARKS.answer } });
   tx.add({ type: "tool_call", id: "c3", name: "notes_write", input: { name: "plan", text: "Pay, then deliver." } });
-  const deliverable = { format: "shipped-agents/deliverable/v1", heading: "Delivered", taskId: "6f1c0b8e-1111-4111-8111-111111111111", product: "job", agentId: "12", agentWallet: "0x00000000000000000000000000000000000000c2", client: "0x00000000000000000000000000000000000000c1", engagementId: "7", jobId: "101", termsHash: `0x${"11".repeat(32)}`, summary: "Signed up and made one paid call.", body: `# Result\n\n${MARKS.answer}`, stuck, payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: 1_800_000_100 };
+  if (paidCalls) {
+    const paid = { amount: "0.25 USDG", chain: "Robinhood Chain", to: "0x00000000000000000000000000000000000000a1", mark: "commissioned", status: "settled", tx: `0x${"cd".repeat(32)}` };
+    tx.add({ type: "tool_call", id: "c4", name: "http_request", input: { url: "https://api.example.com/v1/quote?pair=ETH", purpose: "Paid call" } });
+    tx.add({ type: "tool_result", id: "c4", name: "http_request", ok: true, output: { status: 200, body: MARKS.answer, paid } });
+    tx.add({ type: "tool_call", id: "c5", name: "http_request", input: { url: "https://api.example.com/v1/quote", purpose: "Paid call again" } });
+    tx.add({ type: "tool_result", id: "c5", name: "http_request", ok: true, output: { status: 502, body: MARKS.answer, paid } });
+  }
+  const deliverable = { format: "shipped-agents/deliverable/v1", heading: "Delivered", taskId: "6f1c0b8e-1111-4111-8111-111111111111", product: "job", agentId: "12", agentWallet: "0x00000000000000000000000000000000000000c2", client: "0x00000000000000000000000000000000000000c1", engagementId: "7", jobId: "101", termsHash: `0x${"11".repeat(32)}`, summary: `The docs say 0.10 and the API asks 0.75: ${MARKS.summary}.`, body: `# Result\n\n${MARKS.answer}`, stuck, payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: 1_800_000_100 };
   const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
   tx.add({ type: "deliver", deliverable: deliverableHash });
   return canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { type: "dev", quote: null, attestation: null, reportData: zeroHash } });
 }
 
-test("step one counts each checklist section from the report, binds each by its hash, and shows no request, answer, stuck point's text or payment purpose", () => {
+test("step one counts each checklist section from the report, binds each by its hash, and shows nothing the agent wrote", () => {
   const report = reportWith();
   const doc = deliveryOf(report, 1_800_000_200);
-  assert.deepEqual(doc.counts, { requests: 3, payments: 1, stuck: 1, endpoints: 3 }, "two calls and a fetched page; notes are no request");
-  assert.deepEqual(sectionsOf(JSON.parse(report)).endpoints, ["GET https://api.example.com/v1/quote", "GET https://docs.example.com/start", "POST https://api.example.com/v1/signup"], "each endpoint once, with no query");
-  assert.deepEqual(doc.delivered, { at: 1_800_000_100, deadline: 1_800_000_200, onTime: true });
-  assert.equal(doc.result, "Signed up and made one paid call.");
+  assert.deepEqual(doc.counts, { requests: 5, payments: 1, stuck: 1, endpoints: 3 }, "four calls and a fetched page; notes are no request");
+  assert.deepEqual(doc.endpoints, ["GET https://api.example.com/v1/quote", "GET https://docs.example.com/start", "POST https://api.example.com/v1/signup"], "each endpoint once, with no query");
+  assert.deepEqual(sectionsOf(JSON.parse(report)).endpoints, doc.endpoints);
+  assert.deepEqual(doc.delivered, { at: 1_800_000_100, deadline: 1_800_000_200 });
+  assert.deepEqual(doc.outcome, { onTime: true, settled: [{ chainId: 4663, asset: "0x0000000000000000000000000000000000000001", amount: "1000000", payments: 1 }], paidCalls: { paid: 2, succeeded: 1 } }, "the desk read each paid call's own answer");
+  assert.ok(!("result" in doc), "no line by the agent");
   assert.deepEqual(doc.payments.map((p) => [p.amount, p.to, p.tx]), [["1000000", "0x00000000000000000000000000000000000000a1", `0x${"ab".repeat(32)}`]]);
   assert.equal(doc.report.hash, keccak256(stringToBytes(report)));
   for (const [what, mark] of Object.entries(MARKS)) assert.ok(!canonical(doc).includes(mark), `step one holds no ${what}`);
   assert.deepEqual(checkDelivery(canonical(doc), report), [], "and the report holds every count it shows");
-  assert.equal(deliveryOf(report, 1_800_000_050).delivered.onTime, false, "a delivery after the deadline says so");
+  assert.equal(deliveryOf(report, 1_800_000_050).outcome.onTime, false, "a delivery after the deadline says so");
+  assert.equal(deliveryOf(report, null).outcome.onTime, null, "and terms with no deadline give no answer");
+  const unpaid = deliveryOf(reportWith({ paidCalls: false }), 1_800_000_200).outcome;
+  assert.ok(!("paidCalls" in unpaid), "with no paid call, the record cannot say which worked, so the field is left out");
+  assert.deepEqual(deliveryOf(reportWith({ payments: [] }), 1_800_000_200).outcome.settled, [], "nothing settled, nothing summed");
 });
 
 test("a report that differs from its step one fails the check, naming the section", () => {
@@ -55,9 +71,10 @@ test("a report that differs from its step one fails the check, naming the sectio
   const problems = (report: string) => checkDelivery(doc, report).join(" ");
   assert.match(problems(reportWith({ stuck: [] })), /stuck section does not hash to the hash step one holds for it\. Step one counts 1 stuck, and the report holds 0\./);
   assert.match(problems(reportWith({ payments: [] })), /payments section does not hash/);
+  assert.match(problems(reportWith({ paidCalls: false })), /The report's record does not give the outcome step one shows\./);
   assert.equal(problems(`${reportWith()} `), "The report does not hash to the report hash step one holds.", "served with a byte more, it is not the report step one binds, whatever it counts");
   const edited = JSON.parse(doc) as DeliveryDocument;
-  assert.match(checkDelivery(canonical({ ...edited, counts: { ...edited.counts, requests: 9 } }), JSON.stringify(JSON.parse(reportWith()))).join(" "), /Step one counts 9 requests, and the report holds 3\./);
+  assert.match(checkDelivery(canonical({ ...edited, counts: { ...edited.counts, requests: 9 } }), JSON.stringify(JSON.parse(reportWith()))).join(" "), /Step one counts 9 requests, and the report holds 5\./);
 });
 
 let h: HireWorld;

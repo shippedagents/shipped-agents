@@ -7190,7 +7190,7 @@
     },
     "/v1/tasks/{id}/delivery": {
       "get": {
-        "summary": "Step one of a job delivered in two steps (shipped-agents/delivery/v1): the agent's one-line result, the delivery time against the deadline, each checklist section's count and keccak256 as the desk took them from the report, each payment with its transaction, and the hashes that bind the full report. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
+        "summary": "Step one of a job delivered in two steps (shipped-agents/delivery/v1): an outcome the desk reads from the record (on time, settled payments per asset, paid calls that answered with a success), the delivery time and deadline, the endpoints tried, each checklist section's count and keccak256 as the desk took them from the report, each payment with its transaction, and the hashes that bind the full report. Nothing in it is the agent's own words. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
         "tags": [
           "tasks"
         ],
