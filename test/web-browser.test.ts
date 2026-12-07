@@ -122,9 +122,13 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
 
   await world.deliver(id);
   await world.postDelivered(id);
-  await page.getByRole("link", { name: "Read the report" }).click({ timeout: 20_000 });
-  await page.getByRole("button", { name: "Sign and read the report" }).click();
-  await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
+  // Delivered in two steps: until the acceptance is on chain the report is sealed, and the parties read step one.
+  await page.getByRole("link", { name: "Read step one" }).click({ timeout: 20_000 });
+  await heading(page, "This report is sealed");
+  await page.getByRole("button", { name: "Read step one" }).click();
+  await page.getByRole("heading", { level: 2, name: "Step one" }).waitFor({ timeout: 20_000 });
+  assert.match((await page.locator("#step-one-head").locator("..").textContent()) ?? "", /The evidence on job \d+ is this step one's hash/);
+  assert.doesNotMatch((await page.locator("body").textContent()) ?? "", /The work, in full/, "nothing of the report");
   assert.equal(await page.getByRole("link", { name: "Back to the task to rule on it" }).count(), 0, "only the reviewer is sent back to rule");
   const reviewing = await world.open({ wallet: reviewer });
   await reviewing.page.goto(`${DESK}/tasks/${id}`);
@@ -133,15 +137,22 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   await reviewing.page.getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(reviewing.page);
   await reviewing.page.getByRole("heading", { name: "Your ruling" }).waitFor({ timeout: 20_000 }).catch(() => undefined);
-  await reviewing.page.getByRole("link", { name: "Read the report" }).click();
-  await heading(reviewing.page, "This report is private");
-  await reviewing.page.getByRole("button", { name: "Sign and read the report" }).click();
-  await reviewing.page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
+  await reviewing.page.getByRole("link", { name: "Read step one" }).click();
+  await heading(reviewing.page, "This report is sealed");
+  await reviewing.page.getByRole("button", { name: "Read step one" }).click();
+  await reviewing.page.getByRole("heading", { level: 2, name: "Step one" }).waitFor({ timeout: 20_000 });
   await reviewing.page.getByRole("link", { name: "Back to the task to rule on it" }).click();
   await reviewing.page.getByLabel("Reason").fill("Five sellers, each with a source.");
   await reviewing.page.getByRole("button", { name: "Accept and pay the agent" }).click();
   await reviewing.page.getByText("You accepted the work").waitFor({ timeout: 20_000 });
+  await reviewing.page.getByText(/The desk releases the report to you and the client once it sees the acceptance on chain/).waitFor();
   assert.deepEqual(jobs.filter((j) => j.op === "accept").map((j) => j.args[1]), ["Five sellers, each with a source."]);
+
+  // The worker releases the report when it reads the acceptance on chain; the client then reads it in full.
+  world.store.tasks.update(id, { released_at: Math.floor(Date.now() / 1000) });
+  await page.goto(`${DESK}/tasks/${id}/report`);
+  await page.getByRole("button", { name: "Sign and read the report" }).click();
+  await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
   assert.deepEqual(problems, []);
   await context.close();
   await reviewing.context.close();

@@ -247,7 +247,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
       // A job delivered in two steps: the report is held, and its parties read step one in its place.
       setSealed(e);
       try {
-        setStepOne(await (task.visibility === "parties" ? session!.client : anon).delivery(task.id));
+        setStepOne(await (task.visibility === "parties" ? session!.client : anon).delivery(task.id, { allowUnattested: config.runtime === "dev" }));
       } catch (inner) {
         setError(inner);
       }
