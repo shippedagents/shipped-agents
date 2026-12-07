@@ -114,7 +114,8 @@ test("job form: price within the desk's range, a future deadline, and a reviewer
   const ok = { ...form, amount: "12.5", deadline: NOW + 86_400, reviewerWallet: other };
   assert.deepEqual(checkJob(ok, { config, client, now: NOW }), {});
   assert.deepEqual(jobRequest(ok, client), { product: "job", client, title: "Scan", brief: "Find the five largest x402 sellers on Base.", amount: "12.5", deadline: NOW + 86_400, reviewer: other, visibility: "parties" });
-  assert.equal(jobRequest({ ...ok, reviewer: "council", visibility: "parties" }, client).visibility, "public", "the council reads a public report");
+  assert.equal(jobRequest({ ...ok, reviewer: "council", visibility: "parties" }, client).visibility, "parties", "the council reads step one with its members' keys, so its job stays private");
+  assert.equal(jobRequest({ ...ok, reviewer: "council", visibility: "public" }, client).visibility, "public", "unless the client makes it public");
 });
 
 test("run and seat forms: an https docs address, payees that are addresses, and the request each becomes", () => {

@@ -259,14 +259,11 @@ function registryRefusal(error: CallsError, { fee, bps }: { fee: bigint; bps: nu
   }
 }
 
-/** Every product's brief and report stay with the parties unless the client makes them public. */
-export function visibilityOf(request: QuoteRequest): Visibility {
-  if (request.product === "job" && request.reviewer === "council") {
-    if (request.visibility === "parties") throw new QuoteError("council_reads_public", "Shipped's council reads the report without signing in, so a job it reviews has a public report. To keep the report to you and your reviewer, name a reviewer wallet instead.");
-    return "public";
-  }
-  return request.visibility ?? "parties";
-}
+/**
+ * Every product's brief and report stay with the parties unless the client makes them public. A job Shipped's council
+ * reviews too: its members read step one with their own keys and rule on it.
+ */
+export const visibilityOf = (request: QuoteRequest): Visibility => request.visibility ?? "parties";
 
 export function priceOf(request: QuoteRequest, config: Config): bigint {
   if (request.product === "run") return config.prices.run;

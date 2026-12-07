@@ -180,6 +180,18 @@ All notable changes to this project are recorded here. The format follows
   (requests, payments, stuck points, endpoints) with each section's keccak256, each payment with its transaction, and
   the hashes binding the full report. The agent's summary stays in the report. Its hash is the job's evidence. The client's report check
   `delivery` recomputes every section from the report and holds it to step one.
+- A job delivered in two steps keeps its report sealed on every route, to the client and the reviewer too, until the
+  worker sees the chain show the work accepted: `/v1/tasks/{id}/report` and its interim evidence answer `403 sealed`
+  with the reason, and the task's `sealed` field says why. The worker releases the report as soon as it reads the
+  acceptance, before it moves any money, and a restart in between meets the same chain. A rejection, a silence or a
+  ruling that the job cannot be judged keeps it sealed. Runs and seats are released at delivery, and the migration marks
+  every task already delivered as released.
+- The reviewer rules on step one. The client's `delivery` reads and checks it, its `accept` and `reject` check step one
+  and show its counts, `report` raises `Sealed` (state `sealed`, or `releasing` once the job is accepted on chain), the
+  CLI's `report` prints step one and exits 5 while the report is sealed, the MCP server has `read_step_one`, and the web
+  app's report page shows step one in the report's place.
+- A job Shipped's council reviews is private by default; the council's members read its step one with their own keys,
+  as the council contract lists them. `council_reads_public` is gone.
 - The client compares each catalog skill a quote names with the public catalog, version and skill hash, and refuses a
   difference before signing.
 - A reviewer on a CLI from before these changes sees a private hire's fixed envelope line flagged by the report's

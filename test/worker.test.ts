@@ -285,7 +285,26 @@ test("a slow model run blocks neither funding watches nor settlement, even for t
   assert.equal(w.store.tasks.get(slow)!.state, "working", "stopping leaves the run to resume");
 });
 
-/** A Messages API stand-in answering each request with the next reply. */
+test("a job's report is released when the chain shows the work accepted, before the money moves, and after a restart too", async () => {
+  const w = await world();
+  let state = "in_review";
+  agentIn(w, "1", { get: async () => ({ state }), owed: async () => "0", evidence: async () => ({ tx: { hash: `0x${"11".repeat(32)}` } }) });
+  const id = taskIn(w, "1", { product: "job", state: "working", jobId: "77", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  w.store.tasks.move(id, "working", "delivered", { report: "{}" });
+  const before = workerIn(w, gated().driver).worker;
+  await before.tick();
+  assert.equal(w.store.tasks.get(id)!.released_at, null, "held while the job waits for a ruling");
+  await before.stop();
+  // The reviewer accepts on chain while the desk is down; the next desk to start reads the same chain.
+  state = "paid";
+  const after = workerIn(w, gated().driver).worker;
+  await after.tick();
+  assert.notEqual(w.store.tasks.get(id)!.released_at, null, "released in the first pass that reads the acceptance");
+  assert.ok(Math.abs(w.store.tasks.get(id)!.released_at! - Math.floor(Date.now() / 1000)) < 60);
+  await after.stop();
+});
+
+/** A Messages API stand-in answering each request with the next reply. *//** A Messages API stand-in answering each request with the next reply. */
 function stub(replies: (Record<string, unknown> | (() => never))[]) {
   const requests: MessageCreateParamsBase[] = [];
   const api: MessagesApi = {

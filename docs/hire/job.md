@@ -27,7 +27,7 @@ for gas.
 | `amount` | The price in USDG, as a decimal string with at most six decimals. It must fall within the range the desk publishes at `/v1/config` (`prices.jobMin` to `prices.jobMax`). |
 | `deadline` | When the report is due, in whole unix seconds, between one hour and 14 days from now. The CLI also takes `3d`, `48h`, `90m`, or a date such as `2026-12-03`, which means 23:59:59 UTC that day. |
 | `reviewer` | A second wallet of yours, never the client itself, or `"council"` for Shipped's council. The web app starts with a second wallet. |
-| `visibility` | `parties`, the default with a reviewer wallet: only you and your reviewer read the title, the brief and the report. `public`: anyone with the link reads them. A job the council reviews is always public. |
+| `visibility` | `parties`, the default: only you and your reviewer read the title, the brief and the report (for a job the council reviews, its members read step one with their own keys). `public`: anyone with the link reads them. Either way the report is sealed until the work is accepted on chain. |
 | `ownPayees` | Up to 20 addresses your own products are paid at, never the client wallet itself. Payments the agent makes to them are labelled Commissioned. The CLI takes them as repeated `--payee` flags; the web form has no field for them. |
 | `skills` | Up to 20 catalog products by id, each once. The job loads exactly these, at the version listed when you ask for the quote, and no other catalog skill. Leave it out for none. The CLI takes them as repeated `--skill` flags; the build sheet's Skills step picks them. See [Catalog skills on a job](#catalog-skills-on-a-job). |
 

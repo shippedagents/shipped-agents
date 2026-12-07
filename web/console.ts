@@ -423,7 +423,7 @@ export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build 
   const text = (v: unknown) => (typeof v === "string" ? v : "");
   if (request.product === "job") {
     const council = r.reviewer === "council";
-    return { ...base, product: "job", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" && !council ? "public" : "parties" }, quoteId: null };
+    return { ...base, product: "job", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" ? "public" : "parties" }, quoteId: null };
   }
   if (request.product === "run") {
     return { ...base, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "public" ? "public" : "parties", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };
@@ -584,7 +584,7 @@ export interface Change {
 
 const PRODUCT_NAME: Record<Product, string> = { job: "A job", run: "A commissioned run", seat: "A monthly seat" };
 const reviewerName = (j: Build["job"]) => (j.reviewer === "council" ? "Shipped's council" : j.reviewerWallet.trim() || null);
-const jobReport = (j: Build["job"]) => (j.reviewer === "council" || j.visibility === "public" ? "Public" : "You and the reviewer");
+const jobReport = (j: Build["job"]) => (j.visibility === "public" ? "Public" : j.reviewer === "council" ? "You and the council" : "You and the reviewer");
 const runReport = (r: Build["run"]) => (r.visibility === "public" ? "Public" : "Only you");
 
 /** What a link would change in this build, field by field, in the words the build sheet uses. */

@@ -805,6 +805,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       store.tasks.move(task.id, from, "refunded", { outcome: outcomeOf(deed) });
       return;
     }
+    // The chain shows the work accepted: a report held until then is released now, before the money is collected and
+    // swept, so its client waits on the chain alone. A restart before this line meets the same chain on the next pass.
+    if (job.state === "paid" && task.released_at === null) store.tasks.update(task.id, { released_at: now() });
     const book = books(agent.id);
     const scope = `task:${task.id}`;
     const terms = termsOf(task);

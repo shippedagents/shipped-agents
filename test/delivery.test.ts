@@ -115,11 +115,20 @@ test("a job delivered in two steps posts step one's hash as its evidence and ser
   assert.equal(doc.counts.payments, 1);
   assert.equal(doc.delivered.deadline, deadline);
 
-  const read = await createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1 }).report(taskId, { allowUnattested: true });
+  // The reviewer rules on step one: the client checks its hash is the job's evidence and its payments are on chain.
+  const reading = createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1 });
+  const stepOne = await reading.delivery(taskId);
+  const checked = (name: string) => stepOne.verdict.checks.find((c) => c.name === name);
+  assert.ok(checked("evidence")?.ok, checked("evidence")?.detail);
+  assert.match(checked("evidence")!.detail, /is this step one's hash/);
+  assert.ok(checked("payments")?.ok, checked("payments")?.detail);
+
+  // Once the worker reads the acceptance on chain, the report is released and held to step one.
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const read = await reading.report(taskId, { allowUnattested: true });
   const check = (name: string) => read.verdict.checks.find((c) => c.name === name);
   assert.ok(check("delivery")?.ok, check("delivery")?.detail);
   assert.ok(check("evidence")?.ok, check("evidence")?.detail);
-  assert.match(check("evidence")!.detail, /is this step one's hash/);
 });
 
 test("a run, and a job whose terms predate v2, are delivered whole with no step one", async () => {

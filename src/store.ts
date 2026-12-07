@@ -126,6 +126,11 @@ export interface TaskRow {
   envelope: string | null;
   /** A job delivered in two steps: step one (src/delivery.ts), exactly as served and posted as the job's evidence. */
   delivery: string | null;
+  /**
+   * When a job delivered in two steps had its report released: the worker saw the chain show the work accepted. Null
+   * while the report is sealed. Tasks delivered before two steps existed were marked released when the column came.
+   */
+  released_at: number | null;
   error: string | null;
   /** What the runtime tells the client about how the task ran, such as a payment that waited for funds. */
   notice: string | null;
@@ -196,7 +201,7 @@ type HoldingPatch = Partial<Omit<HoldingRow, "id" | "agent_id" | "client" | "ope
 
 export type NewTask = Pick<TaskRow, "id" | "product" | "quote_id" | "engagement_id" | "agent_id" | "client" | "job_id" | "payment_key" | "signature" | "parent" | "brief" | "state">;
 
-type Patch = Partial<Pick<TaskRow, "state" | "engagement_id" | "job_id" | "deliverable" | "report" | "envelope" | "delivery" | "error" | "notice" | "outcome" | "attempts" | "next_at" | "intent_block" | "bond_seq" | "funded_at" | "job_ended_at" | "engagement_ended_at">>;
+type Patch = Partial<Pick<TaskRow, "state" | "engagement_id" | "job_id" | "deliverable" | "report" | "envelope" | "delivery" | "released_at" | "error" | "notice" | "outcome" | "attempts" | "next_at" | "intent_block" | "bond_seq" | "funded_at" | "job_ended_at" | "engagement_ended_at">>;
 
 export interface TaskEvent {
   task_id: string;
@@ -250,6 +255,12 @@ create table if not exists seat_notices (holding_id text not null, key text not 
 `;
 
 // Columns added after the first schema shipped. A data directory from an older build gains them on open.
+/** What a column added later holds for the rows already there, written once, when the column is added. */
+const BACKFILL: Record<string, string> = {
+  // Every report delivered before reports were held until an acceptance was served at delivery: it is released.
+  "tasks.released_at": "update tasks set released_at = updated_at where report is not null",
+};
+
 const ADDED: Record<string, Record<string, string>> = {
   pending: {
     block: "integer",
@@ -262,6 +273,7 @@ const ADDED: Record<string, Record<string, string>> = {
   tasks: {
     envelope: "text",
     delivery: "text",
+    released_at: "integer",
     failed_from: "text",
     outcome: "text",
     attempts: "integer not null default 0",
@@ -289,7 +301,12 @@ export function openStore(dataDir: string) {
   db.exec(SCHEMA);
   for (const [table, columns] of Object.entries(ADDED)) {
     const have = new Set((db.prepare(`pragma table_info(${table})`).all() as { name: string }[]).map((c) => c.name));
-    for (const [name, type] of Object.entries(columns)) if (!have.has(name)) db.exec(`alter table ${table} add column ${name} ${type}`);
+    for (const [name, type] of Object.entries(columns)) {
+      if (have.has(name)) continue;
+      db.exec(`alter table ${table} add column ${name} ${type}`);
+      const fill = BACKFILL[`${table}.${name}`];
+      if (fill) db.exec(fill);
+    }
   }
 
   const one = <T>(sql: string, ...args: Value[]) => db.prepare(sql).get(...args) as T | undefined;

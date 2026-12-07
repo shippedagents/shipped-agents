@@ -59,7 +59,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean> } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -211,6 +211,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     metrics: registry,
     lifecycle,
     log,
+    ...(councilMember ? { councilMember } : {}),
   });
 
   const env0 = (ip: string) => ({ incoming: { socket: { remoteAddress: ip } } });

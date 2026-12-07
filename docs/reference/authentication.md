@@ -312,11 +312,14 @@ curl -s "$DESK/v1/tasks/$TASK/report" -H "x-wallet: $WALLET" -H "x-wallet-at: $A
 ```
 
 The report comes back exactly as stored, with `cache-control: private, no-store` and `vary: x-wallet, x-wallet-at,
-x-wallet-signature`. The refusals, in the order the desk checks them:
+x-wallet-signature`. A job delivered in two steps holds its report until its work is accepted on chain; until then the
+same proof reads its step one at `$DESK/v1/tasks/$TASK/delivery`, where Shipped's council members also sign for a job
+the council reviews. The refusals, in the order the desk checks them:
 
 | Status | `error` | When |
 | --- | --- | --- |
 | `404` | `not_delivered` | The task has no report yet. |
+| `403` | `sealed` | The report of a job delivered in two steps, before the chain shows the work accepted, to anyone. The detail says why and where step one is. |
 | `400` | `bad_proof` | A header is missing or malformed: `X-Wallet` not an address, `X-Wallet-At` not whole seconds, `X-Wallet-Signature` not a hex signature. |
 | `401` | `signature_required` | No `X-Wallet` headers at all. The detail repeats the four lines to sign. |
 | `401` | `stale` | `At` is more than five minutes from the desk's clock. |

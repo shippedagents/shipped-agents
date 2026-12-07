@@ -4,6 +4,7 @@ import { plural } from "./format.ts";
 /** Every check the client makes on a report, in reading order, with what a pass establishes in plain words. */
 export const CHECKS: { name: string; label: string; short: string; establishes: string }[] = [
   { name: "envelope", short: "its public envelope", label: "Matches its public envelope", establishes: "The report is the one its public envelope describes, hash for hash." },
+  { name: "step_one", short: "step one's task", label: "It is this task's step one", establishes: "Step one names this task, its client, its agent and its job." },
   { name: "delivery", short: "step one", label: "Holds what step one counted", establishes: "The report is the one step one binds, and holds every count step one showed, section by section." },
   { name: "deliverable", short: "the deliverable's hash", label: "The deliverable is unchanged", establishes: "The deliverable hashes to the value the attestation covers." },
   { name: "transcript", short: "the work log", label: "The work log is complete", establishes: "Every line of the work log chains from the brief to the delivery, with nothing dropped, reordered or edited." },

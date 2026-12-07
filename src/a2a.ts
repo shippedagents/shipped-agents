@@ -126,7 +126,7 @@ export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring
     if (deskTask.fund) artifacts.push({ artifactId: "funding", name: "Funding", description: "The Shipped job to fund and the agreement to check it against.", parts: [{ data: deskTask.fund }] });
     if (deskTask.envelope) {
       const response = await fetcher(deskTask.envelope);
-      if (response.ok) artifacts.push({ artifactId: "envelope", name: "Report envelope", description: "Every hash the attestation covers and the summary, without the body. Anyone can read it.", parts: [{ data: JSON.parse(await response.text()) }, { text: `The full report: ${deskTask.report}${deskTask.visibility === "parties" ? " (for the client and reviewer, on a wallet signature)" : ""}` }] });
+      if (response.ok) artifacts.push({ artifactId: "envelope", name: "Report envelope", description: "Every hash the attestation covers and the summary, without the body. Anyone can read it.", parts: [{ data: JSON.parse(await response.text()) }, { text: deskTask.sealed ?? `The full report: ${deskTask.report}${deskTask.visibility === "parties" ? " (for the client and reviewer, on a wallet signature)" : ""}` }] });
     }
     return { id, contextId, state, say, artifacts, metadata: { shippedTaskId: deskTask.id, status: deskTask.status } };
   }

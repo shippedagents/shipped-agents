@@ -153,7 +153,7 @@ export const ROUTES: Route[] = [
     tag: "tasks",
     auth: "wallet",
     params: { id: uuid },
-    responses: { 200: { description: "The report, exactly as hashed." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this report."), 404: problem("No report yet."), ...unchecked },
+    responses: { 200: { description: "The report, exactly as hashed." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this report (not_a_party); or, for a job delivered in two steps, the report is sealed until the chain shows the work accepted (sealed), with the reason."), 404: problem("No report yet."), ...unchecked },
   },
   {
     method: "get",

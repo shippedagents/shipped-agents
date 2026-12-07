@@ -144,15 +144,16 @@ export async function signedEngagement(reads: Pick<PublicClient, "getCode" | "ca
  * job, a reviewer wallet. Throws 401 when the request is not signed or the signature is stale or wrong, and 403 when
  * the signer is not a party.
  */
-export async function partyOf(reads: Pick<PublicClient, "verifyMessage" | "getCode">, { taskId, desk, parties, headers, now, what = "this report" }: { taskId: string; desk: string; parties: readonly Address[]; headers: Headers; now: number; what?: string }): Promise<Address> {
+export async function partyOf(reads: Pick<PublicClient, "verifyMessage" | "getCode">, { taskId, desk, parties, headers, now, what = "this report", member }: { taskId: string; desk: string; parties: readonly Address[]; headers: Headers; now: number; what?: string; member?: (address: Address) => Promise<boolean> }): Promise<Address> {
   const proof = proofOf(headers);
-  // Only a job with a reviewer wallet has a second party: a run's or a seat's report is the client's alone.
-  const reviewed = parties.length > 1;
-  const readers = reviewed ? "the client and the reviewer" : "the client";
-  const how = `Sign the four lines "Shipped Agents", "Read task ${taskId}", "Desk ${desk}" and "At <unix seconds>" with the ${reviewed ? "client or reviewer" : "client"} wallet (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature. If your client signs without the Desk line, update it.`;
+  // Only a job with a reviewer wallet has a second party: a run's or a seat's report is the client's alone. A job the
+  // council reviews has the council's members as its second party, for step one.
+  const reviewed = parties.length > 1 || Boolean(member);
+  const readers = member ? "the client and Shipped's council" : reviewed ? "the client and the reviewer" : "the client";
+  const how = `Sign the four lines "Shipped Agents", "Read task ${taskId}", "Desk ${desk}" and "At <unix seconds>" with the ${member ? "client wallet or a council member's key" : reviewed ? "client or reviewer wallet" : "client wallet"} (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature. If your client signs without the Desk line, update it.`;
   if (!proof) throw new DeskError(401, "signature_required", `Only ${readers} can read ${what}. ${how}`);
   if (Math.abs(now - proof.at) > READ_WINDOW) throw new DeskError(401, "stale", `The signed time is more than five minutes off. ${how}`);
-  if (!parties.some((p) => p === proof.address)) throw new DeskError(403, "not_a_party", `Only ${readers} can read ${what}.`);
+  if (!parties.some((p) => p === proof.address) && !(await member?.(proof.address))) throw new DeskError(403, "not_a_party", `Only ${readers} can read ${what}.`);
   if (!(await signedBy(reads, proof.address, readMessage(taskId, desk, proof.at), proof.signature))) throw new DeskError(401, "bad_signature", `The signature does not match X-Wallet. ${how}`);
   return proof.address;
 }

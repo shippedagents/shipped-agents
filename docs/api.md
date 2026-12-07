@@ -313,7 +313,7 @@ A task's state, links and payment.
 
 Answers:
 
-- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `delivery`, `payment`, `fund`, `fundedAt`, `outcome`, `updatedAt`.
+- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `sealed`, `delivery`, `payment`, `fund`, `fundedAt`, `outcome`, `updatedAt`.
 - `404` No task has that id.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -336,7 +336,7 @@ Answers:
 - `200` The report, exactly as hashed.
 - `400` The read proof is malformed.
 - `401` Sign the read request.
-- `403` Only the client and the reviewer read this report.
+- `403` Only the client and the reviewer read this report (not_a_party); or, for a job delivered in two steps, the report is sealed until the chain shows the work accepted (sealed), with the reason.
 - `404` No report yet.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

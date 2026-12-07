@@ -19,6 +19,27 @@ test("a settled job's outcome tells a rejection from a ruling that it cannot be 
   assert.equal(ruled(1, 10_000, true), "accepted", "a rejection a panel reversed pays the agent");
 });
 
+test("a desk that adds the release column marks every task already delivered as released, and nothing else", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-store-"));
+  const before = openStore(dir);
+  const [delivered, working] = [task({ state: "working" }), task({ state: "working" })];
+  before.tasks.add(delivered);
+  before.tasks.add(working);
+  before.tasks.update(delivered.id, { state: "delivered", report: "{}" });
+  before.db.close();
+  // The database as a desk from before two-step delivery left it.
+  const old = new DatabaseSync(join(dir, "desk.sqlite"));
+  old.exec("alter table tasks drop column released_at");
+  old.close();
+  const after = openStore(dir);
+  assert.ok(after.tasks.get(delivered.id)!.released_at !== null, "a report delivered whole stays readable");
+  assert.equal(after.tasks.get(working.id)!.released_at, null);
+  const again = task({ state: "working" });
+  after.tasks.add(again);
+  after.tasks.update(again.id, { state: "delivered", report: "{}" });
+  assert.equal(after.tasks.get(again.id)!.released_at, null, "the mark is made once, when the column comes, never for a later delivery");
+});
+
 test("a task moves only along the lifecycle, and each move is recorded", () => {
   const store = openStore(mkdtempSync(join(tmpdir(), "sa-store-")));
   const t = task();

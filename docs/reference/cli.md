@@ -177,7 +177,7 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
   --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council (its fee
                         comes out of the price). Never this wallet: a rejection refunds it.
   --visibility <who>    parties, the default: you and your reviewer read the title, brief and report, which the
-                        desk holds. public: anyone with the link reads them. A council job is public.
+                        desk holds. public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
   --skill <name>        A catalog skill the job loads, at the version listed when you ask for the quote. Repeat for

@@ -50,6 +50,21 @@ export class CheckFailed extends ShippedError {
   }
 }
 
+/**
+ * The report of a job delivered in two steps is held until the chain shows the work accepted. `state` is `releasing`
+ * once the job is accepted on chain and the desk has yet to release the report, and `sealed` otherwise; `stepOne` is
+ * where step one, what the reviewer rules on, is read.
+ */
+export class Sealed extends ShippedError {
+  readonly state: "sealed" | "releasing";
+  readonly stepOne: string;
+  constructor(state: "sealed" | "releasing", stepOne: string, message: string) {
+    super("sealed", message);
+    this.state = state;
+    this.stepOne = stepOne;
+  }
+}
+
 /** The confirm callback said no. Nothing was signed or paid. */
 export class Declined extends ShippedError {
   constructor(message = "Stopped before signing: the step was not confirmed. Nothing was signed or paid.") {

@@ -71,7 +71,6 @@ const addressOf = (value: unknown, check: string, what: string): Address => (typ
 const units = (value: unknown, check: string, what: string): bigint => (typeof value === "string" && /^\d{1,78}$/.test(value) ? BigInt(value) : fail(check, `${what} in the quote is not a whole number. Nothing was signed.`));
 
 /** Who reads the report when the request leaves it out, as the desk's rule states it. */
-export const defaultVisibility = (request: QuoteInput) => (request.product === "job" && request.reviewer === "council" ? "public" : "parties");
 
 const usdg = (amount: bigint) => {
   const whole = amount / 1_000_000n;
@@ -148,7 +147,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   const renewing = request.product === "seat" && request.agentId !== undefined;
   const drawn = (f: unknown) => f === undefined || (!!f && typeof f === "object" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String((f as { seed?: unknown }).seed)) && Number.isInteger((f as { version?: unknown }).version));
   if (renewing ? !drawn(terms.figure) : canonical(terms.figure ?? null) !== canonical(request.figure ?? null)) fail("request", "The agent's figure in the quote is not the one your build drew. Nothing was signed.");
-  const visibility = request.visibility ?? defaultVisibility(request);
+  const visibility = request.visibility ?? "parties";
   if (terms.visibility !== visibility) fail("visibility", `The quote makes the report ${terms.visibility === "public" ? "public" : "readable by its parties only"}, and you asked for ${visibility}. Nothing was signed.`);
 
   const price = units(terms.price.amount, "price", "The price");

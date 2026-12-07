@@ -63,7 +63,7 @@ test("index.html runs no inline code and loads only its own hashed files, each p
  * them past these numbers fails the build; anything that can wait loads later, as the turning figure does once the page
  * is idle (docs/web.md).
  */
-const FIRST_LOAD = { raw: 1_059_840, brotli: 258_048 };
+const FIRST_LOAD = { raw: 1_067_008, brotli: 260_096 };
 
 test("the first load stays within its budget, carries English alone of zod's error messages, and holds nothing of the figure or three.js", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;

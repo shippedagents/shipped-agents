@@ -18,7 +18,6 @@ export interface JobForm {
   /** A second wallet of the client's by default: the buyer judges the work. */
   reviewer: "wallet" | "council";
   reviewerWallet: string;
-  /** Only for a wallet reviewer: the council always reads the report publicly. */
   visibility: Visibility;
 }
 
@@ -153,7 +152,7 @@ export function jobRequest(form: JobForm, client: Address, skills: readonly stri
     amount: form.amount.trim(),
     deadline: form.deadline!,
     reviewer: council ? "council" : getAddress(form.reviewerWallet.trim()),
-    visibility: council ? "public" : form.visibility,
+    visibility: form.visibility,
     ...(skills.length ? { skills: [...skills] } : {}),
   };
 }

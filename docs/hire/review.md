@@ -33,11 +33,21 @@ little ETH on Robinhood Chain for the ruling; it needs no USDG. When the report 
 your wallet and open the task's page, or run `accept` or `reject` with its key. Without a second account, name
 Shipped's council.
 
-## Read the report first
+## Read step one first
 
-The reviewer reads the report with its own wallet, which signs a read proof, and checks it the way the client does. On
-a development desk, whose reports carry no attestation, add `--allow-unattested`, as `accept` below does; without it
-the command ends "NOT VERIFIED: enclave failed. Do not rely on this report as delivered." and exits 3:
+A job is delivered in two steps, and the reviewer rules on step one: the report stays sealed until the work is
+accepted on chain. Step one holds what came of the work as the desk reads it from the record, the endpoints tried, the
+count of each checklist section with its hash, each payment with its transaction and the report's hashes, and nothing
+the agent wrote ([Step one of a job](reports.md#step-one-of-a-job)). `report` prints it while the report is sealed,
+checks that its hash is the job's evidence on chain and that each payment is there, and ends with `SEALED:` and the
+reason, exiting 5. Accepting runs the same checks and shows step one's counts with the ruling. Once the report is
+released, `report` reads and checks it in full, the `delivery` check included. Shipped's council reads step one the
+same way, each member with its own key as the council contract lists them, and rules on it; step one's sections are
+what a ruling's reason can name.
+
+For a job whose terms predate the current format, the reviewer reads the report itself. On a development desk, whose
+reports carry no attestation, add `--allow-unattested`, as `accept` below does; without it the command ends "NOT
+VERIFIED: enclave failed. Do not rely on this report as delivered." and exits 3:
 
 ```sh
 SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- report <taskId> --allow-unattested
@@ -180,3 +190,6 @@ ruling (`npm run cli -- status <taskId>` shows it). A refund to you waits in you
 until your wallet withdraws it with `withdraw`, or someone calls `withdrawFor` on your behalf; the registry's
 [integration guide](https://github.com/shippedagents/shipped-registry/blob/main/docs/integration.md#from-the-command-line)
 shows both. [Payments and refunds](payments.md) follows the money from funding to withdrawal.
+
+An acceptance releases the report to you and the client once the desk sees it on chain, usually within a minute; a
+rejection or a silence keeps it sealed, and the client keeps step one ([Sealed until accepted](reports.md#sealed-until-accepted)).

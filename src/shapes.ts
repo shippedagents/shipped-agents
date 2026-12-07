@@ -85,6 +85,7 @@ export const taskViewSchema = z.strictObject({
   status: text,
   report: nullable(text).describe("Where the report is, once delivered. A parties report needs the client's or reviewer's signature."),
   envelope: nullable(text).describe("The report's public envelope: its hashes and attestation, without the body."),
+  sealed: nullable(text).optional().describe("Why the report is held, for a job delivered in two steps, until the chain shows the work accepted; null once it is released, and for a run, a seat or an earlier job, released at delivery."),
   delivery: nullable(text).optional().describe("For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public."),
   payment: nullable(paymentSchema),
   fund: nullable(fundSchema),

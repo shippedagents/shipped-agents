@@ -39,6 +39,10 @@ async function reportFor(task: TaskRow, terms: Terms) {
   return canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await enclave.attest(reportData)), reportData } });
 }
 
+/**
+ * A task delivered with its report released, as a job's is once its acceptance is on chain: these tests read the report
+ * under its reading rule. Sealing until the acceptance is tested in test/release.test.ts.
+ */
 async function delivered(request: Record<string, unknown>) {
   const q = await d.quote(request);
   const terms = q.terms as unknown as Terms;
@@ -46,7 +50,7 @@ async function delivered(request: Record<string, unknown>) {
   d.store.tasks.add({ id, product: terms.product, quote_id: q.quoteId, engagement_id: "1", agent_id: agentId, client: terms.client, job_id: terms.product === "job" ? "42" : null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
   const task = d.store.tasks.get(id)!;
   const report = await reportFor(task, terms);
-  d.store.tasks.update(id, { state: "delivered", report });
+  d.store.tasks.update(id, { state: "delivered", report, released_at: Math.floor(Date.now() / 1000) });
   return { task: d.store.tasks.get(id)!, terms, report };
 }
 
@@ -111,7 +115,7 @@ test("a parties run's report is the client's alone, and its refusals name no rev
   assert.equal(await (await read(task.id, client)).text(), report);
 });
 
-test("a run is its client's alone by default and public when asked, and a council job is public always", async () => {
+test("a run is its client's alone by default and public when asked, and so is a job Shipped's council reviews", async () => {
   const client = await d.client();
   const own = await delivered({ product: "run", client: client.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
   assert.equal((await read(own.task.id)).status, 401, "a run's report needs its client's read proof unless it was made public");
@@ -121,10 +125,8 @@ test("a run is its client's alone by default and public when asked, and a counci
   assert.equal(await res.text(), report);
   assert.equal(d.desk.hooks.evidenceFor(task, report).uri, `http://desk.test/v1/tasks/${task.id}/report`);
 
-  const council = await d.post("/v1/quotes", job(client.address, "council", { visibility: "parties" }));
-  assert.equal(council.status, 400);
-  assert.equal(((await council.json()) as { error: string }).error, "council_reads_public");
-  assert.equal(((await d.quote(job(client.address, "council"))).terms as unknown as Terms).visibility, "public");
+  assert.equal(((await d.quote(job(client.address, "council"))).terms as unknown as Terms).visibility, "parties", "the council reads step one with its members' keys");
+  assert.equal(((await d.quote(job(client.address, "council", { visibility: "public" }))).terms as unknown as Terms).visibility, "public");
 
 });
 
