@@ -34,18 +34,18 @@
     "api-docs": "node --disable-warning=ExperimentalWarning ops/api-docs.ts"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.14.0",
+    "@anthropic-ai/sdk": "1.16.0",
     "@hono/node-server": "2.1.11",
     "@modelcontextprotocol/server": "2.4.0",
     "@phala/dcap-qvl": "0.7.3",
     "@phala/dstack-sdk": "0.6.0",
     "@shippedcalls/sdk": "0.6.0",
-    "@x402/core": "2.32.0",
-    "@x402/evm": "2.32.0",
-    "@x402/fetch": "2.32.0",
-    "@x402/hono": "2.32.0",
+    "@x402/core": "2.33.0",
+    "@x402/evm": "2.33.0",
+    "@x402/fetch": "2.33.0",
+    "@x402/hono": "2.33.0",
     "hono": "4.13.23",
-    "tldts": "7.6.3",
+    "tldts": "7.6.4",
     "viem": "2.58.8",
     "zod": "4.6.7"
   },
@@ -54,9 +54,9 @@
     "@types/node": "24.19.4",
     "axe-core": "4.14.1",
     "esbuild": "0.28.2",
-    "playwright-core": "1.65.1",
+    "playwright-core": "1.65.2",
     "preact": "11.2.0",
-    "three": "0.186.1",
+    "three": "0.187.0",
     "typescript": "7.0.2"
   },
   "bin": {
