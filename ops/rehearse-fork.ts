@@ -1920,7 +1920,9 @@ const ledgerOf = (agentId: bigint | string, taskId: string) => app.books(BigInt(
 /** The agent's public ledger as served: it must chain from entry 0 and hold every transaction given as settled. */
 const publicHolds = async (agentId: bigint | string, txs: (string | null)[], base = API) => {
   const text = await (await fetch(`${base}/agents/${agentId}/ledger.jsonl`)).text();
-  const entries = text.trim().split("\n").map((line) => JSON.parse(line) as PublicEntry);
+  // An agent that has paid for nothing yet, as the pool agent is when this scenario runs first on its fork, has an
+  // empty ledger.
+  const entries = text.trim() ? text.trim().split("\n").map((line) => JSON.parse(line) as PublicEntry) : [];
   assert.equal(brokenAt(entries, agentId.toString()), null, "the public ledger chains from entry 0");
   const settled = new Set(entries.flatMap((e) => (e.type === "settled" ? [e.tx.toLowerCase()] : [])));
   for (const tx of txs) assert.ok(tx && settled.has(tx.toLowerCase()), `the public ledger holds ${tx} as settled`);
