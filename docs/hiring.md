@@ -321,6 +321,7 @@ alone with `by: "rules"`, `complete: false` and `unreviewed` saying why and when
 | --- | --- |
 | `check_limit` | This address or this wallet asked for many reviews in a short time. |
 | `checks_busy` | The desk is reviewing many briefs for everyone right now. |
+| `not_invited` | The desk is in private beta, and the check names no wallet on its invite list. |
 | `review_unavailable` | The model did not answer in time. |
 | `review_unclear` | The model's answer could not be read twice in a row. |
 | `no_model` | The desk has no model key, so it takes no work. |

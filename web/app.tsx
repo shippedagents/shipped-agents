@@ -43,6 +43,8 @@ export interface App {
   onConfirm: (handler: ConfirmHandler) => () => void;
   /** The code an invite link carried, kept in memory until it is redeemed. */
   invite: string | null;
+  /** The page was opened from an invite link of the old form, whose code is not honoured. */
+  staleInvite: boolean;
   /** Whether the connected wallet may hire: true unless the desk is invite only; null until a wallet is connected and checked. */
   invited: boolean | null;
   /** The invite was redeemed for the connected wallet. */
@@ -290,7 +292,7 @@ function Page({ route }: { route: Route }) {
   }
 }
 
-export function Root({ origin, config, settings, wallets, invite: arrived = null }: { origin: string; config: DeskConfig; settings: Settings; wallets: Wallets; invite?: string | null }) {
+export function Root({ origin, config, settings, wallets, invite: arrived = { code: null, stale: false } }: { origin: string; config: DeskConfig; settings: Settings; wallets: Wallets; invite?: { code: string | null; stale: boolean } }) {
   const [route, setRoute] = useState<Route>(() => match(location.pathname, location.search, location.hash));
   const [wallet, setWallet] = useState<WalletState>(wallets.get());
   const [picker, setPicker] = useState(false);
@@ -356,7 +358,7 @@ export function Root({ origin, config, settings, wallets, invite: arrived = null
     };
   }, []);
 
-  const [invite, setInvite] = useState(arrived);
+  const [invite, setInvite] = useState(arrived.code);
   const [listed, setListed] = useState<{ account: Address; invited: boolean } | null>(null);
   useEffect(() => {
     const account = wallet.account;
@@ -374,7 +376,7 @@ export function Root({ origin, config, settings, wallets, invite: arrived = null
     if (wallet.account) setListed({ account: wallet.account, invited: true });
   }, [wallet.account]);
 
-  const app: App = { origin, config, settings, wallets, wallet, session: live, anon, saved: store, navigate, connect, onChain: wallet.chainId === config.chainId, onConfirm, invite, invited, redeemed };
+  const app: App = { origin, config, settings, wallets, wallet, session: live, anon, saved: store, navigate, connect, onChain: wallet.chainId === config.chainId, onConfirm, invite, staleInvite: arrived.stale, invited, redeemed };
 
   return (
     <Ctx.Provider value={app}>

@@ -13,7 +13,7 @@ import { EXIT, main } from "../src/bin/cli.ts";
 import type { Io } from "../src/client/terminal.ts";
 import { deskHiring } from "../src/hiring.ts";
 import { mountMcp } from "../src/mcp.ts";
-import { createClient, DeskRefusal } from "../src/client.ts";
+import { createClient, DeskRefusal, ShippedError } from "../src/client.ts";
 import { INVITE_REFUSED, inviteGate, newCode, openInvites } from "../src/invites.ts";
 import { opsMain } from "../src/operator.ts";
 import { PAUSED_DETAIL } from "../src/pause.ts";
@@ -51,7 +51,9 @@ const act = async (account: PrivateKeyAccount, agentId: string, contentHash: str
   const at = now();
   return { at, signature: await account.signMessage({ message: seatMessage(agentId, d.config.publicUrl, at, contentHash) }) };
 };
-const redeem = async (account: PrivateKeyAccount, code: string, at = now()) => d.post("/v1/invites/redeem", { code, wallet: account.address, at, signature: await account.signMessage({ message: inviteMessage(code, d.config.publicUrl, at) }) });
+/** Signs what the desk's message would be for any string, well formed or not, as a hostile client could. */
+const signed = (account: PrivateKeyAccount, code: string, at: number) => account.signMessage({ message: `Shipped Agents\nRedeem invite ${code}\nDesk ${d.config.publicUrl}\nAt ${at}` });
+const redeem = async (account: PrivateKeyAccount, code: string, at = now()) => d.post("/v1/invites/redeem", { code, wallet: account.address, at, signature: await signed(account, code, at) });
 const makeCode = async (body: Record<string, unknown> = {}) => (await (await ops("POST", "/v1/ops/invites/codes", body)).json()) as { code: string; link: string; id: string };
 
 async function notInvited(res: Response, what: string) {
@@ -146,7 +148,7 @@ test("uninviting the holder of a seat stops new work only: its messages, top-ups
 test("an invite code is shown once and kept as a hash: redeemed by a signed wallet, one use each, the same wallet twice spending one, the last use raced, and every code that cannot be used refused alike", async () => {
   const made = await makeCode({ uses: 2, note: "Beta list, row 4" });
   assert.match(made.code, /^[0-9A-HJKMNP-TV-Z]{5}(-[0-9A-HJKMNP-TV-Z]{5}){4}-[0-9A-HJKMNP-TV-Z]$/);
-  assert.equal(made.link, `${d.config.publicUrl}/hire?invite=${made.code}`);
+  assert.equal(made.link, `${d.config.publicUrl}/hire#invite=${made.code}`, "in the fragment, which a browser never sends");
   const [a, b, c] = [privateKeyToAccount(generatePrivateKey()), privateKeyToAccount(generatePrivateKey()), privateKeyToAccount(generatePrivateKey())];
   fresh();
   const first = await redeem(a, made.code.toLowerCase().replaceAll("-", ""));
@@ -166,13 +168,19 @@ test("an invite code is shown once and kept as a hash: redeemed by a signed wall
   const d1 = privateKeyToAccount(generatePrivateKey());
   fresh();
   const answers = [];
-  for (const code of [made.code, expired.code, newCode(), "not a code at all", "X".repeat(300)]) {
+  for (const code of [made.code, expired.code, newCode(), "not a code at all", "X".repeat(300), `${made.code}\nDesk https://elsewhere.example`, made.code.replace(/.$/, "U")]) {
     fresh();
     const res = await redeem(d1, code);
     answers.push([res.status, await res.text()]);
   }
   assert.deepEqual(new Set(answers.map((x) => JSON.stringify(x))).size, 1, JSON.stringify(answers));
   assert.deepEqual(JSON.parse(answers[0]![1] as string), { error: "invite_refused", detail: INVITE_REFUSED });
+
+  // A code of the wrong shape is refused before any signed message is built or checked: no signature is needed.
+  fresh();
+  const unsigned = await d.post("/v1/invites/redeem", { code: `${made.code}\nAt 1`, wallet: d1.address, at: now(), signature: "0x00" });
+  assert.deepEqual([unsigned.status, ((await unsigned.json()) as { error: string }).error], [403, "invite_refused"]);
+  assert.throws(() => inviteMessage(`${made.code}\nDesk https://elsewhere.example`, d.config.publicUrl, now()), /not an invite code/);
 
   // A wallet an operator takes off the list cannot let itself back in with the code it used.
   await uninvite(a.address);
@@ -228,7 +236,7 @@ test("ops invite, invites and uninvite; ops invite --code prints the code and it
   assert.equal(await opsMain(["invite", wallet, "--note", "Acme, by email"], io), 0, lines.join("\n"));
   lines.length = 0;
   assert.equal(await opsMain(["invite", "--code", "--uses", "3", "--expires", "2d", "--note", "Beta list"], io), 0, lines.join("\n"));
-  assert.match(lines[0]!, /^Invite code [0-9A-Z-]{31}, for 3 wallets until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\. Send this link; it is shown only now:\nhttp:\/\/desk\.test\/hire\?invite=[0-9A-Z-]{31}$/);
+  assert.match(lines[0]!, /^Invite code [0-9A-Z-]{31}, for 3 wallets until \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\. Send this link; it is shown only now:\nhttp:\/\/desk\.test\/hire#invite=[0-9A-Z-]{31}$/);
   lines.length = 0;
   assert.equal(await opsMain(["invites"], io), 0);
   const shown = JSON.parse(lines.join("\n")) as { invited: { wallet: string; note: string; via: string }[]; codes: { note: string }[] };
@@ -283,6 +291,14 @@ test("the library, the CLI, MCP and A2A pass the refusal on in the same sentence
   const spent = await other.redeemInvite(newCode()).then(() => null, (error: unknown) => error);
   assert.ok(spent instanceof DeskRefusal);
   assert.deepEqual([spent.code, spent.message], ["invite_refused", INVITE_REFUSED]);
+
+  // The library checks a code's shape before the wallet signs anything.
+  let signatures = 0;
+  const account = privateKeyToAccount(generatePrivateKey());
+  const counting = createClient({ desk: "http://desk.test", chainId: 31337, rpc: d.w.url, wallet: { ...account, signMessage: async (args: Parameters<typeof account.signMessage>[0]) => (signatures++, account.signMessage(args)) }, fetch: d.fetcher(), attempts: 1 });
+  const bad = await counting.redeemInvite(`${second.code}\nDesk https://elsewhere.example`).then(() => null, (error: unknown) => error);
+  assert.ok(bad instanceof ShippedError);
+  assert.deepEqual([bad.code, signatures], ["bad_invite", 0]);
 });
 
 test("the list and the codes are kept in the store, so a restart keeps them", () => {
@@ -311,6 +327,6 @@ test("a code has at least 128 random bits, in an alphabet a person can paste bac
   const invites = openInvites(db);
   const { code } = invites.code({ uses: 1, expiresAt: now() + 60, note: null });
   // Read back in any case, with or without dashes, and with the letters people mistake for digits.
-  const typed = code.toLowerCase().replaceAll("-", " ").replace(/1/g, "l").replace(/0/g, "o");
+  const typed = code.toLowerCase().replaceAll("-", "").replace(/1/g, "l").replace(/0/g, "o");
   assert.equal(invites.redeem(typed, privateKeyToAccount(generatePrivateKey()).address).via, "code");
 });

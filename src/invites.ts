@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import { getAddress, type Address } from "viem";
 import { DeskError } from "./errors.ts";
+import { isInviteCode } from "./signing.ts";
 
 /**
  * The invite list, for a desk in private beta (SA_INVITE_ONLY). While it is on, only an invited client wallet gets a
@@ -74,6 +75,12 @@ export interface Invites {
   redeem(code: string, wallet: string): Invited;
 }
 
+/** Expires every code in a store that has codes, as a restore does; returns how many were still open. */
+export function expireCodes(db: DatabaseSync, at: number): number {
+  if (!db.prepare("select 1 from sqlite_master where type = 'table' and name = 'invite_codes'").get()) return 0;
+  return Number(db.prepare("update invite_codes set expires_at = ? where expires_at > ?").run(at, at).changes);
+}
+
 export function openInvites(db: DatabaseSync, now: () => number = () => Math.floor(Date.now() / 1000)): Invites {
   db.exec(`
 create table if not exists invites (wallet text primary key, note text, via text not null check (via in ('operator', 'code')), code_hash text, at integer not null);
@@ -116,7 +123,8 @@ create table if not exists invite_redemptions (hash text not null, wallet text n
     },
     codes: () => (db.prepare("select * from invite_codes order by created_at").all() as never[]).map(codeView),
     redeem(code, wallet) {
-      // Every code is hashed and looked up the same way, well formed or not, so a refusal takes the same path.
+      if (!isInviteCode(code)) throw new DeskError(403, "invite_refused", INVITE_REFUSED);
+      // Every code is hashed and looked up the same way, so a refusal takes the same path.
       const hash = hashOf(code);
       const who = wallet.toLowerCase();
       return tx(() => {

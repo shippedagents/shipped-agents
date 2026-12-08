@@ -9,7 +9,8 @@ import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
 import { partyOf, READ_WINDOW, verifier, type OperatorAuth } from "./access.ts";
-import { inviteMessage } from "./signing.ts";
+import { INVITE_REFUSED } from "./invites.ts";
+import { inviteMessage, isInviteCode } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
@@ -366,6 +367,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     };
     if (!ops.invites) throw new DeskError(503, "unavailable", "Invites are not available on this desk.");
     tried("redeem-ip", callerOf(c), config.limits.redeemIp);
+    // A code of the wrong shape gets the refusal every unusable code gets, before it reaches a signed message.
+    if (!isInviteCode(code)) throw new DeskError(403, "invite_refused", INVITE_REFUSED);
     if (Math.abs(Math.floor(Date.now() / 1000) - at) > READ_WINDOW) throw new DeskError(401, "stale_signature", `The signature is more than ${READ_WINDOW / 60} minutes from this desk's clock. Sign again with the time now.`);
     if (!(await verifier(reads)({ address: wallet, message: inviteMessage(code, config.publicUrl, at), signature }))) throw new DeskError(401, "bad_signature", "The signature is not this wallet's over the code, this desk and the time.");
     // By wallet once the wallet has signed, so nobody can use up another wallet's tries.
@@ -388,7 +391,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
     return c.json(quoteView(desk.quote(body, callerOf(c)), config), 201);
   });
-  mountBriefs(app, { advise, limits, buckets: config.limits, callerOf, pricing: config });
+  const invites = ops.invites;
+  mountBriefs(app, { advise, limits, buckets: config.limits, callerOf, pricing: config, privateBeta: config.inviteOnly === true && invites ? { invited: (wallet) => invites.invited(wallet), requestAccessUrl: config.requestAccessUrl } : null });
   mountHires(app, { store, db: store.db, reads, publicUrl: config.publicUrl });
 
   // A hire picked up again after a restart: the quote as it was issued, where it stands, and the task it became.

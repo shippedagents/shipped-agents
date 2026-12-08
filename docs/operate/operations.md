@@ -413,9 +413,11 @@ service.
 
 The blocked-wallet list is checked first, for the client and the reviewer alike, and a pause refuses before both, with
 its own sentence. A job's reviewer wallet is not gated, and neither is the holder of a seat: its messages, top-ups and
-renewal go on as under the pause. `/v1/config` shows `inviteOnly` and `requestAccessUrl`, and the web app says so at
-the top of the build sheet and at its Terms and Review steps, with nothing to sign for a connected wallet that is not
-on the list. A connected invited wallet sees none of it.
+renewal go on as under the pause. A brief check, which anyone may ask for, is read by the model only for a wallet on the
+list; any other gets the fixed rules alone, with `unreviewed.code` `not_invited`, so the model's reviews are not used up
+by strangers. `/v1/config` shows `inviteOnly` and `requestAccessUrl`, and the web app says so at the top of the build
+sheet and at its Terms and Review steps, with nothing to sign for a connected wallet that is not on the list. A
+connected invited wallet sees none of it.
 
 ```sh
 npm run cli -- ops invite 0x8f3c…e41a --note "Acme, by email"
@@ -430,12 +432,17 @@ with `h` or days with `d`, 14 days by default). It prints the code and its link 
 
 ```text
 Invite code 7K2QF-M9XRA-4VD1N-B8TCH-6PWZE-3, for 1 wallet until 2026-12-22T14:00:00Z. Send this link; it is shown only now:
-https://desk.shippedagents.com/hire?invite=7K2QF-M9XRA-4VD1N-B8TCH-6PWZE-3
+https://desk.shippedagents.com/hire#invite=7K2QF-M9XRA-4VD1N-B8TCH-6PWZE-3
 ```
 
 The code holds 130 bits from the system's random source, in 26 characters of Crockford's base32 grouped by dashes, and
-reads back in any case, with or without the dashes. The person opens the link, connects a wallet and signs one message
-naming the desk, the code and the time; the web app takes the code out of the address bar as it opens. From the CLI
+reads back in any case, with or without the dashes. The link carries it in its fragment, after `#`, which a browser
+never sends: not to the desk or its ingress, not to a link preview, not in a Referer (the web app's pages are served
+with `Referrer-Policy: no-referrer` besides). The person opens the link, connects a wallet and signs one message naming
+the desk, the code and the time; the web app takes the code out of the address bar and the history entry before it
+makes any request, and sends it only in the body of the redemption. A link of the form `/hire?invite=<code>` is not
+honoured: the page says the link is out of date. Anything that is not 26 characters of the code's alphabet, with or
+without its dashes, is refused before it reaches a signed message, in the CLI and library as on the desk. From the CLI
 it is `npm run cli -- invite redeem <code>`, and from the library `redeemInvite(code)`. The desk checks the signature,
 the time, the code, its expiry and its uses, then invites the wallet and spends a use in one transaction: two wallets
 racing for a code's last use cannot both have it, and a wallet that redeems the same code twice spends one. Every code
@@ -457,8 +464,9 @@ used; `ops invite` or a new code does.
 The desk keeps the list and the codes in its store, in three tables: `invites` (wallet, note, how it was added, the
 code's hash when a code added it, when), `invite_codes` (the code's sha256, note, uses, uses spent, expiry, when it was
 made) and `invite_redemptions` (the code's hash and each wallet that redeemed it). A restart keeps them, and a backup
-carries them to the desk it is restored to. No code is ever kept, logged, backed up, put in an error or served in
-`/v1/config`: only its hash, which cannot be turned back into it.
+carries them to the desk it is restored to, with its codes expired ([Restore a backup](#restore-a-backup)). No code is
+ever kept, logged, backed up, put in an error or served in `/v1/config`: only its hash, which cannot be turned back
+into it.
 
 ## Agents
 
@@ -1336,6 +1344,12 @@ the mark is dropped. Once the files are in place, the desk logs `restore: backup
 for the webhook describe the desk the backup was taken from, so they are dropped, with
 `restore: dropped the alert events the backup held` and their number as `events`. An alert raised in one of them is
 forgotten too: if it still holds, the restored desk raises it again, and if it has ended, nothing is sent for it.
+
+The invite list comes back as the backup held it. Every invite code in it is expired, with `restore: expired the invite
+codes the backup held; make new ones for anyone who still needs one` and their number as `codes`: the backup cannot say
+which codes were spent after it was taken. A wallet invited after the backup is not on the restored list, and has to be
+invited again. Run `npm run cli -- ops invites` before a restore and keep its answer: it is the record of whom to invite
+again and who still needs a code.
 
 | Status | `error` | When |
 | --- | --- | --- |

@@ -340,7 +340,7 @@ Example:
 Usage: npm run cli -- invite redeem <code>
 
 Your wallet signs the code, the desk and the time; the desk puts the wallet on its invite list, and it can then ask
-for quotes and hire. The code comes from the link you were sent: the part after ?invite=.
+for quotes and hire. The code comes from the link you were sent: the part after #invite=.
 
 Example:
   npm run cli -- invite redeem 0ABCD-EFGHJ-KMNPQ-RSTVW-XYZ01-2

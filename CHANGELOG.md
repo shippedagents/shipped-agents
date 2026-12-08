@@ -18,8 +18,10 @@ All notable changes to this project are recorded here. The format follows
   job's accept and a paid hire with `403 not_invited` and one sentence naming where to ask for access
   (`SA_REQUEST_ACCESS_URL`). Operators add and remove wallets with `ops invite` and `ops uninvite`, list them with
   `ops invites`, and make codes for wallets not yet known with `ops invite --code`; the desk keeps only each code's
-  hash. A code is redeemed at its link in the web app, with `invite redeem` in the CLI or `redeemInvite` in the
-  library, by one signature. Taking a wallet off the list stops new work for it and nothing it already has.
+  hash. A code is redeemed at its link in the web app, which carries it in the fragment (`/hire#invite=<code>`), with
+  `invite redeem` in the CLI or `redeemInvite` in the library, by one signature. Taking a wallet off the list stops new
+  work for it and nothing it already has. While invite only, brief checks are reviewed by the model for invited wallets
+  alone, and a restore expires every code the backup held.
 
 - The desk: quotes, signed engagements, an x402 till that holds payments until delivery and refunds failed work, the
   HTTP API with its OpenAPI document, operator routes signed by operator wallets.

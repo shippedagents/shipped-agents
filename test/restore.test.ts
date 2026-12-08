@@ -124,7 +124,7 @@ test("a desk restored from its backup into an empty data directory serves the sa
   const archive = join(dir, "desk.sealed");
   assert.equal(await opsMain(["backup", "--out", archive], { env, fetcher: reach(first), out, err: out }), 0, printed.join("\n"));
   const rows = (desk: typeof first, sql: string) => JSON.stringify(desk.booted.store.db.prepare(sql).all());
-  const kept = ["select * from agents order by agent_id", "select * from seat_holdings", "select * from till_payments", "select * from record_checkpoints", "select * from invites", "select * from invite_codes"];
+  const kept = ["select * from agents order by agent_id", "select * from seat_holdings", "select * from till_payments", "select * from record_checkpoints", "select * from invites"];
   const before = kept.map((sql) => rows(first, sql));
 
   // A new data directory on the same app: in development the sealing key is the one file carried over.
@@ -156,7 +156,10 @@ test("a desk restored from its backup into an empty data directory serves the sa
 
   assert.deepEqual(kept.map((sql) => rows(restored, sql)), before);
   assert.equal(restored.booted.invites.invited(w.accounts.clientA.address), true, "the invite list came back");
-  assert.equal(restored.booted.invites.redeem(code, w.accounts.clientB.address).via, "code", "and a code made before the backup redeems after the restore");
+  // The backup cannot say which codes were spent after it was taken, so every code it held is expired.
+  assert.throws(() => restored.booted.invites.redeem(code, w.accounts.clientB.address), { code: "invite_refused" });
+  assert.deepEqual(restored.booted.invites.codes().map((c) => [c.note, c.expiresAt <= Math.floor(Date.now() / 1000)]), [["Beta list", true]]);
+  assert.deepEqual(lines.filter((l) => l.msg.startsWith("restore: expired")).map((l) => [l.msg, (l as { codes?: number }).codes]), [["restore: expired the invite codes the backup held; make new ones for anyone who still needs one", 1]]);
   assert.equal(restored.booted.keys.load("agent-pool").address, wallet.address, "the agent's key came back");
   assert.equal(restored.booted.deskAccount.address, booted.deskAccount.address);
   assert.equal(restored.booted.till.address, booted.till.address);

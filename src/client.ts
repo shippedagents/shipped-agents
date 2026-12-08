@@ -23,7 +23,7 @@ import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, typ
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { catalogMessage, deskName, hiresMessage, inviteMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { catalogMessage, deskName, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
@@ -675,13 +675,16 @@ export function createClient(options: ClientOptions = {}) {
 
   /**
    * Redeems an invite code for this client's wallet, on a desk in private beta: the wallet signs the code, the desk and
-   * the time, and the desk puts it on its invite list. Every code that cannot be used is refused with one sentence.
+   * the time, and the desk puts it on its invite list. The code is the part of an invite link after `#invite=`; it goes
+   * to the desk in the request's body only. Every code that cannot be used is refused with one sentence.
    */
   async function redeemInvite(code: string): Promise<{ invited: true; wallet: Address }> {
+    const typed = code.trim();
+    if (!isInviteCode(typed)) throw new ShippedError("bad_invite", "That is not an invite code: a code is 26 letters and digits, the part of the link after #invite=. Copy it again.");
     if (!options.wallet) throw new ShippedError("no_wallet", "Create the client with the wallet the invite is for.");
     const [s, f] = await Promise.all([wallet(), facts()]);
     const at = now();
-    const body = { code: code.trim(), wallet: s.address, at, signature: await s.signMessage(inviteMessage(code.trim(), f.publicUrl, at)) };
+    const body = { code: typed, wallet: s.address, at, signature: await s.signMessage(inviteMessage(typed, f.publicUrl, at)) };
     return JSON.parse((await api.send("POST", "/v1/invites/redeem", { body })).text) as { invited: true; wallet: Address };
   }
 

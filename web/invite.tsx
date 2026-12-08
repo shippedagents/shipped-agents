@@ -4,16 +4,23 @@ import { isDeclined } from "./errors.ts";
 import { Button, Notice, ProblemNotice } from "./ui.tsx";
 
 /**
- * An invite link carries its code as ?invite=. The code is taken out of the address before anything renders, so it is
- * not left in the address bar or the history entry, and kept in memory only, for the redemption.
+ * An invite link carries its code in the fragment, `#invite=`, which a browser never sends: not to the desk or its
+ * ingress, not to a link preview, not in a Referer (the page's policy is no-referrer besides). The code is taken out of
+ * the address bar and the history entry before the page makes any request, and kept in memory only, for the body of
+ * the redemption. A link with `?invite=` is an old form whose code has already travelled; it is not honoured, so nobody
+ * learns to paste codes into a query.
  */
-export function takeInvite(): string | null {
+export function takeInvite(): { code: string | null; stale: boolean } {
   const url = new URL(location.href);
-  const code = url.searchParams.get("invite");
-  if (code === null) return null;
+  const fragment = new URLSearchParams(url.hash.slice(1));
+  const code = fragment.get("invite");
+  const stale = url.searchParams.has("invite");
+  if (code === null && !stale) return { code: null, stale: false };
+  fragment.delete("invite");
   url.searchParams.delete("invite");
+  url.hash = fragment.toString();
   history.replaceState(history.state, "", url);
-  return code.trim() || null;
+  return { code: code?.trim() || null, stale: stale && code === null };
 }
 
 /** Whether a wallet may hire here: false only while the desk is invite only and the wallet is not on its list. */
@@ -46,7 +53,7 @@ export function useInviteGate(renewing: boolean): boolean {
 
 /** Redeeming the code an invite link carried: connect, sign, and on to the build sheet. */
 export function RedeemInvite() {
-  const { invite, invited, wallet, session, connect, redeemed, config } = useApp();
+  const { invite, staleInvite, invited, wallet, session, connect, redeemed, config } = useApp();
   const [state, setState] = useState<"idle" | "signing" | "done" | "gone">("idle");
   const [error, setError] = useState<unknown>(null);
   if (state === "gone") return null;
@@ -61,7 +68,15 @@ export function RedeemInvite() {
       </Notice>
     );
   }
-  if (!invite || config.inviteOnly !== true || invited === true) return null;
+  if (config.inviteOnly !== true || invited === true) return null;
+  if (staleInvite && !invite) {
+    return (
+      <Notice title="This invite link is out of date" role="status">
+        <p>Ask the person who sent it for a new link. Nothing was recorded.</p>
+      </Notice>
+    );
+  }
+  if (!invite) return null;
   const sign = async () => {
     if (!session) return;
     setError(null);

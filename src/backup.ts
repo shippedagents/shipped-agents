@@ -13,6 +13,7 @@ import { dropWaitingEvents } from "./alerts.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
+import { expireCodes } from "./invites.ts";
 import { acceptProxied, proxyList } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import { BackupError, backupBlobs, backupFrames, EpochMismatch, isEnd, occupied, RESTORING, restore, settleRestore, shred, type BackupFile, type Sealer } from "./seal.ts";
@@ -241,12 +242,16 @@ function leftByACrash(dir: string): string[] {
   });
 }
 
-/** A restored store's alert events wait for a webhook on behalf of a desk that no longer exists, so they are dropped. */
+/**
+ * A restored store's alert events wait for a webhook on behalf of a desk that no longer exists, so they are dropped.
+ * Its invite codes are expired: the backup cannot know which were spent after it was taken, so none is trusted again.
+ */
 function dropRestoredAlerts(dataDir: string, log: Logger) {
   if (!existsSync(join(dataDir, STORE))) return;
   const db = new DatabaseSync(join(dataDir, STORE));
   try {
     log.info("restore: dropped the alert events the backup held", { events: dropWaitingEvents(db) });
+    log.info("restore: expired the invite codes the backup held; make new ones for anyone who still needs one", { codes: expireCodes(db, Math.floor(Date.now() / 1000)) });
   } finally {
     db.close();
   }

@@ -6,9 +6,10 @@ import { loadDesk } from "./desk.ts";
 import { takeInvite } from "./invite.tsx";
 import { createWallets } from "./wallet.ts";
 
+// First, before the page asks anything of the desk or a wallet.
+const invite = takeInvite();
 const mount = document.getElementById("app")!;
 const wallets = createWallets();
-const invite = takeInvite();
 
 async function boot() {
   try {

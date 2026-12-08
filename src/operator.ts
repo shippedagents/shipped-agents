@@ -338,7 +338,8 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
     const { code, view } = list().code({ uses, expiresAt: Math.floor(Date.now() / 1000) + expiresIn, note: who });
     // The code is in this answer and nowhere else: the store keeps its hash, and the log names it by that alone.
     log.info("ops: invite code made", { id: view.id, uses, expiresAt: view.expiresAt });
-    return c.json({ code, link: `${config.publicUrl}/hire?invite=${code}`, ...view }, 201);
+    // In the fragment, which a browser never sends: not to the ingress, a link preview or any Referer.
+    return c.json({ code, link: `${config.publicUrl}/hire#invite=${code}`, ...view }, 201);
   });
   app.post("/pause", async (c) => {
     const { reason } = bodyOf(reasonBody, await body(c));

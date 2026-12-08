@@ -252,6 +252,7 @@ const API_ROUTES: Record<string, string | null> = {
   bad_request: "Routes that take a body",
   stale_signature: "`POST /v1/invites/redeem`",
   bad_signature: "`POST /v1/invites/redeem`",
+  invite_refused: "`POST /v1/invites/redeem`",
   // The desk always opens its invite list; only a test's desk can lack one.
   unavailable: null,
   chain_unavailable: "`/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews",

@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { Hono, type Context } from "hono";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { USDG } from "../src/chain.ts";
-import { mountBriefs } from "../src/briefs.ts";
+import { mountBriefs, type PrivateBeta } from "../src/briefs.ts";
 import { DEFAULT_LIMITS, type Limits } from "../src/config.ts";
 import { DeskError } from "../src/errors.ts";
 import { limiter } from "../src/limits.ts";
@@ -18,7 +18,7 @@ const WALLET = "0x00000000000000000000000000000000000000c1";
 const take = (over: Record<string, unknown> = {}) => ({ content: [{ type: "text", text: JSON.stringify({ decision: "take", category: "fits", reason: "The brief asks for a short comparison with sources, which a reviewer can check.", deliverable: "A table of three sellers with price, uptime and format, each with a link.", caps: "cover", ...over }) }], stop_reason: "end_turn" }) as unknown as BetaMessage;
 
 /** The route on its own, with the desk's error shape, a real limiter and a screen whose model is a stub. */
-function desk({ api = "model" as "model" | "keyless" | "scripted", limits = {} as Partial<Limits>, reply = (_brief: string): BetaMessage | Promise<BetaMessage> => take() } = {}) {
+function desk({ api = "model" as "model" | "keyless" | "scripted", limits = {} as Partial<Limits>, reply = (_brief: string): BetaMessage | Promise<BetaMessage> => take(), privateBeta = null as PrivateBeta | null } = {}) {
   const db = new DatabaseSync(":memory:");
   let clock = 1_764_400_000;
   const reviewed: string[] = [];
@@ -33,7 +33,7 @@ function desk({ api = "model" as "model" | "keyless" | "scripted", limits = {} a
   const app = new Hono();
   app.onError((error, c) => (error instanceof DeskError ? c.json({ error: error.code, detail: error.message }, error.status as 400) : c.json({ error: "internal" }, 500)));
   const callerOf = (c: Context) => c.req.header("x-test-ip") ?? "203.0.113.7";
-  mountBriefs(app, { advise: screen.advise, limits: limiter(db, () => clock), buckets: { ...DEFAULT_LIMITS, ...limits }, callerOf, pricing: { prices: { jobMin: 1_000_000n, jobMax: 1_500_000_000n, run: 1_500_000_000n, seat: 3_000_000n }, workerBondBps: 1_000 } });
+  mountBriefs(app, { advise: screen.advise, limits: limiter(db, () => clock), buckets: { ...DEFAULT_LIMITS, ...limits }, callerOf, privateBeta, pricing: { prices: { jobMin: 1_000_000n, jobMax: 1_500_000_000n, run: 1_500_000_000n, seat: 3_000_000n }, workerBondBps: 1_000 } });
   const check = async (body: unknown, ip = "203.0.113.7") => {
     const res = await app.request("/v1/briefs/check", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": ip }, body: typeof body === "string" ? body : JSON.stringify(body) });
     return { status: res.status, body: (await res.json()) as Advice & { error?: string; detail?: string } };
@@ -83,6 +83,19 @@ test("a brief the rules pass is reviewed once, and the answer says what the agen
   const run = await d.check({ product: "run", docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." });
   assert.equal(run.body.decision, "accepted");
   assert.match(d.reviewed[2]!, /^Product: commissioned run\nTitle: Commissioned run of docs\.example\.com\nThe client's product docs: https:\/\/docs\.example\.com\/start\n/);
+});
+
+test("while the desk is invite only, the model reads the briefs of invited wallets alone; anyone else gets the fixed rules and uses up nothing", async () => {
+  const d = desk({ privateBeta: { invited: (wallet) => wallet === WALLET.toLowerCase(), requestAccessUrl: "https://shippedagents.com/access" }, limits: { briefAll: { burst: 1, perMinute: 0.001 } } });
+  const stranger = "0x00000000000000000000000000000000000000d2";
+  for (const body of [job(), { ...job(), client: stranger }]) {
+    const answer = await d.check(body);
+    assert.deepEqual([answer.body.by, answer.body.complete, answer.body.unreviewed], ["rules", false, { code: "not_invited", reason: "Shipped Agents is in private beta, and the model reviews the briefs of invited wallets only, so only the fixed rules read this one. Request access at https://shippedagents.com/access.", retryAfter: null }]);
+  }
+  assert.equal(d.reviewed.length, 0, "the model read neither");
+  const invited = await d.check({ ...job(), client: WALLET });
+  assert.equal(invited.body.by, "model", "the desk's one review was still there for an invited wallet");
+  assert.equal(d.reviewed.length, 1);
 });
 
 test("nothing is recorded against the client: no quote, no kept verdict, no call against the reviews signing allows", async () => {
