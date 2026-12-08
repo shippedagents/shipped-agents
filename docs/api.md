@@ -321,7 +321,7 @@ Answers:
 
 ### `GET /v1/tasks/{id}/report`
 
-The attested report. A parties report needs the client's or reviewer's signature in X-Wallet headers.
+The attested report. The desk holds it and can read it. A job delivered in two steps keeps it sealed until the chain shows the work accepted, and answers 403 sealed to everyone until then. A parties report needs the client's or reviewer's signature in X-Wallet headers.
 
 Signed: **wallet**.
 
@@ -360,7 +360,7 @@ Answers:
 - `200` The evidence document.
 - `400` The read proof is malformed.
 - `401` Sign the read request.
-- `403` Only the client and the reviewer read this task's evidence.
+- `403` Only the client and the reviewer read this task's evidence (not_a_party); or it is sealed with the report (sealed).
 - `404` No evidence with that number.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -383,7 +383,7 @@ Answers:
 - `200` Step one, exactly as hashed on the job's evidence.
 - `400` The read proof is malformed.
 - `401` Sign the read request.
-- `403` Only the client and the reviewer read step one of this delivery.
+- `403` Only the client and the reviewer read step one of this delivery, and for a job Shipped's council reviews, the council's members with their own keys.
 - `404` Not delivered yet, or a report delivered whole with no step one.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -391,7 +391,7 @@ Answers:
 
 ### `GET /v1/tasks/{id}/envelope`
 
-The report's public envelope: its hashes and attestation without the body.
+The report's public envelope: its hashes and attestation without the body. A private hire's envelope, and one first served while a job's report is sealed, carries a fixed line in place of the agent's summary.
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
@@ -399,7 +399,7 @@ The report's public envelope: its hashes and attestation without the body.
 
 Answers:
 
-- `200` The envelope, exactly as hashed on the job's evidence.
+- `200` The envelope, exactly as first served. For a report delivered whole, its hash is the job's evidence; for a job delivered in two steps, step one's is.
 - `404` No report yet.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

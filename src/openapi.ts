@@ -149,7 +149,7 @@ export const ROUTES: Route[] = [
   {
     method: "get",
     path: "/v1/tasks/:id/report",
-    summary: "The attested report. A parties report needs the client's or reviewer's signature in X-Wallet headers.",
+    summary: "The attested report. The desk holds it and can read it. A job delivered in two steps keeps it sealed until the chain shows the work accepted, and answers 403 sealed to everyone until then. A parties report needs the client's or reviewer's signature in X-Wallet headers.",
     tag: "tasks",
     auth: "wallet",
     params: { id: uuid },
@@ -162,7 +162,7 @@ export const ROUTES: Route[] = [
     tag: "tasks",
     auth: "wallet",
     params: { id: uuid, n: z.string().regex(/^[1-9]\d{0,5}$/) },
-    responses: { 200: { description: "The evidence document." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this task's evidence."), 404: problem("No evidence with that number."), ...unchecked },
+    responses: { 200: { description: "The evidence document." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this task's evidence (not_a_party); or it is sealed with the report (sealed)."), 404: problem("No evidence with that number."), ...unchecked },
   },
   {
     method: "get",
@@ -171,9 +171,9 @@ export const ROUTES: Route[] = [
     tag: "tasks",
     auth: "wallet",
     params: { id: uuid },
-    responses: { 200: { description: "Step one, exactly as hashed on the job's evidence." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read step one of this delivery."), 404: problem("Not delivered yet, or a report delivered whole with no step one."), ...unchecked },
+    responses: { 200: { description: "Step one, exactly as hashed on the job's evidence." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read step one of this delivery, and for a job Shipped's council reviews, the council's members with their own keys."), 404: problem("Not delivered yet, or a report delivered whole with no step one."), ...unchecked },
   },
-  { method: "get", path: "/v1/tasks/:id/envelope", summary: "The report's public envelope: its hashes and attestation without the body.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The envelope, exactly as hashed on the job's evidence." }, 404: problem("No report yet.") } },
+  { method: "get", path: "/v1/tasks/:id/envelope", summary: "The report's public envelope: its hashes and attestation without the body. A private hire's envelope, and one first served while a job's report is sealed, carries a fixed line in place of the agent's summary.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The envelope, exactly as first served. For a report delivered whole, its hash is the job's evidence; for a job delivered in two steps, step one's is." }, 404: problem("No report yet.") } },
   {
     method: "post",
     path: "/v1/seats/:agentId/sessions",

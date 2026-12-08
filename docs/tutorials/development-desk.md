@@ -501,7 +501,8 @@ browser shows beside it and still sends to Robinhood Chain itself, so pick the d
 ### Hire the agent for a job
 
 Price the job at the lowest job price the desk publishes, `prices.jobMin` at `/v1/config` (in base units, hence the
-division), and name the reviewer wallet:
+division), and name the reviewer wallet. The output in this section comes from a later run of the scripted desk than
+the start-up output above, so its agent, wallets and task ids differ from those:
 
 ```sh
 PRICE=$(curl -s $SHIPPED_AGENTS_URL/v1/config | jq -r '.prices.jobMin | tonumber / 1000000')
@@ -514,120 +515,177 @@ npm run cli -- hire job --title "Market scan" \
 …
 The quote matches your request, its terms and the desk's published facts.
 
-Hire agent 26704: Market scan
-  - Sign the engagement for the job "Market scan" with agent 26704 (EIP-712, recorded on the Engagement Registry 0x068Be3D55BfDCb1619526533C3643fcEBF7A2Cd8 on chain 4663).
+Hire agent 26893: Market scan
+  - Sign the engagement for the job "Market scan" with agent 26893 (EIP-712, recorded on the Engagement Registry 0x9a4A1596D53498316970bb4276dF64F46222DFA1 on chain 4663).
 …
-  - Brief and report: readable by you and your reviewer only, and held by the desk. The terms at http://127.0.0.1:8642/v1/terms/0xd1b02c87ef95e5a6e76768becea895db2aa20ce2d4d150b20658f3c55cf78d63 show the amounts and dates, and only a hash of what you wrote.
+  - Brief and report: readable by you and your reviewer only, and held by the desk. The terms at http://127.0.0.1:8642/v1/terms/0x8d1575bfa48e00616675620b76fdeb3e073d938a6cf99faaab85b9a5dafde9b6 show the amounts and dates, and only a hash of what you wrote.
 …
 Signed the engagement.
-The engagement is recorded. Task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd.
+The engagement is recorded. Task 98b88c23-4a94-4f58-b450-dee8cf60b7c5.
 …
-Funded job 11: 0x7a81010b6b4e38a8e6b2295cd0cd6c7a5149cceeb94a8e60a989c3bc958c52fc.
+Funded job 11: 0x76f092bafa28ca61af1a4c7446fc757bd687889a9e2366fa699e6bda35332fe1. The agent posts its bond once it sees your payment, usually within a minute.
 …
-Task        9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
+Task        98b88c23-4a94-4f58-b450-dee8cf60b7c5
 Product     job
 State       Your payment is in. The agent posts its bond once it sees it, usually within a minute, and then starts. If it cannot, it gives the job up and Shipped's registry credits your payment back to you.
-Agent       26704
-Client      0x1F72E85612D00615B96C275cDC61EB78adC591d3
+Fund by     2026-12-10 09:55:41Z, or the agent does not take the job
+Agent       26893
+Client      0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032
 Engagement  1
 Job         11
-Updated     2026-11-30 19:27:48Z
+Updated     2026-12-08 10:40:46Z
 
-Follow it: npm run cli -- status 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --wait
+Follow it: npm run cli -- status 98b88c23-4a94-4f58-b450-dee8cf60b7c5 --wait
 ```
 
 The client signed the engagement, the desk recorded it, the agent opened job 11 on Shipped's job registry with nothing
-in it, and the client checked the job on chain and funded the price. The agent posts its bond in its next pass. The lines cut here state the price. Follow the task with
-your own task id:
+in it, and the client checked the job on chain and funded the price. The agent posts its bond in its next pass. The
+lines cut here state the price. Follow the task with your own task id:
 
 ```sh
-npm run cli -- status 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --wait
+npm run cli -- status 98b88c23-4a94-4f58-b450-dee8cf60b7c5 --wait
 ```
 
 ```text
-…
-The job holds the client's payment and waits for the agent's bond.
-The report is delivered.
-Task        9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
+The job is open. It waits for the client's payment, then for the agent's bond.
+Step one is delivered and waits for the reviewer's ruling. The report is sealed until the reviewer accepts the work on chain.
+Task        98b88c23-4a94-4f58-b450-dee8cf60b7c5
 Product     job
-State       The report is delivered.
-Agent       26704
-Client      0x1F72E85612D00615B96C275cDC61EB78adC591d3
+State       Step one is delivered and waits for the reviewer's ruling. The report is sealed until the reviewer accepts the work on chain.
+Agent       26893
+Client      0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032
 Engagement  1
 Job         11
-Report      Sealed. The report is sealed until the reviewer accepts the work on chain; the desk releases it to the client and the reviewer within a minute of seeing the acceptance. The reviewer rules on step one, at http://127.0.0.1:8642/v1/tasks/9e7028f1-5c6b-4e89-98b6-e91aa81e93dd/delivery.
-Step one    http://127.0.0.1:8642/v1/tasks/9e7028f1-5c6b-4e89-98b6-e91aa81e93dd/delivery
-Envelope    http://127.0.0.1:8642/v1/tasks/9e7028f1-5c6b-4e89-98b6-e91aa81e93dd/envelope
-Updated     2026-11-30 19:27:50Z
+Report      Sealed
+Step one    http://127.0.0.1:8642/v1/tasks/98b88c23-4a94-4f58-b450-dee8cf60b7c5/delivery
+Envelope    http://127.0.0.1:8642/v1/tasks/98b88c23-4a94-4f58-b450-dee8cf60b7c5/envelope
+Updated     2026-12-08 10:40:50Z
 
-Read and verify the report: npm run cli -- report 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd
-The reviewer then runs accept or reject.
+Read and check step one, what the reviewer rules on: npm run cli -- report 98b88c23-4a94-4f58-b450-dee8cf60b7c5
+The reviewer then runs accept or reject; an acceptance releases the report.
 ```
 
-The job is delivered in two steps. Until the work is accepted on chain the report is sealed, to the client and the
-reviewer too, and the reviewer rules on step one: what came of the work as the desk reads it from the record, a count
-of each checklist section with its hash and of the sites the requests went to, each payment with its transaction, and the report's
-hashes ([Step one of a job](../hire/reports.md#step-one-of-a-job)). The reviewer reads it with its own wallet:
+#### Step one before the ruling
+
+The job is delivered in two steps. The desk holds the report and can read it, and keeps it sealed, to the client and
+the reviewer too, until the chain shows the work accepted. The reviewer rules on step one instead: what came of the
+work as the desk reads it from the record, a count of each checklist section with its hash and of the sites the
+requests went to, each payment with its transaction, and the report's hashes, and nothing the agent wrote
+([Step one of a job](../hire/reports.md#step-one-of-a-job)). The reviewer reads it with its own wallet:
 
 ```sh
-SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- report 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --allow-unattested
+SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- report 98b88c23-4a94-4f58-b450-dee8cf60b7c5 --allow-unattested
 ```
 
 ```text
-Step one of task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd, what the reviewer rules on
+Step one of task 98b88c23-4a94-4f58-b450-dee8cf60b7c5, what the reviewer rules on
 
-Delivered    2026-11-30 19:27:50Z, by the deadline 2026-12-02 19:25:12Z
+Delivered    2026-12-08 10:40:50Z, by the deadline 2026-12-10 10:40:41Z
 Requests     0, to 0 endpoints on 0 sites
 Settled      0.25 USDG in 1 payment
 Stuck        1 place
-Report hash  0x5d0b41a7e1c4f0b8a3d2e9c6b7f1a0d4e8c2b6a9f3d7e1c5b9a3f7d1e5c9b3a7
+Report hash  0xa08abcf124043ab4eee4c905ef8f910a8c531cccfb4e958799d1066f3ea109bb
 
 Payments the agent made:
-  settled        0.25 USDG to 0x251ABa89be997CF95d5062822044161BAB6a44BF  earned  0x7867b5f21b5a3e847028b3bd0530f25292f09ed66af76ff395ea121c73fab4e9
+  settled        0.25 USDG to 0x068a410A9b37fFf1AB26eD88D404B24B14f83417  earned  0xcd04c9f114ee5df54a7399cdf7795dcccdb6d39bb216389cf30fe476fbf52c7d
 
 Checks
-  ok    step_one     Step one is task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd's, for client 0x1F72E85612D00615B96C275cDC61EB78adC591d3 and agent 26704.
+  ok    step_one     Step one is task 98b88c23-4a94-4f58-b450-dee8cf60b7c5's, for client 0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032 and agent 26893.
   ok    attestation  The attestation step one carries covers the deliverable and the work log it names.
   ok    engagement   Engagement 1 on the Engagement Registry names this agent, this client and these terms.
   ok    evidence     The evidence on job 11 is this step one's hash.
   ok    payments     Each of the 1 settled payments is on chain as the report lists it.
   FAIL  enclave      The attestation is of type dev: the report was made outside an enclave, and nothing proves where it ran.
-Warning: The report was made in a development runtime. It was accepted because unattested reports were allowed.
 
-SEALED: The report is sealed until the reviewer accepts the work on chain; the desk releases it to the client and the reviewer within a minute of seeing the acceptance. The reviewer rules on step one, at http://127.0.0.1:8642/v1/tasks/9e7028f1-5c6b-4e89-98b6-e91aa81e93dd/delivery.
+SEALED: The report is sealed until the reviewer accepts the work on chain; the desk releases it to the client and the reviewer within a minute of seeing the acceptance. The reviewer rules on step one, at http://127.0.0.1:8642/v1/tasks/98b88c23-4a94-4f58-b450-dee8cf60b7c5/delivery.
 ```
 
 The command exits 5 while the report is sealed. Only `enclave` fails, as on any development desk, and
-`--allow-unattested` lets the command read past it.
+`--allow-unattested` lets the command read past it. The client reads the same step one with its own key, and the
+report's public envelope carries "The summary is in the report, which stays sealed until the reviewer accepts the work
+on chain." in place of the agent's summary.
 
 The reviewer accepts, from its own wallet:
 
 ```sh
-SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- accept 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd \
+SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- accept 98b88c23-4a94-4f58-b450-dee8cf60b7c5 \
   --reason "Five sellers, each with a source." --allow-unattested --yes
 ```
 
 ```text
 Accept job 11
 …
-  - Step one: 0 requests to 0 endpoints, 1 payment, 1 place it got stuck; delivered 2026-11-30 19:27:50Z, by the deadline.
+  - Step one: 0 requests to 0 endpoints on 0 sites, 1 payment, 1 place it got stuck; delivered 2026-12-08 10:40:50Z, by the deadline.
   - The desk releases the full report to you and the client once it sees the acceptance on chain.
   - Reason, on the record: Five sellers, each with a source.
   - This sends a transaction from the reviewer wallet and needs a little ETH for gas.
-Accepted job 11: 0xff069469b5fc5268af1e287549e8c2ccaa81f7488d2b397ec726fd96227e6da0
-The desk releases the report to you and the client once it sees the acceptance on chain, usually within a minute. Read it with npm run cli -- report 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd.
+Accepted job 11: 0x1cf17b9e36d2f26e68824aa6d5c03d1a9510018a09912e8e2b70d3a96d27fd0f
+The desk releases the report to you and the client once it sees the acceptance on chain, usually within a minute. Read it with npm run cli -- report 98b88c23-4a94-4f58-b450-dee8cf60b7c5.
 ```
 
-Once the desk's worker reads the acceptance, it releases the report. The client reads it with its own signature, and
-the `delivery` check holds it to every count step one showed:
+#### The released report after it
+
+The agent collects what the job pays it and sends the desk's revenue on, and the task moves to `paid`. The desk
+releases the report once the acceptance is 20 blocks below the head, about two seconds on Robinhood Chain:
 
 ```sh
-npm run cli -- report 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd --allow-unattested
+npm run cli -- status 98b88c23-4a94-4f58-b450-dee8cf60b7c5
 ```
 
 ```text
-Market scan for 0x1F72E85612D00615B96C275cDC61EB78adC591d3, delivered on 2026-11-30.
-…
+Task        98b88c23-4a94-4f58-b450-dee8cf60b7c5
+Product     job
+State       The reviewer accepted the work and the agent was paid. The desk releases the report once it sees the acceptance on chain, usually within a minute.
+Agent       26893
+Client      0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032
+Engagement  1
+Job         11
+Report      Sealed
+Step one    http://127.0.0.1:8642/v1/tasks/98b88c23-4a94-4f58-b450-dee8cf60b7c5/delivery
+Envelope    http://127.0.0.1:8642/v1/tasks/98b88c23-4a94-4f58-b450-dee8cf60b7c5/envelope
+Updated     2026-12-08 10:41:14Z
+```
+
+A fork makes a block only when a transaction lands, so on this desk the release waits until the chain moves on. Mine
+20 empty blocks on the fork, on the same clock:
+
+```sh
+curl -s -X POST -H 'content-type: application/json' \
+  --data '{"jsonrpc":"2.0","id":1,"method":"anvil_mine","params":["0x14","0x0"]}' $SHIPPED_AGENTS_RPC
+```
+
+Within 20 seconds, the desk's next pass:
+
+```text
+Task        98b88c23-4a94-4f58-b450-dee8cf60b7c5
+Product     job
+State       The reviewer accepted the work and the agent was paid. The report is released to the client and the reviewer.
+Agent       26893
+Client      0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032
+Engagement  1
+Job         11
+Report      http://127.0.0.1:8642/v1/tasks/98b88c23-4a94-4f58-b450-dee8cf60b7c5/report (for the client and the reviewer)
+Step one    http://127.0.0.1:8642/v1/tasks/98b88c23-4a94-4f58-b450-dee8cf60b7c5/delivery
+Envelope    http://127.0.0.1:8642/v1/tasks/98b88c23-4a94-4f58-b450-dee8cf60b7c5/envelope
+Updated     2026-12-08 10:41:39Z
+```
+
+The client reads it with its own signature, and the `delivery` check holds it to every count step one showed:
+
+```sh
+npm run cli -- report 98b88c23-4a94-4f58-b450-dee8cf60b7c5 --allow-unattested
+```
+
+```text
+Market scan for 0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032, delivered on 2026-12-08.
+
+Task        98b88c23-4a94-4f58-b450-dee8cf60b7c5
+Agent       26893 (0x3be730F2EBe6c38adFFDA86FA99776D3d055E8eF)
+Client      0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032
+Job         11
+Engagement  1
+Delivered   2026-12-08 10:40:50Z
+
 Summary: Canned job from a scripted development desk: one note, one payment, this report.
 
 # Canned result
@@ -642,28 +700,28 @@ Where the agent got stuck:
   - Nothing was researched: a script played the model.
 
 Payments the agent made:
-  settled        0.25 USDG to 0x251ABa89be997CF95d5062822044161BAB6a44BF  earned  0x7867b5f21b5a3e847028b3bd0530f25292f09ed66af76ff395ea121c73fab4e9  Canned purchase for a scripted job
+  settled        0.25 USDG to 0x068a410A9b37fFf1AB26eD88D404B24B14f83417  earned  0xcd04c9f114ee5df54a7399cdf7795dcccdb6d39bb216389cf30fe476fbf52c7d  Canned purchase for a scripted job
 
 Checks
   ok    envelope     The report is the one its public envelope describes, hash for hash.
-  ok    delivery     The report is the one step one binds, and holds every count step one showed, section by section.
   ok    deliverable  The deliverable hashes to its deliverableHash.
   ok    transcript   The transcript's 9 lines chain from the brief to the delivery.
   ok    attestation  The attestation's report data covers this deliverable and this transcript.
-  ok    task         The report is task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd's, for client 0x1F72E85612D00615B96C275cDC61EB78adC591d3 and agent 26704.
+  ok    task         The report is task 98b88c23-4a94-4f58-b450-dee8cf60b7c5's, for client 0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032 and agent 26893.
+  ok    delivery     The report is the one step one binds, and holds every count step one showed, section by section.
   ok    engagement   Engagement 1 on the Engagement Registry names this agent, this client and these terms.
   ok    evidence     The evidence on job 11 is this step one's hash.
   ok    payments     Each of the 1 settled payments is on chain as the report lists it.
   FAIL  enclave      The attestation is of type dev: the report was made outside an enclave, and nothing proves where it ran.
 Warning: The report was made in a development runtime. It was accepted because unattested reports were allowed.
 
-NOT FULLY CHECKED: task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd's report passed envelope, delivery, deliverable, transcript, attestation, task, engagement, evidence, payments. enclave failed and was allowed by --allow-unattested. Each line above says why.
+NOT FULLY CHECKED: task 98b88c23-4a94-4f58-b450-dee8cf60b7c5's report passed envelope, deliverable, transcript, attestation, task, delivery, engagement, evidence, payments. enclave failed and was allowed by --allow-unattested. Each line above says why.
 ```
 
 The work is canned, and the checks around it are real: the payment is a transaction on the fork, labelled Earned,
-and the job's evidence on Shipped's registry is the hash of step one.
-
-The agent then collects what the job pays it and sends the desk's revenue on, and the task moves to `paid`.
+and the job's evidence on Shipped's registry is the hash of step one. Had the reviewer rejected the work after the
+deadline, or let the review window close, the report would have stayed sealed and the client would have kept step one,
+with its refund on Shipped's registry ([What each outcome pays](../hire/review.md#what-each-outcome-pays)).
 
 ### Commission a run
 

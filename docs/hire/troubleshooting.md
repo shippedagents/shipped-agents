@@ -58,7 +58,7 @@ The CLI prints the `detail` and exits with code 1. The library throws a `DeskRef
 | 2 | A flag, an argument or the wallet setup needs changing. | A missing `--reason`, `--max` missing on a run or a seat, an amount with more than six decimals, a malformed `SHIPPED_AGENTS_KEY`, a key and a keystore both set. |
 | 3 | A check failed: the CLI refused to sign or pay, or a report did not verify. | A quote that differs from its terms, a price over `--max`, a report that fails a check. |
 | 4 | Not confirmed. Nothing was signed or paid. | You answered no at `Sign and pay? [y/N]`, or there was no terminal to ask in and no `--yes`. |
-| 5 | `status --wait` reached `--timeout` before the task finished. | |
+| 5 | `status --wait` reached `--timeout` before the task finished, or `report` found the report sealed and printed step one. | A job's report before its acceptance is on chain. |
 
 A refusal from Shipped's job registry, while funding or ruling on a job, prints what was not sent and what to do, as
 [Funding a job](#funding-a-job) shows. `verify` has codes of its own ([Verifying](../verify.md)).
@@ -76,6 +76,7 @@ Every error the library throws is a `ShippedError`, with a stable `code` and a m
 | `CheckFailed` | `check_failed` | A check before signing or paying found a difference. `check` names it. Nothing was signed. |
 | `OverLimit` | `over_limit` | The payment is over your `maxPrice` or what is left of your `limit`. Carries `limit` and `wanted`. Nothing was signed. |
 | `Declined` | `declined` | Your `confirm` returned false. Nothing was signed or paid. |
+| `Sealed` | `sealed` | `report` on a job delivered in two steps before its report is released. `state` is `sealed`, or `releasing` once the job is accepted on chain; read step one with `delivery`. |
 
 Other codes on a plain `ShippedError`:
 
@@ -118,7 +119,8 @@ None of these refusals charges you. Where a payment of yours is already under wa
 | `bad_request` | 400 | The body is not JSON, has a field the desk does not know, or a field breaks its rule. The detail names each field, such as `brief: Write the brief in 20 to 1,500 characters.; request: Unrecognized key: "price"`. | Fix each field it names. |
 | `bad_deadline` | 400 | A job's deadline is less than an hour or more than 14 days away, or, on a desk with a longer `minWorkSeconds`, too close to fund in time; the detail names the least. | Pick a deadline in that range. |
 | `below_minimum`, `above_maximum` | 400 | A job's price is outside the desk's range. The detail names the bound. | Read `prices.jobMin` and `prices.jobMax` at `/v1/config`. |
-| `reviewer_is_client` | 400 | The reviewer is the client wallet. The CLI refuses this before asking (exit 2). | Name the council or another wallet. |
+| `reviewer_is_client` | 400 | The reviewer is the client wallet. The CLI refuses this before asking (exit 2). | Name another wallet of yours. |
+| `council_unavailable` | 400 | The job names Shipped's council, and this desk does not offer it: the council does not read step one yet. `/v1/config` shows `council: false`. | Name a second wallet of yours as the reviewer. |
 | `fee_over_cap` | 400 | The council's fee is more than a tenth of the price and the bond. The detail names the least that works. | Raise the price, or name a reviewer wallet, which has no fee. |
 | `bad_payees` | 400 | `ownPayees` lists the client itself. | Leave it out: the client always counts as its own. |
 | `bad_brief`, `bad_title` | 400 | On chain, the job's brief with its tag passes 2,048 bytes, or the title passes 96 bytes. | Shorten it: a multi-byte character takes more than one byte. |
@@ -140,6 +142,7 @@ None of these refusals charges you. Where a payment of yours is already under wa
 | `bad_signature` | 401 | The signature is not the client's over this quote's typed data, or it comes from a smart account that is not deployed yet. | Sign `typedData` exactly as the quote returned it, with the client wallet, and deploy a smart account before it signs. |
 | `insufficient_usdg` | 409 | The client wallet holds less USDG than this job and its other unfunded jobs need. The quote stays open. | Add USDG, then run `npm run cli -- hire job --resume <quoteId>` before the quote expires. |
 | `wrong_route` | 400 | A job sent to `/pay`, or a run or seat to `/accept`. | Use the address in the quote's `next`. |
+| `council_unavailable` | 400 | The quote names Shipped's council, and the desk stopped offering it after the quote was made. Nothing was signed or recorded. | Ask for a new quote that names a second wallet of yours. |
 | `unknown_quote` | 404 | No quote has that id. | Ask for a quote first. |
 | `agent_unavailable` | 503 | The agent cannot take this job now. The detail says why: it was retired, it is short of ETH or USDG for the job, the bond does not fit its spending limits, or work it already took on keeps it busy. In the last case the answer names the earliest deadline it could take (`earliestDeadline`) and has no `Retry-After`. | Ask for a new quote after `Retry-After`, with a lower price when the detail names the spending limits, or with the deadline it names. |
 | `not_opened` | 503 | The job could not be opened; the detail says why, such as the agent's bond refused by its own spending caps. | Ask for a new quote; a lower price may be needed. Nothing was funded. |
@@ -177,6 +180,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | --- | --- | --- |
 | `not_found` (404) | No task has that id on this desk. | Check the id and the desk address. |
 | `not_delivered` (404) | The report is not ready. | Follow the task until it is delivered. |
+| `sealed` (403) | The job is delivered in two steps, and its report is held until the chain shows the work accepted. The detail says why and where step one is; it says the same after a rejection, a silence or a ruling that the job cannot be judged, which keep the report sealed. | Read step one (`npm run cli -- report <taskId>` prints it and exits 5). After an acceptance the desk releases the report within a minute; if it is still sealed a working day later, tell the desk's operator, with the acceptance and step one's hash on the job. |
 | `signature_required`, `bad_signature` (401) | A private report or a seat read without a valid read proof. | Sign the four lines the detail gives with the client's or reviewer's wallet ([The Desk line](../reference/authentication.md#the-desk-line)). |
 | `stale` (401) | The signed time is more than five minutes from the desk's clock (ten for a seat action). | Check your clock and sign again. |
 | `not_a_party` (403) | The wallet is neither the client nor the job's reviewer. | Read with the client or reviewer wallet. |
@@ -186,6 +190,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | `Shipped's registry owes <wallet> no USDG. Nothing was withdrawn.` (`nothing_owed`) | The balance was withdrawn between `withdraw`'s read and its transaction, by a second `withdraw` or a `withdrawFor` call. | Nothing to do: the money went to the same wallet. |
 | `The report failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. …` (exit 3) | `accept` without `--allow-unattested` on a development desk, whose reports carry no attestation. | Read it with `npm run cli -- report <taskId> --allow-unattested`, then accept again with `--allow-unattested`. |
 | `The report failed verification (…). Nothing was sent.` (exit 3) | `accept` on a report that fails any other check. | Read it with `npm run cli -- report <taskId>` first ([Read and verify a report](reports.md)); `accept --force` accepts it anyway. |
+| `The evidence on job <id> was not checked against step one: Could not be read from the chain: … Nothing was sent.` (exit 3) | `accept` could not read the job's evidence from the chain, so nothing ties step one to the job yet. | Try again once the RPC answers, or set `SHIPPED_AGENTS_RPC` to another endpoint; `accept --force` accepts without that check and names it in the confirmation. |
 
 ### Seats
 
