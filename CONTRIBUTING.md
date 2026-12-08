@@ -84,6 +84,9 @@ npm run rehearse:fork
 npm run smoke:desk
 ```
 
+The rehearsal runs its scenarios in groups, each on a fresh fork, because the public endpoint serves a forked block's
+state for only about ten minutes; a group that fails on fork trouble alone runs once more.
+
 When a route or its schema changes, regenerate the API reference with `npm run api-docs` (a test fails while
 `docs/api.md` is stale). When a setting, a command's help, an error code or an MCP tool changes, regenerate the
 references taken from the code with `node --disable-warning=ExperimentalWarning ops/docs-reference.ts`: it reads
