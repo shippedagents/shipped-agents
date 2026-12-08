@@ -13,7 +13,7 @@
 // the schedule's payees; USDC on Base by the exact scheme only. --pay fork pays the planted product on forks of Base
 // from a key made for the run and thrown away; --pay base pays a real product from the panel's own wallet.
 import { randomBytes } from "node:crypto";
-import { closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -27,7 +27,8 @@ import { BASE, USDC_BASE } from "../../src/chains.ts";
 import { priceOf } from "../../src/prices.ts";
 import { sameSite } from "../../src/tools.ts";
 import { certificates, FORK_USDC, heldOnBase, modelKey, runOne, type Paying, type Product, type RunCaps } from "../sweep.ts";
-import { checkCombined, combine, combinedMarkdown, disagreementsOf, evidenceFor, resultOf, type ModelApi, type Served, type StartRun } from "./combined.ts";
+import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, evidenceFor, resultOf, type Attempt, type ModelApi, type Served, type StartRun } from "./combined.ts";
+import type { Line } from "../../src/lines.ts";
 import { hostOf, PANEL_ENDPOINTS, PANEL_PLANTED } from "./faulty.ts";
 import { lockLedger, PANEL_CEILINGS, payingAccount, payLedger, PayRefused, settle, type Paid, type PayLedger } from "./pay.ts";
 import type { SweepRecord } from "./record.ts";
@@ -258,13 +259,59 @@ interface Spend {
 
 const say = (line: string) => console.log(line);
 
-/** The starts as the combined report reads them, from the files each start left. */
+/** The lines a desk wrote to its transcripts in `dataDir`, as far as they go: a line a crash cut short is left out. */
+export function transcriptIn(dataDir: string): Line[] {
+  const folder = join(dataDir, "transcripts");
+  if (!existsSync(folder)) return [];
+  const files = readdirSync(folder).filter((f) => f.endsWith(".jsonl"));
+  const lines = files.map((f) => readFileSync(join(folder, f), "utf8").split("\n").filter(Boolean).flatMap((line) => {
+    try {
+      return [JSON.parse(line) as Line];
+    } catch {
+      return [];
+    }
+  }));
+  return lines.sort((a, b) => (a[0]?.at ?? 0) - (b[0]?.at ?? 0)).flat();
+}
+
+const LETTERS = "abcdefghijklmnopqrstuvwxyz";
+const attemptFile = (dir: string, n: number, letter: string) => join(dir, `start-${n}.attempt-${letter}.json`);
+
+/**
+ * Keeps what an earlier attempt at start `n` left before the start runs again: a finished attempt's report, or the
+ * transcript of one that was cut off, as far as its desk wrote it. Returns the letter it is kept under, or null when no
+ * attempt began.
+ */
+export function keepAttempt(dir: string, n: number): string | null {
+  const file = (ext: string) => join(dir, `start-${n}${ext}`);
+  const data = file(".data");
+  let attempt: Omit<Attempt, "letter"> | null = null;
+  if (existsSync(file(".report.json"))) {
+    const report = JSON.parse(readFileSync(file(".report.json"), "utf8")) as Served;
+    attempt = { cut: false, transcript: report.transcript, payments: report.deliverable.payments };
+  } else if (existsSync(data) || existsSync(file(".desk.log"))) {
+    attempt = { cut: true, transcript: transcriptIn(data), payments: null };
+  }
+  let letter: string | null = null;
+  if (attempt) {
+    letter = [...LETTERS].find((l) => !existsSync(attemptFile(dir, n, l)))!;
+    writeFileSync(attemptFile(dir, n, letter), `${JSON.stringify({ ...attempt, letter }, null, 2)}\n`);
+    if (existsSync(file(".desk.log"))) renameSync(file(".desk.log"), join(dir, `start-${n}.attempt-${letter}.desk.log`));
+  }
+  for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) rmSync(file(ext), { force: true });
+  rmSync(data, { recursive: true, force: true });
+  return letter;
+}
+
+/** The starts as the combined report reads them, from the files each start left, its earlier attempts included. */
 export function startsIn(dir: string, models: readonly string[]): StartRun[] {
   return models.map((model, i) => {
-    const file = join(dir, `start-${i + 1}.report.json`);
-    const record = join(dir, `start-${i + 1}.record.json`);
+    const n = i + 1;
+    const file = join(dir, `start-${n}.report.json`);
+    const record = join(dir, `start-${n}.record.json`);
     const kept = existsSync(record) ? (JSON.parse(readFileSync(record, "utf8")) as SweepRecord).model : model;
-    return { n: i + 1, model: kept, report: existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Served) : null };
+    const attempts = [...LETTERS].map((l) => attemptFile(dir, n, l)).filter((f) => existsSync(f)).map((f) => JSON.parse(readFileSync(f, "utf8")) as Attempt);
+    return { n, model: kept, report: existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")) as Served) : null, ...(attempts.length ? { attempts } : {}) };
   });
 }
 
@@ -347,7 +394,9 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
         const n = i + 1;
         const file = `start-${n}`;
         if (existsSync(join(dir, `${file}.record.json`)) && !again.has(String(n))) continue;
-        for (const ext of [".record.json", ".report.json", ".md", ".desk.log"]) rmSync(join(dir, `${file}${ext}`), { force: true });
+        // An earlier attempt, cut off or finished, is kept with what it paid before the start runs again.
+        const earlier = keepAttempt(dir, n);
+        if (earlier) say(`Kept start ${n}'s earlier attempt as attempt ${earlier}.`);
         const worst = startWorstNanos(model);
         if (spend.totalNanos + worst > budget * 1e9) {
           say(`Stopped before start ${n}: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(worst)} would pass the ${budget} dollar budget.`);
@@ -368,7 +417,9 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
         say(`Start ${n} of ${count}, on ${model}...`);
         const paying: Paying = { mode, wallet, ledger, start: { key: startKey(wallet, { ledger, schedule, start: n, model, caps }), caps: () => startDeskCaps(leftOf(ledger, schedule.id, n, caps), caps) } };
         try {
-          const result = await runOne(product, { model, port, out: dir, ca: tls.ca, tls, key, paying, file, brief: panelBrief(schedule), caps: START_CAPS, urls: schedule.endpoints.map((e) => e.url), payTo: planted ? { [PANEL_PLANTED.id]: schedule.payees[0]!, [`${PANEL_PLANTED.id}-depth`]: schedule.payees[1] ?? schedule.payees[0]! } : {} });
+          const result = await runOne(product, { model, port, out: dir, ca: tls.ca, tls, key, paying, file, brief: panelBrief(schedule), caps: START_CAPS, urls: schedule.endpoints.map((e) => e.url), payTo: planted ? { [PANEL_PLANTED.id]: schedule.payees[0]!, [`${PANEL_PLANTED.id}-depth`]: schedule.payees[1] ?? schedule.payees[0]! } : {}, dataDir: join(dir, `${file}.data`) });
+          // The desk's data is kept only while a start may be cut off: its report holds everything from here.
+          rmSync(join(dir, `${file}.data`), { recursive: true, force: true });
           meter(file, model, result.nanos);
           say(`  ${result.record.outcome}; ${result.record.steps} steps, ${(result.record.seconds / 60).toFixed(1)} min, ${dollars(result.nanos)} USD; ${dollars(spend.totalNanos)} of ${budget} spent.`);
         } catch (error) {
@@ -408,16 +459,18 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
       return;
     }
     const results = starts.map((s) => resultOf(s, schedule.endpoints, caps));
+    // Every payment the wallet made for this panel goes in the report, under the start and attempt that made it.
+    const { placed, problems: untallied } = accountFor(starts, ledger.entries().filter((e) => e.panel === schedule.id));
     const { kept: disagreements, dropped } = await disagreementsOf({ api: api ?? (new Anthropic({ apiKey: key, maxRetries: 1 }).beta.messages as unknown as ModelApi), model: combineModel, results, starts, spend: (nanos) => meter("combined", combineModel, nanos) });
-    const combined = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results, disagreements, models: names.filter((m) => models.includes(m)) });
-    const problems = checkCombined(combined, evidenceFor(starts, { docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, networks: [BASE], caps }));
+    const combined = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results, disagreements, models: names.filter((m) => models.includes(m)), placed });
+    const problems = [...untallied, ...checkCombined(combined, evidenceFor(starts, { docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, networks: [BASE], caps, ledger: placed.map((p) => p.entry) }))];
     writeFileSync(join(out, "report.md"), combinedMarkdown(combined));
     // Kept as built, so a delivery sealed later for a job seals these words and asks no model again.
-    writeFileSync(join(out, "combined.json"), `${JSON.stringify({ title: combined.title, summary: combined.summary, body: combined.body, stuck: combined.stuck }, null, 2)}\n`);
+    writeFileSync(join(out, "combined.json"), `${JSON.stringify({ title: combined.title, summary: combined.summary, body: combined.body, stuck: combined.stuck, payments: combined.payments }, null, 2)}\n`);
     writeFileSync(join(out, "check.json"), `${JSON.stringify({ passed: problems.length === 0, problems, dropped }, null, 2)}\n`);
     say(`\nModel use: ${dollars(spend.totalNanos)} of ${budget} US dollars.`);
     if (problems.length) {
-      say(`\nThe combined report does not pass the fact check against the starts' records, so it was not sealed:\n${problems.map((p) => `- ${p}`).join("\n")}`);
+      say(`\nThe combined report does not tally with the wallet's ledger or does not pass the fact check against the starts' records, so it was not sealed:\n${problems.map((p) => `- ${p}`).join("\n")}`);
       process.exitCode = 1;
       return;
     }

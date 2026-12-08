@@ -33,10 +33,18 @@ function chainOf(starts: readonly StartRun[], at: number) {
     const draft = { ...step, seq: lines.length, at: when, prev: lines.at(-1)?.hash ?? zeroHash };
     lines.push({ ...draft, hash: hashJson(draft) } as Line);
   };
+  const lines_ = (own: readonly Line[]) => {
+    for (const { seq: _seq, at: when, prev: _prev, hash: _hash, ...step } of own) add(step as Step, when);
+  };
   for (const s of starts) {
+    // An earlier attempt goes first, as far as its record goes, opened by a line that says what became of it.
+    for (const a of s.attempts ?? []) {
+      add({ type: "brief", text: `Start ${s.n} of ${starts.length}, attempt ${a.letter}, on ${s.model}: ${a.cut ? "cut off and run again" : "finished and run again"}.` }, a.transcript[0]?.at ?? at);
+      lines_(a.transcript);
+    }
     const own = s.report?.transcript ?? [];
     add({ type: "brief", text: `Start ${s.n} of ${starts.length}, on ${s.model}.` }, own[0]?.at ?? at);
-    for (const { seq: _seq, at: when, prev: _prev, hash: _hash, ...step } of own) add(step as Step, when);
+    lines_(own);
   }
   return { lines, add };
 }
@@ -47,7 +55,8 @@ function chainOf(starts: readonly StartRun[], at: number) {
  */
 export function sealPanel({ id, starts, combined, termsHash, parties, deliveredAt = Math.floor(Date.now() / 1000), salt = toHex(randomBytes(32)) }: { id: string; starts: readonly StartRun[]; combined: Combined; termsHash: Hash; parties: Parties; deliveredAt?: number; salt?: Hash }): { sealed: string; stepOne: string; stepOneHash: Hash; document: DeliveryDocument } {
   const { lines, add } = chainOf(starts, deliveredAt);
-  const payments: Payment[] = starts.flatMap((s) => s.report?.deliverable.payments ?? []);
+  // Every payment the panel's wallet made for it, as its ledger has them; a combined report from before has the starts' own.
+  const payments: Payment[] = combined.payments ?? starts.flatMap((s) => s.report?.deliverable.payments ?? []);
   const deliverable = {
     format: "shipped-agents/deliverable/v1",
     heading: `Commissioned by ${parties.client} on ${day(deliveredAt)}.`,

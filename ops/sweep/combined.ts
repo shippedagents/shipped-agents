@@ -3,15 +3,17 @@
 // their transactions and where it stopped, each stop named with its request and answer. The one part a model writes
 // is where the docs and the API disagree, and each of its quotes is kept only when the page or the answer it names
 // holds it word for word. The whole report then passes the desk's own fact check (src/reportcheck.ts) against the
-// starts' records and the schedule they were run against.
+// starts' records and the schedule they were run against. Every payment the panel's wallet made for the panel is in it,
+// an earlier attempt's too, entry for entry as the wallet's ledger has them, or the report is not taken.
 import { formatUnits, type Hash } from "viem";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import type { Line, Step } from "../../src/lines.ts";
 import { usageOf } from "../../src/prices.ts";
 import { checkReport, evidenceOf, type Evidence } from "../../src/reportcheck.ts";
-import { chainName, chainRegistry } from "../../src/chains.ts";
+import { BASE, chainName, chainRegistry, USDC_BASE } from "../../src/chains.ts";
 import { amountOf } from "../sweep.ts";
+import type { Paid } from "./pay.ts";
 
 export interface Endpoint {
   method: string;
@@ -27,12 +29,81 @@ export interface Served {
   transcript: Line[];
 }
 
+/** An earlier attempt at a start, kept when the start ran again: its record as far as it goes. */
+export interface Attempt {
+  /** a, b, c: the order the attempts ran in. */
+  letter: string;
+  /** Cut off before its report, so the transcript stops where the cut came; otherwise it finished and was run again. */
+  cut: boolean;
+  transcript: Line[];
+  /** The desk's own record of the attempt's payments, when it finished. A cut-off attempt's are in the ledger only. */
+  payments: Payment[] | null;
+}
+
 export interface StartRun {
   n: number;
   model: string;
   /** Null when the start delivered nothing. */
   report: Served | null;
+  attempts?: Attempt[];
 }
+
+/** A payment of the panel as its wallet's ledger has it, placed under the start, and the attempt, that made it. */
+export interface Placed {
+  entry: Paid;
+  start: number;
+  /** The earlier attempt's letter, or null for the attempt the start finished on. */
+  attempt: string | null;
+  /** The desk's own record of the same payment, when the attempt finished. */
+  desk: Payment | null;
+}
+
+const sameTx = (a: string | null | undefined, b: string | null | undefined) => Boolean(a && b && a.toLowerCase() === b.toLowerCase());
+
+/**
+ * Every payment in the wallet's ledger for this panel, placed under its start and attempt, and what does not tally:
+ * a payment the desk recorded that the ledger lacks, or a ledger entry no record of its start can hold. A payment is
+ * matched to the desk's record of it by its transaction, or else by payee and amount in order; what an attempt that
+ * was cut off paid is in the ledger alone, and goes under the cut attempt that ran when it was signed.
+ */
+export function accountFor(starts: readonly StartRun[], ledger: readonly Paid[]): { placed: Placed[]; problems: string[] } {
+  const placed: Placed[] = [];
+  const problems: string[] = [];
+  const said = (e: Paid) => `${formatUnits(BigInt(e.amount), 6)} USDC to ${e.payee}${e.tx ? ` (transaction ${e.tx})` : ""}, ${e.status}`;
+  for (const e of ledger) if (!starts.some((s) => s.n === e.start)) problems.push(`The wallet's ledger has a payment of ${said(e)} for start ${e.start ?? "none"}, which this panel does not have.`);
+  for (const start of starts) {
+    let left = ledger.filter((e) => e.start === start.n).sort((a, b) => a.at.localeCompare(b.at));
+    const finished: { attempt: string | null; payments: readonly Payment[] }[] = [...(start.attempts ?? []).filter((a) => a.payments).map((a) => ({ attempt: a.letter, payments: a.payments! })), { attempt: null, payments: start.report?.deliverable.payments ?? [] }];
+    for (const { attempt, payments } of finished) {
+      for (const p of payments) {
+        const entry = left.find((e) => sameTx(e.tx, p.tx)) ?? left.find((e) => !e.tx && e.payee.toLowerCase() === p.to.toLowerCase() && e.amount === p.amount) ?? left.find((e) => e.payee.toLowerCase() === p.to.toLowerCase() && e.amount === p.amount && !p.tx);
+        if (!entry) {
+          problems.push(`Start ${start.n}'s record lists a payment of ${formatUnits(BigInt(p.amount), 6)} USDC to ${p.to}${p.tx ? ` (transaction ${p.tx})` : ""} that the wallet's ledger does not have.`);
+          continue;
+        }
+        left = left.filter((e) => e !== entry);
+        placed.push({ entry, start: start.n, attempt, desk: p });
+      }
+    }
+    const cut = (start.attempts ?? []).filter((a) => a.cut);
+    for (const entry of left) {
+      if (!cut.length) {
+        problems.push(`The wallet's ledger has a payment of ${said(entry)} for start ${start.n} that no record of the start holds.`);
+        continue;
+      }
+      const at = Date.parse(entry.at) / 1000;
+      const ran = [...cut].reverse().find((a) => (a.transcript[0]?.at ?? Infinity) <= at) ?? cut[0]!;
+      placed.push({ entry, start: start.n, attempt: ran.letter, desk: null });
+    }
+  }
+  // By start, its earlier attempts before the one it finished on, then by when each was signed.
+  const order = (p: Placed) => [String(p.start).padStart(3, "0"), p.attempt ?? "~", p.entry.at].join(" ");
+  return { placed: placed.sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0)), problems };
+}
+
+/** The panel's payments for its sealed report and step one: one for each ledger entry, said as the ledger has it. */
+export const paymentsOf = (placed: readonly Placed[]): (Payment & { start: number; attempt: string | null })[] =>
+  placed.map((p) => ({ mark: p.desk?.mark ?? "commissioned", product: p.desk?.product ?? null, chainId: BASE, amount: p.entry.amount, asset: USDC_BASE, to: p.entry.payee, via: p.desk?.via ?? null, purpose: p.desk?.purpose ?? "", tx: p.entry.tx, status: p.entry.status, start: p.start, attempt: p.attempt }));
 
 /** One request a start made and what came back, read from its transcript. */
 export interface Exchange {
@@ -120,6 +191,8 @@ export interface StartResult {
   model: string;
   delivered: boolean;
   exchanges: Exchange[];
+  /** The earlier attempts' requests, as far as each record goes. */
+  attempts: { letter: string; cut: boolean; exchanges: Exchange[] }[];
   /** Per endpoint: answered with success, after a payment where it asked for one. */
   reached: boolean[];
   paidCalls: { paid: number; succeeded: number };
@@ -148,8 +221,15 @@ function oursWhy(at: Exchange, caps: PanelCapsLike): string | null {
 
 export function resultOf(start: StartRun, endpoints: readonly Endpoint[], caps: PanelCapsLike): StartResult {
   const exchanges = start.report ? exchangesOf(start.report.transcript) : [];
+  const attempts = (start.attempts ?? []).map((a) => ({ letter: a.letter, cut: a.cut, exchanges: exchangesOf(a.transcript) }));
+  // An endpoint an earlier attempt reached, by an answer its record shows, was reached by the start.
+  const reachedIn = (xs: readonly Exchange[]) => endpoints.map((_, i) => {
+    const at = xs.filter((x) => endpointOf(x, endpoints) === i);
+    return at.some((x) => ok(x.status) && (x.paid !== null || !at.some((y) => y.status === 402)));
+  });
+  const earlier = attempts.map((a) => reachedIn(a.exchanges));
   const to = endpoints.map((_, i) => exchanges.filter((x) => endpointOf(x, endpoints) === i));
-  const reached = to.map((xs) => xs.some((x) => ok(x.status) && (x.paid !== null || !xs.some((y) => y.status === 402))));
+  const reached = reachedIn(exchanges).map((r, i) => r || earlier.some((e) => e[i]));
   const stops: Stop[] = [];
   for (const [i, xs] of to.entries()) {
     if (reached[i]) continue;
@@ -163,8 +243,9 @@ export function resultOf(start: StartRun, endpoints: readonly Endpoint[], caps: 
     else if (last.status === 402 && !last.paid) stops.push({ endpoint: i, kind: "unpaid", at: last });
     else stops.push({ endpoint: i, kind: "product", at: last });
   }
-  const paid = exchanges.filter((x) => x.paid);
-  return { n: start.n, model: start.model, delivered: start.report !== null, exchanges, reached, paidCalls: { paid: paid.length, succeeded: paid.filter((x) => ok(x.status)).length }, stops, payments: start.report?.deliverable.payments ?? [] };
+  // A paid call counts as a success only where the record shows its answer, in whichever attempt made it.
+  const paid = [...exchanges, ...attempts.flatMap((a) => a.exchanges)].filter((x) => x.paid);
+  return { n: start.n, model: start.model, delivered: start.report !== null, exchanges, attempts, reached, paidCalls: { paid: paid.length, succeeded: paid.filter((x) => ok(x.status)).length }, stops, payments: start.report?.deliverable.payments ?? [] };
 }
 
 /** An answer's text with its markup gone, as a reader of the page sees it. */
@@ -205,6 +286,8 @@ export interface Combined {
   body: string;
   stuck: string[];
   results: StartResult[];
+  /** Every payment the panel's wallet made for the panel, as the sealed report and step one list them. */
+  payments?: Payment[];
 }
 
 const robots = (x: Exchange) => x.error === "blocked_host" && /robots\.txt/.test(x.detail ?? "");
@@ -215,7 +298,7 @@ const mattersOf = (x: Exchange) => (x.status === null ? (robots(x) ? "the site's
  * The combined report, every part but the disagreements built from the starts' records. Identical answers are quoted
  * once and referred to after, so the report says nothing twice.
  */
-export function combine({ product, docsUrl, endpoints, results, disagreements, models }: { product: string; docsUrl: string; endpoints: readonly Endpoint[]; results: readonly StartResult[]; disagreements: readonly Disagreement[]; models: readonly string[] }): Combined {
+export function combine({ product, docsUrl, endpoints, results, disagreements, models, placed }: { product: string; docsUrl: string; endpoints: readonly Endpoint[]; results: readonly StartResult[]; disagreements: readonly Disagreement[]; models: readonly string[]; placed: readonly Placed[] }): Combined {
   const total = results.length;
   const paidOk = results.filter((r) => r.paidCalls.succeeded > 0).map((r) => r.n);
   const most = Math.max(0, ...results.map((r) => r.reached.filter(Boolean).length));
@@ -247,8 +330,8 @@ export function combine({ product, docsUrl, endpoints, results, disagreements, m
   });
 
   const shown = new Map<string, string>();
-  const answerOf = (r: StartResult, x: Exchange): string => {
-    const stop = stopNo.get(`${r.n}:${x.n}`);
+  const answerOf = (r: StartResult, x: Exchange, label = `${r.n}.${x.n}`, final = true): string => {
+    const stop = final ? stopNo.get(`${r.n}:${x.n}`) : undefined;
     if (stop) return `${x.status ?? "not sent"}, stop ${stop} in the list above`;
     if (x.status === null) return "not sent";
     if (x.status === 402 && !x.paid) return `402, asking ${x.asked.join("; ") || "for a payment"}${x.refused !== null ? "; not paid" : ""}`;
@@ -258,7 +341,7 @@ export function combine({ product, docsUrl, endpoints, results, disagreements, m
     const text = excerpt(x.body);
     const earlier = shown.get(text);
     if (earlier) return `${head}, the same answer as ${earlier}`;
-    shown.set(text, `${r.n}.${x.n}`);
+    shown.set(text, label);
     return `${head}, ${x.contentType ?? "an answer"}: ${text}`;
   };
 
@@ -269,10 +352,40 @@ export function combine({ product, docsUrl, endpoints, results, disagreements, m
     const ns = results.filter((r) => r.reached[i]).map((r) => r.n);
     parts.push(`| ${pathOf(e)} | ${ns.length ? startsList(ns) : "no start"} |`);
   }
-  parts.push("");
+  const total$ = placed.reduce((sum, p) => sum + BigInt(p.entry.amount), 0n);
+  const byStatus = (status: Paid["status"]) => placed.filter((p) => p.entry.status === status).length;
+  const statuses = [byStatus("settled") && `${byStatus("settled")} settled`, byStatus("unused") && `${byStatus("unused")} never used on chain`, byStatus("signed") && `${byStatus("signed")} signed and not yet seen on Base`].filter(Boolean);
+  const cutPaid = placed.filter((p) => p.attempt !== null).length;
+  parts.push("", placed.length ? `The starts made ${counted(placed.length, "payment")}, ${formatUnits(total$, 6)} USDC in all: ${list(statuses as string[])}${cutPaid ? `, ${counted(cutPaid, "payment")} of them in attempts that were run again` : ""}.` : "The starts made no payment.", "");
+
+  /** The payments one attempt made, from the ledger, each beside the request it paid for where the record shows it. */
+  const paymentsTable = (r: StartResult, attempt: string | null, exchanges: readonly Exchange[], prefix: string) => {
+    const mine = placed.filter((p) => p.start === r.n && p.attempt === attempt);
+    if (!mine.length) return;
+    const byTx = new Map(exchanges.filter((x) => x.paid?.tx).map((x) => [x.paid!.tx!.toLowerCase(), `${prefix}.${x.n}`]));
+    const byUrl = (url: string) => [...exchanges].reverse().find((x) => x.url === url && x.status === 402);
+    parts.push("| For request | Paid to | Amount | Status | Transaction |", "| --- | --- | --- | --- | --- |");
+    for (const { entry: e } of mine) {
+      const at = e.tx && byTx.has(e.tx.toLowerCase()) ? byTx.get(e.tx.toLowerCase()) : byUrl(e.url) ? `${prefix}.${byUrl(e.url)!.n}` : "";
+      const status = e.status === "signed" ? "signed, not yet seen on Base" : e.status === "unused" ? "never used on chain" : e.status;
+      parts.push(`| ${at} | ${e.payee} | ${formatUnits(BigInt(e.amount), 6)} USDC on Base | ${status} | ${e.tx ?? ""} |`);
+    }
+    parts.push("");
+  };
 
   for (const r of results) {
     parts.push(`## Start ${r.n}, on ${r.model}`, "");
+    for (const a of r.attempts) {
+      const prefix = `${r.n}${a.letter}`;
+      parts.push(`### Start ${r.n}, attempt ${a.letter}`, "", a.cut ? `Start ${r.n}'s attempt ${a.letter} was interrupted and run again; its record goes as far as it got.` : `Start ${r.n}'s attempt ${a.letter} finished and was run again; this is its whole record.`, "");
+      if (a.exchanges.length) {
+        parts.push("| # | Request | Answer |", "| --- | --- | --- |");
+        for (const x of a.exchanges) parts.push(`| ${prefix}.${x.n} | ${cell(`${x.method} ${x.url}`)} | ${cell(answerOf(r, x, `${prefix}.${x.n}`, false))} |`);
+        parts.push("");
+      }
+      paymentsTable(r, a.letter, a.exchanges, prefix);
+    }
+    if (r.attempts.length) parts.push(`### Start ${r.n}, the attempt that finished`, "");
     if (!r.delivered) {
       parts.push(`Start ${r.n} ended without a report, so none of its requests is shown here.`, "");
       continue;
@@ -284,12 +397,7 @@ export function combine({ product, docsUrl, endpoints, results, disagreements, m
       for (const x of r.exchanges) parts.push(`| ${r.n}.${x.n} | ${cell(`${x.method} ${x.url}`)} | ${cell(answerOf(r, x))} |`);
       parts.push("");
     }
-    if (r.payments.length) {
-      const byTx = new Map(r.exchanges.filter((x) => x.paid?.tx).map((x) => [x.paid!.tx!.toLowerCase(), `${r.n}.${x.n}`]));
-      parts.push("| For request | Paid to | Amount | Status | Transaction |", "| --- | --- | --- | --- | --- |");
-      for (const p of r.payments) parts.push(`| ${p.tx && byTx.has(p.tx.toLowerCase()) ? byTx.get(p.tx.toLowerCase()) : ""} | ${p.to} | ${amountOf(p)} | ${p.status} | ${p.tx ?? ""} |`);
-      parts.push("");
-    }
+    paymentsTable(r, null, r.exchanges, String(r.n));
     for (const s of r.stops) {
       const name = pathOf(endpoints[s.endpoint]!);
       const at = s.kind === "untried" ? "" : `${r.n}.${s.at.n}`;
@@ -308,7 +416,7 @@ export function combine({ product, docsUrl, endpoints, results, disagreements, m
     const x = r.exchanges[d.api.request - 1]!;
     parts.push(`${i + 1}. ${d.point}`, `   - The docs, at ${d.docs.url}: “${d.docs.quote}”`, `   - The API, to ${x.method} ${x.url} (request ${r.n}.${x.n}, status ${x.status}): “${d.api.quote}”`, `   - Seen in ${startsList(d.starts)}, first at request ${r.n}.${x.n}.`);
   }
-  return { title: `${product}: ${counted(total, "cold start")}`, summary, body: parts.join("\n").trim(), stuck, results: [...results] };
+  return { title: `${product}: ${counted(total, "cold start")}`, summary, body: parts.join("\n").trim(), stuck, results: [...results], payments: paymentsOf(placed) };
 }
 
 const capital = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -321,13 +429,16 @@ export function combinedMarkdown(c: Combined): string {
 }
 
 /**
- * What the combined report may draw on: every start's record, and the terms it was run on, which the report may name
- * whether or not a start met them: the docs, the endpoints, the networks paid on and the cap a payment was held to.
+ * What the combined report may draw on: every start's record, earlier attempts included; the wallet's ledger of the
+ * panel's payments, each and their sum; and the terms it was run on, which the report may name whether or not a start
+ * met them: the docs, the endpoints, the networks paid on and the cap a payment was held to.
  */
-export function evidenceFor(starts: readonly StartRun[], { docsUrl, endpoints, networks, caps }: { docsUrl: string; endpoints: readonly Endpoint[]; networks: readonly number[]; caps: PanelCapsLike }): Evidence {
-  const base = evidenceOf(starts.flatMap((s) => s.report?.transcript ?? []));
+export function evidenceFor(starts: readonly StartRun[], { docsUrl, endpoints, networks, caps, ledger = [] }: { docsUrl: string; endpoints: readonly Endpoint[]; networks: readonly number[]; caps: PanelCapsLike; ledger?: readonly Paid[] }): Evidence {
+  const base = evidenceOf(starts.flatMap((s) => [...(s.attempts ?? []).flatMap((a) => a.transcript), ...(s.report?.transcript ?? [])]));
   const registry = chainRegistry({});
-  const named = [docsUrl, ...endpoints.flatMap((e) => [`${e.method.toUpperCase()} ${e.url}`, pathOf(e)]), ...networks.map((id) => `eip155:${id} ${chainName(registry, id)}`), `${usdc(caps.perPayment)} a payment`].join("\n");
+  const paid = ledger.map((e) => `${formatUnits(BigInt(e.amount), 6)} USDC to ${e.payee} ${e.tx ?? ""}`);
+  const sum = `${formatUnits(ledger.reduce((t, e) => t + BigInt(e.amount), 0n), 6)} USDC in all`;
+  const named = [docsUrl, ...endpoints.flatMap((e) => [`${e.method.toUpperCase()} ${e.url}`, pathOf(e)]), ...networks.map((id) => `eip155:${id} ${chainName(registry, id)}`), `${usdc(caps.perPayment)} a payment`, ...paid, sum].join("\n");
   const text = `${base.text}\n${named}`;
   const numbers = new Set(base.numbers);
   for (const n of named.match(/\d+(?:\.\d+)?/g) ?? []) numbers.add(n.includes(".") ? String(Number(n)) : BigInt(n).toString());
