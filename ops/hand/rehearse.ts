@@ -18,6 +18,7 @@ import { checkDelivery } from "../../src/delivery.ts";
 import { anvilBin, forkEndpoints, forkPatience, startFork } from "../anvil.ts";
 import { main as bond } from "./bond.ts";
 import { main as collect } from "./collect.ts";
+import { main as concede } from "./concede.ts";
 import { main as deliver } from "./deliver.ts";
 import { CHAIN_ID, connect, registryAbi, type HandJob } from "./job.ts";
 import { main as open } from "./open.ts";
@@ -173,11 +174,32 @@ export async function main(args: string[] = process.argv.slice(2)) {
     }
 
     const most = (name: string) => (gas.get(name) ?? [0n]).reduce((a, b) => (b > a ? b : a));
+    // Funded after the point where the panel could still deliver on time: given up, the client paid back in full.
+    {
+      const out = join(work, "late");
+      cpSync(values.panel!, out, { recursive: true, filter: (src) => !/\/(job\.json|delivery)$/.test(src) });
+      const p = say("[late]");
+      const now = Number((await reads.getBlock({ blockTag: "latest" })).timestamp);
+      const common = ["--rpc", rpc, "--out", out];
+      const job = (await open(["--key", people.worker.file, ...common, "--client", people.client.account.address, "--reviewer", people.reviewer.account.address, "--price", PRICE, "--deadline", new Date((now + 2 * 3_600) * 1000).toISOString()], p))!;
+      await travel(job.deadline - 1_800);
+      await usdgTo(people.client.account.address, PRICE);
+      await reads.waitForTransactionReceipt({ hash: await as("client").writeContract({ address: USDG, abi: erc20Abi, functionName: "approve", args: [DEEDS, BigInt(job.price)] }) });
+      await reads.waitForTransactionReceipt({ hash: await as("client").writeContract({ address: DEEDS, abi: deedsAbi, functionName: "fund", args: [BigInt(job.jobId), BigInt(job.price)] }) });
+      assert.equal((await status(common, p)).ending, "awaiting_bond");
+      const owedClient = () => reads.readContract({ address: DEEDS, abi: deedsAbi, functionName: "owed", args: [people.client.account.address, USDG] });
+      const before = await owedClient();
+      await concede(["--key", people.worker.file, ...common, "--reason", "funded after the delivery date", "--dry-run"], p);
+      await concede(["--key", people.worker.file, ...common, "--reason", "funded after the delivery date"], p);
+      assert.equal((await status(common, p)).ending, "conceded");
+      assert.equal((await owedClient()) - before, BigInt(job.price), "the client is owed its whole payment");
+    }
+
     console.log("\nThe gas our agent's wallet used, the most of each call:");
     for (const name of gas.keys()) console.log(`  ${name.padEnd(14)} ${most(name).toLocaleString("en")}`);
     const accepted = ["create", "approve", "fund", "postEvidence", "withdrawFor"].reduce((sum, name) => sum + most(name), 0n);
     console.log(`  an accepted job, open to collect: ${accepted.toLocaleString("en")} gas, ${formatEther(accepted * 20_000_000n)} ETH at 0.02 gwei; a silence adds ${most("settleDefault").toLocaleString("en")}.`);
-    console.log("\nRehearsed: accepted and collected, rejected, settled after a silence, ruled impossible to judge.");
+    console.log("\nRehearsed: accepted and collected, rejected, settled after a silence, ruled impossible to judge, and given up after a late funding.");
   } finally {
     anvil.kill("SIGTERM");
     rmSync(work, { recursive: true, force: true });

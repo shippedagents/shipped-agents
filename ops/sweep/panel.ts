@@ -15,7 +15,7 @@
 import { randomBytes } from "node:crypto";
 import { closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import Anthropic from "@anthropic-ai/sdk";
 import { canonical } from "@shippedcalls/sdk";
@@ -196,11 +196,39 @@ export function panelFiles(id: string) {
   return { dir, key: join(dir, `panel-wallet-${id}.key`), ledger: join(dir, `panel-wallet-${id}.ledger.jsonl`) };
 }
 
+/** Whether process `pid` is still running. */
+const running = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+const syncFolder = (dir: string) => {
+  const fd = openSync(dir, "r");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+};
+
 /**
  * Writes a new key to `file` unless one is there. The key goes to a temporary file in the same folder, readable by its
- * owner only and flushed to disk, which is then linked into place, so a crash leaves either no key file or a whole one.
+ * owner only and flushed to disk, which is then linked into place and the folder flushed, so a crash or a power cut
+ * leaves either no key file or a whole one that stays.
  */
 export function makeKey(file: string, fill: (fd: number, text: string) => void = (fd, text) => void writeSync(fd, text)): boolean {
+  const dir = dirname(file);
+  // A run that crashed while making the key left its temporary file: a key never linked, or a second name for the one
+  // that was. Either way it goes, unless the process that wrote it is still running.
+  for (const name of readdirSync(dir)) {
+    if (!name.startsWith(`${basename(file)}.`) || !name.endsWith(".tmp")) continue;
+    const [pid] = name.slice(basename(file).length + 1).split(".");
+    if (/^\d+$/.test(pid ?? "") && !running(Number(pid))) rmSync(join(dir, name), { force: true });
+  }
   const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
     const fd = openSync(tmp, "wx", 0o600);
@@ -212,6 +240,7 @@ export function makeKey(file: string, fill: (fd: number, text: string) => void =
     }
     try {
       linkSync(tmp, file);
+      syncFolder(dir);
       return true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;

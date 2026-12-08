@@ -5,7 +5,21 @@ import { parseArgs } from "node:util";
 import { deedsAbi } from "@shippedcalls/sdk";
 import type { PublicClient } from "viem";
 import { DEEDS, USDG } from "../../src/chain.ts";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { panelFiles } from "../sweep/panel.ts";
 import { connect, day, deedOf, jobUrl, readJob, usdg, type HandJob } from "./job.ts";
+
+/** Where the panel of the folder `out` keeps its own wallet on Base, as the owner finds it. */
+const panelWalletOf = (out: string) => {
+  try {
+    const { id } = JSON.parse(readFileSync(join(out, "schedule.json"), "utf8")) as { id: string };
+    return panelFiles(id).key.replace(homedir(), "~");
+  } catch {
+    return "the panel-wallet-<id>.key named by the schedule's id";
+  }
+};
 
 /** How deep an acceptance must be before the report is handed over, as the desk waits before it releases one. */
 export const RELEASE_DEPTH = 20n;
@@ -36,13 +50,19 @@ export async function endingOf(reads: PublicClient, job: Pick<HandJob, "jobId" |
 }
 
 /** What to do next and what to send the client, for each state, in the letter's words. */
-export function nextOf(ending: Ending, job: HandJob, { refundableAt, owed }: { refundableAt: number; owed: bigint }): string[] {
+/** Time a panel takes from the bond to step one: five starts, the combined report and the delivery, with room to spare. */
+export const RUN_SECONDS = 3_600;
+
+export function nextOf(ending: Ending, job: HandJob, { refundableAt, owed, now }: { refundableAt: number; owed: bigint; now: number }): string[] {
   const collect = owed > 0n ? [`Our agent's wallet can collect ${usdg(owed)}: node ops/hand/collect.ts.`] : [];
+  const late = now + RUN_SECONDS > job.deadline;
   switch (ending) {
     case "awaiting_funds":
-      return [`Waiting for the client to fund ${usdg(job.price)} to job ${job.jobId}. Nothing to send but a reminder of the job id.`];
+      return [late ? `The client has not funded ${usdg(job.price)} to job ${job.jobId}, and step one could no longer be ready by ${day(job.deadline)}. Ask the client for a new delivery date; the job, opened for this one, is left unfunded and costs nothing.` : `Waiting for the client to fund ${usdg(job.price)} to job ${job.jobId}. Nothing to send but a reminder of the job id.`];
     case "awaiting_bond":
-      return [`The client has funded the price. Post the bond next: node ops/hand/bond.ts.`];
+      return late
+        ? [`The client funded too late for step one to be ready by ${day(job.deadline)}. Give the job up: node ops/hand/concede.ts, which returns the client's payment in full at once. Tell the client the run could not be delivered by the date the letter names, and offer a new job with a new date.`]
+        : [`The client has funded the price. Post the bond next: node ops/hand/bond.ts.`];
     case "working":
       return [`The job holds the price and the bond, and step one is due by ${day(job.deadline)}. Run the panel, then node ops/hand/deliver.ts.`];
     case "in_review":
@@ -70,8 +90,10 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   const job = readJob(values.out);
   const { reads } = await connect(values.rpc, values.chain);
   const state = await endingOf(reads, job);
+  const terminal = ["accepted", "rejected", "invalid", "silence", "conceded"].includes(state.ending);
   say(`Job ${job.jobId} (${jobUrl(job.jobId)}): ${state.ending.replace("_", " ")}. Price ${usdg(job.price)}, bond ${usdg(job.bond)}, due ${day(job.deadline)}, ruling open until ${day(state.refundableAt)}.`);
   for (const line of nextOf(state.ending, job, state)) say(`- ${line}`);
+  if (terminal) say(`- What this panel's own wallet on Base did not pay stays in it (${panelWalletOf(values.out)}): no script moves it. Move it yourself; the wallet is never used for another client.`);
   return state;
 }
 

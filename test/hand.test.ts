@@ -147,9 +147,12 @@ test("step one is sealed once for its job and read back after, so the hash poste
 
 test("each ending says what to do next and what the client gets, and the report goes out only once an acceptance is 20 blocks deep", () => {
   const job: HandJob = { jobId: "12", client: CLIENT, reviewer: REVIEWER, worker: WORKER, price: "1000000000", bond: "100000000", deadline: NOW, reviewWindow: REVIEW_WINDOW, opened: { tx: zeroHash, block: "1" } };
-  const say = (ending: Ending, owed = 0n) => nextOf(ending, job, { refundableAt: NOW + REVIEW_WINDOW, owed }).join("\n");
+  const say = (ending: Ending, owed = 0n, now = NOW - 86_400) => nextOf(ending, job, { refundableAt: NOW + REVIEW_WINDOW, owed, now }).join("\n");
   assert.match(say("awaiting_funds"), /Waiting for the client to fund 1000 USDG/);
   assert.match(say("awaiting_bond"), /ops\/hand\/bond\.ts/);
+  // Funded too late to run the panel by the delivery date: the job is given up and the client paid back.
+  assert.match(say("awaiting_bond", 0n, NOW - 1_800), /funded too late[\s\S]*ops\/hand\/concede\.ts, which returns the client's payment in full/);
+  assert.match(say("awaiting_funds", 0n, NOW - 1_800), /Ask the client for a new delivery date/);
   assert.match(say("working"), /ops\/hand\/deliver\.ts/);
   assert.match(say("accepting"), /Wait until the acceptance is 20 blocks deep/);
   assert.doesNotMatch(say("accepting"), /sealed\.json/, "nothing is handed over before then");
