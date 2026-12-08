@@ -4,16 +4,23 @@ import { DatabaseSync } from "node:sqlite";
 import { Hono, type Context } from "hono";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { USDG } from "../src/chain.ts";
+import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { verifyMessage } from "viem";
+import { partyOf } from "../src/access.ts";
 import { mountBriefs, type PrivateBeta } from "../src/briefs.ts";
 import { DEFAULT_LIMITS, type Limits } from "../src/config.ts";
 import { DeskError } from "../src/errors.ts";
 import { limiter } from "../src/limits.ts";
 import type { Policy } from "../src/policy.ts";
 import { createScreen, type Advice, type ScreenApi } from "../src/screen.ts";
+import { BRIEF_WINDOW, briefsMessage, hiresMessage, inviteMessage, readMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "../src/signing.ts";
 
 const policy: Policy = { rules: [{ chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 5_000_000n, perJob: 20_000_000n, perDay: 50_000_000n }], blocked: [] };
 const BRIEF = "Compare the three cheapest x402 data sellers for token prices on Base and report their prices, uptime and response format, with links.";
 const WALLET = "0x00000000000000000000000000000000000000c1";
+const DESK = "https://desk.example";
+const NOW = 1_764_400_000;
+const INVITED = privateKeyToAccount(generatePrivateKey());
 
 const take = (over: Record<string, unknown> = {}) => ({ content: [{ type: "text", text: JSON.stringify({ decision: "take", category: "fits", reason: "The brief asks for a short comparison with sources, which a reviewer can check.", deliverable: "A table of three sellers with price, uptime and format, each with a link.", caps: "cover", ...over }) }], stop_reason: "end_turn" }) as unknown as BetaMessage;
 
@@ -34,8 +41,8 @@ function desk({ api = "model" as "model" | "keyless" | "scripted", limits = {} a
   app.onError((error, c) => (error instanceof DeskError ? c.json({ error: error.code, detail: error.message }, error.status as 400) : c.json({ error: "internal" }, 500)));
   const callerOf = (c: Context) => c.req.header("x-test-ip") ?? "203.0.113.7";
   mountBriefs(app, { advise: screen.advise, limits: limiter(db, () => clock), buckets: { ...DEFAULT_LIMITS, ...limits }, callerOf, privateBeta, pricing: { prices: { jobMin: 1_000_000n, jobMax: 1_500_000_000n, run: 1_500_000_000n, seat: 3_000_000n }, workerBondBps: 1_000 } });
-  const check = async (body: unknown, ip = "203.0.113.7") => {
-    const res = await app.request("/v1/briefs/check", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": ip }, body: typeof body === "string" ? body : JSON.stringify(body) });
+  const check = async (body: unknown, ip = "203.0.113.7", headers: Record<string, string> = {}) => {
+    const res = await app.request("/v1/briefs/check", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": ip, ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
     return { status: res.status, body: (await res.json()) as Advice & { error?: string; detail?: string } };
   };
   return { check, reviewed, db, later: (seconds: number) => (clock += seconds) };
@@ -85,17 +92,67 @@ test("a brief the rules pass is reviewed once, and the answer says what the agen
   assert.match(d.reviewed[2]!, /^Product: commissioned run\nTitle: Commissioned run of docs\.example\.com\nThe client's product docs: https:\/\/docs\.example\.com\/start\n/);
 });
 
-test("while the desk is invite only, the model reads the briefs of invited wallets alone; anyone else gets the fixed rules and uses up nothing", async () => {
-  const d = desk({ privateBeta: { invited: (wallet) => wallet === WALLET.toLowerCase(), requestAccessUrl: "https://shippedagents.com/access" }, limits: { briefAll: { burst: 1, perMinute: 0.001 } } });
-  const stranger = "0x00000000000000000000000000000000000000d2";
-  for (const body of [job(), { ...job(), client: stranger }]) {
-    const answer = await d.check(body);
-    assert.deepEqual([answer.body.by, answer.body.complete, answer.body.unreviewed], ["rules", false, { code: "not_invited", reason: "Shipped Agents is in private beta, and the model reviews the briefs of invited wallets only, so only the fixed rules read this one. Request access at https://shippedagents.com/access.", retryAfter: null }]);
+const beta = (over: Partial<PrivateBeta> = {}): PrivateBeta => ({ invited: (wallet) => wallet === INVITED.address.toLowerCase(), requestAccessUrl: "https://shippedagents.com/access", desk: DESK, signedBy: (address, message, signature) => verifyMessage({ address, message, signature }), now: () => NOW, ...over });
+const proof = async (account: PrivateKeyAccount, message: string, at = NOW) => ({ "x-wallet": account.address, "x-wallet-at": String(at), "x-wallet-signature": await account.signMessage({ message }) });
+
+test("while the desk is invite only, the model reads a brief only for an invited wallet that signed for it within the hour; anyone else gets the fixed rules and uses up nothing", async () => {
+  const d = desk({ privateBeta: beta(), limits: { briefAll: { burst: 2, perMinute: 0.001 } } });
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  const notInvited = { code: "not_invited", reason: "Shipped Agents is in private beta, so only the desk's fixed rules read briefs from wallets not on its invite list. Request access at https://shippedagents.com/access.", retryAfter: null };
+  for (const [body, headers] of [[job(), {}], [{ ...job(), client: stranger.address }, {}], [{ ...job(), client: stranger.address }, await proof(stranger, briefsMessage(DESK, NOW))]] as const) {
+    const answer = await d.check(body, "203.0.113.7", headers);
+    assert.deepEqual([answer.status, answer.body.by, answer.body.complete, answer.body.unreviewed], [200, "rules", false, notInvited]);
   }
-  assert.equal(d.reviewed.length, 0, "the model read neither");
-  const invited = await d.check({ ...job(), client: WALLET });
-  assert.equal(invited.body.by, "model", "the desk's one review was still there for an invited wallet");
-  assert.equal(d.reviewed.length, 1);
+
+  // Naming an invited address is not enough: it is public on chain and at /v1/invites/check.
+  const named = { ...job(), client: INVITED.address };
+  const signed = await proof(INVITED, briefsMessage(DESK, NOW));
+  const tries: [string, Record<string, string>][] = [
+    ["no proof", {}],
+    ["a malformed proof", { "x-wallet": INVITED.address, "x-wallet-at": "soon", "x-wallet-signature": "0x12" }],
+    ["another wallet's signature", { ...(await proof(stranger, briefsMessage(DESK, NOW))), "x-wallet": INVITED.address }],
+    ["a signature for another desk", await proof(INVITED, briefsMessage("https://other.example", NOW))],
+    ["a signature over an hour old", await proof(INVITED, briefsMessage(DESK, NOW - BRIEF_WINDOW - 1), NOW - BRIEF_WINDOW - 1)],
+    ["a signature from the future", await proof(INVITED, briefsMessage(DESK, NOW + 301), NOW + 301)],
+    ["a read proof for a task", await proof(INVITED, readMessage("6f9619ff-8b86-4011-b42d-00c04fc964ff", DESK, NOW))],
+    ["a read proof for a seat", await proof(INVITED, seatReadMessage("7", DESK, NOW))],
+    ["a seat's read session", await proof(INVITED, sessionMessage("7", DESK, SESSION_HOURS, NOW, "n".repeat(16)))],
+    ["a list of hires", await proof(INVITED, hiresMessage(INVITED.address, DESK, NOW, "n".repeat(16)))],
+    ["an invite redemption", await proof(INVITED, inviteMessage("0123456789ABCDEFGHJKMNPQRS", DESK, NOW))],
+    ["the client's proof with someone else named", { ...signed }],
+  ];
+  for (const [what, headers] of tries) {
+    const answer = await d.check(what.startsWith("the client's proof") ? { ...job(), client: stranger.address } : named, "203.0.113.7", headers);
+    assert.equal(answer.status, 200, `${what}: drafting is never refused`);
+    assert.equal(answer.body.by, "rules", what);
+    assert.equal(answer.body.unreviewed?.code, what.startsWith("the client's proof") ? "not_invited" : "unsigned", what);
+  }
+  const unsigned = await d.check(named);
+  assert.equal(unsigned.body.unreviewed?.reason, `A full review needs this invited wallet's signature, so only the fixed rules read the brief. Sign the four lines "Shipped Agents", "Review briefs for one hour", "Desk ${DESK}" and "At <unix seconds>" with it (personal_sign), and send X-Wallet, X-Wallet-At and X-Wallet-Signature with each check for the hour.`);
+  assert.equal(d.reviewed.length, 0, "the model read none of them");
+
+  const first = await d.check(named, "203.0.113.7", signed);
+  assert.deepEqual([first.body.by, first.body.unreviewed], ["model", null], "the desk's reviews were still there for the invited wallet");
+  const later = await d.check({ product: "job", title: "Price feed comparison", brief: `${BRIEF} Second draft.` }, "203.0.113.7", await proof(INVITED, briefsMessage(DESK, NOW - BRIEF_WINDOW + 60), NOW - BRIEF_WINDOW + 60));
+  assert.equal(later.body.by, "model", "one signature serves every check for the hour, with or without client in the body");
+  assert.equal(d.reviewed.length, 2);
+});
+
+test("a brief signature is not a read proof: the task's report refuses it", async () => {
+  const taskId = "6f9619ff-8b86-4011-b42d-00c04fc964ff";
+  const reads = { getCode: async () => "0x" as const, verifyMessage: async () => false };
+  const read = (headers: Record<string, string>) => partyOf(reads as never, { taskId, desk: DESK, parties: [INVITED.address], headers: new Headers(headers), now: NOW });
+  assert.equal(await read(await proof(INVITED, readMessage(taskId, DESK, NOW))), INVITED.address);
+  await assert.rejects(read(await proof(INVITED, briefsMessage(DESK, NOW))), (e: DeskError) => e.code === "bad_signature");
+});
+
+test("with invite only off, a check reads no X-Wallet headers: malformed ones change nothing", async () => {
+  const plain = desk();
+  const bare = await plain.check({ ...job(), client: WALLET });
+  const other = desk();
+  const odd = await other.check({ ...job(), client: WALLET }, "203.0.113.7", { "x-wallet": "nobody", "x-wallet-at": "soon", "x-wallet-signature": "0x12" });
+  assert.deepEqual([odd.status, odd.body], [bare.status, bare.body]);
+  assert.equal(odd.body.by, "model");
 });
 
 test("nothing is recorded against the client: no quote, no kept verdict, no call against the reviews signing allows", async () => {

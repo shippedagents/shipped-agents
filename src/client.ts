@@ -22,8 +22,8 @@ import { contentHash } from "./client/messages.ts";
 import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
-import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { catalogMessage, deskName, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
+import { BRIEF_WINDOW, briefsMessage, catalogMessage, deskName, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
@@ -358,7 +358,8 @@ export function createClient(options: ClientOptions = {}) {
   async function screened(request: QuoteInput, signal?: AbortSignal) {
     const { brief, client } = request;
     const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, amount: request.amount, client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
-    const advice = await checkBrief(draft, signal).catch((error: unknown) => {
+    // A local key signs for a full review without asking anyone; a wallet that would prompt is never asked here.
+    const advice = await checkBrief(draft, { signal, sign: options.wallet !== undefined && !isProvider(options.wallet) }).catch((error: unknown) => {
       if (error instanceof DeskRefusal && error.status === 404) return null;
       throw error;
     });
@@ -1120,11 +1121,28 @@ export function createClient(options: ClientOptions = {}) {
     },
   };
 
+  let briefProof: { address: Address; at: number; signature: Hex } | null = null;
+  const briefHeaders = (p: NonNullable<typeof briefProof>) => ({ "x-wallet": p.address, "x-wallet-at": String(p.at), "x-wallet-signature": p.signature });
+
   /**
    * The desk's advice on a brief before any quote: accepted or declined, with the reason, what to change and what the
-   * agent would deliver. Nothing is signed, recorded or charged; the review when the client signs is the one that binds.
+   * agent would deliver. Nothing is recorded or charged; the review when the client signs is the one that binds. A desk
+   * in private beta reviews in full only for an invited wallet that signed `briefsMessage` within the hour, and answers
+   * `unreviewed.code` `unsigned` until it has: with `sign`, the wallet then signs once, and this client sends that
+   * signature with every check for the hour. Without `sign` it never asks the wallet.
    */
-  const checkBrief = (draft: DraftInput, signal?: AbortSignal) => api.post<Advice>("/v1/briefs/check", draft, { signal });
+  async function checkBrief(draft: DraftInput, call: AbortSignal | { signal?: AbortSignal; sign?: boolean } = {}): Promise<Advice> {
+    const { signal, sign = false } = call instanceof AbortSignal ? { signal: call } : call;
+    const kept = briefProof && now() < briefProof.at + BRIEF_WINDOW - 60 ? briefProof : null;
+    const advice = await api.post<Advice>("/v1/briefs/check", draft, { signal, ...(kept ? { headers: briefHeaders(kept) } : {}) });
+    if (advice.unreviewed?.code !== "unsigned") return advice;
+    briefProof = null;
+    if (!sign) return advice;
+    const [s, f] = await Promise.all([wallet(), facts()]);
+    const at = now();
+    briefProof = { address: s.address, at, signature: await s.signMessage(briefsMessage(f.publicUrl, at)) };
+    return api.post<Advice>("/v1/briefs/check", draft, { signal, headers: briefHeaders(briefProof) });
+  }
 
   /**
    * The jobs, runs and seats this wallet holds on the desk, to this wallet alone. Each call signs afresh with a new nonce:

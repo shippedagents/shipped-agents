@@ -242,19 +242,33 @@ function leftByACrash(dir: string): string[] {
   });
 }
 
-/**
- * A restored store's alert events wait for a webhook on behalf of a desk that no longer exists, so they are dropped.
- * Its invite codes are expired: the backup cannot know which were spent after it was taken, so none is trusted again.
- */
+/** A restored store's alert events wait for a webhook on behalf of a desk that no longer exists, so they are dropped. */
 function dropRestoredAlerts(dataDir: string, log: Logger) {
   if (!existsSync(join(dataDir, STORE))) return;
   const db = new DatabaseSync(join(dataDir, STORE));
   try {
     log.info("restore: dropped the alert events the backup held", { events: dropWaitingEvents(db) });
-    log.info("restore: expired the invite codes the backup held; make new ones for anyone who still needs one", { codes: expireCodes(db, Math.floor(Date.now() / 1000)) });
   } finally {
     db.close();
   }
+}
+
+/**
+ * Restores a backup into the data directory. The backup cannot say which invite codes were spent after it was taken,
+ * so every code it held expires, as of the backup's own time rather than this machine's clock, which may run ahead,
+ * and all of them when the backup names no time. That happens in the staged store before it is marked complete, so a
+ * restart at any point after boots a store whose codes are already expired.
+ */
+export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dataDir: string, enclave: Pick<Enclave, "sealer" | "sealerAt">, log: Logger) {
+  return restore(source, dataDir, enclave.sealer, enclave.sealerAt, (staging, at) => {
+    if (!existsSync(join(staging, STORE))) return;
+    const db = new DatabaseSync(join(staging, STORE));
+    try {
+      log.info("restore: expired the invite codes the backup held; make new ones for anyone who still needs one", { codes: expireCodes(db, at ?? 0), backupAt: at });
+    } finally {
+      db.close();
+    }
+  });
 }
 
 /** The request body, failing at its end unless it hashes to the digest the operator signed. */
@@ -303,7 +317,7 @@ export async function awaitRestore({ config, enclave, reads, log }: { config: Co
     if (busy) throw new DeskError(409, "busy", "A backup is being restored now. Wait for it to finish before sending another.");
     busy = true;
     try {
-      const { at, files } = await restore(signedBody(body, digest), config.dataDir, enclave.sealer, enclave.sealerAt);
+      const { at, files } = await restoreBackup(signedBody(body, digest), config.dataDir, enclave, log);
       log.info("restore: backup restored", { operator, at, files: files.length });
       dropRestoredAlerts(config.dataDir, log);
       done();

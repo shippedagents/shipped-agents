@@ -86,7 +86,7 @@ export const ROUTES: Route[] = [
   {
     method: "post",
     path: "/v1/briefs/check",
-    summary: "Check a brief before asking for a quote: the fixed rules, then the model's review where the desk has a model key. Advice only: nothing is recorded or charged, and the review when the client signs is the one that binds.",
+    summary: "Check a brief before asking for a quote: the fixed rules, then the model's review where the desk has a model key. Advice only: nothing is recorded or charged, and the review when the client signs is the one that binds. While the desk is invite only, the model reviews only for an invited wallet that signed the four lines \"Shipped Agents\", \"Review briefs for one hour\", \"Desk <publicUrl>\" and \"At <unix seconds>\" (personal_sign) within the hour, sent as X-Wallet, X-Wallet-At and X-Wallet-Signature; any other check gets the fixed rules, with unreviewed.code unsigned or not_invited, and is never refused for it.",
     tag: "hire",
     body: draftRequest,
     responses: { 200: { description: "Accepted or declined, with the reason, what to change, and what the agent would deliver.", schema: adviceSchema }, 400: problem("A field needs changing; detail names it."), ...limited },

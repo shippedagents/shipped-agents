@@ -414,8 +414,13 @@ service.
 The blocked-wallet list is checked first, for the client and the reviewer alike, and a pause refuses before both, with
 its own sentence. A job's reviewer wallet is not gated, and neither is the holder of a seat: its messages, top-ups and
 renewal go on as under the pause. A brief check, which anyone may ask for, is read by the model only for a wallet on the
-list; any other gets the fixed rules alone, with `unreviewed.code` `not_invited`, so the model's reviews are not used up
-by strangers. `/v1/config` shows `inviteOnly` and `requestAccessUrl`, and the web app says so at the top of the build
+list that signed for it: the four lines "Shipped Agents", "Review briefs for one hour", "Desk <publicUrl>" and "At <unix
+seconds>" (personal_sign), sent in the X-Wallet, X-Wallet-At and X-Wallet-Signature headers. One signature serves every
+check for an hour from its signed time; a wallet named in `client` must be the one that signed. Naming an invited
+address is not enough, since the list is readable on chain and at `/v1/invites/check`. A check without that signature
+is never refused: it gets the fixed rules alone, with `unreviewed.code` `unsigned` for an invited wallet and
+`not_invited` for any other, and uses up none of the model's reviews. The message reads as no other signed request here,
+and no other signature passes for it. With invite only off the desk does not read those headers. `/v1/config` shows `inviteOnly` and `requestAccessUrl`, and the web app says so at the top of the build
 sheet and at its Terms and Review steps, with nothing to sign for a connected wallet that is not on the list. A
 connected invited wallet sees none of it.
 
@@ -1346,8 +1351,11 @@ for the webhook describe the desk the backup was taken from, so they are dropped
 forgotten too: if it still holds, the restored desk raises it again, and if it has ended, nothing is sent for it.
 
 The invite list comes back as the backup held it. Every invite code in it is expired, with `restore: expired the invite
-codes the backup held; make new ones for anyone who still needs one` and their number as `codes`: the backup cannot say
-which codes were spent after it was taken. A wallet invited after the backup is not on the restored list, and has to be
+codes the backup held; make new ones for anyone who still needs one`, their number as `codes` and the backup's time as
+`backupAt`: the backup cannot say which codes were spent after it was taken. A code ends at the backup's own time, not
+the restoring machine's clock, which may run ahead, and every code ends when the backup names no time. This happens in
+the restored store before it is moved into place, so a desk restarted at any point of a restore boots with the codes
+already expired. A wallet invited after the backup is not on the restored list, and has to be
 invited again. Run `npm run cli -- ops invites` before a restore and keep its answer: it is the record of whom to invite
 again and who still needs a code.
 

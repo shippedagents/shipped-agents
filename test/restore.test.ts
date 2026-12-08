@@ -158,8 +158,9 @@ test("a desk restored from its backup into an empty data directory serves the sa
   assert.equal(restored.booted.invites.invited(w.accounts.clientA.address), true, "the invite list came back");
   // The backup cannot say which codes were spent after it was taken, so every code it held is expired.
   assert.throws(() => restored.booted.invites.redeem(code, w.accounts.clientB.address), { code: "invite_refused" });
-  assert.deepEqual(restored.booted.invites.codes().map((c) => [c.note, c.expiresAt <= Math.floor(Date.now() / 1000)]), [["Beta list", true]]);
-  assert.deepEqual(lines.filter((l) => l.msg.startsWith("restore: expired")).map((l) => [l.msg, (l as { codes?: number }).codes]), [["restore: expired the invite codes the backup held; make new ones for anyone who still needs one", 1]]);
+  const backupAt = (JSON.parse(printed.at(-1)!) as { restored: { at: number } }).restored.at;
+  assert.deepEqual(restored.booted.invites.codes().map((c) => [c.note, c.expiresAt]), [["Beta list", backupAt]], "ended as of the backup's own time");
+  assert.deepEqual(lines.filter((l) => l.msg.startsWith("restore: expired")).map((l) => [l.msg, (l as { codes?: number }).codes, (l as { backupAt?: number }).backupAt]), [["restore: expired the invite codes the backup held; make new ones for anyone who still needs one", 1, backupAt]]);
   assert.equal(restored.booted.keys.load("agent-pool").address, wallet.address, "the agent's key came back");
   assert.equal(restored.booted.deskAccount.address, booted.deskAccount.address);
   assert.equal(restored.booted.till.address, booted.till.address);

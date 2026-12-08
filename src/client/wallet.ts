@@ -20,7 +20,7 @@ export interface Signer {
   signTypedData(data: TypedDataDefinition): Promise<Hex>;
 }
 
-const isProvider = (wallet: Wallet): wallet is Eip1193 => typeof (wallet as Eip1193).request === "function" && !("address" in wallet);
+export const isProvider = (wallet: Wallet): wallet is Eip1193 => typeof (wallet as Eip1193).request === "function" && !("address" in wallet);
 
 export async function signerOf(wallet: Wallet): Promise<Signer> {
   if (!isProvider(wallet)) {

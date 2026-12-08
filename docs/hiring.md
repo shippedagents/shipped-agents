@@ -311,6 +311,14 @@ the terms as well, so it can still decline a brief the check took. Its decline r
 The web app, the CLI and the client library run this check before the wallet signs. On a decline they stop there and
 show the reason and what to change; the wallet signs nothing.
 
+On a desk in private beta the model reads a brief only for an invited wallet that has signed for full reviews in the
+past hour: the four lines "Shipped Agents", "Review briefs for one hour", "Desk <publicUrl>" and "At <unix seconds>"
+(personal_sign), sent with the check as X-Wallet, X-Wallet-At and X-Wallet-Signature. One signature serves every check
+for the hour, and it grants nothing else. Without it the fixed rules answer, with `unreviewed.code` `unsigned`. The web
+app offers the signature under the answer and asks for it only when you choose to; the library sends it with
+`checkBrief(draft, { sign: true })` and keeps it for the hour; a hire from the CLI or the local MCP server, which sign
+with a local key, signs it without a prompt. A2A has no brief check: its quotes are screened when the client signs.
+
 The fixed rules answer every check. The model reads a brief they pass while the asking address and the wallet the
 check names each have reviews left: a burst of 6, then one every five minutes, and 60 at once for the whole desk, then
 one a minute. These are counted apart from the reviews your signatures cause. The same draft checked again within ten
@@ -322,6 +330,7 @@ alone with `by: "rules"`, `complete: false` and `unreviewed` saying why and when
 | `check_limit` | This address or this wallet asked for many reviews in a short time. |
 | `checks_busy` | The desk is reviewing many briefs for everyone right now. |
 | `not_invited` | The desk is in private beta, and the check names no wallet on its invite list. |
+| `unsigned` | The desk is in private beta, and the invited wallet has not signed for full reviews within the hour (see below). |
 | `review_unavailable` | The model did not answer in time. |
 | `review_unclear` | The model's answer could not be read twice in a row. |
 | `no_model` | The desk has no model key, so it takes no work. |

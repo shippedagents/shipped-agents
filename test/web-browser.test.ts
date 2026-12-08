@@ -2,11 +2,12 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { verifyMessage, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
 import { INVITE_REFUSED, newCode } from "../src/invites.ts";
 import { notebookRoot } from "../src/notes.ts";
-import { seatMessage } from "../src/signing.ts";
+import { briefsMessage, seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, SECOND_WALLET, seatTab, skillFolder, taskId } from "./web-flows.ts";
 import { FIGURE_VERSION } from "../src/figure/version.ts";
 import { until } from "./desk-world.ts";
@@ -1415,6 +1416,44 @@ it("an invite-only desk says so before the form and at Terms and Review, gives a
   await page.waitForTimeout(300);
   assert.equal(await page.getByText(said).count(), 0, "an invited wallet sees nothing of it");
   assert.equal(await page.getByRole("button", { name: /Get a quote/ }).isDisabled(), false);
+  world.invites.remove(wallet.account.address);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("in a private beta an invited wallet's brief gets the fixed rules' answer and one line to sign for a full review; one signature serves the checks after it", async () => {
+  const wallet = await world.wallet();
+  world.invites.add(wallet.account.address, "browser test");
+  const { page, problems, context } = await world.open({ wallet });
+  await inviteOnly(page);
+  // The test desk is not invite only, so its brief check answers as an invite-only one would, from the signature it gets.
+  const sent: boolean[] = [];
+  await page.route(`${DESK}/v1/briefs/check`, async (route) => {
+    const h = route.request().headers();
+    const signed = Boolean(h["x-wallet-signature"]) && (await verifyMessage({ address: h["x-wallet"] as Address, message: briefsMessage(DESK, Number(h["x-wallet-at"])), signature: h["x-wallet-signature"] as Hex }));
+    sent.push(signed);
+    await route.fulfill({ json: signed ? { decision: "accepted", code: "taken", reason: "The run has one goal a reviewer can check.", change: null, deliverable: "Notes on each place a new customer gets stuck.", by: "model", complete: true, unreviewed: null } : { decision: "accepted", code: "rules_passed", reason: "The brief passes the desk's fixed rules.", change: null, deliverable: null, by: "rules", complete: false, unreviewed: { code: "unsigned", reason: "A full review needs this invited wallet's signature.", retryAfter: null } } });
+  });
+  await fillRun(page, { docs: "https://docs.example.com/beta-review" });
+  await page.getByRole("button", { name: "Connect wallet", exact: true }).click();
+  await pickWallet(page);
+  await openStep(page, "brief");
+  await page.getByRole("button", { name: "Check the brief" }).click();
+  const line = "Sign once with your wallet, and for the next hour the desk also tells you whether it takes each brief and what the agent would deliver.";
+  await page.locator(".brief-answer").getByText(line).waitFor();
+  assert.doesNotMatch((await page.locator(".brief-answer").textContent()) ?? "", /signature|X-Wallet|model/i, "no internals");
+  assert.equal(await page.getByRole("button", { name: "Check the brief again" }).count(), 0, "one control, to sign");
+  assert.equal(wallet.calls.filter((c) => c === "personal_sign").length, 0, "nothing signed before the client asks");
+
+  await page.getByRole("button", { name: "Sign for a full review" }).click();
+  await page.getByText("The desk takes this brief.").waitFor({ timeout: 20_000 });
+  await page.getByText("What the agent would deliver: Notes on each place a new customer gets stuck.").waitFor();
+  await page.getByLabel("What a new customer should do").fill("Sign up from the docs, make a first paid call, and list every place a new customer would get stuck.");
+  await page.getByRole("button", { name: "Check the brief" }).click();
+  await until(async () => sent.length === 4, "the second brief to be checked");
+  await page.getByText("The desk takes this brief.").waitFor();
+  assert.equal(wallet.calls.filter((c) => c === "personal_sign").length, 1, "one signature");
+  assert.deepEqual(sent, [false, false, true, true]);
   world.invites.remove(wallet.account.address);
   assert.deepEqual(problems, []);
   await context.close();

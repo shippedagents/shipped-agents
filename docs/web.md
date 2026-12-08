@@ -36,7 +36,9 @@ The build's state, its checks, the request it becomes and the order line's figur
   answer when the model did not read it, with why. The answer holds only for the brief as it was checked: a new word in
   the brief, the title or the docs address sets it aside until the next check. **Get a quote** checks the brief first
   when it has not been, and a brief the desk declines stops the quote here. The desk reads the brief again when you
-  sign, and that reading decides.
+  sign, and that reading decides. On a desk in private beta an invited wallet's first answer comes from the fixed
+  rules, with **Sign for a full review** under it: the wallet is asked only then, and its one signature serves the
+  checks of the next hour while the page stays open.
 - **Skills**: a job's or a seat's catalog picks, up to 20, from one line per product (name, publisher, description, and what it
   reaches, spends, pays and needs), with search over name, publisher, description and hosts, filters that keep the
   catalog's name order, a sheet per product read from its public bundle (`/v1/catalog/<id>/bundle`, read once per

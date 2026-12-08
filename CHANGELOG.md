@@ -20,8 +20,12 @@ All notable changes to this project are recorded here. The format follows
   `ops invites`, and make codes for wallets not yet known with `ops invite --code`; the desk keeps only each code's
   hash. A code is redeemed at its link in the web app, which carries it in the fragment (`/hire#invite=<code>`), with
   `invite redeem` in the CLI or `redeemInvite` in the library, by one signature. Taking a wallet off the list stops new
-  work for it and nothing it already has. While invite only, brief checks are reviewed by the model for invited wallets
-  alone, and a restore expires every code the backup held.
+  work for it and nothing it already has. While invite only, the model reviews a brief check only for an invited wallet
+  that signed for it, once an hour, in X-Wallet headers; any other check gets the fixed rules, with `unsigned` or
+  `not_invited`, and is never refused. The web app asks for that signature only when the client chooses to, the
+  library with `checkBrief(draft, { sign: true })`, and a hire from a local key (the CLI, the local MCP server) signs it
+  without a prompt. A restore expires every code the backup held, as of the backup's own time, in the store before it
+  is moved into place.
 
 - The desk: quotes, signed engagements, an x402 till that holds payments until delivery and refunds failed work, the
   HTTP API with its OpenAPI document, operator routes signed by operator wallets.

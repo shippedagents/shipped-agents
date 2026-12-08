@@ -75,7 +75,7 @@ export interface Invites {
   redeem(code: string, wallet: string): Invited;
 }
 
-/** Expires every code in a store that has codes, as a restore does; returns how many were still open. */
+/** Ends every code in a store that has codes by `at` at the latest, as a restore does; returns how many it moved. */
 export function expireCodes(db: DatabaseSync, at: number): number {
   if (!db.prepare("select 1 from sqlite_master where type = 'table' and name = 'invite_codes'").get()) return 0;
   return Number(db.prepare("update invite_codes set expires_at = ? where expires_at > ?").run(at, at).changes);

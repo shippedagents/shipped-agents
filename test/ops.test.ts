@@ -440,7 +440,8 @@ test("a restore whose move a restart cut short is finished at the next start, wi
   const moved = new DatabaseSync(join(dir, "desk.sqlite"));
   assert.equal((moved.prepare("select count(*) as n from alert_events").get() as { n: number }).n, 0);
   moved.close();
-  assert.deepEqual(lines.map((l) => [l.msg, l.events ?? l.codes]), [["restore: finished moving the restored backup into place", undefined], ["restore: dropped the alert events the backup held", 1], ["restore: expired the invite codes the backup held; make new ones for anyone who still needs one", 0]]);
+  // The codes were ended in the staged store before it was marked complete, so finishing the move leaves them be.
+  assert.deepEqual(lines.map((l) => [l.msg, l.events ?? l.codes]), [["restore: finished moving the restored backup into place", undefined], ["restore: dropped the alert events the backup held", 1]]);
   rmSync(dir, { recursive: true, force: true });
 });
 
