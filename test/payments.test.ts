@@ -57,6 +57,15 @@ test("an x402 purchase none of whose offers the wallet can cover waits for funds
   assert.deepEqual(notices, ["The agent is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you."]);
   assert.equal(shop.seen.length, 0, "nothing was signed");
   assert.deepEqual(book.payments(), [], "nothing counts against the caps");
+  // What the 402 asked, payee included, so the report can say it: beside the detail, whole however many offers it made.
+  assert.deepEqual(output(result).asked, [`0.85 USDG on Robinhood Chain to ${seller} (scheme exact, network eip155:4663, asset ${USDG}, authorization valid up to 300 s)`, `0.9 USDC on Base to ${seller} (scheme exact, network eip155:8453, asset ${USDC_BASE}, authorization valid up to 300 s)`]);
+  // And what the 402 said, as the seller sent it.
+  const said = output(result).answer as { status: number; contentType: string; body: string };
+  assert.deepEqual([said.status, said.contentType, JSON.parse(said.body).error], [402, "application/json", "payment_required"]);
+  const many = mockSeller([offer({ amount: "850000" }), ...Array.from({ length: 6 }, (_, i) => baseOffer({ amount: String(900_000 + i) }))]);
+  const crowded = await context({ ...paysBoth }, { ...both, seller: many, chains: [{ id: BASE, balance: 200_000n }], homeBalance: 150_000n }).call("http_request", ask);
+  assert.equal((output(crowded).asked as string[]).length, 7);
+  assert.ok(String(output(crowded).detail).length <= 600);
 
   const coveredOnBase = mockSeller([offer({ amount: "850000" }), baseOffer({ amount: "900000" })]);
   const paid = await context(paysBoth, { ...both, seller: coveredOnBase, chains: [{ id: BASE, balance: 1_000_000n }], homeBalance: 150_000n }).call("http_request", ask);
@@ -72,7 +81,9 @@ test("an offer in a lookalike token is refused, whatever it calls itself", async
     baseOffer({ amount: "100", extra: { name: "USDC", version: "2" } }),
   ]);
   const { call, book } = context({}, { ...both, seller: shop });
-  const refused = String(output(await call("http_request", ask)).refused);
+  const answer = output(await call("http_request", ask));
+  const refused = String(answer.refused);
+  assert.equal((answer.asked as string[]).length, 4, "every offer the 402 made is in the answer, payable or not");
   assert.equal(shop.seen.length, 0);
   assert.equal(book.payments().length, 0);
   assert.match(refused, new RegExp(`${lookalike} on chain 8453 is not an asset the agent may pay in`, "i"));
@@ -216,6 +227,12 @@ test("an authorization's window cannot outlast the day its payment counts in", a
   clock += 86_401;
   assert.equal(book.spent({ chainId: 4663, asset: USDG, scope: "task:2", agentId: "7" }).day, 0n, "by the time the day frees it, it expired long ago");
 
-  const slow = mockSeller([offer({ amount: "1000", maxTimeoutSeconds: 901 })]);
-  assert.match(String(output(await context({}, { seller: slow }).call("http_request", ask)).refused), /valid for 901 s, more than the 900 s allowed/);
+  // A seller that takes an hour-long authorization gets one of at most 900 s, and the payment names its own terms.
+  const slow = mockSeller([offer({ amount: "1000", maxTimeoutSeconds: 3_600 })]);
+  const before = Math.floor(Date.now() / 1000);
+  const paidSlow = await context({}, { seller: slow }).call("http_request", ask);
+  assert.ok(paidOf(paidSlow), JSON.stringify(paidSlow.output));
+  const signed = slow.seen[0]!;
+  assert.ok(Number(signed.authorization.validBefore) <= before + 900 + 5, `valid before ${signed.authorization.validBefore}, signed near ${before}`);
+  assert.equal(signed.requirement.maxTimeoutSeconds, 3_600, "the seller's terms are what the payment accepts");
 });

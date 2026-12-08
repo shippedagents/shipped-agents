@@ -105,7 +105,7 @@ dollars.
 | --- | --- | --- | --- | --- |
 | `SA_CHAINS` | Desk, measured | none | Extra chains and tokens for the chain registry, as JSON (src/chains.ts). | `src/chains.ts` |
 | `SA_PAY_CHAINS` | Desk, measured | none | Chain ids agents may pay on, comma-separated. Every chain in the registry when unset; empty means the home chain only. | `src/chains.ts`, `ops/rehearse-fork.ts`, `ops/scripted-desk.ts` |
-| `SA_RPC_URL_<id>` | Desk, secret | none | RPC endpoints for another chain agents pay on, one variable per chain id (8453 is Base). | `src/chains.ts` |
+| `SA_RPC_URL_<id>` | Desk, secret | none | RPC endpoints for another chain agents pay on, one variable per chain id (8453 is Base). | `src/chains.ts`, `ops/sweep.ts` |
 | `SA_RECEIPT_TIMEOUT_MS` | Desk, measured | `180000` | How long the desk waits for a transaction's receipt, in milliseconds. | `src/chain.ts` |
 | `SA_TX_STUCK_MS` | Desk, measured | `45000` | How long a transaction may sit unmined before it is sent again at a higher price, in milliseconds. | `src/chain.ts` |
 
@@ -113,7 +113,7 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_ANTHROPIC_API_KEY` | Desk, secret | none | The Anthropic API key the agents and the brief review use. Work is refused without it. | `src/config.ts`, `src/evidence.ts` |
+| `SA_ANTHROPIC_API_KEY` | Desk, secret | none | The Anthropic API key the agents and the brief review use. Work is refused without it. | `src/config.ts`, `src/evidence.ts`, `ops/sweep.ts` |
 | `SA_MODEL` | Desk, measured | `claude-opus-5-5` | The model the agents run on. | `src/config.ts` |
 | `SA_EFFORT` | Desk, measured | `high` | The model's effort: low, medium, high, xhigh or max. | `src/config.ts` |
 | `SA_MAX_ITERATIONS` | Desk, measured | `40` | The most model turns one task may take, from 1 to 200. | `src/config.ts` |

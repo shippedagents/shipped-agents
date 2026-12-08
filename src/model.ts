@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { Config } from "./config.ts";
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
-import { usageOf } from "./runs.ts";
+import { usageOf } from "./prices.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
 import type { ToolSpec } from "./tools.ts";
 import type { Transcript } from "./transcript.ts";
@@ -168,7 +168,8 @@ export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcr
       result = { ok: true, output: await spec.run(parsed.data as never, { id }) };
     } catch (error) {
       const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "failed";
-      result = { ok: false, output: { error: code, detail: (error as Error).message.slice(0, 600) } };
+      const data = (error as { data?: unknown }).data;
+      result = { ok: false, output: { error: code, detail: (error as Error).message.slice(0, 600), ...(data && typeof data === "object" ? data : {}) } };
     }
   }
   transcript.add({ type: "tool_result", id, name: spec.name, ok: result.ok, output: result.output });
