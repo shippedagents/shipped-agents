@@ -91,6 +91,9 @@ async function invitedSigner(beta: PrivateBeta, headers: Headers, client: string
     return (await beta.signedBy(proof.address, briefsMessage(beta.desk, proof.at), proof.signature)) ? { wallet } : unsigned;
   } catch (error) {
     if (!(error instanceof DeskError)) throw error;
+    // A signature in a form wallets do not return is refused like a wrong one; only a chain that cannot be read is
+    // worth asking again for.
+    if (error.code !== "chain_unavailable") return unsigned;
     return { code: "review_unavailable", reason: "The desk could not check the wallet's signature just now, so only the fixed rules read the brief. Ask again in a minute.", retryAfter: 60 };
   }
 }
