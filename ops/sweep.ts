@@ -269,10 +269,12 @@ export interface RunShape {
   urls?: string[];
   /** Planted products' payees by id, in place of the ones made for the run. */
   payTo?: Record<string, Address>;
+  /** Where the run's desk keeps its data, left in place when the run ends so a run cut off can be read after. */
+  dataDir?: string;
 }
 
 /** One product's run on a fresh fork and desk: hire, wait, read the report and the metered use, take everything down. */
-export async function runOne(product: Product & { planted?: Planted }, { model, port, out, ca, tls, key, paying, file = product.id, brief = briefOf(product.firstCall.what), caps = CAPS, urls = [], payTo: pinned = {} }: { model: string; port: number; out: string; ca: string; tls: { key: string; cert: string }; key: string; paying: Paying | null } & RunShape) {
+export async function runOne(product: Product & { planted?: Planted }, { model, port, out, ca, tls, key, paying, file = product.id, brief = briefOf(product.firstCall.what), caps = CAPS, urls = [], payTo: pinned = {}, dataDir: kept }: { model: string; port: number; out: string; ca: string; tls: { key: string; cert: string }; key: string; paying: Paying | null } & RunShape) {
   const LOCAL = `http://127.0.0.1:${port}`;
   const API = `http://127.0.0.1:${port + 1}`;
   const BASE_LOCAL = `http://127.0.0.1:${port + 3}`;
@@ -289,7 +291,7 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
 
   await portFree(port + 1, "desk");
   const anvil = await startFork(anvilBin().path, forkEndpoints(), port, { patience: forkPatience() });
-  const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-sweep-"));
+  const dataDir = kept ?? mkdtempSync(join(tmpdir(), "shipped-agents-sweep-"));
   const logFile = join(out, `${file}.desk.log`);
   let faulty: Awaited<ReturnType<typeof serveFaulty>> | null = null;
   let desk: Awaited<ReturnType<typeof serveDesk>> | null = null;
@@ -423,7 +425,7 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     anvil.kill("SIGTERM");
     baseFork?.kill("SIGTERM");
     if (paying?.mode === "fork") delete process.env[`SA_RPC_URL_${BASE}`];
-    rmSync(dataDir, { recursive: true, force: true });
+    if (!kept) rmSync(dataDir, { recursive: true, force: true });
   }
 }
 

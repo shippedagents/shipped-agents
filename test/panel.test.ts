@@ -12,9 +12,9 @@ import { USDC_BASE } from "../src/chains.ts";
 import { checkDelivery } from "../src/delivery.ts";
 import { checkReport as checkEnvelope, envelopeOf } from "../src/envelope.ts";
 import { verifyLines, type Line, type Step } from "../src/lines.ts";
-import { checkCombined, combine, combinedMarkdown, disagreementsOf, endpointOf, evidenceFor, resultOf, unbacked, type Disagreement, type ModelApi, type Served, type StartRun } from "../ops/sweep/combined.ts";
-import { capsOf, CEILINGS, leftOf, makeKey, modelsFor, panelBrief, panelFiles, panelMain, plantedSchedule, scheduleOf, startDeskCaps, startKey, startWorstNanos, worstLeft } from "../ops/sweep/panel.ts";
-import { payingAccount, payLedger, termsSeen } from "../ops/sweep/pay.ts";
+import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, endpointOf, evidenceFor, resultOf, unbacked, type Disagreement, type ModelApi, type Served, type StartRun } from "../ops/sweep/combined.ts";
+import { capsOf, CEILINGS, keepAttempt, leftOf, makeKey, modelsFor, panelBrief, panelFiles, panelMain, plantedSchedule, scheduleOf, startDeskCaps, startKey, startsIn, startWorstNanos, worstLeft } from "../ops/sweep/panel.ts";
+import { payingAccount, payLedger, termsSeen, type Paid } from "../ops/sweep/pay.ts";
 import { baseOffer, cleanup, context, dataSkill, mockSeller, output, seller, USDC_RULE, USDG_RULE } from "./tool-world.ts";
 import { sealPanel, stepOneMarkdown } from "../ops/sweep/seal.ts";
 
@@ -197,6 +197,11 @@ function starts(): StartRun[] {
   ];
 }
 
+/** The wallet's ledger as a panel that made the fixture's payments would have it, each under its start. */
+const ledgerOf = (runs: readonly StartRun[]): Paid[] =>
+  runs.flatMap((r) => (r.report?.deliverable.payments ?? []).map((p, i) => ({ at: new Date((NOW + r.n * 100 + i) * 1000).toISOString(), product: schedule.id, model: r.model, url: `${ORIGIN}/v1/price`, payee: getAddress(p.to), amount: p.amount, nonce: nonce(), validBefore: NOW + 900, block: "1", status: "settled" as const, tx: p.tx as Hash, panel: schedule.id, start: r.n })));
+const placedOf = (runs: readonly StartRun[]) => accountFor(runs, ledgerOf(runs)).placed;
+
 const DAYS: Disagreement = { point: "The docs give history a days parameter, and the API asks for range instead.", docs: { url: `${ORIGIN}/docs/api`, quote: "Query parameters symbol, as above, and days: 1, 7 or 30." }, api: { start: 1, request: 4, quote: "Pass range as 1d, 7d or 30d, such as range=7d." }, starts: [1] };
 
 test("each start's result comes from its record: endpoints reached after paying, and where it stopped, the product's doing or its own", () => {
@@ -218,8 +223,8 @@ test("each start's result comes from its record: endpoints reached after paying,
 test("the combined report puts the result first, then each start's requests, payments and stops, then where the docs and the API disagree, and passes the desk's fact check", () => {
   const runs = starts();
   const results = runs.map((s) => resultOf(s, schedule.endpoints, CAPS));
-  const combined = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results, disagreements: [DAYS], models: ["claude-opus-5-5", "claude-fable-5-2"] });
-  assert.deepEqual(checkCombined(combined, evidenceFor(runs, { docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, networks: [8453], caps: CAPS })), []);
+  const combined = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results, disagreements: [DAYS], models: ["claude-opus-5-5", "claude-fable-5-2"], placed: placedOf(runs) });
+  assert.deepEqual(checkCombined(combined, evidenceFor(runs, { docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, networks: [8453], caps: CAPS, ledger: ledgerOf(runs) })), []);
   assert.match(combined.summary, /^Three cold starts from the docs at https:\/\/fir\.example\.com\/docs: two starts on claude-opus-5-5 and one start on claude-fable-5-2\. Two of three made a successful paid call, and the most endpoints one start reached was 2 of the 4 named\. No start reached GET \/v1\/depth and GET \/v1\/stream\.$/);
   // One stop the product caused, met by both starts, said once with its request and answer.
   assert.deepEqual(combined.stuck, [`GET /v1/stream, starts 1 and 2: GET ${ORIGIN}/v1/stream?symbol=ETH answered 401: ${JSON.stringify(KEY)}`]);
@@ -236,11 +241,63 @@ test("the combined report puts the result first, then each start's requests, pay
   assert.doesNotMatch(md, /brief|wallet|the agent's/i, "nothing of the run's own setup but the one sentence on its own stop");
 });
 
+test("a start cut off after a settled payment and run again keeps that attempt's requests and payment in the report, step one and the sealed report", () => {
+  const dir = scratch();
+  const [one] = starts();
+  // The first attempt read the docs, paid for the price and got its answer, then was cut off: its desk's transcript is
+  // all that is left of it, in the folder the start kept its data in.
+  const cutLines = chain([
+    { type: "brief", text: "brief" },
+    ...request("GET", `${ORIGIN}/docs`, true, html("Fir Markets docs", "<p>Pages</p>")),
+    ...request("GET", `${ORIGIN}/v1/price?symbol=SOL`, true, json(200, { symbol: "SOL", usd: "141.42", at: NOW - 50 }, { paid: paid("0.05", P1, tx(7)), asked: [asked("0.05", P1)] })),
+    { type: "tool_call", id: "toolu_cut", name: "http_request", input: { method: "GET", url: `${ORIGIN}/v1/depth?symbol=SOL` } },
+  ]).map((l) => ({ ...l, at: NOW - 100 + l.seq }));
+  mkdirSync(join(dir, "start-1.data", "transcripts"), { recursive: true });
+  writeFileSync(join(dir, "start-1.data", "transcripts", "task.jsonl"), `${cutLines.map((l) => JSON.stringify(l)).join("\n")}\n{"torn`);
+  writeFileSync(join(dir, "start-1.desk.log"), "{}\n");
+  assert.equal(keepAttempt(dir, 1), "a");
+  assert.deepEqual(readdirSync(dir).sort(), ["start-1.attempt-a.desk.log", "start-1.attempt-a.json"]);
+  // Then the start ran again and finished: its report is where a finished start's is.
+  writeFileSync(join(dir, "start-1.report.json"), JSON.stringify(one!.report));
+  writeFileSync(join(dir, "start-1.record.json"), JSON.stringify({ model: "claude-opus-5-5" }));
+  const [run] = startsIn(dir, ["claude-opus-5-5"]);
+  assert.equal(run!.attempts?.[0]?.cut, true);
+  const ledger = [{ at: new Date((NOW - 60) * 1000).toISOString(), product: schedule.id, model: "m", url: `${ORIGIN}/v1/price?symbol=SOL`, payee: P1, amount: "50000", nonce: nonce(), validBefore: NOW + 900, block: "1", status: "settled" as const, tx: tx(7), panel: schedule.id, start: 1 }, ...ledgerOf([run!])];
+  const { placed, problems } = accountFor([run!], ledger);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(placed.map((p) => [p.attempt, p.entry.tx]), [["a", tx(7)], [null, tx(1)], [null, tx(2)]]);
+  const result = resultOf(run!, schedule.endpoints, CAPS);
+  assert.deepEqual(result.paidCalls, { paid: 3, succeeded: 3 }, "the cut attempt's paid call counts: its answer is in the record");
+  const combined = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results: [result], disagreements: [], models: ["claude-opus-5-5"], placed });
+  assert.deepEqual(checkCombined(combined, evidenceFor([run!], { docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, networks: [8453], caps: CAPS, ledger })), []);
+  const md = combinedMarkdown(combined);
+  assert.match(md, /### Start 1, attempt a\n\nStart 1's attempt a was interrupted and run again; its record goes as far as it got\./);
+  assert.match(md, /\| 1a\.2 \| GET https:\/\/fir\.example\.com\/v1\/price\?symbol=SOL \| 200 after paying 0\.05 USDC/);
+  assert.match(md, /\| 1a\.2 \| 0x1111111111111111111111111111111111111111 \| 0\.05 USDC on Base \| settled \| 0x0{63}7 \|/);
+  assert.match(md, /### Start 1, the attempt that finished/);
+  assert.match(md, /The starts made three payments, 0\.15 USDC in all: 3 settled, one payment of them in attempts that were run again\./);
+  const { sealed, stepOne, document } = sealPanel({ id: schedule.id, starts: [run!], combined, termsHash: tx(5), parties: { client: P1, agentId: "", agentWallet: P2, jobId: null, engagementId: null, deadline: null }, deliveredAt: NOW, salt: tx(6) });
+  assert.deepEqual(checkDelivery(stepOne, sealed), []);
+  assert.deepEqual(document.payments.map((p) => p.tx), [tx(7), tx(1), tx(2)], "step one lists the cut attempt's payment");
+  assert.equal(document.counts.payments, 3);
+  assert.match(sealed, /Start 1 of 1, attempt a, on claude-opus-5-5: cut off and run again\./);
+});
+
+test("a payment in the wallet's ledger that no record of its start holds stops the panel before step one", () => {
+  const runs = starts();
+  const extra = { at: new Date(NOW * 1000).toISOString(), product: schedule.id, model: "m", url: `${ORIGIN}/v1/depth`, payee: P2, amount: "100000", nonce: nonce(), validBefore: NOW + 900, block: "1", status: "unused" as const, tx: null, panel: schedule.id, start: 2 };
+  assert.deepEqual(accountFor(runs, ledgerOf(runs)).problems, []);
+  assert.deepEqual(accountFor(runs, [...ledgerOf(runs), extra]).problems, [`The wallet's ledger has a payment of 0.1 USDC to ${P2}, unused for start 2 that no record of the start holds.`]);
+  // And the other way: a payment a start's report lists that the ledger lacks.
+  assert.match(accountFor(runs, ledgerOf(runs).slice(1)).problems.join("\n"), /Start 1's record lists a payment of 0\.05 USDC to 0x1111111111111111111111111111111111111111 \(transaction 0x0{63}1\) that the wallet's ledger does not have\./);
+  assert.match(accountFor(runs, [...ledgerOf(runs), { ...extra, start: 9 }]).problems.join("\n"), /for start 9, which this panel does not have/);
+});
+
 test("the combined report fails the fact check where a part of it is not in the starts' records", () => {
   const runs = starts();
   const results = runs.map((s) => resultOf(s, schedule.endpoints, CAPS));
-  const evidence = evidenceFor(runs, { docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, networks: [8453], caps: CAPS });
-  const invented = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results, disagreements: [{ ...DAYS, point: "The docs promise a refund at https://fir.example.com/refunds." }], models: ["claude-opus-5-5"] });
+  const evidence = evidenceFor(runs, { docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, networks: [8453], caps: CAPS, ledger: ledgerOf(runs) });
+  const invented = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results, disagreements: [{ ...DAYS, point: "The docs promise a refund at https://fir.example.com/refunds." }], models: ["claude-opus-5-5"], placed: placedOf(runs) });
   assert.match(checkCombined(invented, evidence).join("\n"), /names https:\/\/fir\.example\.com\/refunds, which no request in the record made/);
 });
 
@@ -279,7 +336,7 @@ test("the model's disagreements are sent back once with what does not hold, and 
 test("step one is built from the sealed report with the desk's own deliveryOf, and checks against it as a desk-made delivery does", () => {
   const runs = starts();
   const results = runs.map((s) => resultOf(s, schedule.endpoints, CAPS));
-  const combined = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results, disagreements: [DAYS], models: ["claude-opus-5-5", "claude-fable-5-2"] });
+  const combined = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results, disagreements: [DAYS], models: ["claude-opus-5-5", "claude-fable-5-2"], placed: placedOf(runs) });
   const parties = { client: P1, agentId: "42", agentWallet: P2, jobId: "7", engagementId: null, deadline: NOW + 86_400 };
   const { sealed, stepOne, stepOneHash, document } = sealPanel({ id: schedule.id, starts: runs, combined, termsHash: tx(5), parties, deliveredAt: NOW + 100, salt: tx(6) });
   assert.deepEqual(checkDelivery(stepOne, sealed), []);
