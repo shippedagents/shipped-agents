@@ -11,7 +11,10 @@ test("the browser jobs run in Playwright's own image, pinned by digest, at the v
   const from = /^FROM (mcr\.microsoft\.com\/playwright:v(\d+\.\d+\.\d+)-noble@sha256:[0-9a-f]{64})$/m.exec(read("ci/playwright/Dockerfile"));
   assert.ok(from, "ci/playwright/Dockerfile names Playwright's image by tag and digest");
   for (const lock of ["package-lock.json", "docs-site/package-lock.json"]) assert.equal(locked(lock), from[2], `${lock} locks playwright-core ${locked(lock)}, and the browser image is Playwright ${from[2]}: move them together`);
-  for (const pkg of ["package.json", "docs-site/package.json"]) assert.match(read(pkg), new RegExp(`"playwright-core": "${from[2]!.replace(/\./g, "\\.")}"`), `${pkg} names playwright-core exactly, so the lock cannot move alone`);
+  for (const pkg of ["package.json", "docs-site/package.json"]) {
+    const { dependencies = {}, devDependencies = {} } = JSON.parse(read(pkg)) as Record<string, Record<string, string>>;
+    assert.equal(dependencies["playwright-core"] ?? devDependencies["playwright-core"], from[2], `${pkg} names playwright-core exactly, so the lock cannot move alone`);
+  }
 });
 
 test("no workflow installs a browser or its system packages: each browser job takes the pinned image", () => {

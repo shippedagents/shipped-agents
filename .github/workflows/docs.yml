@@ -80,6 +80,9 @@ jobs:
           persist-credentials: false
           # The history dates each page's "last updated" line.
           fetch-depth: 0
+      # The container runs as root over a checkout the runner's user owns, which git refuses to read unless told it is safe.
+      - name: Let git read the checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: docs-site/.node-version
