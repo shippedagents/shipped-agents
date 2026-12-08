@@ -192,12 +192,22 @@ const panelLedger = () => join(homedir(), ".config", "shipped", "panel-wallet.le
 export function panelPayments(mode: "fork" | "base", out: string, dryRun: boolean): { wallet: PrivateKeyAccount | null; ledger: string } {
   if (mode === "fork") return { wallet: privateKeyToAccount(generatePrivateKey()), ledger: join(out, "pay-ledger.jsonl") };
   const file = panelWallet();
-  if (!existsSync(file)) {
-    if (dryRun) return { wallet: null, ledger: panelLedger() };
+  if (!dryRun) {
     mkdirSync(join(homedir(), ".config", "shipped"), { recursive: true, mode: 0o700 });
-    writeFileSync(file, `${generatePrivateKey()}\n`, { mode: 0o600, flag: "wx" });
+    try {
+      writeFileSync(file, `${generatePrivateKey()}\n`, { mode: 0o600, flag: "wx" });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
   }
-  return { wallet: privateKeyToAccount(readFileSync(file, "utf8").trim() as Hex), ledger: panelLedger() };
+  let key: string;
+  try {
+    key = readFileSync(file, "utf8").trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { wallet: null, ledger: panelLedger() };
+    throw error;
+  }
+  return { wallet: privateKeyToAccount(key as Hex), ledger: panelLedger() };
 }
 
 interface Spend {
