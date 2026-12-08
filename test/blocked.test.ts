@@ -46,6 +46,9 @@ test("an x402 offer to a blocked payee is never signed, on Robinhood Chain or on
     assert.equal(out.status, 402);
     assert.match(String(out.refused), /This payee is not allowed/);
     assert.ok(!leaks(refusalOf(result)), refusalOf(result));
+    // The 402 itself is not shown, since a seller's body may name the payee; what it asked is, without the payee.
+    assert.equal(out.body, null);
+    assert.ok((out.asked as string[]).every((line) => line.includes("to a payee that is not allowed")));
     assert.equal(shop.seen.length, 0, "no authorization was signed");
     assert.equal(book.entries().length, 0);
   }

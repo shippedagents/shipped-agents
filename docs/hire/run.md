@@ -15,14 +15,14 @@ development desk](../tutorials/development-desk.md#start-a-scripted-desk), where
 
 | | |
 | --- | --- |
-| Where it starts | The docs address you give, an `https` URL. The agent is told to use your product from its public docs and nothing else. |
+| Where it starts | The docs address you give, an `https` URL. The agent is told to use your product from its public docs and nothing else, and reads them only through its own recorded requests, so the record holds every page the report draws on. |
 | What it does | What your brief asks, in 20 to 1,500 characters: follow the quickstart, make a first paid call, note each place a new customer would get stuck. The agent works through what it can reach by API. |
 | What it cannot use | An inbox or a browser. A run has neither, and the desk declines a brief that needs one ([What the desk does not take](../hiring.md#what-the-desk-does-not-take)). |
 | What it pays with | Real money from the agent's own wallet, within the caps every agent works under ([The spend policy](../concepts/spend-policy.md)). |
 | How long it runs | Up to the desk's limit for one task, and never past a margin before the deadline the terms name, three days after the quote. By default the limit is two hours and the margin 15 minutes ([Time limits on the work](../concepts/task-lifecycle.md#time-limits-on-the-work)). A run that cannot deliver by then fails, and your payment comes back. The web app shows no report due date for a run. |
 | What it costs | The desk's price for a run, published at `/v1/config` as `prices.run`. The client refuses a quote at any other price. |
 | How it is paid | Over x402, into the desk's till, before the run starts. Your wallet needs USDG and no ETH. |
-| What you get | A report titled "Commissioned run of" your docs' host, for you alone unless you make it public. |
+| What you get | A report titled "Commissioned run of" your docs' host, for you alone unless you make it public, written for your team: each request the agent made, what it answered, and where it stopped, in your product's own words. |
 
 Your docs' own site needs no skill. The agent may call any host on the docs address's site, its registrable domain (for
 `https://docs.example.com`, `example.com` and every host under it; a docs host on a shared suffix such as
