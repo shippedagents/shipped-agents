@@ -3,6 +3,7 @@
 
 import type { TaskView } from "../src/client.ts";
 import type { Terms } from "./types.ts";
+import { endingLine, twoStep } from "../src/client/endings.ts";
 import { dateTime, relative, span, usdg } from "./format.ts";
 
 export type Viewer = "client" | "reviewer" | "other";
@@ -30,7 +31,7 @@ export interface Phase {
 
 const LIVE = new Set(["paying", "opening", "awaiting_funds", "working"]);
 
-type Terms_ = Pick<Terms, "product" | "deadline" | "review" | "price" | "visibility" | "client" | "seatDays"> | null;
+type Terms_ = (Pick<Terms, "product" | "deadline" | "review" | "price" | "visibility" | "client" | "seatDays"> & { format?: string }) | null;
 
 /** Each product's milestones, with the states in which each one is the step under way. */
 const TRACKS: Record<TaskView["product"], { label: string; during: string[] }[]> = {
@@ -147,7 +148,13 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
         ...base,
         stamp: { word: "Working", tone: "live" },
         line: due ? `The agent is working. The report is due ${dateTime(due)}.` : "The agent is working.",
-        next: task.visibility === "parties" ? `When the report is delivered, ${task.product === "job" ? "the client and the reviewer" : "the client"} can read it here with a wallet signature.` : "When the report is delivered, anyone with this page's address can read it.",
+        // A job under v2 terms is delivered in two steps: step one first, the report once the work is accepted.
+        next:
+          task.product === "job" && terms?.format === "shipped-agents/terms/v2"
+            ? `When the work is delivered, the reviewer rules on step one. The report is released to ${task.visibility === "parties" ? "the client and the reviewer" : "anyone with this page's address"} once the work is accepted on chain.`
+            : task.visibility === "parties"
+              ? `When the report is delivered, ${task.product === "job" ? "the client and the reviewer" : "the client"} can read it here with a wallet signature.`
+              : "When the report is delivered, anyone with this page's address can read it.",
         actor: "agent",
         who: "The agent",
         due: due ? { at: due, what: "Report due" } : null,
@@ -158,15 +165,21 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       const window = terms?.review?.window ?? null;
       const closes = deadline && window ? deadline + window : null;
       const silence = terms?.review?.bondAfterFunding ? "the agent keeps only its own bond and the rest goes back to the client" : "the money goes back to the client";
+      // A job delivered in two steps is ruled on step one, and its report is released on an acceptance.
+      const sealed = twoStep(task);
       const next = council
-        ? `Shipped's council reviews the work. If nobody rules before the review window closes, ${silence}.`
+        ? `Shipped's council reviews ${sealed ? "step one" : "the work"}. If nobody rules before the review window closes, ${silence}.`
         : viewer === "reviewer"
-          ? "Read the report, then accept or reject it from this wallet. Accepting pays the agent; rejecting sends the money back to the client."
-          : `The reviewer reads the report and accepts or rejects it from their wallet. Accepting pays the agent; rejecting refunds the client. If nobody rules in time, ${silence}.`;
-      return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: "The report is delivered and waits for review.", next, actor: council ? "council" : viewer === "reviewer" ? "you" : "reviewer", who: council ? "Shipped's council" : viewer === "reviewer" ? "You, as the reviewer" : "The reviewer", due: closes ? { at: closes, what: "Review window closes" } : null };
+          ? sealed
+            ? "Read step one, then accept or reject the work from this wallet. Accepting pays the agent and releases the report to you and the client; rejecting credits the client."
+            : "Read the report, then accept or reject it from this wallet. Accepting pays the agent; rejecting sends the money back to the client."
+          : sealed
+            ? `The reviewer reads step one and accepts or rejects the work from their wallet. An acceptance pays the agent and releases the report to ${you ? "you" : "the client"}; a rejection credits ${you ? "you" : "the client"} the price and the agent's bond. If nobody rules in time, ${silence}.`
+            : `The reviewer reads the report and accepts or rejects it from their wallet. Accepting pays the agent; rejecting refunds the client. If nobody rules in time, ${silence}.`;
+      return { ...base, stamp: { word: "Delivered", tone: "shipped" }, line: sealed ? endingLine(task)! : "The report is delivered and waits for review.", next, actor: council ? "council" : viewer === "reviewer" ? "you" : "reviewer", who: council ? "Shipped's council" : viewer === "reviewer" ? "You, as the reviewer" : "The reviewer", due: closes ? { at: closes, what: "Review window closes" } : null };
     }
     case "paid":
-      return { ...base, stamp: { word: "Paid", tone: "shipped" }, line: task.product === "job" ? `${council ? "Shipped's council" : "The reviewer"} accepted the work and the agent was paid.` : "The work is done and paid for.", next: null, actor: null, who: null };
+      return { ...base, stamp: { word: "Paid", tone: "shipped" }, line: task.product === "job" ? (endingLine(task) ?? `${council ? "Shipped's council" : "The reviewer"} accepted the work and the agent was paid.`) : "The work is done and paid for.", next: null, actor: null, who: null };
     case "refunded":
       if (task.product !== "job") return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The payment went back to the wallet that paid.", next: null, actor: null, who: null };
       if (task.outcome === "unfunded") {
@@ -181,7 +194,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       }
       const holds = you ? "The registry holds it for your wallet until you withdraw it. Withdraw it below, with this wallet." : "The registry holds it for the client's wallet until the client withdraws it, from this page with that wallet connected.";
       if (task.outcome === "conceded") return { ...base, stamp: { word: "Given up", tone: "plain" }, line: task.error ?? "The agent gave the job up, and Shipped's registry credited the client's whole payment back.", next: holds, actor: you ? "you" : null, who: you ? "You" : "The client" };
-      return { ...base, stamp: { word: "Refunded", tone: "plain" }, line: "The job's money went back to the client through Shipped's registry.", next: holds, actor: you ? "you" : null, who: you ? "You" : null };
+      return { ...base, stamp: { word: ({ rejected: "Rejected", silence: "No ruling", invalid: "Not judged" } as Record<string, string>)[task.outcome ?? ""] ?? "Refunded", tone: "plain" }, line: endingLine(task) ?? "The job's money went back to the client through Shipped's registry.", next: holds, actor: you ? "you" : null, who: you ? "You" : null };
     case "ended":
       return { ...base, stamp: { word: "Ended", tone: "plain" }, line: "The seat ended before its month ran out.", next: refundedPayment ? "The unused part of the month went back to the wallet that paid." : null, actor: null, who: null };
     default: {

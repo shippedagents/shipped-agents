@@ -701,3 +701,16 @@ test("a task's state reads by product: a run or a seat has no job, and a job's r
   assert.equal(describeState({ state: "refunded", product: "job", error: null }), "Shipped's registry holds the job's money for the client to withdraw.");
   assert.equal(describeState({ state: "refunded", product: "run", error: null }), "The payment went back to the wallet that paid.");
 });
+
+test("a job delivered in two steps says at each point what is sealed and what each ending leaves the client with", () => {
+  const job = { product: "job", error: null, delivery: "https://desk.test/v1/tasks/1/delivery", sealed: "The report is sealed." } as const;
+  assert.equal(describeState({ ...job, state: "delivered" }), "Step one is delivered and waits for the reviewer's ruling. The report is sealed until the reviewer accepts the work on chain.");
+  assert.equal(describeState({ ...job, state: "paid", outcome: "accepted" }), "The reviewer accepted the work and the agent was paid. The desk releases the report once it sees the acceptance on chain, usually within a minute.");
+  assert.equal(describeState({ ...job, state: "paid", outcome: "accepted", sealed: null }), "The reviewer accepted the work and the agent was paid. The report is released to the client and the reviewer.");
+  assert.equal(describeState({ ...job, state: "paid", outcome: "accepted", sealed: null, visibility: "public" }), "The reviewer accepted the work and the agent was paid. The report is released, and anyone with its address can read it.");
+  assert.match(describeState({ ...job, state: "refunded", outcome: "rejected" }), /^The reviewer rejected the work\. Shipped's registry credits the client the price and the agent's bond, less the reviewer's fee, until the client withdraws it\. The report stays sealed; the client keeps step one\.$/);
+  assert.match(describeState({ ...job, state: "refunded", outcome: "silence" }), /^Nobody ruled before the review window closed\. .* The report stays sealed; the client keeps step one\.$/);
+  assert.match(describeState({ ...job, state: "refunded", outcome: "invalid" }), /^The reviewer ruled that the job cannot be judged, which settles as if nobody had ruled: .* The report stays sealed; the client keeps step one\.$/);
+  assert.equal(describeState({ ...job, delivery: null, sealed: null, state: "delivered" }), "The report is delivered.", "a job from before v2 is delivered whole");
+  assert.equal(describeState({ ...job, state: "delivered", notice: "The agent pays you back 0.04 USDG as soon as it can." }), "The report is delivered.", "a settled job waiting on a payback is told by its notice");
+});

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { EXPLORER } from "@shippedcalls/sdk";
 import type { TaskView } from "../../src/client.ts";
+import { endingLine } from "../../src/client/endings.ts";
 import { shown, type Shown, type Terms } from "../types.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
@@ -324,7 +325,8 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Show
   return (
     <section class="stack">
       {refund && <Withdraw />}
-      {task.sealed && <p class="muted">{task.sealed}</p>}
+      {/* The state line says why a two-step job's report is held wherever it can be; this covers the rest. */}
+      {task.sealed && !endingLine(task) && <p class="muted">{task.sealed}</p>}
       <div class="btn-row">
         <A href={href.report(task.id)} class="btn btn-solid btn-lg">
           {task.sealed ? "Read step one" : "Read the report"}
