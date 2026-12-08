@@ -7,6 +7,7 @@ import { leaks, routePaths } from "../ops/marker-scan.ts";
 import { A2A_PATH, mountA2a } from "../src/a2a.ts";
 import { signRead } from "../src/access.ts";
 import { createClient, Sealed } from "../src/client.ts";
+import { SEALED_SUMMARY } from "../src/envelope.ts";
 import { remoteHiring } from "../src/hiring.ts";
 import { mountMcp } from "../src/mcp.ts";
 import { until } from "./desk-world.ts";
@@ -19,17 +20,19 @@ const BODY = "# Result\n\nThe five sellers are listed with sources. Narwhal55ab.
 const SUMMARY = "Listed the five sellers; the cheapest is Quoll61cd.";
 
 let council: Address[] = [];
+/** Every address the desk asked the council's membership about. */
+const asked: Address[] = [];
 let h: HireWorld;
 before(async () => {
-  h = await hireWorld({ councilMember: async (address) => council.includes(address) });
+  h = await hireWorld({ councilMember: async (address) => (asked.push(address), council.includes(address)) });
 });
 after(() => h.stop());
 
 /** A job quoted, accepted and funded, delivered with the marked report, and its step one posted as the evidence. */
-async function deliveredJob(reviewer: Address | "council") {
+async function deliveredJob(reviewer: Address | "council", visibility: "public" | "parties" = "parties") {
   const buyer = await h.client(20_000_000n);
   const deadline = Math.floor(Date.now() / 1000) + 2 * 3600;
-  const q = await h.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline, reviewer });
+  const q = await h.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline, reviewer, visibility });
   const accepted = await h.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await h.sign(buyer, q) });
   const taskId = ((await accepted.json()) as { task: { id: string } }).task.id;
   await until(() => h.store.tasks.get(taskId)!.state === "awaiting_funds", "the job to open");
@@ -112,6 +115,44 @@ test("before an acceptance is on chain, no route or client serves the report, it
   assert.match(read.report!.deliverable.body, /Narwhal55ab/, "to its parties");
   assert.equal((await h.request(`/v1/tasks/${taskId}/report`, { headers: await signRead(stranger, taskId, h.config.publicUrl) })).status, 403, "and to nobody else");
   assert.equal(((await (await h.request(`/v1/tasks/${taskId}`)).json()) as { sealed: string | null }).sealed, null);
+});
+
+test("a public job's report, summary and envelope are sealed on every route until the acceptance, and then the report is anyone's", async () => {
+  const reviewer = await h.client();
+  const { taskId, quoteId, termsHash } = await deliveredJob(reviewer.address, "public");
+  const { a2a, mcp } = surfaces();
+  const clean = (what: string, text: string) => assert.deepEqual(leaks(text, MARKS), [], `${what} carries the sealed report`);
+  for (const { path } of routePaths(h.app.routes, { tasks: [taskId], quotes: [quoteId], terms: [termsHash], agents: [h.agentId] })) {
+    h.store.db.prepare("delete from rate_buckets").run();
+    clean(path, await (await h.request(path)).text());
+  }
+  h.store.db.prepare("delete from rate_buckets").run();
+  clean("A2A GetTask", await a2a(taskId));
+  h.store.db.prepare("delete from rate_buckets").run();
+  clean("MCP", await mcp(taskId));
+  const envelope = (await (await h.request(`/v1/tasks/${taskId}/envelope`)).json()) as { summary: string };
+  assert.equal(envelope.summary, SEALED_SUMMARY, "a public job's envelope carries the fixed line while the report is sealed");
+  assert.equal((await h.request(`/v1/tasks/${taskId}/report`)).status, 403);
+
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const read = await h.request(`/v1/tasks/${taskId}/report`);
+  assert.equal(read.status, 200, "once released, a public job's report is anyone's to read");
+  assert.match(await read.text(), /Narwhal55ab/);
+});
+
+test("a read proof's signature is checked before the council's membership is read from the chain", async () => {
+  const member = await h.client();
+  council = [member.address];
+  const { taskId } = await deliveredJob("council");
+  const outsider = await h.client();
+  asked.length = 0;
+  // A proof that names the member's address but is signed by another key.
+  const forged = { ...(await signRead(outsider, taskId, h.config.publicUrl)), "x-wallet": member.address };
+  const res = await h.request(`/v1/tasks/${taskId}/delivery`, { headers: forged });
+  assert.deepEqual([res.status, ((await res.json()) as { error: string }).error], [401, "bad_signature"]);
+  assert.deepEqual(asked, [], "no chain read for a proof that does not hold");
+  assert.equal((await h.request(`/v1/tasks/${taskId}/delivery`, { headers: await signRead(member, taskId, h.config.publicUrl) })).status, 200);
+  assert.deepEqual(asked, [member.address], "a proof that holds is then asked about");
 });
 
 test("an ending without an acceptance keeps the report sealed, and the task says which ending it was", async () => {

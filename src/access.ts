@@ -153,8 +153,11 @@ export async function partyOf(reads: Pick<PublicClient, "verifyMessage" | "getCo
   const how = `Sign the four lines "Shipped Agents", "Read task ${taskId}", "Desk ${desk}" and "At <unix seconds>" with the ${member ? "client wallet or a council member's key" : reviewed ? "client or reviewer wallet" : "client wallet"} (personal_sign), then send X-Wallet, X-Wallet-At and X-Wallet-Signature. If your client signs without the Desk line, update it.`;
   if (!proof) throw new DeskError(401, "signature_required", `Only ${readers} can read ${what}. ${how}`);
   if (Math.abs(now - proof.at) > READ_WINDOW) throw new DeskError(401, "stale", `The signed time is more than five minutes off. ${how}`);
-  if (!parties.some((p) => p === proof.address) && !(await member?.(proof.address))) throw new DeskError(403, "not_a_party", `Only ${readers} can read ${what}.`);
+  const party = parties.some((p) => p === proof.address);
+  // The membership check is a chain read, so a proof is checked first: an unsigned guess at an address costs no read.
+  if (!party && !member) throw new DeskError(403, "not_a_party", `Only ${readers} can read ${what}.`);
   if (!(await signedBy(reads, proof.address, readMessage(taskId, desk, proof.at), proof.signature))) throw new DeskError(401, "bad_signature", `The signature does not match X-Wallet. ${how}`);
+  if (!party && !(await member!(proof.address))) throw new DeskError(403, "not_a_party", `Only ${readers} can read ${what}.`);
   return proof.address;
 }
 

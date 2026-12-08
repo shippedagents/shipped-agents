@@ -105,6 +105,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     SA_PRICE_SEAT: "3",
     SA_OPERATORS: operator.address,
     SA_CAPS: JSON.stringify([{ chainId: 31337, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "5000000", perJob: "20000000", perDay: "50000000" }]),
+    // The council reads step one with its members' keys here, so tests can name it; a desk turns this on only once it does.
+    SA_COUNCIL_READS_STEP_ONE: "1",
     ...env,
   });
   const store = openStore(dataDir);

@@ -72,6 +72,24 @@ it("a new job's Terms step starts on a second wallet of the client's, says what 
   await context.close();
 });
 
+it("a desk whose council does not read step one shows the reviewer wallet alone, even from a link that names the council", async () => {
+  const { page, problems, context } = await world.open();
+  await page.route(`${DESK}/v1/config`, async (route) => {
+    const config = (await (await world.fetcher()(new Request(`${DESK}/v1/config`))).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...config, council: false } });
+  });
+  await page.goto(`${DESK}/hire#product=job&reviewer=council`);
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "terms");
+  assert.equal(await page.locator('input[name="c-reviewer"]').count(), 0, "no choice to make");
+  assert.equal(await page.getByText("Shipped's council", { exact: true }).count(), 0);
+  await page.getByText(/^A second wallet of yours judges the work: it reads step one and accepts or rejects it/).waitFor();
+  await page.getByLabel("Reviewer wallet").waitFor();
+  assert.doesNotMatch(await page.locator("#step-terms-body").innerText(), /choose Shipped's council/);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("the Terms step says the lowest price Shipped's council reviews on this desk before any quote, and so does a link's preview", async () => {
   const line = "Shipped's council reviews jobs of 2.272728 USDG or more on this desk. Raise the price, or choose a second wallet of yours to review it.";
   const { page, problems, context } = await world.open();

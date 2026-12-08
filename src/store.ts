@@ -408,6 +408,8 @@ export function openStore(dataDir: string) {
       forQuote: (quoteId: string) => one<TaskRow>("select * from tasks where quote_id = ?", quoteId),
       inState: (...states: TaskState[]) => all<TaskRow>(`select * from tasks where state in (${states.map(() => "?").join(",")}) order by created_at`, ...states),
       forAgent: (agentId: string) => all<TaskRow>("select * from tasks where agent_id = ? order by created_at", agentId),
+      /** Paid jobs whose report is still held: those whose acceptance is not yet deep enough on chain to release it. */
+      unreleased: () => all<TaskRow>("select * from tasks where state = 'paid' and released_at is null and job_id is not null order by created_at"),
       children: (parent: string) => all<TaskRow>("select * from tasks where parent = ? order by created_at", parent),
       /** Newest first. `before` is the cursor after which a page goes on: the last row's created_at and id. */
       list: ({ state, product, client, agentId, before, limit = 50 }: { state?: TaskState; product?: Product; client?: string; agentId?: string; before?: { at: number; id: string }; limit?: number }) => {

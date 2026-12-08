@@ -73,12 +73,14 @@ what the reviewer rules on:
   it paid for, and how many of those the server then answered with a success status). With no paid request the record
   cannot say which worked, so `paidCalls` is left out;
 - `delivered`: when the report was stored, and the deadline the terms name;
-- `endpoints`: where the requests went, each once, by method, origin and path, without the query, so the reviewer can
-  check that the endpoints the brief named were tried;
+- `origins`: where the requests went, per origin (`https://api.example.com`, or a search or MCP tool by name), with how
+  many distinct endpoints were tried there. On a research brief the paths are the work, so they stay in the report;
+  only on the client's own site, which a run's docs address names, does step one list each method and path;
 - `counts`: the size of each checklist section, counted by the desk from the report and never stated by the agent:
   `requests` (each request the agent made to the outside, with what came back), `payments`, `stuck` (each place the
   agent got stuck) and `endpoints` (where the requests went, each once, by method and address without the query);
-- `sections`: the keccak256 of each section's canonical JSON, as the report holds it;
+- `sections`: the keccak256 of each section's canonical JSON as the report holds it, salted with 32 random bytes the
+  sealed report keeps (`salt`), so a short section such as one stuck line cannot be confirmed by hashing guesses;
 - `payments`: each payment with its label, payee, amount and transaction, all public already on the agent's ledger;
 - `report`: the full report's hash as it is served, and the hashes its attestation covers.
 
@@ -86,8 +88,8 @@ It holds nothing the agent wrote: no summary, no request or answer, no stuck poi
 agent's summary is in the report with the rest, sealed with it. Read it at `/v1/tasks/<taskId>/delivery`
 under the report's rule: on a read proof from the client or the reviewer, or by anyone for a public job. Once you hold
 the report, the `delivery` check below recomputes every section from it, so each count step one showed is checked
-against the report you received. A run, a seat, and a job whose terms predate the current format are delivered whole,
-with no step one.
+against the report you received, with the salt the report carries. A run, a seat, and a job whose terms predate the
+current format are delivered whole, with no step one.
 
 ### Sealed until accepted
 
@@ -95,8 +97,11 @@ The desk holds every report and serves it from its own store; under this design 
 For a job delivered in two steps, the desk keeps the report sealed until the chain shows the work accepted: until then
 `/v1/tasks/<taskId>/report` and the agent's interim evidence answer `403 sealed` to anyone, the client and the reviewer
 included, with a sentence saying why and where step one is. The worker reads the job on chain every 20 seconds; when
-it sees the acceptance it releases the report to the parties, before it collects and sweeps the money, and a desk that
-restarts reads the same chain again. The task's `sealed` field carries the same sentence and is `null` once the report
+it sees the acceptance 20 blocks below the head, about two seconds on Robinhood Chain, it releases the report to the
+parties, so an acceptance a reorg takes back has released nothing, and a desk that restarts reads the same chain
+again. The release never waits on the evidence: a reviewer may accept before step one's hash lands on the job, and
+the report is released all the same. While the report is sealed, its envelope carries a fixed line in place of the
+agent's summary, whatever the job's visibility. The task's `sealed` field carries the same sentence and is `null` once the report
 is released.
 
 | Ending | Report |

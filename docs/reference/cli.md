@@ -174,8 +174,8 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
   --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
-  --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council (its fee
-                        comes out of the price). Never this wallet: a rejection refunds it.
+  --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council where the
+                        desk offers it (its fee comes out of the price). Never this wallet: a rejection refunds it.
   --visibility <who>    parties, the default: you and your reviewer read the title, brief and report, which the
                         desk holds. public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
@@ -293,7 +293,7 @@ Verifies the report first and refuses one that fails a check unless --force. Acc
 the agent. Sends a transaction from the reviewer wallet, which needs a little ETH for gas.
 
   --reason <text>       Why, on the job's public record.
-  --force               Accept a report that failed a check.
+  --force               Accept a report that failed a check, or whose evidence could not be read from the chain.
   --allow-unattested    Accept a report from a development runtime, with a warning.
 
 Example:

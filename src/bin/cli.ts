@@ -293,7 +293,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
         return a;
       }),
       deadline: values.deadline ? deadlineOf(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
-      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? The address of a second wallet of yours, or council for Shipped's council: ", (a) => (a === "council" ? a : address(a, "--reviewer"))),
+      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? The address of a second wallet of yours, or council where the desk offers Shipped's council: ", (a) => (a === "council" ? a : address(a, "--reviewer"))),
       ...(list(values, "skill").length ? { skills: list(values, "skill") } : {}),
     } as QuoteInput;
   } else if (product === "run") {
@@ -427,7 +427,9 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
     const settled = d.outcome.settled.map((s) => `${paid(s)} in ${s.payments === 1 ? "1 payment" : `${s.payments} payments`}`).join("; ");
     const calls = d.outcome.paidCalls ? `${d.outcome.paidCalls.succeeded} of ${d.outcome.paidCalls.paid} answered with a success` : null;
     io.out(rows([["Delivered", `${time(d.delivered.at)}${due}`], ["Requests", `${d.counts.requests}, to ${d.counts.endpoints} endpoints`], ["Paid calls", calls], ["Settled", settled || "Nothing"], ["Stuck", `${d.counts.stuck} ${d.counts.stuck === 1 ? "place" : "places"}`], ["Report hash", d.report.hash]], ""));
-    io.out(`\nEndpoints tried:\n${d.endpoints.map((e) => `  ${e}`).join("\n") || "  None"}`);
+    // Only on the client's own site does step one list paths; elsewhere the paths are the work, sealed in the report.
+    const origins = d.origins.map((o) => [`  ${o.origin}: ${o.endpoints === 1 ? "1 endpoint" : `${o.endpoints} endpoints`}`, ...(o.paths ?? []).map((p) => `    ${p}`)].join("\n"));
+    io.out(`\nWhere the requests went:\n${origins.join("\n") || "  Nowhere"}`);
     if (d.payments.length) {
       io.out("\nPayments the agent made:");
       for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${paid(p).padStart(14)} to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}`);
@@ -489,6 +491,7 @@ async function rule(decision: "accept" | "reject", argv: string[], ctx: Context)
   const client = await clientFor(values, ctx, { needsWallet: true });
   const accepting = () =>
     client.accept(taskId, reason ?? "", { allowUnattested: values["allow-unattested"] === true, force: values.force === true }).catch(async (error: unknown) => {
+      if (error instanceof CheckFailed && error.check === "evidence") throw new CheckFailed("evidence", error.message.replace("call accept again with force: true in its options", "run accept again with --force"));
       if (!(error instanceof CheckFailed) || error.check !== "report") throw error;
       // A job delivered in two steps is ruled on step one, which `report` prints while the report is sealed.
       const what = error.message.startsWith("Step one") ? "Step one" : "The report";
@@ -774,8 +777,8 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
   --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
-  --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council (its fee
-                        comes out of the price). Never this wallet: a rejection refunds it.
+  --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council where the
+                        desk offers it (its fee comes out of the price). Never this wallet: a rejection refunds it.
   --visibility <who>    parties, the default: you and your reviewer read the title, brief and report, which the
                         desk holds. public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
@@ -874,7 +877,7 @@ Verifies the report first and refuses one that fails a check unless --force. Acc
 the agent. Sends a transaction from the reviewer wallet, which needs a little ETH for gas.
 
   --reason <text>       Why, on the job's public record.
-  --force               Accept a report that failed a check.
+  --force               Accept a report that failed a check, or whose evidence could not be read from the chain.
   --allow-unattested    Accept a report from a development runtime, with a warning.
 
 Example:

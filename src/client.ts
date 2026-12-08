@@ -798,6 +798,10 @@ export function createClient(options: ClientOptions = {}) {
     if (reviewer === "council") throw new ShippedError("council_reviews", `Shipped's council reviews job ${task.jobId}. It rules on its own; there is nothing for you to send.`);
     if (!reviewer || reviewer.toLowerCase() !== s.address.toLowerCase()) throw new CheckFailed("reviewer", `Only the reviewer wallet ${reviewer} can rule on job ${task.jobId}; this wallet is ${s.address}.`);
     if (decision === "accept" && !result.verdict.ok && !force) throw new CheckFailed("report", stepOne ? `Step one failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with delivery; to accept it anyway, call accept again with force: true in its options.` : `The report failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with report; to accept it anyway, call accept again with force: true in its options.`);
+    // An acceptance pays the agent, so the job's evidence must have been read and found to match: a read that failed
+    // is not a pass.
+    const unread = result.verdict.checks.some((c) => c.name === "evidence" && c.ok) ? null : (result.verdict.notChecked.find((c) => c.name === "evidence" || c.name === "chain")?.detail ?? "The job's evidence was not read from the chain.");
+    if (decision === "accept" && unread && !force) throw new CheckFailed("evidence", `The evidence on job ${task.jobId} was not checked against ${stepOne ? "step one" : "the report"}: ${unread} Nothing was sent. Try again once the chain answers; to accept without that check, call accept again with force: true in its options.`);
     const jobId = task.jobId;
     const job = jobsFor(s, 0n);
     const about = { jobId, deadline: terms.deadline };
@@ -815,6 +819,7 @@ export function createClient(options: ClientOptions = {}) {
           : `Reject the work on job ${jobId}: Shipped's registry credits ${usdgText(amount + bond - fee)} USDG to the client ${terms.client}, the price and the agent's bond${fee > 0n ? " less the reviewer's fee" : ""}. The client withdraws it from the registry.`,
         ...(stepOne?.delivery ? [stepOneLine(stepOne.delivery), decision === "accept" ? "The desk releases the full report to you and the client once it sees the acceptance on chain." : "The report stays sealed: the client keeps step one."] : []),
         `Reason, on the record: ${reason || "none given"}`,
+        ...(decision === "accept" && force && result.verdict.notChecked.length ? [`Accepted without these checks: ${result.verdict.notChecked.map((c) => `${c.name} (${c.detail})`).join("; ")}`] : []),
         "This sends a transaction from the reviewer wallet and needs a little ETH for gas.",
       ],
       pays: 0n,

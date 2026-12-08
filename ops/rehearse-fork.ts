@@ -41,7 +41,7 @@ import { formatTime } from "../src/client/checks.ts";
 import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
 import { checkDelivery } from "../src/delivery.ts";
-import { checkReport, PRIVATE_SUMMARY } from "../src/envelope.ts";
+import { checkReport, SEALED_SUMMARY } from "../src/envelope.ts";
 import { readEntries } from "../src/ledger.ts";
 import type { Logger } from "../src/log.ts";
 import { scriptedDriver, type Driver, type Step } from "../src/model.ts";
@@ -346,13 +346,21 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.equal(keccak256(stringToBytes(stepOne)), posted[0]!.args.contentHash, "the hash on chain is the served step one's");
       assert.ok(!stepOne.includes("The rehearsal ran."), "step one carries no body");
       assert.deepEqual((JSON.parse(stepOne) as { counts: Record<string, number> }).counts, { requests: 0, payments: 1, stuck: 1, endpoints: 0 }, "the desk counted the report");
+      assert.match((await (await fetch(`${API}/v1/tasks/${taskId}/envelope`)).json() as { summary: string }).summary, /stays sealed until the reviewer accepts/, "the envelope keeps the agent's summary back while the report is sealed");
       const envelope = await (await fetch(`${API}/v1/tasks/${taskId}/envelope`)).text();
       const sealed = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(reviewer, taskId, API) });
       assert.deepEqual([sealed.status, ((await sealed.json()) as { error: string }).error], [403, "sealed"], "the report is sealed to the reviewer until the acceptance is on chain");
 
       await shipped(reviewer).jobs.accept(jobId, "Rehearsal accepted.");
       await drive(taskId, "paid", "the collection and the sweep");
-      assert.ok(app.store.tasks.get(taskId)!.released_at !== null, "the worker released the report when it read the acceptance");
+      // The report is released once the acceptance is 20 blocks deep, about two seconds of Robinhood Chain's blocks: a
+      // fork mines a block only for a transaction, so the rehearsal mines them, on the same clock.
+      assert.equal(app.store.tasks.get(taskId)!.released_at, null, "not released while the acceptance is near the head");
+      await test.mine({ blocks: 20, interval: 0 });
+      await until(async () => {
+        await app.worker.tick();
+        return app.store.tasks.get(taskId)!.released_at !== null;
+      }, "the report's release once the acceptance is deep enough");
       const party = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(client, taskId, API) });
       assert.equal(party.status, 200);
       const read = await party.text();
@@ -1471,9 +1479,14 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       }
       assert.deepEqual(early, [], "the summary and the body stay sealed until the acceptance");
       const envelope = JSON.parse(await (await fetch(`${API}/v1/tasks/${accepted.taskId}/envelope`)).text()) as { summary: string };
-      assert.equal(envelope.summary, PRIVATE_SUMMARY, "the public envelope carries the fixed line, not the agent's summary");
+      assert.equal(envelope.summary, SEALED_SUMMARY, "the public envelope carries the fixed line, not the agent's summary");
       await shipped(reviewer).jobs.accept(accepted.jobId, "Accepted: every vendor has a source.");
       await drive(accepted.taskId, "paid", "the private job's collection");
+      await test.mine({ blocks: 20, interval: 0 });
+      await until(async () => {
+        await app.worker.tick();
+        return app.store.tasks.get(accepted.taskId)!.released_at !== null;
+      }, "the private job's release once the acceptance is deep enough");
       const released = await (await fetch(`${API}/v1/tasks/${accepted.taskId}/report`, { headers: await signRead(client, accepted.taskId, API) })).text();
       assert.ok(released.includes("Narwhal55ab"), "the acceptance released the report to its client");
 
@@ -1707,6 +1720,9 @@ const config = loadConfig({
   SA_REGISTRY_FROM_BLOCK: deployed.blockNumber.toString(),
   SA_REVENUE_WALLET: revenue,
   SA_PUBLIC_URL: API,
+  // The council scenarios stand in for a council that reads step one with its members' keys, which Shipped's does not
+  // yet; a desk offers the council only with this on.
+  SA_COUNCIL_READS_STEP_ONE: "1",
   SA_IDLE_SEATS: "1",
   SA_PRICE_RUN: "2",
   SA_PRICE_SEAT: "3",

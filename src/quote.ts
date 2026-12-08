@@ -297,6 +297,9 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   if (request.product === "job") {
     if (request.deadline < now + MIN_JOB_LEAD || request.deadline > now + MAX_LEAD) throw new QuoteError("bad_deadline", "A job is due between one hour and fourteen days from now.");
     if (request.deadline - config.minWorkSeconds < now + FUND_WINDOW) throw new QuoteError("bad_deadline", `A job is due at least ${Math.ceil((config.minWorkSeconds + FUND_WINDOW) / 60)} minutes from now, so it can be funded in time for the agent to take it.`);
+    // A job is delivered in two steps, and its reviewer rules on step one, which a reviewer reads with a signed request.
+    // Shipped's council does not sign one yet: it would rule on nothing, and the agent would lose its bond.
+    if (request.reviewer === "council" && !config.councilReadsStepOne) throw new QuoteError("council_unavailable", "Shipped's council does not review jobs on this desk yet: it cannot read the work it would rule on. Name a reviewer wallet instead, a second wallet of yours other than the client.");
     deadline = request.deadline;
     end = deadline + config.reviewWindow + DAY;
   } else if (request.product === "run") {

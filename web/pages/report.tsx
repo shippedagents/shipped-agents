@@ -185,18 +185,28 @@ function StepOne({ result }: { result: DeliveryResult }) {
         <dt>Report's hash</dt>
         <dd class="addr">{d.report.hash}</dd>
       </dl>
-      <h3>Endpoints tried</h3>
-      {d.endpoints.length ? (
+      <h3>Where the requests went</h3>
+      {d.origins.length ? (
         <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
-          {d.endpoints.map((e) => (
-            <li key={e} class="addr">
-              {e}
+          {d.origins.map((o) => (
+            <li key={o.origin}>
+              <span class="addr">{o.origin}</span>: {o.endpoints} {o.endpoints === 1 ? "endpoint" : "endpoints"}
+              {o.paths && (
+                <ul style={{ paddingLeft: "1.2em" }}>
+                  {o.paths.map((p) => (
+                    <li key={p} class="addr">
+                      {p}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </li>
           ))}
         </ul>
       ) : (
         <p class="muted">The agent made no request to the outside.</p>
       )}
+      <p class="muted">Paths are listed only on the client's own site. Elsewhere they are part of the work and stay in the sealed report.</p>
       <p class="muted">The desk took all of this from the record, none of it from the agent's words, and bound each count to that part's hash: once the report is released, the page checks every count against it.</p>
       <Payments payments={d.payments} />
       <h3>Checks</h3>

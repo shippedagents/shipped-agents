@@ -40,7 +40,7 @@ const authAbi = parseAbi(["function authorizationState(address authorizer, bytes
 
 const FUNDED = toEventSelector("Funded(uint256,address,uint256,uint256)");
 /** Deeds the fake chain answers `getDeed` with, by job id, in place of a paid one; and every wallet's USDG. */
-const deeds = new Map<string, { status: number; ruling: number; remainderBps: number; balance: bigint }>();
+const deeds = new Map<string, { status: number; ruling: number; remainderBps: number; balance: bigint; from?: bigint }>();
 let usdgHeld = 0n;
 /** Every wallet's ETH on the fake chain; gas costs one gwei. */
 let ethHeld = 10n ** 18n;
@@ -58,7 +58,7 @@ const withdrawn = new Map<Hash, { to: Address; amount: bigint; block: bigint }>(
 const TRANSFER = toEventSelector("Transfer(address,address,uint256)");
 const transferLog = (tx: Hash, w: { to: Address; amount: bigint; block: bigint }) => ({ address: USDG, topics: [TRANSFER, pad(DEEDS).toLowerCase(), pad(w.to).toLowerCase()], data: encodeAbiParameters([{ type: "uint256" }], [w.amount]), blockNumber: numberToHex(w.block), blockHash: `0x${"00".repeat(32)}`, transactionHash: tx, transactionIndex: "0x0", logIndex: "0x0", removed: false });
 /** The fake chain's head, and the time it stamps each block with: now, unless a test says otherwise. */
-const HEAD = 0x10n;
+const HEAD = 0x40n;
 let stampOf = (_block: bigint) => Math.floor(Date.now() / 1000);
 
 /** A chain that knows EIP-3009 authorizations in `used` and answers `getDeed` as paid; nothing else is mined. */
@@ -106,7 +106,11 @@ function fakeChain(used: Set<string>): Chains {
         if (to.toLowerCase() === USDG.toLowerCase() && data.startsWith("0x70a08231")) return encodeFunctionResult({ abi: balanceOfAbi, functionName: "balanceOf", result: usdgHeld });
         if (to.toLowerCase() === DEEDS.toLowerCase()) {
           const id = decodeFunctionData({ abi: deedAbi, data }).args[0].toString();
-          const shown = deeds.get(id) ?? { status: 2, ruling: 1, remainderBps: 10_000, balance: 0n };
+          // A deed with `from` reads as it does only from that block on, and as open before it.
+          const block = (params as [unknown, string | undefined])[1];
+          const at = block && block.startsWith("0x") ? hexToBigInt(block as Hex) : HEAD;
+          const { from = 0n, ...set } = deeds.get(id) ?? { status: 2, ruling: 1, remainderBps: 10_000, balance: 0n };
+          const shown = at >= from ? set : { ...set, status: 2, ruling: 0, remainderBps: 0 };
           const terms = { title: "", milestone: "", project: zeroAddress, projectKind: 0, asset: USDG, deadline: 0n, verifier: zeroAddress, backupVerifier: zeroAddress, appealPanel: zeroAddress, check: zeroAddress, checkData: "0x", refundTo: client, defaultRemainderBps: 0, refundCapBps: 0, allowPartial: false, verifierGrace: 0, backupGrace: 0, appealWindow: 0, panelWindow: 0, appealBond: 0n, verifierFee: 0n, refundExcluded: [] } as const;
           return encodeFunctionResult({ abi: deedAbi, functionName: "getDeed", result: { creator: zeroAddress, ...shown, feeBps: 100, overturned: false, createdAt: 0n, ruledAt: 0n, appealedAt: 0n, settledAt: 0n, checkMetAt: 0n, windowEnd: 0n, ruledBy: client, appellant: zeroAddress, terms } });
         }
@@ -149,11 +153,11 @@ function agentIn(w: World, id: string, jobs: Record<string, unknown> = {}): Agen
   return agent;
 }
 
-function taskIn(w: World, agentId: string, { product = "run", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy, price = 10_000_000n }: { product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number; price?: bigint } = {}): string {
+function taskIn(w: World, agentId: string, { product = "run", format = "shipped-agents/terms/v1", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy, price = 10_000_000n }: { format?: string; product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number; price?: bigint } = {}): string {
   const id = randomUUID();
   const quoteId = randomUUID();
   const review = bond === null ? null : { reviewer: seller, reviewerFee: "0", window: 3_600, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: 909, ...(fundBy === undefined ? {} : { fundBy }) };
-  const terms = { format: "shipped-agents/terms/v1", quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: price.toString(), asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ownPayees: [], issuedAt: 0, validUntil: 0 };
+  const terms = { format, quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: price.toString(), asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ownPayees: [], issuedAt: 0, validUntil: 0 };
   w.store.quotes.add({ id: quoteId, product, agent_id: agentId, client, caller: null, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: price.toString(), expires_at: 0 });
   w.store.tasks.add({ id, product, quote_id: quoteId, engagement_id: "1", agent_id: agentId, client, job_id: jobId, payment_key: null, signature: null, parent: null, brief: null, state });
   return id;
@@ -285,7 +289,7 @@ test("a slow model run blocks neither funding watches nor settlement, even for t
   assert.equal(w.store.tasks.get(slow)!.state, "working", "stopping leaves the run to resume");
 });
 
-test("a job's report is released when the chain shows the work accepted, before the money moves, and after a restart too", async () => {
+test("a job's report is released when the chain shows the work accepted 20 blocks deep, and after a restart too", async () => {
   const w = await world();
   let state = "in_review";
   agentIn(w, "1", { get: async () => ({ state }), owed: async () => "0", evidence: async () => ({ tx: { hash: `0x${"11".repeat(32)}` } }) });
@@ -297,14 +301,69 @@ test("a job's report is released when the chain shows the work accepted, before 
   await before.stop();
   // The reviewer accepts on chain while the desk is down; the next desk to start reads the same chain.
   state = "paid";
+  deeds.set("77", { status: 4, ruling: 1, remainderBps: 10_000, balance: 11_000_000n, from: HEAD - 5n });
   const after = workerIn(w, gated().driver).worker;
   await after.tick();
-  assert.notEqual(w.store.tasks.get(id)!.released_at, null, "released in the first pass that reads the acceptance");
+  assert.equal(w.store.tasks.get(id)!.state, "paid", "the money moves on the acceptance at the head");
+  assert.equal(w.store.tasks.get(id)!.released_at, null, "the report waits while a reorg could still take the acceptance back");
+  deeds.set("77", { status: 4, ruling: 1, remainderBps: 10_000, balance: 11_000_000n, from: HEAD - 20n });
+  await after.tick();
+  assert.notEqual(w.store.tasks.get(id)!.released_at, null, "released in the first pass that reads the acceptance 20 blocks deep");
   assert.ok(Math.abs(w.store.tasks.get(id)!.released_at! - Math.floor(Date.now() / 1000)) < 60);
   await after.stop();
+  deeds.delete("77");
 });
 
-/** A Messages API stand-in answering each request with the next reply. *//** A Messages API stand-in answering each request with the next reply. */
+test("the worker keeps the report sealed when the job ends rejected or in silence", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  // Rejected: the whole job goes back to the client.
+  deeds.set("81", { status: 4, ruling: 2, remainderBps: 0, balance: 11_000_000n });
+  const agent = agentIn(w, "1", { get: async (jobId: string) => ({ state: jobId === "81" ? "refunded" : "partly_paid", escrow: "11000000", deadline: now - 90_000 }), owed: async () => "0", evidence: async () => ({ tx: { hash: `0x${"11".repeat(32)}` } }) });
+  const rejected = taskIn(w, "1", { product: "job", state: "working", jobId: "81", deadline: now + 86_400 });
+  w.store.tasks.move(rejected, "working", "delivered", { report: "{}" });
+  // Silence: the job settled at its default split, holding the price and the bond.
+  deeds.set("82", { status: 4, ruling: 6, remainderBps: 909, balance: 11_000_000n });
+  const silent = taskIn(w, "1", { product: "job", state: "working", jobId: "82", deadline: now - 90_000, bond: 1_000_000n });
+  w.store.tasks.move(silent, "working", "delivered", { report: "{}" });
+  bondIn(w, agent, silent);
+  const { worker } = workerIn(w, stub([]).driver);
+  await worker.tick();
+  await worker.tick();
+  for (const [id, outcome] of [[rejected, "rejected"], [silent, "silence"]] as const) {
+    const task = w.store.tasks.get(id)!;
+    assert.deepEqual([task.state, task.outcome, task.released_at], ["refunded", outcome, null], outcome);
+  }
+  await worker.stop();
+  deeds.delete("81");
+  deeds.delete("82");
+});
+
+test("evidence that keeps failing holds back neither the release nor the settlement once the reviewer accepts", async () => {
+  const w = await world();
+  let state = "in_review";
+  const tried: string[] = [];
+  agentIn(w, "1", { get: async () => ({ state }), owed: async () => "0", evidence: async (jobId: string) => (tried.push(state), Promise.reject(new Error(`rpc down for job ${jobId}`))) });
+  const id = taskIn(w, "1", { product: "job", state: "working", jobId: "83", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  w.store.tasks.move(id, "working", "delivered", { report: "{}" });
+  const before = workerIn(w, gated().driver).worker;
+  await before.tick();
+  assert.deepEqual(tried, ["in_review"], "tried while the job is open");
+  await before.stop();
+  // The reviewer accepts with no evidence on the job; the registry refuses evidence on a settled job, so none is sent.
+  state = "paid";
+  deeds.set("83", { status: 4, ruling: 1, remainderBps: 10_000, balance: 11_000_000n });
+  const after = workerIn(w, gated().driver).worker;
+  await after.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "paid");
+  assert.notEqual(task.released_at, null, "released all the same");
+  assert.deepEqual(tried, ["in_review"], "no evidence is sent to a settled job");
+  await after.stop();
+  deeds.delete("83");
+});
+
+/** A Messages API stand-in answering each request with the next reply. */
 function stub(replies: (Record<string, unknown> | (() => never))[]) {
   const requests: MessageCreateParamsBase[] = [];
   const api: MessagesApi = {
@@ -1118,6 +1177,19 @@ test("a restart after the delivery and before the report is stored finishes the 
   assert.deepEqual(hooks, [id]);
   const lines = readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8").trim().split("\n");
   assert.equal(lines.filter((l) => l.includes('"type":"deliver"')).length, 1);
+});
+
+test("a job delivered in two steps keeps a random salt in its report for step one's hashes; a run's report has none", async () => {
+  const w = await world();
+  agentIn(w, "1", { get: async () => ({ state: "in_review" }), evidence: async () => ({ tx: { hash: `0x${"22".repeat(32)}` } }) });
+  const job = taskIn(w, "1", { product: "job", format: "shipped-agents/terms/v2", jobId: "12", deadline: Math.floor(Date.now() / 1000) + 86_400 });
+  await workerIn(w, stub([deliverReply]).driver).worker.tick();
+  const salt = (JSON.parse(w.store.tasks.get(job)!.report!) as { salt?: string }).salt;
+  assert.match(salt ?? "", /^0x[0-9a-f]{64}$/);
+  const run = taskIn(w, "1", { product: "run" });
+  await workerIn(w, stub([deliverReply]).driver).worker.tick();
+  assert.equal(w.store.tasks.get(run)!.state, "delivered");
+  assert.ok(!("salt" in JSON.parse(w.store.tasks.get(run)!.report!)), "a run is delivered whole, with no step one to salt");
 });
 
 test("evidence that failed to post after the report is posted on the next pass, and the hook runs once", async () => {

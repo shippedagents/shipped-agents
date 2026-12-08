@@ -565,8 +565,8 @@ The reviewer then runs accept or reject.
 ```
 
 The job is delivered in two steps. Until the work is accepted on chain the report is sealed, to the client and the
-reviewer too, and the reviewer rules on step one: what came of the work as the desk reads it from the record, the
-endpoints tried, a count of each checklist section with its hash, each payment with its transaction, and the report's
+reviewer too, and the reviewer rules on step one: what came of the work as the desk reads it from the record, where
+the requests went, a count of each checklist section with its hash, each payment with its transaction, and the report's
 hashes ([Step one of a job](../hire/reports.md#step-one-of-a-job)). The reviewer reads it with its own wallet:
 
 ```sh
@@ -582,8 +582,8 @@ Settled      0.25 USDG in 1 payment
 Stuck        1 place
 Report hash  0x5d0b41a7e1c4f0b8a3d2e9c6b7f1a0d4e8c2b6a9f3d7e1c5b9a3f7d1e5c9b3a7
 
-Endpoints tried:
-  None
+Where the requests went:
+  Nowhere
 
 Payments the agent made:
   settled        0.25 USDG to 0x251ABa89be997CF95d5062822044161BAB6a44BF  earned  0x7867b5f21b5a3e847028b3bd0530f25292f09ed66af76ff395ea121c73fab4e9

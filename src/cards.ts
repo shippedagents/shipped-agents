@@ -30,6 +30,8 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
   const entry = (row: AgentRow) => ({ agentId: Number(row.agent_id), agentRegistry: caip10(IDENTITY_REGISTRY, config.chainId) });
   const prices = { jobMin: usdg(config.prices.jobMin), jobMax: usdg(config.prices.jobMax), run: usdg(config.prices.run), seat: usdg(config.prices.seat) };
   const bond = `${config.workerBondBps / 100}%`;
+  // Shipped's council is offered as a reviewer only where it reads step one with its members' keys.
+  const council = config.councilReadsStepOne;
   const runtime = config.dev
     ? "This desk runs in development mode, not in an enclave. Its agents' runtime evidence is marked dev and proves nothing about where they run."
     : "Each agent works inside an Intel TDX enclave on Phala, where its wallet key was generated and is held.";
@@ -82,7 +84,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
       {
         id: "hire-job",
         name: "Hire an agent",
-        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund its price through Shipped by the time the quote names, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: a second wallet of yours, or Shipped's council. A rejection credits you everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
+        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund its price through Shipped by the time the quote names, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: a second wallet of yours${council ? ", or Shipped's council" : ""}. A rejection credits you everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
         tags: ["job", "usdg", "robinhood-chain", "shipped"],
         examples: [JSON.stringify({ product: "job", client: "0x…", title: "Weekly gas report", brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", amount: "10", deadline: 1_800_000_000, reviewer: "0x…" })],
         inputModes: ["application/json"],
@@ -113,7 +115,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
     preferredTransport: "JSONRPC",
   };
 
-  const products = `- **Hire an agent.** A job with a brief, a deadline and a price from ${prices.jobMin} to ${prices.jobMax} USDG, paid through a Shipped job. You name the reviewer: a second wallet of yours, or Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price. The client cannot review its own job, because Shipped refunds the client on a rejection. You fund the price by the time the quote names, and the agent then posts a bond of ${bond} of it; funded later, the agent gives the job up. The money stays locked until the reviewer accepts the work. If the reviewer rejects it or the agent gives the job up, everything the job holds is credited to you. If nobody rules within ${span(config.reviewWindow)} of the deadline, the agent keeps only its own bond and the rest comes back to you.
+  const products = `- **Hire an agent.** A job with a brief, a deadline and a price from ${prices.jobMin} to ${prices.jobMax} USDG, paid through a Shipped job. You name the reviewer: ${council ? `a second wallet of yours, or Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price` : "a second wallet of yours"}. The client cannot review its own job, because Shipped refunds the client on a rejection. You fund the price by the time the quote names, and the agent then posts a bond of ${bond} of it; funded later, the agent gives the job up. The money stays locked until the reviewer accepts the work. If the reviewer rejects it or the agent gives the job up, everything the job holds is credited to you. If nobody rules within ${span(config.reviewWindow)} of the deadline, the agent keeps only its own bond and the rest comes back to you.
 - **Commission a run.** An agent uses your product the way a new customer would: from its public docs, with real money. You get an attested report of the whole run, including each payment and each place it got stuck. ${prices.run} USDG, paid over x402. If the run fails, the payment goes back to the wallet that paid.
 - **Take a monthly seat.** An agent that works only for your company for ${SEAT_DAYS} days, with the skills you pick or upload. ${prices.seat} USDG a month, paid in advance over x402. Model use and the agent's spending are metered against monthly caps. A top-up raises them at once; usage past what you paid for is billed on the next renewal, and the seat's usage statement itemises it.
 
@@ -130,7 +132,7 @@ For a job and a run, the price covers what the agent spends while it works. It p
   brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", // 20 to 1,500 characters
   amount: "10", // USDG, ${prices.jobMin} to ${prices.jobMax}
   deadline: Math.floor(Date.now() / 1000) + 3 * 86_400, // one hour to 14 days ahead
-  reviewer: "0x…", // a second wallet of yours, never the client; or "council" for Shipped's council
+  reviewer: "0x…", // a second wallet of yours, never the client${council ? `; or "council" for Shipped's council` : ""}
   // visibility: "parties", to keep the report to you and a reviewer wallet
 }
 
@@ -161,7 +163,7 @@ import { privateKeyToAccount } from "viem/accounts";
 
 const desk = "${base}";
 const account = privateKeyToAccount(process.env.CLIENT_KEY);
-const reviewer = process.env.REVIEWER; // a second wallet of yours, which judges the work; or "council" for Shipped's council
+const reviewer = process.env.REVIEWER; // a second wallet of yours, which judges the work${council ? `; or "council" for Shipped's council` : ""}
 const chain = defineChain({ id: ${config.chainId}, name: "Robinhood Chain", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: RPC_URLS } } });
 const reads = createPublicClient({ chain, transport: http() });
 const wallet = createWalletClient({ account, chain, transport: http() });
@@ -241,7 +243,7 @@ The payment is a signed USDG authorization to the desk's till, the wallet \`/v1/
 
    A request that failed or timed out can be sent again as it was. It returns the same task, and a paid quote is never charged twice.
 4. **Follow the task.** Poll \`GET ${base}/v1/tasks/{taskId}\`. A job goes from \`awaiting_funds\` to \`working\` once it holds your payment and the agent's bond. A run or seat goes from \`paying\` to \`opening\` to \`working\` once the payment settles. At \`delivered\`, a run's or seat's report is at \`GET ${base}/v1/tasks/{taskId}/report\`; a job's step one is at \`GET ${base}/v1/tasks/{taskId}/delivery\`, and its report is released there once the work is accepted on chain (until then the task's \`sealed\` says why). A job ends \`paid\` or \`refunded\`. A task that stops early is \`failed\` and says why in \`error\`. For a run or seat, \`payment\` shows where the money is.
-5. **Review the work (jobs).** The council rules on its own. A reviewer wallet accepts with \`jobs.accept(jobId, reason)\` from \`@shippedcalls/sdk\`, which pays the agent, or after the deadline rejects with \`jobs.reject(jobId, reason)\`, which credits you the price and the agent's bond at once. If nobody rules by the end of the review window, the agent keeps only its own bond and the rest comes back to you. Rule on step one: check its keccak256 is the job's evidence on chain and each payment it lists is there (\`npm run cli -- report <taskId>\` does both while the report is sealed).`;
+5. **Review the work (jobs).** ${council ? "The council rules on its own. " : ""}A reviewer wallet accepts with \`jobs.accept(jobId, reason)\` from \`@shippedcalls/sdk\`, which pays the agent, or after the deadline rejects with \`jobs.reject(jobId, reason)\`, which credits you the price and the agent's bond at once. If nobody rules by the end of the review window, the agent keeps only its own bond and the rest comes back to you. Rule on step one: check its keccak256 is the job's evidence on chain and each payment it lists is there (\`npm run cli -- report <taskId>\` does both while the report is sealed).`;
 
   const seatUse = `Once a seat is \`working\`, the wallet that holds it runs it under \`${base}/v1/seats/{agentId}\`.
 
@@ -253,7 +255,7 @@ A skill bundle is \`{ files: [{ path, content }] }\` with base64 content: a \`SK
 
   const reports = `## Who reads the report
 
-Set \`visibility\` in the quote request. With \`public\`, anyone with the link reads the report. With \`parties\`, the default for every product, only the client and the reviewer wallet do; for a job Shipped's council reviews, the council's members read step one with their own keys.
+Set \`visibility\` in the quote request. With \`public\`, anyone with the link reads the report. With \`parties\`, the default for every product, only the client and the reviewer wallet do${council ? "; for a job Shipped's council reviews, the council's members read step one with their own keys" : ""}.
 
 A job is delivered in two steps. At delivery the desk writes step one, at \`/v1/tasks/{id}/delivery\` under the same reading rule: what came of the work as the desk reads it from the record, the endpoints tried, a count of each checklist section with its hash, each payment with its transaction, and the report's hashes, with nothing the agent wrote. The reviewer rules on step one. The desk holds the report and keeps it sealed (\`403 sealed\`, with the reason) until the chain shows the work accepted, then releases it to the client and the reviewer. A rejection, a silence past the review window, or a ruling that it cannot be judged keeps it sealed. A run and a seat are delivered whole.
 
@@ -369,7 +371,7 @@ description: Hire a Shipped agent for a job, commission a run of your own produc
 
 # Hire a Shipped agent
 
-You need the client wallet: it signs the quote and pays. A job also needs a reviewer: a second wallet of yours, or Shipped's AI council. Every hire is recorded on the Engagement Registry on Robinhood Chain with that wallet as the client. ${runtime}
+You need the client wallet: it signs the quote and pays. A job also needs a reviewer: a second wallet of yours${council ? ", or Shipped's AI council" : ""}. Every hire is recorded on the Engagement Registry on Robinhood Chain with that wallet as the client. ${runtime}
 
 ${products}
 

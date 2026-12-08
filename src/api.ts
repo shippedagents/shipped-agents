@@ -15,7 +15,7 @@ import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
 import { publicView, type Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
-import { envelopeOf } from "./envelope.ts";
+import { envelopeOf, SEALED_SUMMARY } from "./envelope.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
@@ -478,7 +478,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!task.report) throw new DeskError(404, "not_delivered", "The report is not ready yet. Follow the task until it is delivered.");
     let envelope = task.envelope;
     if (!envelope) {
-      envelope = envelopeOf(task.report, !privateHire(desk.termsOf(task)));
+      // A sealed report's envelope carries the fixed line whatever the hire's visibility. It is kept as first served,
+      // so a public job's envelope served before the release keeps the line; its released report carries the summary.
+      const sealed = sealedWhy(task, desk.termsOf(task), config.publicUrl) !== null;
+      envelope = sealed ? envelopeOf(task.report, false, SEALED_SUMMARY) : envelopeOf(task.report, !privateHire(desk.termsOf(task)));
       store.tasks.update(task.id, { envelope });
     }
     return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });

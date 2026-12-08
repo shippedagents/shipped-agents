@@ -202,6 +202,7 @@ export const configSchema = z.strictObject({
   minWorkSeconds: z.number().int().optional().describe("A job has to be funded this long before its deadline for its agent to take it."),
   fundByGrace: z.number().int().describe("Seconds after a job's fund-by time in which the desk still takes a payment that landed by then."),
   reviewWindow: z.number().int(),
+  council: z.boolean().optional().describe("Whether a job may name Shipped's council as its reviewer. False until the council reads step one with its members' keys: name a reviewer wallet instead."),
   caps: z.array(capSchema).describe("Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,
   takesWork: z.boolean().describe("False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."),

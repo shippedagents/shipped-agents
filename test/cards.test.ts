@@ -22,6 +22,15 @@ function setup(env: Record<string, string> = {}) {
   return { config, store, cards: createCards({ config, store }) };
 }
 
+test("a desk whose council does not read step one offers a reviewer wallet alone, in every card", () => {
+  const { cards } = setup();
+  for (const text of [cards.llmsTxt(), cards.skillMd(), JSON.stringify(cards.agentCard())]) {
+    assert.doesNotMatch(text, /or Shipped's (AI )?council|"council" for|The council rules on its own|council's members read step one/, "the council is not offered");
+    assert.match(text, /a second wallet of yours/);
+  }
+  assert.doesNotMatch(JSON.stringify(cards.registration("12")), /council/);
+});
+
 test("registration follows ERC-8004 and names the Engagement Registry", () => {
   const { cards } = setup();
   const file = cards.registration("12") as Record<string, any>;
@@ -91,7 +100,7 @@ test("agent card has the A2A 1.0 required fields and the 0.3 ones", () => {
 });
 
 test("llms.txt and skill.md give the real steps", () => {
-  const { cards } = setup();
+  const { cards } = setup({ SA_COUNCIL_READS_STEP_ONE: "1" });
   for (const text of [cards.llmsTxt(), cards.skillMd()]) {
     for (const needle of [
       "POST https://desk.shippedagents.com/v1/quotes",
