@@ -26,6 +26,12 @@ const AGAIN = "Try again, or set FORK_RPC_URL to another Robinhood Chain mainnet
 
 /** What anvil passes on when its RPC no longer serves the state of the block the fork started from. */
 const STALE = /historical state \S* ?is not available|missing trie node/i;
+const LOCAL_TIMEOUT = /The request took too long to respond\.[\s\S]{0,40}URL: http:\/\/(127\.0\.0\.1|localhost)/;
+/**
+ * The lines a fork script prints when its fork is the trouble: `ForkError`'s when the fork could not start or its RPC
+ * failed it, and `forkTrouble`'s own lines, which a script prints in place of what anvil said.
+ */
+const FORK_STOPPED = /Every Robinhood Chain RPC endpoint tried turned this machine away|anvil stopped before the fork started|The fork's RPC did not answer within|The fork has gone stale:|The fork's RPC refused a request with HTTP|The fork's RPC could not be reached\.|A request to the fork did not answer in time/;
 
 /** The fork did not start: the message is the one line a script prints. `reason` is set when the RPC turned it away. */
 class ForkError extends Error {
@@ -69,10 +75,21 @@ export function forkTrouble(text: string): string | null {
 
 function troubleOf(text: string): { line: string; reason: string } | null {
   if (STALE.test(text)) return { reason: "its state was gone", line: "The fork has gone stale: its RPC no longer serves the state of the block it was forked from, so the fork cannot read anything it has not read already, and new jobs fail to open. Start it again to fork from the latest block, or set FORK_RPC_URL to an archive endpoint." };
+  // A request to the fork itself that ran out of time: the fork was waiting on its RPC for state it had not read yet.
+  if (LOCAL_TIMEOUT.test(text)) return { reason: "a local request timed out", line: `A request to the fork did not answer in time, while the fork waited on its RPC for state it had not read yet. ${AGAIN}` };
   const status = /HTTP error (\d{3}) with body/.exec(text)?.[1];
   if (status) return { reason: `HTTP ${status}`, line: `The fork's RPC refused a request with HTTP ${status} instead of a JSON-RPC answer. ${AGAIN}` };
   if (/error sending request/.test(text)) return { reason: "no connection", line: `The fork's RPC could not be reached. ${AGAIN}` };
   return null;
+}
+
+/**
+ * The fork trouble in what a fork script printed, as one line: what `forkTrouble` finds, or the line a fork script
+ * stopped with when its fork could not start. Null when the output shows none: the script failed for another reason.
+ */
+export function forkTroubleIn(output: string): string | null {
+  const line = output.split("\n").find((l) => FORK_STOPPED.test(l));
+  return forkTrouble(output) ?? (line ? line.slice(line.search(FORK_STOPPED)).trim() : null);
 }
 
 /** Whether something already takes connections on 127.0.0.1 at `port`, where the scripts' requests would reach it. */
@@ -184,15 +201,24 @@ async function forkOnce(bin: string, upstream: string, port: number, seconds: nu
  */
 export function watchFork(port: number, stale: (answer: string) => void, { seconds = 30 } = {}): () => void {
   const timer = setInterval(async () => {
-    const address = `0x${randomBytes(20).toString("hex")}`;
-    const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [address, "latest"] });
-    const answer = await fetch(`http://127.0.0.1:${port}`, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(20_000) }).then((res) => res.text(), () => "");
-    if (!STALE.test(answer)) return;
+    const answer = await forkStale(port);
+    if (!answer) return;
     clearInterval(timer);
     stale(answer);
   }, seconds * 1000);
   timer.unref();
   return () => clearInterval(timer);
+}
+
+/**
+ * Whether the fork on `port` has gone stale, asked once: the balance of an address it has never read, which it must
+ * fetch from its RPC. The RPC's answer when it no longer serves the forked block's state, null otherwise.
+ */
+export async function forkStale(port: number): Promise<string | null> {
+  const address = `0x${randomBytes(20).toString("hex")}`;
+  const body = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "eth_getBalance", params: [address, "latest"] });
+  const answer = await fetch(`http://127.0.0.1:${port}`, { method: "POST", headers: { "content-type": "application/json" }, body, signal: AbortSignal.timeout(20_000) }).then((res) => res.text(), () => "");
+  return STALE.test(answer) ? answer : null;
 }
 
 /** A fork script's uncaughtException handler: one line when the fork or its RPC is the trouble, the error otherwise. */
