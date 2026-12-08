@@ -108,7 +108,11 @@ const STATE = new Set(["not_open", "deadline_too_soon", "already_funded"]);
 /** Every way the job on chain differs from job.json, by the SDK's own check of a job against its agreement. */
 export function differences(deed: ChainDeed, job: HandJob): string[] {
   const agreed = { amount: BigInt(job.price), reviewers: [job.reviewer], worker: job.worker, client: job.client, bondAfterFunding: true, minWorkerBond: BigInt(job.bond), silenceReturnsBond: true };
-  return checkJob(deed, agreed, { client: job.client, now: 0 }).filter((p) => !STATE.has(p.code)).map((p) => p.message);
+  const off = checkJob(deed, agreed, { client: job.client, now: 0 }).filter((p) => !STATE.has(p.code)).map((p) => p.message);
+  // The SDK holds a deadline only to a latest date; job.json names one date and one window, and the chain has to match both.
+  if (Number(deed.terms.deadline) !== job.deadline) off.push(`The job is due ${day(Number(deed.terms.deadline))}, not ${day(job.deadline)}.`);
+  if (Number(deed.terms.verifierGrace) !== job.reviewWindow) off.push(`The reviewer has ${Number(deed.terms.verifierGrace)} seconds to rule, not ${job.reviewWindow}.`);
+  return off;
 }
 
 /** The job on chain, as long as it is the one job.json describes: ours, at its price and bond, its reviewer and client, in USDG. */
@@ -132,6 +136,8 @@ export interface Planned {
   from: Address;
   to: Address;
   data: Hex;
+  /** The nonce to send it at, when it has to take one already given to another transaction. */
+  nonce?: number;
 }
 
 const NAMES: Record<string, string> = { [DEEDS.toLowerCase()]: "Shipped's job registry", [USDG.toLowerCase()]: "USDG" };
@@ -143,9 +149,11 @@ export const onUsdg = (what: string, from: Address, functionName: "approve" | "t
 
 /** A transaction as the owner reads it: who sends it, to which contract, the call and its arguments, and the bytes sent. */
 export function describe(p: Planned): string {
+  const nonce = p.nonce === undefined ? [] : [`  nonce ${p.nonce}`];
+  if (p.data === "0x") return [`${p.what}:`, `  from ${p.from}`, `  to   ${p.to} (itself)`, "  call none: it moves nothing", ...nonce].join("\n");
   const abi = p.to.toLowerCase() === USDG.toLowerCase() ? (erc20Abi as Abi) : registryAbi;
   const call = decodeFunctionData({ abi, data: p.data });
-  return [`${p.what}:`, `  from ${p.from}`, `  to   ${p.to} (${NAMES[p.to.toLowerCase()] ?? "contract"})`, `  call ${call.functionName}(${(call.args ?? []).map(json).join(", ")})`, `  data ${p.data}`].join("\n");
+  return [`${p.what}:`, `  from ${p.from}`, `  to   ${p.to} (${NAMES[p.to.toLowerCase()] ?? "contract"})`, `  call ${call.functionName}(${(call.args ?? []).map(json).join(", ")})`, `  data ${p.data}`, ...nonce].join("\n");
 }
 
 /**
@@ -153,7 +161,7 @@ export function describe(p: Planned): string {
  * turn is checked the same way, signed, handed to `signed` with its hash before it is sent, then sent and waited for;
  * the first that would fail stops the rest. Returns the receipts.
  */
-export async function carry(plans: readonly Planned[], { reads, account, dryRun, signed, say = (line: string) => console.log(line) }: { reads: PublicClient; account: PrivateKeyAccount | null; dryRun: boolean; signed?: (hash: Hash, raw: Hex) => void; say?: (line: string) => void }): Promise<{ hash: Hash; block: bigint; logs: readonly { address: Address; topics: readonly Hex[] }[] }[]> {
+export async function carry(plans: readonly Planned[], { reads, account, dryRun, signed, before, say = (line: string) => console.log(line) }: { reads: PublicClient; account: PrivateKeyAccount | null; dryRun: boolean; signed?: (hash: Hash, raw: Hex) => void; before?: (index: number) => Promise<void>; say?: (line: string) => void }): Promise<{ hash: Hash; block: bigint; logs: readonly { address: Address; topics: readonly Hex[] }[] }[]> {
   for (const p of plans) say(describe(p));
   if (dryRun || !account) {
     await reads.call({ account: plans[0]!.from, to: plans[0]!.to, data: plans[0]!.data }).catch((error: Error) => {
@@ -163,12 +171,15 @@ export async function carry(plans: readonly Planned[], { reads, account, dryRun,
     return [];
   }
   const done = [];
-  for (const p of plans) {
+  for (const [i, p] of plans.entries()) {
+    // What the chain holds may have changed since the transaction before: `before` reads it again and stops the rest.
+    await before?.(i);
     if (getAddress(p.from) !== account.address) throw new Error(`${p.what} is sent from ${p.from}, and the key given is ${account.address}'s.`);
     await reads.call({ account: p.from, to: p.to, data: p.data }).catch((error: Error) => {
       throw new Error(`The chain would refuse ${p.what.toLowerCase()}, so it was not sent: ${error.message.split("\n")[0]}`);
     });
-    const [nonce, gas, fees] = await Promise.all([reads.getTransactionCount({ address: account.address, blockTag: "pending" }), reads.estimateGas({ account: account.address, to: p.to, data: p.data }), reads.estimateFeesPerGas()]);
+    const [pending, gas, fees] = await Promise.all([reads.getTransactionCount({ address: account.address, blockTag: "pending" }), reads.estimateGas({ account: account.address, to: p.to, data: p.data }), reads.estimateFeesPerGas()]);
+    const nonce = p.nonce ?? pending;
     const raw = await account.signTransaction({ type: "eip1559", chainId: CHAIN_ID, nonce, gas: (gas * 5n) / 4n, maxFeePerGas: fees.maxFeePerGas, maxPriorityFeePerGas: fees.maxPriorityFeePerGas, to: p.to, data: p.data });
     const hash = keccak256(raw);
     signed?.(hash, raw);

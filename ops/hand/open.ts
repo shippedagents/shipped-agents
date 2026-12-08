@@ -5,10 +5,10 @@
 //
 //   node ops/hand/open.ts --key <file> --rpc <url> [--chain 4663] --client <0x..> --reviewer <0x..> \
 //     --price <USDG> --deadline <ISO time> --out <panel folder> [--dry-run]
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { jobTerms, usdgToUnits } from "@shippedcalls/sdk";
-import { getAddress, isAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { getAddress, isAddress, parseTransaction, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { DEEDS } from "../../src/chain.ts";
 import { carry, connect, day, jobFile, jobUrl, onRegistry, readJob, registryAbi, signerFor, usdg, type HandJob } from "./job.ts";
 
@@ -38,31 +38,66 @@ const jobIdIn = (logs: readonly { address: Address; topics: readonly Hex[] }[], 
   return (BigInt(minted.topics[3]!) / 2n).toString();
 };
 
+/** How long a pending opening sent again is waited for before it counts as dropped. */
+export const LAND_SECONDS = 120;
+
 /**
  * Finishes an opening that was signed and not read back, as a crash may leave it: sends the signed bytes again, which
- * the chain takes at most once, and reads the job id from the receipt. It never signs a second opening.
+ * the chain takes at most once, and reads the job id from the receipt. It never signs a second opening. An opening
+ * that can no longer land, its nonce taken by another transaction or nothing mined after LAND_SECONDS, is said to be
+ * so, with no job opened by it, and the command that clears it.
  */
-async function finish(reads: PublicClient, out: string, job: HandJob, say: (line: string) => void): Promise<HandJob> {
+async function finish(reads: PublicClient, out: string, job: HandJob, chain: string | undefined, wait: number, say: (line: string) => void): Promise<HandJob> {
   const { hash, raw } = job.pending!;
+  const { nonce } = parseTransaction(raw);
   say(`The opening ${hash} was signed before and not read back. Sending the same signed bytes again and reading the job from its receipt.`);
-  await reads.sendRawTransaction({ serializedTransaction: raw }).catch(() => undefined);
-  const receipt = await reads.waitForTransactionReceipt({ hash, timeout: 180_000 });
-  if (receipt.status !== "success") throw new Error(`The opening ${hash} failed on chain. Remove ${jobFile(out)} and open the job again.`);
+  let receipt = await reads.getTransactionReceipt({ hash }).catch(() => null);
+  if (!receipt) {
+    const used = await reads.getTransactionCount({ address: job.worker, blockTag: "latest" });
+    const lost = (why: string) => new Error(`The signed opening ${hash} can no longer land: ${why}. No job was opened by it: the chain has no receipt for it. Clear it with\n  node ops/hand/open.ts --rpc <rpc>${chain ? ` --chain ${chain}` : ""} --out ${out} --forget-pending --dry-run\nthen the same with --key and without --dry-run, and open the job again.`);
+    if (used > (nonce ?? 0)) throw lost(`its nonce ${nonce} was used by another transaction of ${job.worker}`);
+    await reads.sendRawTransaction({ serializedTransaction: raw }).catch(() => undefined);
+    receipt = await reads.waitForTransactionReceipt({ hash, timeout: wait * 1000 }).catch(() => null);
+    if (!receipt) throw lost(`it was sent again and nothing mined it within ${wait} s`);
+  }
+  if (receipt.status !== "success") throw new Error(`The opening ${hash} failed on chain, so no job was opened by it. Clear it with node ops/hand/open.ts --rpc <rpc> --out ${out} --forget-pending, and open the job again.`);
   const { pending: _pending, ...rest } = job;
   const done: HandJob = { ...rest, jobId: jobIdIn(receipt.logs, hash), opened: { tx: hash, block: receipt.blockNumber.toString() } };
   writeFileSync(jobFile(out), `${JSON.stringify(done, null, 2)}\n`);
   return done;
 }
 
-export async function main(args: string[] = process.argv.slice(2), say = (line: string) => console.log(line)) {
-  const { values } = parseArgs({ args, options: { key: { type: "string" }, address: { type: "string" }, rpc: { type: "string" }, chain: { type: "string" }, client: { type: "string" }, reviewer: { type: "string" }, price: { type: "string" }, deadline: { type: "string" }, out: { type: "string" }, "dry-run": { type: "boolean", default: false } } });
+/**
+ * Clears an opening that never landed. Checked on chain first: no receipt for it. If its nonce is still free, a
+ * transaction that moves nothing takes it first, so the old opening can never land after a new one.
+ */
+async function forget(reads: PublicClient, out: string, job: HandJob, { key, dryRun, say }: { key?: string; dryRun: boolean; say: (line: string) => void }) {
+  const { hash, raw } = job.pending!;
+  if (await reads.getTransactionReceipt({ hash }).catch(() => null)) throw new Error(`The opening ${hash} is on chain: run ops/hand/open.ts again without --forget-pending to read the job from it.`);
+  const nonce = parseTransaction(raw).nonce ?? 0;
+  const used = await reads.getTransactionCount({ address: job.worker, blockTag: "latest" });
+  const { address, account } = signerFor({ dryRun, key, job });
+  if (used <= nonce) await carry([{ what: `Take nonce ${nonce}, so the old opening can never land`, from: address, to: address, data: "0x", nonce }], { reads, account, dryRun, say });
+  if (dryRun) return;
+  rmSync(jobFile(out));
+  say(`Cleared: no job was opened by ${hash}, and ${jobFile(out)} is gone. Open the job again.`);
+}
+
+export async function main(args: string[] = process.argv.slice(2), say = (line: string) => console.log(line), { wait = LAND_SECONDS }: { wait?: number } = {}) {
+  const { values } = parseArgs({ args, options: { key: { type: "string" }, address: { type: "string" }, rpc: { type: "string" }, chain: { type: "string" }, client: { type: "string" }, reviewer: { type: "string" }, price: { type: "string" }, deadline: { type: "string" }, out: { type: "string" }, "forget-pending": { type: "boolean", default: false }, "dry-run": { type: "boolean", default: false } } });
   if (!values.rpc) throw new Error("--rpc is required: a Robinhood Chain endpoint, or a fork's.");
   if (!values.out) throw new Error("--out is required: the panel's folder, where job.json is kept.");
   const kept = existsSync(jobFile(values.out)) ? readJob(values.out, { pending: true }) : null;
   if (kept && !kept.pending) throw new Error(`${jobFile(values.out)} exists: this panel's job is open already. Read it with ops/hand/status.ts.`);
+  if (values["forget-pending"]) {
+    if (!kept?.pending) throw new Error(`${jobFile(values.out)} holds no pending opening to clear.`);
+    const { reads } = await connect(values.rpc, values.chain);
+    await forget(reads, values.out, kept, { key: values.key, dryRun: values["dry-run"], say });
+    return null;
+  }
   if (kept) {
     const { reads } = await connect(values.rpc, values.chain);
-    const job = await finish(reads, values.out, kept, say);
+    const job = await finish(reads, values.out, kept, values.chain, wait, say);
     say(`\nJob ${job.jobId} is open: ${jobUrl(job.jobId)}. Send the client its id.`);
     return job;
   }

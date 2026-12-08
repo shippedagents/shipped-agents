@@ -8,7 +8,8 @@ import { DEEDS } from "../../src/chain.ts";
 import { carry, connect, day, onRegistry, onUsdg, ourJob, readJob, signerFor, usdg } from "./job.ts";
 import { RELEASE_DEPTH } from "./status.ts";
 
-export async function main(args: string[] = process.argv.slice(2), say = (line: string) => console.log(line)) {
+/** `afterApprove` runs between the two transactions: a test's way to change the chain there. */
+export async function main(args: string[] = process.argv.slice(2), say = (line: string) => console.log(line), { afterApprove }: { afterApprove?: () => Promise<void> } = {}) {
   const { values } = parseArgs({ args, options: { key: { type: "string" }, rpc: { type: "string" }, chain: { type: "string" }, out: { type: "string" }, "dry-run": { type: "boolean", default: false } } });
   if (!values.rpc || !values.out) throw new Error("--rpc and --out are required: the endpoint, and the panel's folder with job.json.");
   const job = readJob(values.out);
@@ -25,7 +26,16 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   if (deep?.deed.balance !== price) throw new Error(`The client's funding of job ${job.jobId} is not ${RELEASE_DEPTH} blocks deep yet. Run this again in a minute.`);
   if (Number(head.timestamp) >= job.deadline) say(`The delivery date, ${day(job.deadline)}, has passed. Step one can no longer be on time; consider conceding instead of bonding.\n`);
   say(`Posts job ${job.jobId}'s bond of ${usdg(bond)} from our agent's wallet: the job then holds ${usdg(price + bond)}.\n`);
-  await carry([onUsdg("Let the registry take the bond", address, "approve", [DEEDS, bond]), onRegistry("Post the bond", address, "fund", [BigInt(job.jobId), bond])], { reads, account, dryRun: values["dry-run"], say });
+  // The approval and the bond are two transactions: the job is read again between them, and a job that changed stops
+  // the bond, saying what changed and how to take the approval back.
+  const again = async (i: number) => {
+    if (i !== 1) return;
+    await afterApprove?.();
+    const now = await ourJob(reads, job).catch((error: Error) => ({ error }));
+    const changed = "error" in now ? now.error.message : now.deed.status !== 1 ? `it is no longer open (status ${now.deed.status})` : now.deed.balance !== price ? `it holds ${usdg(now.deed.balance)}, not its ${usdg(price)} price` : null;
+    if (changed) throw new Error(`Job ${job.jobId} changed after the approval, so the bond was not posted: ${changed}. The registry may still take ${usdg(bond)} of USDG from our wallet; set that back to zero with:\n  node ops/hand/unapprove.ts --rpc <rpc>${values.chain ? ` --chain ${values.chain}` : ""} --out ${values.out} --dry-run\nthen the same with --key and without --dry-run.`);
+  };
+  await carry([onUsdg("Let the registry take the bond", address, "approve", [DEEDS, bond]), onRegistry("Post the bond", address, "fund", [BigInt(job.jobId), bond])], { reads, account, dryRun: values["dry-run"], before: again, say });
   if (!values["dry-run"]) say(`\nThe bond is posted. Run the panel now, then deliver with ops/hand/deliver.ts.`);
 }
 

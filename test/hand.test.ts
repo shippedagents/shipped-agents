@@ -62,6 +62,8 @@ test("before any signature the job on chain is checked against job.json: ours, a
     [deed({}, { verifier: other }), /The reviewer is 0x4444/],
     [deed({}, { refundTo: other }), /A failed job pays 0x4444/],
     [deed({}, { asset: other }), /not held in USDG/],
+    [deed({}, { deadline: BigInt(NOW + 86_401) }), /The job is due .*, not /],
+    [deed({}, { verifierGrace: REVIEW_WINDOW + 1 }), /The reviewer has 259201 seconds to rule, not 259200/],
   ] as const) assert.match(differences(d, job).join(" "), said);
 });
 

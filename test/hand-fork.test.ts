@@ -12,6 +12,7 @@ import type { Line, Step } from "../src/lines.ts";
 import { anvilBin, forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
 import { main as bond } from "../ops/hand/bond.ts";
 import { main as concede } from "../ops/hand/concede.ts";
+import { main as unapprove } from "../ops/hand/unapprove.ts";
 import { main as deliver } from "../ops/hand/deliver.ts";
 import { jobFile, type HandJob } from "../ops/hand/job.ts";
 import { main as open, openPlan, REVIEW_WINDOW } from "../ops/hand/open.ts";
@@ -111,6 +112,58 @@ test("a job.json that does not describe the job on chain stops every step before
   const said: string[] = [];
   await concede(["--rpc", RPC, "--out", out, "--reason", "test", "--give-bond", "--dry-run"], (line) => said.push(line));
   assert.match(said.join("\n"), /The client would receive 110 USDG: its payment of 100 USDG and 10 USDG of our bond\./);
+});
+
+test("a job that changes between the approval and the bond stops the bond, and the approval left is set back to zero", { skip }, async () => {
+  const { worker, out, job, fund } = await opened();
+  await usdgTo(worker.account.address, "10");
+  await fund();
+  await anvilTest.mine({ blocks: 20 });
+  const stranger = person();
+  await anvilTest.setBalance({ address: stranger.account.address, value: parseEther("0.05") });
+  await usdgTo(stranger.account.address, "1");
+  const between = async () => {
+    const as = createWalletClient({ account: stranger.account, chain, transport: http(RPC) });
+    await reads.waitForTransactionReceipt({ hash: await as.writeContract({ address: USDG, abi: erc20Abi, functionName: "approve", args: [DEEDS, 1_000_000n] }) });
+    await reads.waitForTransactionReceipt({ hash: await as.writeContract({ address: DEEDS, abi: deedsAbi, functionName: "fund", args: [BigInt(job.jobId), 1_000_000n] }) });
+  };
+  await assert.rejects(bond(["--key", worker.file, "--rpc", RPC, "--out", out], quiet, { afterApprove: between }), /changed after the approval, so the bond was not posted: it holds 101 USDG, not its 100 USDG price\. The registry may still take 10 USDG of USDG from our wallet; set that back to zero with:\n {2}node ops\/hand\/unapprove\.ts/);
+  const allowance = () => reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [worker.account.address, DEEDS] });
+  assert.equal(await allowance(), 10_000_000n);
+  await unapprove(["--rpc", RPC, "--out", out, "--dry-run"], quiet);
+  assert.equal(await allowance(), 10_000_000n, "a dry run changes nothing");
+  await unapprove(["--key", worker.file, "--rpc", RPC, "--out", out], quiet);
+  assert.equal(await allowance(), 0n);
+});
+
+test("a pending opening that can no longer land says so, with no job opened by it, and is cleared before the job is opened again", { skip }, async () => {
+  for (const kind of ["used", "dropped"] as const) {
+    const [worker, client, reviewer] = [person(), person(), person()];
+    await anvilTest.setBalance({ address: worker.account.address, value: parseEther("0.05") });
+    const out = scratch();
+    const now = Number((await reads.getBlock()).timestamp);
+    const deadline = now + 7_200;
+    const { bond: bondUnits, plan } = openPlan({ worker: worker.account.address, client: client.account.address, reviewer: reviewer.account.address, price: 100_000_000n, deadline, now });
+    const fees = await reads.estimateFeesPerGas();
+    // Dropped: a fee under the chain's base fee, which no block takes.
+    const raw = await worker.account.signTransaction({ type: "eip1559", chainId: 4663, nonce: 0, gas: 1_000_000n, maxFeePerGas: kind === "dropped" ? 1n : fees.maxFeePerGas, maxPriorityFeePerGas: kind === "dropped" ? 1n : fees.maxPriorityFeePerGas, to: plan.to, data: plan.data });
+    const hash = keccak256(raw);
+    writeFileSync(jobFile(out), JSON.stringify({ jobId: "", client: client.account.address, reviewer: reviewer.account.address, worker: worker.account.address, price: "100000000", bond: bondUnits.toString(), deadline, reviewWindow: REVIEW_WINDOW, opened: { tx: hash, block: "" }, pending: { hash, raw } } satisfies HandJob));
+    if (kind === "used") {
+      // Another transaction of our wallet's takes the opening's nonce first.
+      await reads.waitForTransactionReceipt({ hash: await createWalletClient({ account: worker.account, chain, transport: http(RPC) }).sendTransaction({ to: worker.account.address, value: 0n }) });
+    }
+    const why = kind === "used" ? /its nonce 0 was used by another transaction of 0x[0-9a-fA-F]{40}/ : /it was sent again and nothing mined it within 2 s/;
+    await assert.rejects(open(["--key", worker.file, "--rpc", RPC, "--out", out], quiet, { wait: 2 }), new RegExp(`can no longer land: ${why.source}\\. No job was opened by it: the chain has no receipt for it\\. Clear it with\\n {2}node ops/hand/open\\.ts .*--forget-pending`));
+    const said: string[] = [];
+    await open(["--rpc", RPC, "--out", out, "--forget-pending", "--dry-run"], (line) => said.push(line));
+    if (kind === "dropped") assert.match(said.join("\n"), /Take nonce 0, so the old opening can never land:[\s\S]*nonce 0/);
+    await open(["--key", worker.file, "--rpc", RPC, "--out", out, "--forget-pending"], quiet);
+    assert.equal(await reads.getTransactionCount({ address: worker.account.address }), 1, "the nonce is taken, and by no opening");
+    await assert.rejects(reads.sendRawTransaction({ serializedTransaction: raw as Hex }), /nonce/i, "the old opening can never land");
+    const job = (await open(["--key", worker.file, "--rpc", RPC, "--out", out, "--client", client.account.address, "--reviewer", reviewer.account.address, "--price", "100", "--deadline", new Date(deadline * 1000).toISOString()], quiet))!;
+    assert.match(job.jobId, /^\d+$/);
+  }
 });
 
 test("an acceptance is read 20 blocks deep before anything is handed over", { skip }, async () => {
