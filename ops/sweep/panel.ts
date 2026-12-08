@@ -1,4 +1,4 @@
-// A panel: one product's commissioned run as the offer sells it. Several cold starts from the product's docs, each on
+// A panel: one product's commissioned run. Several cold starts from the product's docs, each on
 // a fresh fork and desk with a fresh agent that knows nothing of the others, shared between models and held to the
 // desk's own report rules and fact check; then one combined report a product's team can be sent, checked against the
 // starts' records the same way, and step one with the sealed report for a delivery in two steps.
@@ -32,7 +32,7 @@ import { lockLedger, payingAccount, payLedger, settle, type Paid, type PayLedger
 import type { SweepRecord } from "./record.ts";
 import { sealPanel, stepOneMarkdown } from "./seal.ts";
 
-/** The most a panel's caps may be set to, in USDC's smallest unit: what the offer and the letter promise. */
+/** The most a panel's caps may be set to, in USDC's smallest unit. */
 export const CEILINGS = { perPayment: 5_000_000n, perStart: 20_000_000n, perPanel: 100_000_000n } as const;
 
 export interface PanelCaps {
