@@ -199,6 +199,17 @@ All notable changes to this project are recorded here. The format follows
   app's report page shows step one in the report's place.
 - A job Shipped's council reviews is private by default; the council's members read its step one with their own keys,
   as the council contract lists them. `council_reads_public` is gone.
+- Shipped's council is offered as a job's reviewer only on a desk with `SA_COUNCIL_READS_STEP_ONE=1`, which
+  `/v1/config` shows as `council`: the council does not yet read step one with its members' keys. Elsewhere a quote
+  naming it, or the acceptance of a council quote made before the setting was turned off, is refused with
+  `council_unavailable`, and the web app offers the reviewer wallet alone.
+- The desk releases a sealed report once the acceptance is 20 blocks below the head, and the release and the settlement
+  never wait on the job's evidence. `accept` refuses when the evidence could not be read from the chain, and `--force`
+  names each check it skips.
+- The library, the CLI's `status`, the MCP server, A2A and the web app's task and report pages say at each point of a
+  job delivered in two steps what is sealed and what each ending leaves the client with: step one waiting for a ruling,
+  an acceptance being released, the released report, a rejection, a silence and a ruling that the job cannot be
+  judged.
 - The client compares each catalog skill a quote names with the public catalog, version and skill hash, and refuses a
   difference before signing.
 - A reviewer on a CLI from before these changes sees a private hire's fixed envelope line flagged by the report's

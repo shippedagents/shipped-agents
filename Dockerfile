@@ -3,7 +3,7 @@
 # the runtime is distroless: no shell, no package manager, a non-root user. Build it for linux/amd64 with the command in
 # docs/release.md, push it, and put the pushed digest in the release file.
 # The web app is built in its own stage, with the dev dependencies the build needs, and only its output is copied on.
-FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS web
+FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS web
 WORKDIR /app
 COPY package.json package-lock.json ./
 # The registry sometimes drops a connection in the middle of an install (EIDLETIMEOUT). npm ci starts clean each time,
@@ -14,7 +14,7 @@ COPY web ./web
 COPY ops/build-web.ts ./ops/build-web.ts
 RUN node --disable-warning=ExperimentalWarning ops/build-web.ts --out /web-dist
 
-FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
+FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f AS build
 WORKDIR /app
 ENV NODE_ENV=production
 COPY package.json package-lock.json ./
