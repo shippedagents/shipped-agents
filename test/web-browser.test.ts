@@ -1023,6 +1023,27 @@ it("a picture another order shows costs nothing: a link to it keeps it, and the 
   await context.close();
 });
 
+it("a field typed while the page takes in a link opened on it is kept", async () => {
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/hire#product=job&figure=${crypto.randomUUID()}&version=${FIGURE_VERSION}`);
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "brief");
+  // The page takes in a new link after it paints. A title typed in between, as a fast hand or a test does, is the
+  // client's and must survive it.
+  await page.evaluate(`new Promise((done) => {
+    location.hash = "product=job";
+    setTimeout(() => {
+      const input = document.getElementById("c-title");
+      input.value = "Typed as the link arrived";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      setTimeout(done, 400);
+    }, 0);
+  })`);
+  assert.equal(await page.getByLabel("Title", { exact: true }).inputValue(), "Typed as the link arrived");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("a link naming a version no longer drawn, or the earlier field, opens the build sheet with a new figure at the current version", async () => {
   const { page, problems, context } = await world.open({ figure: true });
   const named = crypto.randomUUID();

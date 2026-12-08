@@ -162,9 +162,13 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
       return;
     }
     if (renew) return;
-    const next = arrival(build, fragment);
-    setBuild(next.build);
-    setOffer(next.offer);
+    // The effect runs after the page paints, so the build is read as it is now: a field typed since the link opened
+    // is the client's and stays.
+    setBuild((b) => {
+      const next = arrival(b, fragment);
+      setOffer(next.offer);
+      return next.build;
+    });
   }, [fragment]);
 
   // A hire that already has its task, finished from the quote page or before a reload, goes on at the task page; a seat
