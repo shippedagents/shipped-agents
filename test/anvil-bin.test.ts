@@ -121,6 +121,39 @@ test("desk:scripted, the smoke desk and the rehearsal print that one line, never
   }
 });
 
+test("npm run rehearse:fork and the CI retry run a fork the endpoints refuse once more, then stop and say why", async (t) => {
+  const refusing = await upstream(true);
+  t.after(() => refusing.close());
+  const run = async (args: string[]) => {
+    const env = { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: refusing.url, FORK_PORT: String(await freePort()), FORK_RETRY_SECONDS: "0", ANVIL_BIN: tool("anvil") };
+    const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", ...args], { cwd: join(import.meta.dirname, ".."), env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (chunk) => (out += chunk));
+    child.stderr.on("data", (chunk) => (err += chunk));
+    const code = await new Promise<number | null>((resolve) => child.once("exit", resolve));
+    return { code, out, err };
+  };
+  const results = join(dir, "groups.json");
+  const groups = await run(["ops/rehearse-groups.ts", "--out", results]);
+  assert.equal(groups.code, 1, groups.out + groups.err);
+  assert.equal(groups.err, `${REFUSED}\n${REFUSED}\n`, "the first group ran twice, each time on a fork of its own");
+  assert.ok(groups.out.includes(`# Group 1 failed on fork trouble, so it runs once more on a fresh fork: ${REFUSED}`), groups.out);
+  assert.ok(groups.out.includes("the run stopped at group 1."), groups.out);
+  assert.ok(groups.out.includes(`Retried: group 1 (crash-mid-payment, rotation-on-base) ran twice: ${REFUSED}`), groups.out);
+  assert.doesNotMatch(groups.out, /# Group 2 /, "no group runs after one that failed twice");
+  const written = JSON.parse(readFileSync(results, "utf8")) as { groups: { runs: number; retried: string }[]; results: unknown[] };
+  assert.deepEqual([written.groups.map((g) => [g.runs, g.retried]), written.results], [[[2, REFUSED]], []]);
+
+  const smoke = await run(["ops/fork-retry.ts", process.execPath, "--disable-warning=ExperimentalWarning", "ops/smoke-desk.ts"]);
+  assert.equal(smoke.code, 1, smoke.out + smoke.err);
+  assert.equal(smoke.err, `${REFUSED}\n${REFUSED}\n`, "the smoke desk ran twice");
+  assert.ok(smoke.out.includes(`failed on fork trouble, so it runs once more on a fresh fork: ${REFUSED}`), smoke.out);
+
+  const broken = await run(["ops/fork-retry.ts", process.execPath, "-e", "console.error('AssertionError [ERR_ASSERTION]: the till held the price'); process.exit(1)"]);
+  assert.deepEqual([broken.code, broken.err, broken.out], [1, "AssertionError [ERR_ASSERTION]: the till held the price\n", ""], "any other failure is not run again");
+});
+
 /** Two free ports in a row, the second held by an HTTP server that answers 404 to everything, as another app would. */
 async function heldDeskPort() {
   for (;;) {

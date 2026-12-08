@@ -28,7 +28,7 @@
     "mcp": "node src/bin/mcp.ts",
     "mcp:jobs": "node --disable-warning=ExperimentalWarning src/bin/jobs-mcp.ts",
     "contracts:test": "cd contracts && forge test",
-    "rehearse:fork": "node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts",
+    "rehearse:fork": "node --disable-warning=ExperimentalWarning ops/rehearse-groups.ts",
     "smoke:desk": "node --disable-warning=ExperimentalWarning ops/smoke-desk.ts",
     "abi": "cd contracts && forge build && cd .. && node ops/abi.ts",
     "api-docs": "node --disable-warning=ExperimentalWarning ops/api-docs.ts"

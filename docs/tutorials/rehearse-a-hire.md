@@ -11,8 +11,12 @@ the live ERC-8004 Identity Registry, Shipped's live job registry and live USDG. 
 account the fork impersonates, so nothing reaches the real network.
 
 Each scenario uses wallets of its own, checks money and state end to end (balances before and after, Shipped's
-registry, the Engagement Registry, the till, the agent's ledger and its public ledger) and prints one line. A scenario
-that fails does not stop the others, and the script exits with 1 when any failed. The scenarios run in a fixed order:
+registry, the Engagement Registry, the till, the agent's ledger and its public ledger) and prints one line. The
+scenarios run in fifteen groups, each in a process of its own on a fresh fork at the latest block, because a public
+endpoint serves a forked block's state for only about ten minutes and the whole list can take longer than that. Within
+a group a scenario that fails does not stop the others. A group whose failures all come from the fork (state the
+endpoint no longer serves, an endpoint turning the machine away, a request to the fork timing out) runs once more on a
+fresh fork; any other failure stops the run after its group, and the script exits with 1. The scenarios run in a fixed order:
 the crash and the rotation on Base come first, since each runs a second desk process on the chain's own clock; the
 seats' months come after the jobs; and the rotation on the working desk comes last, since it changes the pool agent's
 wallet.
@@ -58,6 +62,7 @@ scripted desk holds 8641 and 8642: the fork listens on 8611, the desk on 8612, t
 and the rotation on Base its local chain on 8614 and its desk on 8615. `FORK_PORT` moves them all.
 
 ```text
+# Group 1 of 15: crash-mid-payment, rotation-on-base
 - anvil 1.5.1-stable at ~/.foundry/versions/stable/anvil (the default while ANVIL_BIN is not set)
 - fork up at block 128051754
 - Engagement Registry deployed on the fork against the live Identity Registry
@@ -139,20 +144,24 @@ PASS seat-renewal-cancelled (2 s): seat 26749's holder paid a … USDG renewal a
 PASS seat-lapsed (2 s): seat 26752 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 step
 …
 PASS rotation-while-hired (4 s): agent 26748's rotation was refused while a run was at work, and that run was delivered and paid out; while the rotation then ran, the desk refused a quote asked meanwhile (no agent free) and a quote made before it (expired), with nothing signed or paid; afterwards a quote named the new wallet 0xb901F9A7…, which holds the whole … USDG float, and its run was delivered. Clients … USDG, … USDG and 0 USDG, revenue … USDG
-35 of 35 scenarios passed in 341 s
+36 of 36 scenarios passed in 341 s, in 15 of 15 groups, each on a fresh fork.
+No group ran twice.
 ```
 
-Lines starting with `-` set up the fork, the registry and the pool agent; the first names the anvil, with your home
-folder in place of `~`. Each scenario then prints `PASS` or `FAIL`, its name, how long it took and what happened. The
+Lines starting with `#` name each group, and the lines starting with `-` after them set up its fork, the registry and
+the pool agent; the first names the anvil, with your home folder in place of `~`. Each scenario then prints `PASS` or `FAIL`, its name, how long it took and what happened. The
 desk's own log lines, which start with `[desk]` (a delivery, a release from the till, a funding alert, a seat going
 into grace), are cut here (`…`). Agent ids, job ids and hashes depend on the live chain when you start the fork, so yours will differ.
 
-To see the names, or to run some scenarios only (in the order above):
+To see the names, or to run some scenarios only (in the order above, on one fork):
 
 ```sh
 npm run rehearse:fork -- --list
 npm run rehearse:fork -- --only seat-topup,seat-lapsed
 ```
+
+`npm run rehearse:fork -- --one-fork` runs them all on one fork, which suits an archive endpoint in `FORK_RPC_URL`: it
+serves old state for as long as the run takes.
 
 ## The thirty-five scenarios
 
@@ -201,8 +210,8 @@ a seat's month. [The spend policy](../concepts/spend-policy.md) explains the cap
 
 ## What to look at afterwards
 
-- `ops/out/rehearse-fork.json`: the registry address, the pool agent's id, how long the run took and each scenario's
-  result line.
+- `ops/out/rehearse-fork.json`: how long the run took; each group with its registry address, its pool agent's id and,
+  when it ran twice, why; and each scenario's result line.
 - `ops/rehearse-fork.ts`: each scenario as code, with every assertion its line stands for.
 - The desk's data folder is in your system's temporary directory while it runs and is deleted when the script ends.
 

@@ -232,11 +232,14 @@ jobs:
   # runner away, as a rate limit on its address does, a fork tries them again after 30 s, then 1, 2 and 4 minutes, for
   # up to 8 minutes (FORK_RETRY_SECONDS), and then the step fails with one line saying the endpoints refused this
   # machine. The steps cannot share one fork's state on disk: the public endpoints serve the state of recent blocks
-  # only, about ten minutes' worth, and every fork reads state it has not read before as it runs.
+  # only, about ten minutes' worth, and every fork reads state it has not read before as it runs. So every step starts
+  # forks of its own: the rehearsal runs in groups, each on a fresh fork (ops/rehearse-groups.ts), each fork test file
+  # starts its own, and a step or group that fails on fork trouble alone runs once more on a fresh fork
+  # (ops/fork-retry.ts); any other failure fails at once.
   fork:
     name: Fork rehearsal
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       # The anvil these scripts are tested with on a Robinhood Chain fork. Foundry 1.8.1 runs them too, except that a
       # cast call made before the fork mines its first block fails there.
@@ -260,20 +263,24 @@ jobs:
           "$RUNNER_TEMP/anvil/anvil" --version
           echo "ANVIL_BIN=$RUNNER_TEMP/anvil/anvil" >> "$GITHUB_ENV"
       - run: npm run build:web
-      - run: npm run smoke:desk
+      - run: node --disable-warning=ExperimentalWarning ops/fork-retry.ts npm run smoke:desk
       - name: Tour the scripted desk with the CLI
-        run: npm run desk:scripted -- --check
+        run: node --disable-warning=ExperimentalWarning ops/fork-retry.ts npm run desk:scripted -- --check
       # The same tour with four-figure test prices: a 1,500 USDG job, whose 150 USDG bond is over every purchase cap, and a
       # 1,500 USDG run. Unset, a day of bonds holds one such job, so SA_BOND_DAY makes room for the tour's second job, as
       # an operator would, and the purchase caps stay at their defaults.
       - name: Tour the scripted desk at four-figure prices
-        run: npm run desk:scripted -- --check
+        run: node --disable-warning=ExperimentalWarning ops/fork-retry.ts npm run desk:scripted -- --check
         env:
           SA_PRICE_JOB_MAX: "1500"
           SA_PRICE_RUN: "1500"
           SA_BOND_DAY: "300"
       - run: npm run rehearse:fork
+      # One file at a time, each on the fork it starts, so a file that fails on fork trouble alone runs once more.
       - name: Fork tests
-        run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/client-fork.test.ts test/job-fork.test.ts test/jobs-mcp-fork.test.ts test/wallets.test.ts
+        run: |
+          for file in test/client-fork.test.ts test/job-fork.test.ts test/jobs-mcp-fork.test.ts test/wallets.test.ts; do
+            node --disable-warning=ExperimentalWarning ops/fork-retry.ts node --disable-warning=ExperimentalWarning --test "$file" || exit 1
+          done
         env:
           SA_FORK_TEST: "1"
