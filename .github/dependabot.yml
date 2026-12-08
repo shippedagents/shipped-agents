@@ -32,3 +32,11 @@ updates:
         update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "docker"
+  # The browser jobs' image, Playwright's own (ci/playwright/Dockerfile). Its version moves with playwright-core's in
+  # package.json and docs-site/package.json: CI fails while the two differ, so a bump of one waits for the other.
+  - package-ecosystem: docker
+    directory: /ci/playwright
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "ci"

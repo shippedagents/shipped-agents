@@ -18,6 +18,8 @@ on:
       - "web/chrome.ts"
       - "web/fonts/**"
       - ".github/workflows/docs.yml"
+      - ".github/actions/playwright-image/**"
+      - "ci/playwright/**"
   pull_request:
     paths:
       - "docs/**"
@@ -32,6 +34,8 @@ on:
       - "web/chrome.ts"
       - "web/fonts/**"
       - ".github/workflows/docs.yml"
+      - ".github/actions/playwright-image/**"
+      - "ci/playwright/**"
   workflow_dispatch:
 
 permissions:
@@ -42,10 +46,34 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # The image the accessibility check's browser runs in, read from ci/playwright/Dockerfile.
+  browser-image:
+    name: Browser image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            ci/playwright
+            package-lock.json
+            docs-site/package-lock.json
+          sparse-checkout-cone-mode: false
+      - id: image
+        uses: ./.github/actions/playwright-image
+
   site:
     name: Docs site
+    needs: browser-image
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Playwright's own image carries Chromium and its system packages, so no install waits on an apt mirror.
+    container:
+      image: ${{ needs.browser-image.outputs.image }}
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -81,9 +109,6 @@ jobs:
       - name: Check spelling against the project's word list
         working-directory: docs-site
         run: npm run spell
-      - name: Install the Chromium that playwright-core expects
-        working-directory: docs-site
-        run: npx playwright-core install --with-deps chromium
       - name: Check accessibility (axe, WCAG 2.2 AA) and the content security policy at desktop and phone widths
         working-directory: docs-site
         run: node scripts/check-a11y.mjs
