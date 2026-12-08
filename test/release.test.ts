@@ -8,6 +8,7 @@ import { A2A_PATH, mountA2a } from "../src/a2a.ts";
 import { signRead } from "../src/access.ts";
 import { createClient, Sealed } from "../src/client.ts";
 import { SEALED_SUMMARY } from "../src/envelope.ts";
+import { COUNCIL_UNAVAILABLE } from "../src/quote.ts";
 import { remoteHiring } from "../src/hiring.ts";
 import { mountMcp } from "../src/mcp.ts";
 import { until } from "./desk-world.ts";
@@ -153,6 +154,23 @@ test("a read proof's signature is checked before the council's membership is rea
   assert.deepEqual(asked, [], "no chain read for a proof that does not hold");
   assert.equal((await h.request(`/v1/tasks/${taskId}/delivery`, { headers: await signRead(member, taskId, h.config.publicUrl) })).status, 200);
   assert.deepEqual(asked, [member.address], "a proof that holds is then asked about");
+});
+
+test("a council quote made while the desk offered the council is refused at the accept once it stops, with nothing recorded", async () => {
+  const buyer = await h.client(20_000_000n);
+  const q = await h.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer: "council" });
+  h.config.councilReadsStepOne = false;
+  try {
+    const res = await h.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await h.sign(buyer, q) });
+    const body = (await res.json()) as { error: string; detail: string };
+    assert.deepEqual([res.status, body.error, body.detail], [400, "council_unavailable", COUNCIL_UNAVAILABLE]);
+    assert.equal(h.store.tasks.forQuote(q.quoteId), undefined, "no task");
+    assert.equal(h.store.quotes.get(q.quoteId)!.status, "open", "the quote was not taken");
+    const engagements = await h.w.reads.readContract({ address: h.w.registry, abi: [{ type: "function", name: "getClientEngagements", inputs: [{ type: "address" }], outputs: [{ type: "uint256[]" }], stateMutability: "view" }], functionName: "getClientEngagements", args: [buyer.address] });
+    assert.equal(engagements.length, 0, "and no engagement on chain");
+  } finally {
+    h.config.councilReadsStepOne = true;
+  }
 });
 
 test("an ending without an acceptance keeps the report sealed, and the task says which ending it was", async () => {

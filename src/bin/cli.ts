@@ -426,10 +426,7 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
     const due = d.delivered.deadline === null ? "" : `, ${d.outcome.onTime ? "by" : "after"} the deadline ${time(d.delivered.deadline)}`;
     const settled = d.outcome.settled.map((s) => `${paid(s)} in ${s.payments === 1 ? "1 payment" : `${s.payments} payments`}`).join("; ");
     const calls = d.outcome.paidCalls ? `${d.outcome.paidCalls.succeeded} of ${d.outcome.paidCalls.paid} answered with a success` : null;
-    io.out(rows([["Delivered", `${time(d.delivered.at)}${due}`], ["Requests", `${d.counts.requests}, to ${d.counts.endpoints} endpoints`], ["Paid calls", calls], ["Settled", settled || "Nothing"], ["Stuck", `${d.counts.stuck} ${d.counts.stuck === 1 ? "place" : "places"}`], ["Report hash", d.report.hash]], ""));
-    // Only on the client's own site does step one list paths; elsewhere the paths are the work, sealed in the report.
-    const origins = d.origins.map((o) => [`  ${o.origin}: ${o.endpoints === 1 ? "1 endpoint" : `${o.endpoints} endpoints`}`, ...(o.paths ?? []).map((p) => `    ${p}`)].join("\n"));
-    io.out(`\nWhere the requests went:\n${origins.join("\n") || "  Nowhere"}`);
+    io.out(rows([["Delivered", `${time(d.delivered.at)}${due}`], ["Requests", `${d.counts.requests}, to ${d.counts.endpoints} ${d.counts.endpoints === 1 ? "endpoint" : "endpoints"} on ${d.counts.origins} ${d.counts.origins === 1 ? "site" : "sites"}`], ["Paid calls", calls], ["Settled", settled || "Nothing"], ["Stuck", `${d.counts.stuck} ${d.counts.stuck === 1 ? "place" : "places"}`], ["Report hash", d.report.hash]], ""));
     if (d.payments.length) {
       io.out("\nPayments the agent made:");
       for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${paid(p).padStart(14)} to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}`);

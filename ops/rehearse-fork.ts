@@ -353,7 +353,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const stepOne = await (await fetch(posted[0]!.args.uri!, { headers: await signRead(reviewer, taskId, API) })).text();
       assert.equal(keccak256(stringToBytes(stepOne)), posted[0]!.args.contentHash, "the hash on chain is the served step one's");
       assert.ok(!stepOne.includes("The rehearsal ran."), "step one carries no body");
-      assert.deepEqual((JSON.parse(stepOne) as { counts: Record<string, number> }).counts, { requests: 0, payments: 1, stuck: 1, endpoints: 0 }, "the desk counted the report");
+      assert.deepEqual((JSON.parse(stepOne) as { counts: Record<string, number> }).counts, { requests: 0, payments: 1, stuck: 1, endpoints: 0, origins: 0 }, "the desk counted the report");
       assert.match((await (await fetch(`${API}/v1/tasks/${taskId}/envelope`)).json() as { summary: string }).summary, /stays sealed until the reviewer accepts/, "the envelope keeps the agent's summary back while the report is sealed");
       const envelope = await (await fetch(`${API}/v1/tasks/${taskId}/envelope`)).text();
       const sealed = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(reviewer, taskId, API) });

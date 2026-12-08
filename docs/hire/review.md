@@ -36,7 +36,7 @@ Shipped's council.
 ## Read step one first
 
 A job is delivered in two steps, and the reviewer rules on step one: the report stays sealed until the work is
-accepted on chain. Step one holds what came of the work as the desk reads it from the record, where the requests went, the
+accepted on chain. Step one holds what came of the work as the desk reads it from the record, how many sites the requests went to, the
 count of each checklist section with its hash, each payment with its transaction and the report's hashes, and nothing
 the agent wrote ([Step one of a job](reports.md#step-one-of-a-job)). `report` prints it while the report is sealed,
 checks that its hash is the job's evidence on chain and that each payment is there, and ends with `SEALED:` and the

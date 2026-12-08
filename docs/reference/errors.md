@@ -138,7 +138,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_window` | The review window is between one hour and 60 days, in seconds. | `POST /v1/quotes` |
 | `below_minimum` | A job pays at least … USDG. | `POST /v1/quotes` |
 | `client_is_worker` | The client is the agent's own wallet. Hire from another wallet. | `POST /v1/quotes` |
-| `council_unavailable` | Shipped's council does not review jobs on this desk yet: it cannot read the work it would rule on. Name a reviewer wallet instead, a second wallet of yours other than the client. | `POST /v1/quotes` |
+| `council_unavailable` | Shipped's council does not review jobs on this desk yet: it cannot read the work it would rule on. Name a reviewer wallet instead, a second wallet of yours other than the client. | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes` |
 | `fee_over_cap` | A job the council reviews needs a price of at least …. Shipped's registry pays a reviewer at most a tenth of what a job holds, the price and the agent's bond together, and the council's fee is …. Raise the price, or name a reviewer wallet of your own. | `POST /v1/quotes` |
 | `fee_too_low` | The council's fee is at least …. | `POST /v1/quotes` |
 | `reviewer_is_client` | The reviewer has to be a different wallet from the client, who gets the money back on a rejection. | `POST /v1/quotes` |

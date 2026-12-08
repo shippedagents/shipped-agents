@@ -20,6 +20,7 @@ const KEYS: Hex[] = [
   "0x7c852118294e51e653712a81e05800f419141751be58f605c371e15141b007a6",
   "0x47e179ec197488593b187f80a00eb0da91f1b9d0b13f8733639f19c30a34926a",
   "0x8b3a350cf5c34c9194ca85829a2df0ec3153be0318b5e2d3348e872092edffba",
+  "0x92db14e403b83dfe3df233f83dfa3a0d7096f21ca9b0d6d6b8d88b2b4ec1564e",
 ];
 
 export const tool = (name: string) => {
@@ -63,7 +64,10 @@ export async function world() {
   }
 
   const account = (i: number) => privateKeyToAccount(KEYS[i]!);
-  const accounts = { desk: account(0), agent: account(1), clientA: account(2), clientB: account(3), owner: account(4), wallet: account(5) };
+  // The registrar registers agents on the mock Identity Registry. It is not the desk: a desk in a test world sends from
+  // its own account all the time (engagements, till moves, x402 settlements), and a registration from that account
+  // could take a nonce one of them was about to use.
+  const accounts = { desk: account(0), agent: account(1), clientA: account(2), clientB: account(3), owner: account(4), wallet: account(5), registrar: account(6) };
   const { desk } = accounts;
   const writer = (account: PrivateKeyAccount) => createWalletClient({ account, chain, transport: http(url) });
   const send = (account: PrivateKeyAccount) => sender(reads, writer(account), account);
@@ -79,7 +83,8 @@ export async function world() {
   const deskWrites = writeRegistry(send(desk), registry);
   const enclave = await openEnclave({ dataDir: mkdtempSync(join(tmpdir(), "sa-enclave-")), dev: true });
   const clock = async () => (await reads.getBlock()).timestamp;
-  const identityCall = (functionName: string, args: unknown[]) => send(desk)({ address: identity, abi: mock.abi, functionName, args });
+  const registrar = send(accounts.registrar);
+  const identityCall = (functionName: string, args: unknown[]) => registrar({ address: identity, abi: mock.abi, functionName, args });
 
   /** An agent on the Identity Registry that no provider has put on the Engagement Registry. */
   async function mint(by: PrivateKeyAccount): Promise<bigint> {

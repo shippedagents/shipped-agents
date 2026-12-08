@@ -73,12 +73,11 @@ what the reviewer rules on:
   it paid for, and how many of those the server then answered with a success status). With no paid request the record
   cannot say which worked, so `paidCalls` is left out;
 - `delivered`: when the report was stored, and the deadline the terms name;
-- `origins`: where the requests went, per origin (`https://api.example.com`, or a search or MCP tool by name), with how
-  many distinct endpoints were tried there. On a research brief the paths are the work, so they stay in the report;
-  only on the client's own site, which a run's docs address names, does step one list each method and path;
 - `counts`: the size of each checklist section, counted by the desk from the report and never stated by the agent:
   `requests` (each request the agent made to the outside, with what came back), `payments`, `stuck` (each place the
-  agent got stuck) and `endpoints` (where the requests went, each once, by method and address without the query);
+  agent got stuck) and `endpoints` (where the requests went, each once, by method and address without the query), and
+  `origins`, how many sites those endpoints are on. Step one names no site and no path: on a brief that asks which
+  vendors or sources there are, the sites the agent visited are the answer, so they stay in the sealed report;
 - `sections`: the keccak256 of each section's canonical JSON as the report holds it, salted with 32 random bytes the
   sealed report keeps (`salt`), so a short section such as one stuck line cannot be confirmed by hashing guesses;
 - `payments`: each payment with its label, payee, amount and transaction, all public already on the agent's ledger;
