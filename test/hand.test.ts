@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import { DEEDS, USDG } from "../src/chain.ts";
 import { checkDelivery } from "../src/delivery.ts";
 import type { Line, Step } from "../src/lines.ts";
 import { sealedFor } from "../ops/hand/deliver.ts";
-import { carry, connect, describe, keyFrom, registryAbi, type HandJob } from "../ops/hand/job.ts";
+import { carry, connect, describe, differences, isFork, keyFrom, registryAbi, signerFor, type HandJob } from "../ops/hand/job.ts";
 import { BRIEF, openPlan, REVIEW_WINDOW, TITLE } from "../ops/hand/open.ts";
 import { nextOf, type Ending } from "../ops/hand/status.ts";
 
@@ -48,13 +48,52 @@ test("the job opened by hand is the one the desk opens: a generic brief ending i
   assert.throws(() => openPlan({ worker: WORKER, client: CLIENT, reviewer: CLIENT, price, deadline: NOW + 86_400, now: NOW }), /./, "the reviewer is never the client");
 });
 
+test("before any signature the job on chain is checked against job.json: ours, at its price and bond, its reviewer and client, in USDG", () => {
+  const price = 1_000_000_000n;
+  const { bond, terms } = openPlan({ worker: WORKER, client: CLIENT, reviewer: REVIEWER, price, deadline: NOW + 86_400, now: NOW });
+  const job: HandJob = { jobId: "12", client: CLIENT, reviewer: REVIEWER, worker: WORKER, price: price.toString(), bond: bond.toString(), deadline: NOW + 86_400, reviewWindow: REVIEW_WINDOW, opened: { tx: zeroHash, block: "1" } };
+  const deed = (over: Record<string, unknown> = {}, termsOver: Record<string, unknown> = {}) => ({ creator: WORKER, status: 1, ruling: 0, remainderBps: 0, balance: price, terms: { ...terms, ...termsOver }, ...over }) as never;
+  assert.deepEqual(differences(deed(), job), []);
+  const other = getAddress("0x4444444444444444444444444444444444444444");
+  for (const [d, said] of [
+    [deed({ creator: other }), /opened by 0x4444/],
+    [deed({}, { milestone: jobMilestone(BRIEF, price * 2n, bond) }), /asks for 2000 USDG, not the 1000 USDG/],
+    [deed({}, { milestone: jobMilestone(BRIEF, price, bond * 2n) }), /names a bond of 200 USDG, not the 100 USDG/],
+    [deed({}, { verifier: other }), /The reviewer is 0x4444/],
+    [deed({}, { refundTo: other }), /A failed job pays 0x4444/],
+    [deed({}, { asset: other }), /not held in USDG/],
+  ] as const) assert.match(differences(d, job).join(" "), said);
+});
+
+test("a key file anyone but its owner can read is refused, and a dry run reads no key at all", () => {
+  const dir = scratch();
+  const file = join(dir, "worker.key");
+  writeFileSync(file, `${generatePrivateKey()}\n`, { mode: 0o644 });
+  assert.throws(() => keyFrom(file), /can be read by others than its owner\. Run chmod 600 on it/);
+  chmodSync(file, 0o600);
+  const account = keyFrom(file);
+  const job = { worker: account.address };
+  assert.deepEqual(signerFor({ dryRun: true, key: join(dir, "missing.key"), job }), { address: account.address, account: null });
+  assert.deepEqual(signerFor({ dryRun: true, address: WORKER }), { address: WORKER, account: null });
+  assert.throws(() => signerFor({ dryRun: true }), /give our wallet's address with --address/);
+  assert.equal(signerFor({ dryRun: false, key: file, job }).account?.address, account.address);
+  assert.throws(() => signerFor({ dryRun: false, key: file, job: { worker: WORKER } }), /the job's worker is 0x3333/);
+});
+
+test("an endpoint counts as a fork only when it is anvil at this machine's own address", () => {
+  assert.equal(isFork("http://127.0.0.1:8545", "anvil/v1.5.1"), true);
+  assert.equal(isFork("http://localhost:8545", "anvil/v1.5.1"), true);
+  assert.equal(isFork("https://rpc.example.com", "anvil/v1.5.1"), false, "a remote endpoint calling itself anvil");
+  assert.equal(isFork("http://127.0.0.1:8545", "reth/v1.9.0 anvil"), false);
+});
+
 test("a key comes from a file, and neither its path nor the key is ever said", () => {
   const dir = join(scratch(), "do-not-say-this-path");
   mkdirSync(dir);
   const key = generatePrivateKey();
-  writeFileSync(join(dir, "worker.key"), `${key}\n`);
+  writeFileSync(join(dir, "worker.key"), `${key}\n`, { mode: 0o600 });
   assert.equal(keyFrom(join(dir, "worker.key")).address, privateKeyToAccount(key).address);
-  writeFileSync(join(dir, "bad.key"), "0x1234 not-a-key-but-secret\n");
+  writeFileSync(join(dir, "bad.key"), "0x1234 not-a-key-but-secret\n", { mode: 0o600 });
   for (const path of [join(dir, "bad.key"), join(dir, "missing.key")]) {
     assert.throws(() => keyFrom(path), (error: Error) => !error.message.includes("do-not-say-this-path") && !error.message.includes("not-a-key-but-secret"));
   }
@@ -91,7 +130,7 @@ test("every transaction is printed in full, and a dry run checks the first again
   const said: string[] = [];
   const checked: unknown[] = [];
   const reads = { call: async (request: unknown) => (checked.push(request), { data: "0x" }) };
-  const sent = await carry([plan], { reads: reads as never, account, rpc: "http://127.0.0.1:1", dryRun: true, say: (line) => said.push(line) });
+  const sent = await carry([plan], { reads: reads as never, account, dryRun: true, say: (line) => said.push(line) });
   assert.deepEqual(sent, []);
   const text = said.join("\n");
   assert.match(text, new RegExp(`Open the job:\\n  from ${account.address}\\n  to   ${DEEDS} \\(Shipped's job registry\\)\\n  call create\\(\\{"title":"Shipped Agents job"`));
@@ -99,7 +138,7 @@ test("every transaction is printed in full, and a dry run checks the first again
   assert.match(text, /Dry run: nothing was signed and nothing was sent\./);
   assert.deepEqual(checked, [{ account: account.address, to: DEEDS, data: plan.data }]);
   assert.equal(describe(plan), said[0]);
-  await assert.rejects(carry([plan], { reads: { call: async () => Promise.reject(new Error("execution reverted: TooEarly")) } as never, account, rpc: "http://127.0.0.1:1", dryRun: true, say: () => {} }), /The chain would refuse open the job now: execution reverted: TooEarly/);
+  await assert.rejects(carry([plan], { reads: { call: async () => Promise.reject(new Error("execution reverted: TooEarly")) } as never, account, dryRun: true, say: () => {} }), /The chain would refuse open the job now: execution reverted: TooEarly/);
 });
 
 function chain(steps: Step[]): Line[] {

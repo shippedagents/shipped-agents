@@ -312,7 +312,7 @@ jobs:
       # One file at a time, each on the fork it starts, so a file that fails on fork trouble alone runs once more.
       - name: Fork tests
         run: |
-          for file in test/client-fork.test.ts test/job-fork.test.ts test/jobs-mcp-fork.test.ts test/wallets.test.ts; do
+          for file in test/client-fork.test.ts test/job-fork.test.ts test/jobs-mcp-fork.test.ts test/hand-fork.test.ts test/wallets.test.ts; do
             node --disable-warning=ExperimentalWarning ops/fork-retry.ts node --disable-warning=ExperimentalWarning --test "$file" || exit 1
           done
         env:

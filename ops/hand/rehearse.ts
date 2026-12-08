@@ -86,7 +86,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
       const common = ["--rpc", rpc, "--out", out];
       // Every step first as a dry run, which has to change nothing on chain, then for real.
       const before = await reads.getBlockNumber();
-      await open(["--key", people.worker.file, ...common, "--client", people.client.account.address, "--reviewer", people.reviewer.account.address, "--price", PRICE, "--deadline", deadline, "--dry-run"], p);
+      await open(["--address", people.worker.account.address, ...common, "--client", people.client.account.address, "--reviewer", people.reviewer.account.address, "--price", PRICE, "--deadline", deadline, "--dry-run"], p);
       assert.equal(await reads.getBlockNumber(), before, "a dry run sends nothing");
       const job = (await open(["--key", people.worker.file, ...common, "--client", people.client.account.address, "--reviewer", people.reviewer.account.address, "--price", PRICE, "--deadline", deadline], p))!;
       await measure(before);
@@ -97,6 +97,9 @@ export async function main(args: string[] = process.argv.slice(2)) {
       await reads.waitForTransactionReceipt({ hash: await as("client").writeContract({ address: DEEDS, abi: deedsAbi, functionName: "fund", args: [BigInt(job.jobId), BigInt(job.price)] }) });
       await usdgTo(people.worker.account.address, "10");
       const bonded = await reads.getBlockNumber();
+      // The bond waits until the client's funding is 20 blocks deep.
+      await assert.rejects(bond(["--key", people.worker.file, ...common], p), /not 20 blocks deep yet/);
+      await test.mine({ blocks: 20 });
       await bond(["--key", people.worker.file, ...common, "--dry-run"], p);
       await bond(["--key", people.worker.file, ...common], p);
       await measure(bonded);
@@ -125,8 +128,8 @@ export async function main(args: string[] = process.argv.slice(2)) {
       assert.equal(accepted.ending, "accepted");
       const before = await held(job.worker);
       const since = await reads.getBlockNumber();
-      await collect(["--key", people.worker.file, "--rpc", rpc, "--dry-run"], p);
-      const owed = (await collect(["--key", people.worker.file, "--rpc", rpc], p))!;
+      await collect(["--key", people.worker.file, "--rpc", rpc, "--out", out, "--dry-run"], p);
+      const owed = (await collect(["--key", people.worker.file, "--rpc", rpc, "--out", out], p))!;
       await measure(since);
       assert.equal((await held(job.worker)) - before, owed);
       assert.ok(owed > BigInt(job.price) && owed < BigInt(job.price) + BigInt(job.bond), "the price and the bond, less Shipped's fee");
@@ -141,7 +144,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
       assert.equal((await status(["--rpc", rpc, "--out", out], p)).ending, "rejected");
       const credited = await reads.readContract({ address: DEEDS, abi: deedsAbi, functionName: "owed", args: [people.client.account.address, USDG] });
       assert.equal(credited, BigInt(job.price) + BigInt(job.bond));
-      await assert.rejects(collect(["--key", people.worker.file, "--rpc", rpc], p), /owes .* nothing/);
+      await assert.rejects(collect(["--key", people.worker.file, "--rpc", rpc, "--out", out], p), /owes .* nothing/);
       // Withdrawn here so the next job's checks start from nothing owed.
       await as("client").writeContract({ address: DEEDS, abi: deedsAbi, functionName: "withdrawFor", args: [people.client.account.address, USDG] }).then((hash) => reads.waitForTransactionReceipt({ hash }));
     }
@@ -159,7 +162,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
       await settle(["--key", people.worker.file, "--rpc", rpc, "--out", out], p);
       await measure(since);
       assert.equal((await status(["--rpc", rpc, "--out", out], p)).ending, "silence");
-      const owed = (await collect(["--key", people.worker.file, "--rpc", rpc], p))!;
+      const owed = (await collect(["--key", people.worker.file, "--rpc", rpc, "--out", out], p))!;
       assert.ok(owed > 0n && owed < BigInt(job.bond), "the bond less Shipped's fee");
       await as("client").writeContract({ address: DEEDS, abi: deedsAbi, functionName: "withdrawFor", args: [people.client.account.address, USDG] }).then((hash) => reads.waitForTransactionReceipt({ hash }));
     }

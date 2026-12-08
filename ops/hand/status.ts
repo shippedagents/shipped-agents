@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { panelFiles } from "../sweep/panel.ts";
-import { connect, day, deedOf, jobUrl, readJob, usdg, type HandJob } from "./job.ts";
+import { connect, day, deedOf, jobUrl, ourJob, readJob, usdg, type HandJob } from "./job.ts";
 
 /** Where the panel of the folder `out` keeps its own wallet on Base, as the owner finds it. */
 const panelWalletOf = (out: string) => {
@@ -89,6 +89,7 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   if (!values.rpc || !values.out) throw new Error("--rpc and --out are required: the endpoint, and the panel's folder with job.json.");
   const job = readJob(values.out);
   const { reads } = await connect(values.rpc, values.chain);
+  await ourJob(reads, job);
   const state = await endingOf(reads, job);
   const terminal = ["accepted", "rejected", "invalid", "silence", "conceded"].includes(state.ending);
   say(`Job ${job.jobId} (${jobUrl(job.jobId)}): ${state.ending.replace("_", " ")}. Price ${usdg(job.price)}, bond ${usdg(job.bond)}, due ${day(job.deadline)}, ruling open until ${day(state.refundableAt)}.`);
