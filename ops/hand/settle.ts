@@ -3,7 +3,7 @@
 //
 //   node ops/hand/settle.ts --key <file> --rpc <url> [--chain 4663] --out <panel folder> [--dry-run]
 import { parseArgs } from "node:util";
-import { carry, connect, day, onRegistry, ourJob, readJob, signerFor } from "./job.ts";
+import { carry, connect, day, jobName, onRegistry, ourJob, readJob, signerFor } from "./job.ts";
 import { endingOf } from "./status.ts";
 
 export async function main(args: string[] = process.argv.slice(2), say = (line: string) => console.log(line)) {
@@ -14,7 +14,7 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   const { reads } = await connect(values.rpc, values.chain);
   await ourJob(reads, job);
   const state = await endingOf(reads, job);
-  if (state.ending !== "silent") throw new Error(`Job ${job.jobId} is not waiting on a silent reviewer (${state.ending.replace("_", " ")}${state.ending === "in_review" || state.ending === "working" ? `; the ruling stays open until ${day(state.refundableAt)}` : ""}).`);
+  if (state.ending !== "silent") throw new Error(`${jobName(job.jobId)} is not waiting on a silent reviewer (${state.ending.replace("_", " ")}${state.ending === "in_review" || state.ending === "working" ? `; the ruling stays open until ${day(state.refundableAt)}` : ""}).`);
   await carry([onRegistry("Settle the job at its default split", address, "settleDefault", [BigInt(job.jobId)])], { reads, account, dryRun: values["dry-run"], say });
   if (!values["dry-run"]) say("\nSettled. The client is refunded; collect our bond with ops/hand/collect.ts.");
 }

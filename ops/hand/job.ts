@@ -25,6 +25,8 @@ export interface HandJob {
   deadline: number;
   reviewWindow: number;
   opened: { tx: Hash; block: string };
+  /** The job's number on the app, beside the registry's id in `jobId`. */
+  appNumber?: number;
   /** Set while the opening is signed and not yet read back: its hash, and the signed bytes to send again. */
   pending?: { hash: Hash; raw: Hex };
 }
@@ -33,7 +35,11 @@ export const usdg = (units: bigint | string) => `${formatUnits(BigInt(units), 6)
 const CET = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Copenhagen", day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
 /** A time as the owner reads it: Central European, CET or CEST as the date has it. */
 export const day = (unix: number) => CET.format(new Date(unix * 1000)).replace("GMT+1", "CET").replace("GMT+2", "CEST");
-export const jobUrl = (id: string | bigint) => `https://app.shipped.bond/bonds/${bondNumberOf(BigInt(id), CHAIN_ID)}`;
+/** The job's number on the app, as its page shows it: on Robinhood Chain, the registry's id less one. */
+export const appNumberOf = (id: string | bigint) => bondNumberOf(BigInt(id), CHAIN_ID);
+export const jobUrl = (id: string | bigint) => `https://app.shippedagents.com/bonds/${appNumberOf(id)}`;
+/** A job as every script names it: the number a person sees on its page first, then the registry's id. */
+export const jobName = (id: string | bigint) => `Job No. ${String(appNumberOf(id)).padStart(6, "0")} on the app (registry id ${id})`;
 
 const LOCAL = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 /** Whether an endpoint is a fork this machine runs: anvil by its own word, at this machine's own address. */
@@ -119,7 +125,7 @@ export function differences(deed: ChainDeed, job: HandJob): string[] {
 export async function ourJob(reads: PublicClient, job: HandJob, blockNumber?: bigint) {
   const got = await deedOf(reads, job.jobId, blockNumber);
   const off = differences(got.deed, job);
-  if (off.length) throw new Error(`Job ${job.jobId} on chain is not the one job.json describes, so nothing was signed. ${off.join(" ")}`);
+  if (off.length) throw new Error(`${jobName(job.jobId)} on chain is not the one job.json describes, so nothing was signed. ${off.join(" ")}`);
   return got;
 }
 

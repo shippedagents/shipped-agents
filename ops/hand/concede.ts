@@ -4,7 +4,7 @@
 //
 //   node ops/hand/concede.ts --key <file> --rpc <url> [--chain 4663] --out <panel folder> --reason <text> [--give-bond] [--dry-run]
 import { parseArgs } from "node:util";
-import { carry, connect, onRegistry, ourJob, readJob, signerFor, usdg } from "./job.ts";
+import { carry, connect, jobName, onRegistry, ourJob, readJob, signerFor, usdg } from "./job.ts";
 
 export async function main(args: string[] = process.argv.slice(2), say = (line: string) => console.log(line)) {
   const { values } = parseArgs({ args, options: { key: { type: "string" }, rpc: { type: "string" }, chain: { type: "string" }, out: { type: "string" }, reason: { type: "string" }, "give-bond": { type: "boolean", default: false }, "dry-run": { type: "boolean", default: false } } });
@@ -15,11 +15,11 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   const { address, account } = signerFor({ dryRun: values["dry-run"], key: values.key, job });
   const { reads } = await connect(values.rpc, values.chain);
   const { deed } = await ourJob(reads, job);
-  if (deed.status !== 1) throw new Error(`Job ${job.jobId} is no longer open (status ${deed.status}): read it with ops/hand/status.ts.`);
+  if (deed.status !== 1) throw new Error(`${jobName(job.jobId)} is no longer open (status ${deed.status}): read it with ops/hand/status.ts.`);
   const price = BigInt(job.price);
   const bonded = deed.balance > price;
-  if (bonded && !values["give-bond"]) throw new Error(`Job ${job.jobId} holds ${usdg(deed.balance)}: our bond is in it, and giving the job up now hands the client ${usdg(deed.balance - price)} of it besides its payment. Add --give-bond to do it anyway. Nothing was signed.`);
-  say(`Gives job ${job.jobId} up. The client would receive ${usdg(deed.balance)}: ${bonded ? `its payment of ${usdg(price)} and ${usdg(deed.balance - price)} of our bond` : deed.balance === 0n ? "nothing, since it has not funded" : "its payment, in full"}.\n`);
+  if (bonded && !values["give-bond"]) throw new Error(`${jobName(job.jobId)} holds ${usdg(deed.balance)}: our bond is in it, and giving the job up now hands the client ${usdg(deed.balance - price)} of it besides its payment. Add --give-bond to do it anyway. Nothing was signed.`);
+  say(`Gives ${jobName(job.jobId)} up. The client would receive ${usdg(deed.balance)}: ${bonded ? `its payment of ${usdg(price)} and ${usdg(deed.balance - price)} of our bond` : deed.balance === 0n ? "nothing, since it has not funded" : "its payment, in full"}.\n`);
   await carry([onRegistry("Give the job up", address, "concede", [BigInt(job.jobId), values.reason])], { reads, account, dryRun: values["dry-run"], say });
 }
 
