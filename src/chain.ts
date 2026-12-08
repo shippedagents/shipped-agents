@@ -64,15 +64,19 @@ export interface Chains {
 
 /** The reads client `connect` made for a home chain, and the set it belongs to, so a payment on Base is read on Base. */
 const siblings = new WeakMap<PublicClient, Chains>();
+/** The settings `connect` was given, by each reads client it made: `confirm` waits as they say. */
+const settingsOf = new WeakMap<PublicClient, NodeJS.ProcessEnv>();
 
-function network(spec: ChainSpec | null, chainId: number, urls: string[], registry: Registry): Network {
+function network(spec: ChainSpec | null, chainId: number, urls: string[], registry: Registry, env: NodeJS.ProcessEnv): Network {
   const chain = chainOf(chainId, urls, registry);
   const transport = transportOf(urls);
+  const reads = createPublicClient({ chain, transport }) as PublicClient;
+  settingsOf.set(reads, env);
   return {
     spec,
     chain,
     urls,
-    reads: createPublicClient({ chain, transport }) as PublicClient,
+    reads,
     writer: (account) => createWalletClient({ account: account.type === "local" ? queued(account) : account, chain, transport }),
   };
 }
@@ -84,12 +88,12 @@ function network(spec: ChainSpec | null, chainId: number, urls: string[], regist
 export function connect({ chainId = CHAIN_ID, rpc, env = process.env }: { chainId?: number; rpc?: string; env?: NodeJS.ProcessEnv }): Chains {
   const registry = chainRegistry(env);
   const homeSpec = specOf(registry, chainId) ?? null;
-  const home = network(homeSpec, chainId, rpc ? rpcUrls(rpc) : homeSpec?.rpc.length ? [...homeSpec.rpc] : rpcUrls(undefined), registry);
+  const home = network(homeSpec, chainId, rpc ? rpcUrls(rpc) : homeSpec?.rpc.length ? [...homeSpec.rpc] : rpcUrls(undefined), registry, env);
   const networks = new Map<number, Network>([[chainId, home]]);
   for (const id of registry.pay) {
     const spec = specOf(registry, id)!;
     if (id === chainId || spec.rpc.length === 0) continue;
-    networks.set(id, network(spec, id, [...spec.rpc], registry));
+    networks.set(id, network(spec, id, [...spec.rpc], registry, env));
   }
   const chains: Chains = { chain: home.chain, urls: home.urls, reads: home.reads, writer: home.writer, networks, registry };
   siblings.set(home.reads, chains);
@@ -489,7 +493,7 @@ async function reprice(known: Signed): Promise<Hex> {
  * before it is broadcast, as it does for `submit`. Returns the receipt of whichever version landed.
  */
 export async function confirm(reads: PublicClient, hash: Hash, { timeout, stuckAfter, poll, onSigned }: { timeout?: number; stuckAfter?: number; poll?: number; onSigned?: (hash: Hash, nonce: number) => void } = {}): Promise<TransactionReceipt> {
-  const settings = sendSettings();
+  const settings = sendSettings(settingsOf.get(reads));
   const limit = timeout ?? settings.timeout;
   const stuck = stuckAfter ?? settings.stuckAfter;
   const every = poll ?? Math.min(reads.pollingInterval, 1_000);

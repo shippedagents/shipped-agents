@@ -561,7 +561,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
 }
 
 export function claudeDriver(config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 4 })): Driver {
-  const { maxTokens, compactAt, meter } = modelSettings();
+  const { maxTokens, compactAt, meter } = modelSettings(config.env);
   return loopDriver(client.beta.messages as unknown as MessagesApi, { model: config.model.name, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });
 }
 

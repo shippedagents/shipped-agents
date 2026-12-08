@@ -16,7 +16,6 @@ import { chainProbes } from "../src/server.ts";
 import { world, type World } from "./anvil.ts";
 
 // The local chain is the only one this desk reaches.
-process.env.SA_PAY_CHAINS = "";
 
 let w: World;
 let dir: string;
@@ -33,7 +32,7 @@ before(async () => {
   dir = mkdtempSync(join(tmpdir(), "sa-desk-entry-"));
   const web = await buildWeb({ out: join(dir, "web") });
   webDir = web.out;
-  config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test" });
+  config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PAY_CHAINS: "", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test" });
   desk = await openDesk(config, { webDir: web.out, logger: logger({ write: (line) => void lines.push(JSON.parse(line)) }) });
   jobs = desk.start();
   // The desk indexes 20 blocks behind the head.

@@ -59,7 +59,8 @@ import { bytesText, leaks, routePaths } from "./marker-scan.ts";
 import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkStale, forkTrouble, portFree, startFork } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
 
-// The desk's agents pay on the home chain only; the rotation on Base starts a desk of its own that pays there too.
+// The desk's agents pay on the home chain only (its config says so too); the rotation on Base starts a desk of its own
+// that pays there. The script's own reads of the chains follow the same setting.
 process.env.SA_PAY_CHAINS = "";
 const PORT = Number(process.env.FORK_PORT ?? 8611);
 const API_PORT = PORT + 1;
@@ -1723,6 +1724,7 @@ const operator = fresh();
 const config = loadConfig({
   SA_DATA_DIR: dataDir,
   SA_DEV: "1",
+  SA_PAY_CHAINS: "",
   SA_RPC_URL: LOCAL,
   SA_ENGAGEMENT_REGISTRY: registry,
   SA_REGISTRY_FROM_BLOCK: deployed.blockNumber.toString(),

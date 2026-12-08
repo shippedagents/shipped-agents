@@ -106,7 +106,7 @@ dollars.
 | --- | --- | --- | --- | --- |
 | `SA_CHAINS` | Desk, measured | none | Extra chains and tokens for the chain registry, as JSON (src/chains.ts). | `src/chains.ts` |
 | `SA_PAY_CHAINS` | Desk, measured | none | Chain ids agents may pay on, comma-separated. Every chain in the registry when unset; empty means the home chain only. | `src/chains.ts`, `ops/rehearse-fork.ts`, `ops/scripted-desk.ts` |
-| `SA_RPC_URL_<id>` | Desk, secret | none | RPC endpoints for another chain agents pay on, one variable per chain id (8453 is Base). | `src/chains.ts`, `ops/sweep.ts` |
+| `SA_RPC_URL_<id>` | Desk, secret | none | RPC endpoints for another chain agents pay on, one variable per chain id (8453 is Base). | `src/chains.ts` |
 | `SA_RECEIPT_TIMEOUT_MS` | Desk, measured | `180000` | How long the desk waits for a transaction's receipt, in milliseconds. | `src/chain.ts` |
 | `SA_TX_STUCK_MS` | Desk, measured | `45000` | How long a transaction may sit unmined before it is sent again at a higher price, in milliseconds. | `src/chain.ts` |
 

@@ -26,15 +26,15 @@ import { logger, type Logger } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { metrics as openMetrics, type Gauge, type Metrics } from "./metrics.ts";
 import { claudeDriver, type Driver } from "./model.ts";
-import type { Net } from "./net.ts";
+import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
-import { bondRule, DOLLAR_DECIMALS, policyOf, type Policy } from "./policy.ts";
-import { openMemory, openRuns, openUsage } from "./runs.ts";
+import { bondRule, capSettings, DOLLAR_DECIMALS, policyOf, type Policy } from "./policy.ts";
+import { memorySettings, openMemory, openRuns, openUsage } from "./runs.ts";
 import { createSeats, type Seats } from "./seats.ts";
 import { vault as openVault, type Vault } from "./secrets.ts";
 import { createTill, type Submit, type Till } from "./settlement.ts";
 import { seatSkills as openSeatSkills, type SeatSkills } from "./skills/seat.ts";
-import { createScreen, screenApi } from "./screen.ts";
+import { createScreen, screenApi, screenSettings } from "./screen.ts";
 import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
 import { openStore, type Store } from "./store.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
@@ -162,8 +162,11 @@ export async function boot(config: Config, options: BootOptions) {
   if (!config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
   if (!config.dev && !config.trustedProxies.length) log.warn("no trusted proxy is set (SA_TRUSTED_PROXIES): behind the ingress every client has the ingress's address");
   tidy(config.dataDir, log);
-  const enclave = await openEnclave({ dataDir: config.dataDir, dev: config.dev });
-  const chains = connect({ chainId: config.chainId, rpc: config.rpc });
+  // Every setting below comes from the config's own settings, never the process's: a desk started with settings of its
+  // own (the tests, the sweep) runs by those alone.
+  const { env } = config;
+  const enclave = await openEnclave({ dataDir: config.dataDir, dev: config.dev, env });
+  const chains = connect({ chainId: config.chainId, rpc: config.rpc, env });
   // A restore has to land before the keystore makes keys of its own.
   if (config.restore) await awaitRestore({ config, enclave, reads: chains.reads, log });
   const keys = keystore(config.dataDir, enclave.sealer);
@@ -174,7 +177,7 @@ export async function boot(config: Config, options: BootOptions) {
   const store = openStore(config.dataDir);
   const gas = gasBook(store.db, { log });
   meterSends(gas.meter);
-  const policy = policyOf(config.caps, config.blocked ?? [], { bond: bondRule(config) });
+  const policy = policyOf(config.caps, config.blocked ?? [], { bond: bondRule(config), registry: chains.registry, ...capSettings(env) });
   const books = openBooks(join(config.dataDir, "ledgers"));
   const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log });
   const limits = limiter(store.db);
@@ -184,7 +187,8 @@ export async function boot(config: Config, options: BootOptions) {
   const reserved = (): Address[] => [deskAccount.address, tillAccount.address, USDG, DEEDS, ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null), ...store.agents.list().map((a) => getAddress(a.wallet))];
   const catalog = openCatalog({ db: store.db, dataDir: config.dataDir, reserved, blocked: () => policy.blocked, verify: verifier(chains.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(chains.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId });
   const vault = openVault(config.dataDir, enclave.sealer);
-  const cards: CardDesk | null = cardSettings().seller ? cardDesk({ account: keys.loadOrCreate("cards"), chains, dataDir: config.dataDir, sealer: enclave.sealer }) : null;
+  const cardsSet = cardSettings(env);
+  const cards: CardDesk | null = cardsSet.seller ? cardDesk({ account: keys.loadOrCreate("cards"), chains, dataDir: config.dataDir, sealer: enclave.sealer, settings: cardsSet, registry: chains.registry! }) : null;
   const seatSkills = openSeatSkills({ db: store.db, dataDir: config.dataDir, catalog, vault, sealer: enclave.sealer, policy });
   const staged = stagedSkills({ db: store.db, dataDir: config.dataDir, sealer: enclave.sealer, store, skills: seatSkills });
   const usage = seatUsage({ store, books, runs: openUsage(store.db), till, settings: config.seats, log });
@@ -198,9 +202,10 @@ export async function boot(config: Config, options: BootOptions) {
     log.warn("desk: paused at start by SA_PAUSED: no new quote, accept or paid hire is taken until ops resume");
   } else if (pause.state()) log.warn("desk: paused since before this start: no new quote, accept or paid hire is taken until ops resume", { since: pause.state()!.since, reason: pause.state()!.reason });
   const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas, pause };
-  const { margin, maxSeconds } = workerSettings();
+  const running = workerSettings(env);
+  const { margin, maxSeconds } = running;
   // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
-  const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
+  const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
   const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, unstaged: (quoteId) => staged.unstaged(quoteId), needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause });
@@ -221,7 +226,7 @@ export async function boot(config: Config, options: BootOptions) {
   // Mail to a seat wakes it through the seat module, which holds the caps and the month. Mail is built first and
   // reaches the seats through this variable once they exist.
   let seats: Seats | null = null;
-  const mailSettings = emailSettings();
+  const mailSettings = emailSettings(env);
   const mail = createMail({
     db: store.db,
     sealer: enclave.sealer,
@@ -242,10 +247,10 @@ export async function boot(config: Config, options: BootOptions) {
     const period = h ? holdings.covering(h, Math.floor(Date.now() / 1000)) : null;
     return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
   };
-  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, ...(options.net ? { net: options.net } : {}), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted" });
+  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted" });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
-  const memory = openMemory(store.db, enclave.sealer);
+  const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   wipers.push(
     ...deskWipers({ store, dataDir: config.dataDir, skills: seatSkills, vault, runs, notebook: seatNotes, mail }),

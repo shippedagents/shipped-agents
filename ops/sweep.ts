@@ -359,10 +359,10 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
       SA_TASK_MAX_OUTPUT_TOKENS: String(caps.output),
       SA_TASK_MAX_SECONDS: String(caps.seconds),
       ...(caps.perTurn ? { SA_MAX_TOKENS_PER_TURN: String(caps.perTurn) } : {}),
+      // The rehearsal's Base, in the desk's own settings: the desk reads nothing from the process's.
+      ...(paying?.mode === "fork" ? { [`SA_RPC_URL_${BASE}`]: BASE_LOCAL } : {}),
       ...(paying ? { SA_CAPS: JSON.stringify(paying.start ? paying.start.caps() : payCaps(paying.ledger.committed(), paying.limits?.get(product.id))) } : {}),
     });
-    // The desk connects its other chains from the process's own environment, so the rehearsal's Base goes there.
-    if (paying?.mode === "fork") process.env[`SA_RPC_URL_${BASE}`] = BASE_LOCAL;
     const net = terms ? terms.watch(sweepNet(ca)) : sweepNet(ca);
     // The agent keeps its own key for everything it sends; the paying wallet only signs its payments on Base.
     const payer = paying ? { payer: { chainId: BASE, account: paying.start ? paying.start.key(terms!, fromBlock) : payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, fromBlock, limit: paying.limits?.get(product.id), payee: paying.payees?.get(product.id) }) } } : {};
@@ -428,7 +428,6 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     faulty?.server.close();
     anvil.kill("SIGTERM");
     baseFork?.kill("SIGTERM");
-    if (paying?.mode === "fork") delete process.env[`SA_RPC_URL_${BASE}`];
     if (!kept) rmSync(dataDir, { recursive: true, force: true });
   }
 }
