@@ -20,6 +20,7 @@ import { keystore, type Keystore } from "./keystore.ts";
 import type { Payer } from "./tools.ts";
 import { books as openBooks, type Books } from "./ledger.ts";
 import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle.ts";
+import { openPause, type Pause } from "./pause.ts";
 import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
 import { logger, type Logger } from "./log.ts";
 import type { Product } from "./marks.ts";
@@ -63,6 +64,7 @@ export interface Parts {
   usage: SeatUsage;
   holdings: Holdings;
   gas: GasBook;
+  pause: Pause;
 }
 
 export interface BootOptions {
@@ -181,13 +183,19 @@ export async function boot(config: Config, options: BootOptions) {
   const wipers: Wiper[] = [];
   const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: chains.reads, reader: pool.reader, endEngagement: (id) => pool.deskWrites.endEngagement(id), skills: { ...seatSkills, loadStaged: staged.load }, wipers, log });
   const auth = operatorAuth({ db: store.db, reads: chains.reads, operators: config.operators, desk: config.publicUrl });
-  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas };
+  const pause = openPause(store.db);
+  // SA_PAUSED pauses at every start; a pause an operator set stays, with its own reason, whatever the setting says.
+  if (config.paused && !pause.state()) {
+    pause.pause("SA_PAUSED=1 at start");
+    log.warn("desk: paused at start by SA_PAUSED: no new quote, accept or paid hire is taken until ops resume");
+  } else if (pause.state()) log.warn("desk: paused since before this start: no new quote, accept or paid hire is taken until ops resume", { since: pause.state()!.since, reason: pause.state()!.reason });
+  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas, pause };
   const { margin, maxSeconds } = workerSettings();
   // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
   const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, unstaged: (quoteId) => staged.unstaged(quoteId), needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin } });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, unstaged: (quoteId) => staged.unstaged(quoteId), needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -252,7 +260,7 @@ export async function boot(config: Config, options: BootOptions) {
   /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet. */
   const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : [])];
   const backups = backupSchedule({ dataDir: config.dataDir, dir: config.backups.dir, every: config.backups.every, sealer: enclave.sealer, log });
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), log });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), paused: () => pause.state(), log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {
@@ -269,6 +277,8 @@ export async function boot(config: Config, options: BootOptions) {
       }),
       run("model", async () => (work === "scripted" ? { ok: true, detail: SCRIPTED } : config.model.apiKey ? { ok: true, detail: config.model.name } : { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set: the desk cannot review briefs or run agents, so it takes no work." })),
       run("payments", async () => (facilitator ? { ok: true, detail: `x402 into the till ${tillAccount.address}` } : { ok: true, detail: "x402 is off: no revenue wallet is set." })),
+      // A paused desk still serves the work it took, so the pause is said here without failing readiness.
+      run("work", async () => ({ ok: true, detail: pause.state() ? "Paused: no new quote, accept or paid hire is taken; work already accepted goes on." : "Taking new work." })),
       ...[...probes].map(([name, probe]) => run(name, probe)),
     ]);
     const { alerts: open, checkedAt } = alerts.list();
@@ -290,6 +300,8 @@ export async function boot(config: Config, options: BootOptions) {
       { name: "seats", help: "Seat holdings by state.", samples: (["active", "grace", "releasing"] as const).map((state) => ({ labels: { state }, value: store.seats.inState(state).length })) },
       { name: "seat_releases_stuck", help: "Seats whose release failed three times or more: a person has to look.", samples: [{ value: store.seats.inState("releasing").filter((h) => h.wipe_attempts >= 3).length }] },
       { name: "draining", help: "1 while the desk shuts down.", samples: [{ value: lifecycle.draining ? 1 : 0 }] },
+      { name: "paused", help: "1 while an operator has paused the desk: it takes no new quote, accept or paid hire.", samples: [{ value: pause.state() ? 1 : 0 }] },
+      { name: "paused_since", help: "Unix seconds the pause in force began at; 0 when the desk is not paused.", samples: [{ value: pause.state()?.since ?? 0 }] },
       { name: "uptime_seconds", help: "Seconds since the process started.", samples: [{ value: Math.round(process.uptime()) }] },
     ];
   }
@@ -317,7 +329,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts },
+    ops: { pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

@@ -347,7 +347,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   // A scripted desk takes work without a model key: its script does the work.
   app.get("/v1/config", (c) => {
     const view = publicView(config);
-    return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, till: getAddress(till.address) }));
+    return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, paused: Boolean(ops.pause?.state()), till: getAddress(till.address) }));
   });
 
   app.post("/v1/quotes", async (c) => {

@@ -8,6 +8,7 @@ import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { operatorAuth, signedTyped, signOperator, verifier } from "../src/access.ts";
 import type { Agent } from "../src/agents.ts";
+import { openPause } from "../src/pause.ts";
 import { attention } from "../src/alerts.ts";
 import { createApi, type Views } from "../src/api.ts";
 import { archive } from "../src/backup.ts";
@@ -161,7 +162,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const usage = seatUsage({ store, books, runs: runUsage, till, settings: config.seats, log });
   const wipers: Wiper[] = [];
   const holdings = openHoldings({ store, till, usage, settings: config.seats, reads: w.reads, reader: w.reader, endEngagement: (id) => w.deskWrites.endEngagement(id), skills: { ...seatSkills, loadStaged: staged.load }, wipers, log });
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId) });
+  const pause = openPause(store.db);
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), pause });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const woken: Parameters<typeof seats.wake>[] = [];
@@ -184,7 +186,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail }), seats.wiper, ...extraWipers);
   const lifecycle = { draining: false, inflight: 0 };
   const interim = new Map<string, string>();
-  const alerts = attention({ config, store, till, mail, pool: { failing: () => [], rotations: () => [] }, funding: async () => [], log });
+  const alerts = attention({ config, store, till, mail, pool: { failing: () => [], rotations: () => [] }, funding: async () => [], paused: () => pause.state(), log });
   const registry = metrics();
   const app = createApi({
     config,
@@ -206,7 +208,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     advise: advise ?? createScreen({ db: store.db, api: null, policy }).advise,
     limits,
     auth,
-    ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }), mail, alerts },
+    ops: { pool: { ...pool, all: () => store.agents.list().map((r) => agentOf(r.agent_id)!), waiting: () => [] }, books, funding: async () => [], backup: () => archive({ dataDir, sealer: enclave.sealer, log }), mail, alerts , pause },
     ready: async () => ({ ok: true, checks: {} }),
     evidence: (taskId, n) => interim.get(`${taskId}:${n}`) ?? null,
     gauges: () => [{ name: "tasks", help: "Tasks.", samples: store.tasks.counts().map((r) => ({ labels: { product: r.product, state: r.state }, value: r.n })) }],
@@ -257,6 +259,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const opsHeaders = (method: string, path: string, body = "", signer: LocalAccount = operator) => signOperator(signer, { desk: config.publicUrl, method, path, body });
 
   return {
+    pause,
     w,
     rotating,
     chains,

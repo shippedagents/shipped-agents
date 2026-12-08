@@ -163,6 +163,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 
 | Kind | Raised when | Key |
 | --- | --- | --- |
+| `paused` | An operator paused the desk, or it started with `SA_PAUSED=1`; the detail holds the reason. Cleared by `ops resume` ([Pause new work](#pause-new-work)) | `paused` |
 | `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds | `loop:<desk, seats, pool, gas, till, alerts or indexer>` |
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
@@ -364,6 +365,42 @@ The command exits 0 when every chain with a need got its file, or when there is 
 its floor: there is nothing to fund."), and 1 when a chain got none. On a desk without `SA_TREASURY` it is refused
 with 409 `no_treasury`: "No Safe is set: SA_TREASURY names the Safe that funds the desk's wallets, and each batch is
 built for it."
+
+## Pause new work
+
+A pause stops the desk taking new work without stopping the desk. While it lasts, a quote, a job's accept and a paid
+run or seat are each refused with `503 paused`, `Retry-After: 900` and one sentence: "This desk is not taking new
+work at the moment. Nothing was recorded or charged. Try again later: /v1/config shows paused false once it takes work
+again." The refusal comes before anything is recorded, signed or charged, and the reason you give is never shown to a
+client.
+
+Everything already taken goes on exactly as before: a job is funded, bonded, worked, delivered, reviewed, released and
+swept; a paid run runs and is delivered; the till releases and refunds; seats renew, end and are released. The holder of
+a seat keeps it whole: its messages, its top-ups and its renewal are taken, since each continues a month the client
+already holds, and refusing a renewal would put the seat into grace and toward a wipe for a pause the client did not
+cause. A new seat is refused like any other new hire.
+
+```sh
+npm run cli -- ops pause "Model provider incident: hold new work"
+npm run cli -- ops status
+npm run cli -- ops resume
+```
+
+`ops pause` and `ops status` print the state first, in one line, then the answer: `PAUSED since <time>: <reason>. No
+new quote, accept or paid hire is taken; work already accepted goes on. ops resume lifts it.`, or `Taking new work.`
+Pausing again while paused keeps the time it began and takes the new reason. `ops resume` lifts it and says which pause
+it lifted. Each is logged: `ops: desk paused` at warn with the reason, `ops: desk resumed` at info.
+
+The pause is kept in the data directory, so a restart keeps it, and a backup carries it to the desk it is restored to.
+`SA_PAUSED=1` in the release file pauses the desk at every start, with the reason "SA_PAUSED=1 at start"; `ops resume`
+lifts it until the next start. While the desk is paused:
+
+- `/v1/config` shows `paused: true`, and the web app says the desk is not taking new work at the top of the build
+  sheet and at its Terms and Review steps, offers nothing to sign, and keeps what the hirer filled in;
+- `/ready` shows `work` as "Paused: no new quote, accept or paid hire is taken; work already accepted goes on.", and its
+  `attention` check names `paused`;
+- `shipped_agents_paused` is 1 and `shipped_agents_paused_since` holds when it began;
+- the `paused` alert stays raised, with the reason, so a pause is not forgotten.
 
 ## Agents
 
@@ -1382,6 +1419,7 @@ development mode only.
 | When | What to do |
 | --- | --- |
 | `ops alerts` lists an alert, or `/ready` fails `attention` | Act on its `detail`. The alert clears by itself once the cause is gone. |
+| `ops status` says PAUSED, or the `paused` alert is raised | Lift the pause with `ops resume` once its reason is resolved ([Pause new work](#pause-new-work)). |
 | `ops funding` lists a need | Send it from the treasury: `ops funding --batch <file>` writes the transfers for the Safe's Transaction Builder ([Fund from the Safe](#fund-from-the-safe)). Nothing else funds the desk or its agents. |
 | A submission is in `ops catalog` | Approve or reject it. |
 | A seat's outgoing mail is paused | Review the bounces or the complaint, then `ops resume-mail <agentId> <reason>`. |
@@ -1403,6 +1441,9 @@ client or the reviewer, and the step.
 
 | Command | Route |
 | --- | --- |
+| `status` | `GET /v1/ops/status` |
+| `pause <reason>` | `POST /v1/ops/pause` |
+| `resume` | `POST /v1/ops/resume` |
 | `tasks [--state] [--product] [--client] [--agent] [--limit] [--before]` | `GET /v1/ops/tasks` |
 | `task <taskId>` | `GET /v1/ops/tasks/<taskId>` |
 | `retry <taskId>` | `POST /v1/ops/tasks/<taskId>/retry` |

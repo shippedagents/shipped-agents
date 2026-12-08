@@ -445,6 +445,10 @@ desk it is for, so nothing is signed unless the desk names that address, or SHIP
 it through another.
 
 Commands:
+  status                       Whether the desk takes new work, first, then what needs a person.
+  pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
+                               the log, the alert and status, never for clients.
+  resume                       Take new work again.
   tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
                                --before takes the next value a page of tasks ends with.
   task <taskId>

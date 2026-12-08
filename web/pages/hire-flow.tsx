@@ -365,8 +365,22 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
   );
 }
 
+/**
+ * What a paused desk tells a hirer before anything is filled in or signed. A seat's holder renewing it is not stopped:
+ * the pause takes no new work, and the month already held goes on.
+ */
+export function PausedNotice() {
+  return (
+    <Notice title="This desk is not taking new work at the moment" role="status">
+      <p>Your build is kept in this browser. Ask for a quote once the desk takes work again.</p>
+    </Notice>
+  );
+}
+
 function ReviewStep({ hire, step, steps, onAnswer, headingLevel }: { hire: Hire; step: Step; steps: { title: string; body: string }[]; onAnswer: (ok: boolean) => void; headingLevel: 2 | 3 }) {
+  const { config } = useApp();
   const terms = hire.quote.terms;
+  const paused = config.paused === true && !(terms.product === "seat" && terms.renews);
   const typed = JSON.stringify(hire.quote.typedData, null, 2);
   const Title = headingLevel === 2 ? "h2" : "h3";
   const Sub = headingLevel === 2 ? "h3" : "h4";
@@ -408,8 +422,9 @@ function ReviewStep({ hire, step, steps, onAnswer, headingLevel }: { hire: Hire;
         </p>
         <Raw label="The terms, as the desk serves them">{JSON.stringify(terms, null, 2)}</Raw>
       </Disclosure>
+      {paused && <PausedNotice />}
       <div class="btn-row">
-        <Button kind="solid" size="lg" onClick={() => onAnswer(true)}>
+        <Button kind="solid" size="lg" disabled={paused} onClick={() => onAnswer(true)}>
           {terms.product === "job" ? "Sign with your wallet" : `Sign and pay ${usdg(terms.price.amount)}`}
         </Button>
         <Button kind="quiet" onClick={() => onAnswer(false)}>

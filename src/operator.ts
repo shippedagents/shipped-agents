@@ -22,6 +22,7 @@ import { taskView, type Sources } from "./hiring.ts";
 import type { Books } from "./ledger.ts";
 import type { Logger } from "./log.ts";
 import type { Holdings } from "./lifecycle.ts";
+import type { Pause } from "./pause.ts";
 import { paymentView, type Till } from "./settlement.ts";
 import { TASK_STATES, type Product, type Store, type TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
@@ -74,6 +75,8 @@ export interface OpsDeps {
   wallets?: () => Address[];
   /** The gas of every transaction the desk and its agents sent. */
   gas?: GasBook;
+  /** The operator's pause: no new work while it is on (src/pause.ts). */
+  pause?: Pick<Pause, "state" | "pause" | "resume">;
   log: Logger;
 }
 
@@ -95,7 +98,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -293,6 +296,29 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
     return c.json(alerts.list());
   });
 
+  // The pause, first in the status so it cannot be missed, then what needs a person.
+  const paused = () => {
+    if (!pause) throw new DeskError(503, "unavailable", "Pausing is not available on this desk.");
+    return pause;
+  };
+  app.get("/status", (c) => {
+    const state = paused().state();
+    const open = alerts?.list();
+    return c.json({ paused: state, takesNewWork: state === null, alerts: open ? { checkedAt: open.checkedAt, open: open.alerts.map((a) => ({ kind: a.kind, key: a.key, since: a.since })) } : null });
+  });
+  app.post("/pause", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    const state = paused().pause(reason);
+    log.warn("ops: desk paused: no new quote, accept or paid hire is taken until ops resume", { since: state.since, reason });
+    return c.json({ paused: state });
+  });
+  app.post("/resume", async (c) => {
+    bodyOf(z.strictObject({}), await body(c));
+    const was = paused().resume();
+    if (was) log.info("ops: desk resumed: it takes new work again", { pausedSince: was.since, reason: was.reason });
+    return c.json({ paused: null, resumed: was });
+  });
+
   /** A period, its filters and the operator's prices, from a query; a period that does not parse is a bad request. */
   const scope = (q: z.infer<typeof accountsQuery>) => {
     try {
@@ -334,6 +360,10 @@ desk it is for, so nothing is signed unless the desk names that address, or SHIP
 it through another.
 
 Commands:
+  status                       Whether the desk takes new work, first, then what needs a person.
+  pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
+                               the log, the alert and status, never for clients.
+  resume                       Take new work again.
   tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
                                --before takes the next value a page of tasks ends with.
   task <taskId>
@@ -395,6 +425,9 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   };
   const reason = () => args.slice(1).join(" ");
   const routes: Record<string, () => [string, string, unknown?] | null> = {
+    status: () => ["GET", "/v1/ops/status"],
+    pause: () => (args.length ? ["POST", "/v1/ops/pause", { reason: args.join(" ") }] : null),
+    resume: () => ["POST", "/v1/ops/resume", {}],
     tasks: () => ["GET", `/v1/ops/tasks${query(["state", "product", "client", "agent", "limit", "before"])}`],
     task: () => (args[0] ? ["GET", `/v1/ops/tasks/${args[0]}`] : null),
     retry: () => (args[0] ? ["POST", `/v1/ops/tasks/${args[0]}/retry`, {}] : null),
@@ -506,6 +539,8 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       if (Object.keys(rest).length) err(JSON.stringify(rest, null, 2));
       return 1;
     }
+    // Whether the desk takes new work comes first, in words, so a pause is never read past.
+    if (response.ok && (command === "status" || command === "pause" || command === "resume")) out(pauseLine(answer as { paused: { since: number; reason: string } | null }));
     out(JSON.stringify(answer, null, 2));
     return response.ok ? 0 : 1;
   } catch (error) {
@@ -513,6 +548,9 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     return 1;
   }
 }
+
+const pauseLine = ({ paused }: { paused: { since: number; reason: string } | null }) =>
+  paused ? `PAUSED since ${new Date(paused.since * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}: ${paused.reason}. No new quote, accept or paid hire is taken; work already accepted goes on. ops resume lifts it.` : "Taking new work.";
 
 const isRefusal = (answer: unknown): answer is { error: string; detail: string } =>
   typeof answer === "object" && answer !== null && typeof (answer as { error?: unknown }).error === "string" && typeof (answer as { detail?: unknown }).detail === "string";

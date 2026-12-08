@@ -290,11 +290,12 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |
 | `no_agent` | This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_opened` | … Ask for a new quote. | `POST /v1/quotes/{quoteId}/pay` |
+| `paused` | This desk is not taking new work at the moment. Nothing was recorded or charged. Try again later: /v1/config shows paused false once it takes work again. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk |
 | `payments_off` | This desk does not take x402 payments right now. | x402 pay routes |
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | Wallet rotation is not available on this desk. (and 4 more) | `/v1/ops` |
+| `unavailable` | Wallet rotation is not available on this desk. (and 5 more) | `/v1/ops` |
 
 ### Codes only MCP tools return
 

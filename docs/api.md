@@ -22,7 +22,7 @@ Prices, caps and addresses the desk works with, and the till x402 payments go to
 
 Answers:
 
-- `200` The public configuration. Fields: `chainId`, `publicUrl`, `runtime`, `engagementRegistry`, `revenueWallet`, `treasury`, `prices`, `workerBondBps`, `minWorkSeconds`, `fundByGrace`, `reviewWindow`, `council`, `caps`, `model`, `takesWork`, `work`, `email`, `buy`, `seats`, `till`.
+- `200` The public configuration. Fields: `chainId`, `publicUrl`, `runtime`, `engagementRegistry`, `revenueWallet`, `treasury`, `prices`, `workerBondBps`, `minWorkSeconds`, `fundByGrace`, `reviewWindow`, `council`, `caps`, `model`, `paused`, `takesWork`, `work`, `email`, `buy`, `seats`, `till`.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
@@ -85,7 +85,7 @@ Answers:
 - `413` The body is over the size this route reads.
 - `429` Too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
-- `503` No agent is free. Ask again in a few minutes.
+- `503` No agent is free (no_agent), or the desk is paused and takes no new work (paused); ask again after Retry-After.
 
 ### `POST /v1/briefs/check`
 
@@ -238,7 +238,7 @@ Answers:
 - `422` The brief was declined. Nothing was recorded or charged.
 - `429` This wallet took up too many quotes in a short time, or this address made too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
-- `503` The agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take. Fields: `error`, `detail`, `earliestDeadline`, `startBy`.
+- `503` The desk is paused and takes no new work (paused), the agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take. Fields: `error`, `detail`, `earliestDeadline`, `startBy`.
 
 ### `POST /v1/quotes/{id}/pay`
 
@@ -272,7 +272,7 @@ Answers:
 - `429` This wallet took up too many quotes in a short time, or this address made too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `502` The x402 payment service failed; error says how.
-- `503` Payments are off, the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read.
+- `503` Payments are off, the desk is paused and takes no new work (paused), the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read.
 
 ### `POST /v1/quotes/{id}/skills`
 
@@ -1974,6 +1974,80 @@ Signed: **operator**.
 Answers:
 
 - `200` Usage.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/status`
+
+Whether the desk takes new work, first, then the kinds of what needs a person. paused holds when the pause began and the operator's reason, which no client sees.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The pause, or null, and the open alerts.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/pause`
+
+Pause the desk: no new quote, job accept or paid hire is taken, each answered 503 paused; work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal. Kept across restarts. The reason goes to the log, the alert and the status, never to clients.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | 3 to 300 characters. |
+
+Answers:
+
+- `200` The pause in force.
+- `400` The reason is missing or too long.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/resume`
+
+Lift the pause: the desk takes new work again.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The pause it lifted, or null when the desk was not paused.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.

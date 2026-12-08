@@ -18,6 +18,7 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { buildQuote, COUNCIL_UNAVAILABLE, messageFromJson, messageToJson, onChainJob, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
+import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
@@ -105,9 +106,11 @@ export interface DeskDeps {
   run?: { maxSeconds: number; margin: number };
   /** The client's own skills a seat quote names whose files the desk has not been sent. */
   unstaged?: (quoteId: string) => string[];
+  /** The operator's pause (src/pause.ts): while it is on, no new quote, accept or paid hire is taken. */
+  pause?: Pick<Pause, "refuse">;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), unstaged = () => [] }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), unstaged = () => [], pause = { refuse: () => {} } }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -217,6 +220,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     const request = parsed.data;
+    // The holder of a seat renews it while the desk is paused: the pause stops new work, not a month already held.
+    if (!(request.product === "seat" && request.agentId)) pause.refuse();
     refuseWallet(request.client, "client", "quote");
     if (request.product === "job" && request.reviewer !== "council") refuseWallet(request.reviewer, "reviewer", "quote");
     admitQuote(request.client, caller);
@@ -270,6 +275,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     const prior = store.tasks.forQuote(quoteId) ?? null;
     if (prior) return { row, message, prior };
+    if (!renewal(row)) pause.refuse();
     if (row.status === "expired" || row.expires_at < now()) throw new DeskError(410, "quote_expired", "That quote has expired. Ask for a new one.");
     if (row.status !== "open") throw new DeskError(409, "quote_used", "That quote has already been used. Ask for a new one.");
     if (await pool.reader.nonceUsed(message.client, message.nonce)) throw new DeskError(409, "nonce_used", "That signature was already used on chain. Ask for a new quote.");

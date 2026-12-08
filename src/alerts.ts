@@ -10,7 +10,7 @@ import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
 
-export type AlertKind = "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good";
+export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good";
 
 /** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
 export interface Alert {
@@ -61,7 +61,7 @@ export function dropWaitingEvents(db: DatabaseSync): number {
  * condition is logged at warn and a resolved one at info, and both go to the webhook when one is set, as JSON signed
  * with the shared secret. Events the webhook has not taken wait in the store, so a restart sends them at its first pass.
  */
-export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
+export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], paused = () => null, log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
   config: Pick<Config, "publicUrl" | "alerts">;
   store: Store;
   till: Pick<Till, "stuck">;
@@ -74,6 +74,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   backups?: { every: number; dir: string; newest: () => number | null };
   /** The worker's alerts about jobs (src/worker.ts): agents short of gas for a job's next step, clients paid back or owed. */
   jobs?: () => { kind: "job_made_good" | "funding"; key: string; detail: string; since: number }[];
+  /** The operator's pause (src/pause.ts), raised for as long as it lasts so it cannot be forgotten. */
+  paused?: () => { since: number; reason: string } | null;
   log: Logger;
   send?: typeof fetch;
   now?: () => number;
@@ -100,6 +102,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     for (const { payment, error } of till.stuck(at - MOVEMENT_STUCK)) {
       alerts.push({ kind: "movement_stuck", key: `payment:${payment.id}`, detail: `The ${payment.want} of task ${payment.task_id}'s payment has not reached the chain${error ? `: ${error}` : "."}`, since: payment.updated_at });
     }
+    const pause = paused();
+    if (pause) alerts.push({ kind: "paused", key: "paused", detail: `The desk is paused and takes no new quote, accept or paid hire: ${pause.reason}. Work already accepted goes on. Run ops resume to take work again.`, since: pause.since });
     for (const p of mail.pauses()) alerts.push({ kind: "mail_paused", key: `mail:${p.agentId}`, detail: `Sending from seat ${p.agentId} is paused because ${p.reason}.`, since: p.at });
     for (const f of pool.failing()) {
       if (at - f.since >= ATTESTATION_FAILING) alerts.push({ kind: "attestation_failing", key: `agent:${f.agentId}`, detail: `Agent ${f.agentId}'s evidence has not been renewed or recorded: ${f.error}`, since: f.since });

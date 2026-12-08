@@ -129,6 +129,7 @@ None of these refusals charges you. Where a payment of yours is already under wa
 | `not_taking_work` | 403 | Two of this wallet's jobs count against it. A job counts when the wallet left it unfunded, or when a reviewer wallet it named rejected the work after the agent started or left the delivered work without a ruling. A job Shipped's council reviews counts only when it was left unfunded. Rulings that a job cannot be judged, rulings overturned on appeal, rejections of funded jobs the agent never started, and jobs the agent gave up never count. | Nothing clears it: the count does not lift with time, and the desk's operator sets the limit for every wallet ([Two jobs left unfunded or unreviewed](../hiring.md#two-jobs-left-unfunded-or-unreviewed)). |
 | `wallet_refused` | 403 | This desk does not take work from this wallet, as the client or as the job's reviewer. Nothing was recorded or charged. | Nothing in the request changes it. |
 | `no_agent` | 503 | No agent is free. `Retry-After: 300`. | Ask again in a few minutes. |
+| `paused` | 503 | The desk's operator has paused it: it takes no new quote, accept or paid hire for now. Nothing was recorded or charged, and work you already hired goes on. `Retry-After: 900`. | Ask again later; `/v1/config` shows `paused: false` once the desk takes work again. A seat's holder still renews and tops up. |
 | `too_many_quotes`, `too_many_open_quotes`, `rate_limited` | 429 | A rate limit; see below. | Wait `Retry-After` seconds, or accept a quote you hold. |
 
 ### Signing, accepting and paying
