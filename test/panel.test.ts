@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -479,6 +479,25 @@ test("a key file is whole or absent: written to a temporary file, flushed, then 
   assert.equal(makeKey(file), false, "a key already there is kept");
   assert.deepEqual(opened(), made);
   assert.deepEqual(readdirSync(dir), ["panel-wallet-x.key"]);
+});
+
+test("a temporary key a crashed run left is cleared before a key is made, and one a running process is writing is left alone", () => {
+  const dir = scratch();
+  const file = join(dir, "panel-wallet-x.key");
+  // No process has this id: macOS and Linux keep ids well below it.
+  const crashed = `${file}.4194999.a1b2c3.tmp`;
+  const live = `${file}.${process.pid}.d4e5f6.tmp`;
+  writeFileSync(crashed, `${generatePrivateKey()}\n`, { mode: 0o600 });
+  writeFileSync(live, "", { mode: 0o600 });
+  writeFileSync(join(dir, "panel-wallet-y.key.4194999.a1b2c3.tmp"), "another panel's");
+  assert.equal(makeKey(file), true);
+  assert.deepEqual(readdirSync(dir).sort(), ["panel-wallet-x.key", "panel-wallet-x.key." + process.pid + ".d4e5f6.tmp", "panel-wallet-y.key.4194999.a1b2c3.tmp"].sort());
+  // A crash after the link leaves a second name for the key; the next run clears it and keeps the key.
+  const key = readFileSync(file, "utf8");
+  linkSync(file, crashed);
+  assert.equal(makeKey(file), false);
+  assert.equal(existsSync(crashed), false);
+  assert.equal(readFileSync(file, "utf8"), key);
 });
 
 test("a paid panel takes the ledger's lock first, so two at once cannot pay twice", async () => {
