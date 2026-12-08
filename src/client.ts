@@ -20,6 +20,7 @@ import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Un
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
+import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
 import { catalogMessage, deskName, hiresMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
@@ -190,8 +191,12 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & { notice?: string | null }) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility">> & { notice?: string | null }) => {
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}`;
+  // A job delivered in two steps: step one, the release and each ending say what they leave the client with. A
+  // delivered job with a notice has settled and waits on a payback, which the notice describes.
+  const ending = endingLine(task);
+  if (ending && !(task.state === "delivered" && task.notice)) return ending;
   if (task.state === "opening" && task.notice) return `${(task.product === "job" ? undefined : PAID_STATES.opening) ?? STATES.opening} ${task.notice}`;
   if (task.state === "awaiting_funds" && task.fundedAt) return "The job holds the client's payment and waits for the agent's bond.";
   if (task.product === "seat" && task.state === "working") return "The seat is active.";

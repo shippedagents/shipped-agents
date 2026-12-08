@@ -292,7 +292,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
       <div class="wrap page">
         {crumbs}
         <header class="page-head">
-          <h1 tabIndex={-1}>{sealed?.state === "releasing" ? "The report is on its way" : "This report is sealed"}</h1>
+          <h1 tabIndex={-1}>{sealed?.state === "releasing" || task.state === "paid" ? "The report is on its way" : task.state === "refunded" ? "This report stays sealed" : "This report is sealed"}</h1>
           <p class="lede">{sealed?.message ?? task.sealed}</p>
         </header>
         <div class="stack" style={{ maxWidth: "720px" }}>

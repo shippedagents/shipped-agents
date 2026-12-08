@@ -170,6 +170,13 @@ test("hire job with flags; the reviewer reads step one while the report is seale
   await h.deliver(taskId, { payments: [await h.pay(privateKeyToAccount(generatePrivateKey()).address, 250_000n)] });
   await h.postDelivered(taskId);
 
+  // While the report is sealed, the state says so, and the next step is step one.
+  const sealedStatus = terminal(null);
+  assert.equal(await sealedStatus.run(["status", taskId]), EXIT.ok);
+  assert.match(sealedStatus.text(), /^State +Step one is delivered and waits for the reviewer's ruling\. The report is sealed until the reviewer accepts the work on chain\.$/m);
+  assert.match(sealedStatus.text(), /^Report +Sealed$/m);
+  assert.match(sealedStatus.text(), /^Read and check step one, what the reviewer rules on: npm run cli -- report [0-9a-f-]{36}\nThe reviewer then runs accept or reject; an acceptance releases the report\.$/m);
+
   // While the report is sealed, the reviewer reads step one in its place, and nothing of the report.
   const read = terminal(reviewerKey);
   assert.equal(await read.run(["report", taskId, "--allow-unattested"]), EXIT.waiting, read.text());
