@@ -59,9 +59,9 @@ test("SA_CAPS is a JSON array of rules of the documented shape, and says what is
 
 test("SA_LIMITS is a JSON object of the limits it replaces, and a misspelt field is refused rather than left at its default", () => {
   assert.equal(load({ SA_LIMITS: '{"openQuotes": 3, "quoteIp": {"burst": 5}}' })().limits.quoteIp.burst, 5);
-  assert.throws(load({ SA_LIMITS: "{openQuotes: 3}" }), /^Error: SA_LIMITS is not JSON\. It is an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient and briefAll as \{ burst, perMinute \}, openQuotes and silences\.$/);
+  assert.throws(load({ SA_LIMITS: "{openQuotes: 3}" }), /^Error: SA_LIMITS is not JSON\. It is an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient, briefAll, redeemIp and redeemWallet as \{ burst, perMinute \}, openQuotes and silences\.$/);
   assert.throws(load({ SA_LIMITS: "[3]" }), /^Error: SA_LIMITS is an object whose fields replace the defaults/);
-  assert.throws(load({ SA_LIMITS: '{"openquotes": 3}' }), /^Error: SA_LIMITS has no field "openquotes": its fields are ip, quoteIp, quoteClient, briefIp, briefClient, briefAll, openQuotes, silences\.$/);
+  assert.throws(load({ SA_LIMITS: '{"openquotes": 3}' }), /^Error: SA_LIMITS has no field "openquotes": its fields are ip, quoteIp, quoteClient, briefIp, briefClient, briefAll, redeemIp, redeemWallet, openQuotes, silences\.$/);
   assert.throws(load({ SA_LIMITS: '{"ip": {"burst": 5, "perminute": 1}}' }), /^Error: SA_LIMITS\.ip has no field "perminute": its fields are burst, perMinute\.$/);
   assert.throws(load({ SA_LIMITS: '{"ip": 5}' }), /^Error: SA_LIMITS\.ip is \{ burst, perMinute \}\.$/);
 });

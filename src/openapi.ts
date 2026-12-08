@@ -43,7 +43,7 @@ interface Response {
   media?: Media;
 }
 export interface Route {
-  method: "get" | "post" | "put";
+  method: "get" | "post" | "put" | "delete";
   /** In Hono's form, with :params. */
   path: string;
   summary: string;
@@ -90,6 +90,22 @@ export const ROUTES: Route[] = [
     tag: "hire",
     body: draftRequest,
     responses: { 200: { description: "Accepted or declined, with the reason, what to change, and what the agent would deliver.", schema: adviceSchema }, 400: problem("A field needs changing; detail names it."), ...limited },
+  },
+  {
+    method: "post",
+    path: "/v1/invites/redeem",
+    summary: "Redeem an invite code, on a desk in private beta: the wallet signs the four lines \"Shipped Agents\", \"Redeem invite <code>\", \"Desk <publicUrl>\" and \"At <unix seconds>\" (personal_sign), and the desk puts it on its invite list and spends one of the code's uses. A wallet redeeming the same code again spends nothing more. Every code that cannot be used, unknown, malformed, expired or spent, gets the same 403 invite_refused.",
+    tag: "hire",
+    body: z.object({ code: z.string(), wallet: z.string(), at: z.number().int(), signature: z.string() }),
+    responses: { 200: { description: "The wallet is invited.", schema: z.object({ invited: z.literal(true), wallet: z.string() }) }, 400: problem("A field is missing."), 401: problem("The signature is not the wallet's, or not within five minutes of the desk's clock."), 403: problem("The code cannot be used (invite_refused)."), ...limited },
+  },
+  {
+    method: "get",
+    path: "/v1/invites/check",
+    summary: "Whether a wallet may hire here: false only while the desk is invite only and the wallet is not on its list. It tells no more than a quote naming the wallet would.",
+    tag: "hire",
+    query: z.object({ wallet: z.string() }),
+    responses: { 200: { description: "Whether the desk is invite only, and whether the wallet may hire.", schema: z.object({ inviteOnly: z.boolean(), invited: z.boolean() }) }, 400: problem("wallet is not an address.") },
   },
   {
     method: "get",
@@ -286,6 +302,10 @@ export const ROUTES: Route[] = [
   { method: "get", path: "/v1/ops/status", summary: "Whether the desk takes new work, first, then the kinds of what needs a person. paused holds when the pause began and the operator's reason, which no client sees.", tag: "operator", auth: "operator", responses: { 200: { description: "The pause, or null, and the open alerts.", schema: opsAny } } },
   { method: "post", path: "/v1/ops/pause", summary: "Pause the desk: no new quote, job accept or paid hire is taken, each answered 503 paused; work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal. Kept across restarts. The reason goes to the log, the alert and the status, never to clients.", tag: "operator", auth: "operator", body: reasonBody, responses: { 200: { description: "The pause in force.", schema: opsAny }, 400: problem("The reason is missing or too long.") } },
   { method: "post", path: "/v1/ops/resume", summary: "Lift the pause: the desk takes new work again.", tag: "operator", auth: "operator", responses: { 200: { description: "The pause it lifted, or null when the desk was not paused.", schema: opsAny } } },
+  { method: "get", path: "/v1/ops/invites", summary: "The invite list: each wallet with its note, how it was added (by an operator, or by a code, named by the code's note) and when; and the codes made, each named by the first 8 hex digits of its hash, with its uses and expiry. No code is ever shown again.", tag: "operator", auth: "operator", responses: { 200: { description: "Whether the desk is invite only, the invited wallets and the codes.", schema: opsAny } } },
+  { method: "post", path: "/v1/ops/invites", summary: "Invite a wallet directly, with an optional note on who it is.", tag: "operator", auth: "operator", responses: { 201: { description: "The wallet as the list holds it.", schema: opsAny } } },
+  { method: "delete", path: "/v1/ops/invites/:wallet", summary: "Take a wallet off the invite list: it gets no new quote, accept or paid hire while the desk is invite only. Work it already has goes on.", tag: "operator", auth: "operator", responses: { 200: { description: "The entry it removed.", schema: opsAny }, 404: problem("The wallet is not on the list.") } },
+  { method: "post", path: "/v1/ops/invites/codes", summary: "Make an invite code for someone whose wallet is not known yet: uses (1), expiresIn seconds (14 days) and a note. The answer holds the code and its link, the only time they are shown; the desk keeps the code's sha256 alone.", tag: "operator", auth: "operator", responses: { 201: { description: "The code, its link, and the code's id, uses and expiry.", schema: opsAny } } },
   { method: "get", path: "/v1/ops/funding", summary: "What each wallet needs to reach its floor.", tag: "operator", auth: "operator", responses: { 200: { description: "Funding needs.", schema: opsAny } } },
   { method: "get", path: "/v1/ops/funding/batch", summary: "One Safe Transaction Builder batch per chain that tops every wallet up to its floor, for the Safe in SA_TREASURY to sign. Nothing is sent. A chain whose needs fail a check (a recipient the desk does not run, an amount past its floor, a balance that could not be read, no Safe on that chain) gets no batch and a reason.", tag: "operator", auth: "operator", responses: { 200: { description: "Each chain's batch file with what it moves, and the chains refused.", schema: opsAny }, 409: problem("SA_TREASURY is not set."), 503: problem("Funding batches are not available on this desk.") } },
   { method: "get", path: "/v1/ops/alerts", summary: "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, and scheduled backups that stopped.", tag: "operator", auth: "operator", responses: { 200: { description: "Each condition with its kind, key, what it means and since when.", schema: z.strictObject({ alerts: z.array(z.strictObject({ kind: z.string(), key: z.string(), detail: z.string(), since: z.number().int() })), checkedAt: z.number().int().nullable() }) } } },

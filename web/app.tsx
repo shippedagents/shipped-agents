@@ -5,6 +5,7 @@ import type { DeskConfig, ShippedAgents, Step } from "../src/client.ts";
 import { DeskRefusal } from "../src/client/errors.ts";
 import { FOOTER_NAV, PRODUCT_NAV, RECORD_NAV, SITE, WORK_LINK } from "./chrome.ts";
 import { anonymous, session, type Session, type Settings } from "./desk.ts";
+import { inviteStatus } from "./invite.tsx";
 import { problemOf } from "./errors.ts";
 import { chainName, short } from "./format.ts";
 import { saved, type Saved } from "./hire.ts";
@@ -40,6 +41,12 @@ export interface App {
   onChain: boolean;
   /** Sets what the client's confirm callback does while a flow runs; returns the function that restores the default. */
   onConfirm: (handler: ConfirmHandler) => () => void;
+  /** The code an invite link carried, kept in memory until it is redeemed. */
+  invite: string | null;
+  /** Whether the connected wallet may hire: true unless the desk is invite only; null until a wallet is connected and checked. */
+  invited: boolean | null;
+  /** The invite was redeemed for the connected wallet. */
+  redeemed: () => void;
 }
 
 const Ctx = createContext<App | null>(null);
@@ -283,7 +290,7 @@ function Page({ route }: { route: Route }) {
   }
 }
 
-export function Root({ origin, config, settings, wallets }: { origin: string; config: DeskConfig; settings: Settings; wallets: Wallets }) {
+export function Root({ origin, config, settings, wallets, invite: arrived = null }: { origin: string; config: DeskConfig; settings: Settings; wallets: Wallets; invite?: string | null }) {
   const [route, setRoute] = useState<Route>(() => match(location.pathname, location.search, location.hash));
   const [wallet, setWallet] = useState<WalletState>(wallets.get());
   const [picker, setPicker] = useState(false);
@@ -349,7 +356,25 @@ export function Root({ origin, config, settings, wallets }: { origin: string; co
     };
   }, []);
 
-  const app: App = { origin, config, settings, wallets, wallet, session: live, anon, saved: store, navigate, connect, onChain: wallet.chainId === config.chainId, onConfirm };
+  const [invite, setInvite] = useState(arrived);
+  const [listed, setListed] = useState<{ account: Address; invited: boolean } | null>(null);
+  useEffect(() => {
+    const account = wallet.account;
+    if (config.inviteOnly !== true || !account) return;
+    let live = true;
+    // A check that fails leaves the answer unknown: the desk still refuses an uninvited wallet with its own sentence.
+    inviteStatus(origin, account).then((invited) => live && setListed({ account, invited }), () => undefined);
+    return () => {
+      live = false;
+    };
+  }, [config.inviteOnly, wallet.account, origin]);
+  const invited = config.inviteOnly !== true ? true : wallet.account && listed?.account === wallet.account ? listed.invited : null;
+  const redeemed = useCallback(() => {
+    setInvite(null);
+    if (wallet.account) setListed({ account: wallet.account, invited: true });
+  }, [wallet.account]);
+
+  const app: App = { origin, config, settings, wallets, wallet, session: live, anon, saved: store, navigate, connect, onChain: wallet.chainId === config.chainId, onConfirm, invite, invited, redeemed };
 
   return (
     <Ctx.Provider value={app}>

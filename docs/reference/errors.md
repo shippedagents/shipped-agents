@@ -128,7 +128,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
-| `bad_request` | The body is not JSON. (and 18 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
+| `bad_request` | The body is not JSON. (and 21 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `bad_schedule` | List each time once. | `/v1/seats` |
 | `bad_seat` | The seat's … folder is a link or a file. (and 2 more) | `/v1/seats/{agentId}/secrets` |
 | `bad_time_zone` | … is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York. | `/v1/seats` |
@@ -153,7 +153,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `bad_signature` | Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28. (and 9 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
+| `bad_signature` | Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28. (and 10 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/invites/redeem`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
 | `operator_signature_required` | Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `replayed` | That signature was already used. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/hires` |
 | `session_ended` | This read session was ended. Open a new one with one signature. (and 1 more) | `/v1/seats` reads on a read session |
@@ -161,14 +161,17 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `session_unknown` | This desk opened no read session with that token for this seat. Sign the read, or open a new session. | `/v1/seats` reads on a read session |
 | `signature_required` | Only … can read …. … (and 4 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/terms/{hash}/private`; `GET /v1/hires`; `/v1/seats` |
 | `stale` | The signed time is more than five minutes off. … (and 4 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
+| `stale_signature` | The signature is more than … minutes from this desk's clock. Sign again with the time now. | `POST /v1/invites/redeem` |
 | `unsigned` | The webhook is not signed. | `POST /v1/inbound/email` |
 
 ### 403 Forbidden
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
+| `invite_refused` | This invite code cannot be used. Ask the person who sent it for a new one. | `POST /v1/invites/redeem` |
 | `not_a_party` | Only … can read …. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/terms/{hash}/private` |
 | `not_an_operator` | That wallet is not an operator of this desk. | Signed requests: private reports, seat reads, `/v1/ops` |
+| `not_invited` | Shipped Agents is in private beta. Request access at …. Nothing was recorded or charged. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
 | `not_taking_work` | This wallet has … that count against it, and the desk takes no new work from a wallet with …. … The count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_the_holder` | Only the client who holds this seat can read it. | Signed requests: private reports, seat reads, `/v1/ops` |
@@ -183,7 +186,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `no_payment` | That task has no x402 payment. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `no_seat` | This wallet does not hold that seat, so it cannot renew it. (and 3 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
 | `not_delivered` | The report is not ready yet. Follow the task until it is delivered. | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery` |
-| `not_found` | Not found. (and 20 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/tasks`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
+| `not_found` | Not found. (and 21 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/tasks`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
 | `not_listed` | Nothing is listed in the catalog as …. (and 1 more) | `/v1/seats/{agentId}/skills` |
 | `unknown_quote` | No quote has that id. Ask for a quote first. (and 1 more) | `/v1/quotes/{quoteId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `unknown_topup` | This seat has no top-up with that id. Ask for one first. (and 2 more) | `POST /v1/seats/{agentId}/topups/{topupId}/pay`; `/v1/seats/{agentId}/topups` |
@@ -262,7 +265,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `rate_limited` | Too many requests from this address. Try again in … seconds. | Any route but `/health` and `/ready` |
+| `rate_limited` | Too many requests from this address. Try again in … seconds. (and 1 more) | Any route but `/health` and `/ready` |
 | `too_many_open_quotes` | You hold … open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many_quotes` | This wallet took up too many quotes in a short time. Nothing was charged. Try again in … seconds. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many_topups` | This seat has three top-ups waiting for payment. Pay one, or ask again once one expires: each lasts an hour. | `/v1/seats/{agentId}/topups` |
@@ -295,7 +298,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | Wallet rotation is not available on this desk. (and 5 more) | `/v1/ops` |
+| `unavailable` | Wallet rotation is not available on this desk. (and 6 more) | `/v1/ops` |
 
 ### Codes only MCP tools return
 

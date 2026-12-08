@@ -6,6 +6,8 @@
 /** A desk's public address as its messages name it, without a trailing slash: the desk and its clients both read it so. */
 export const deskName = (url: string) => url.replace(/\/+$/, "");
 export const readMessage = (taskId: string, desk: string, at: number) => `Shipped Agents\nRead task ${taskId}\nDesk ${desk}\nAt ${at}`;
+/** What a wallet signs to redeem an invite code on a desk: the code, the desk and the time, as every signed request here names them. */
+export const inviteMessage = (code: string, desk: string, at: number) => `Shipped Agents\nRedeem invite ${code}\nDesk ${desk}\nAt ${at}`;
 export const seatReadMessage = (agentId: string, desk: string, at: number) => `Shipped Agents\nRead seat ${agentId}\nDesk ${desk}\nAt ${at}`;
 /** A wallet's list of its own hires on one desk, named by its public address: each nonce is taken once. */
 export const hiresMessage = (wallet: string, desk: string, at: number, nonce: string) => `Shipped Agents\nRead the hires of ${wallet}\nDesk ${desk}\nAt ${at}\nNonce ${nonce}`;

@@ -402,6 +402,64 @@ lifts it until the next start. While the desk is paused:
 - `shipped_agents_paused` is 1 and `shipped_agents_paused_since` holds when it began;
 - the `paused` alert stays raised, with the reason, so a pause is not forgotten.
 
+## Invite only
+
+A desk started with `SA_INVITE_ONLY=1` takes new work from invited wallets alone. A client wallet not on its invite
+list is refused at a quote, a job's accept and a paid run or seat, and so is a wallet that pays for someone else's run
+or seat, each with `403 not_invited` and one sentence: "Shipped Agents is in private beta. Request access at
+https://shippedagents.com/access. Nothing was recorded or charged." The address is `SA_REQUEST_ACCESS_URL`. The refusal
+comes before anything is recorded, signed or charged, and the list is the desk's own: no access decision asks another
+service.
+
+The blocked-wallet list is checked first, for the client and the reviewer alike, and a pause refuses before both, with
+its own sentence. A job's reviewer wallet is not gated, and neither is the holder of a seat: its messages, top-ups and
+renewal go on as under the pause. `/v1/config` shows `inviteOnly` and `requestAccessUrl`, and the web app says so at
+the top of the build sheet and at its Terms and Review steps, with nothing to sign for a connected wallet that is not
+on the list. A connected invited wallet sees none of it.
+
+```sh
+npm run cli -- ops invite 0x8f3c…e41a --note "Acme, by email"
+npm run cli -- ops invite --code --uses 1 --expires 14d --note "Beta list, row 4"
+npm run cli -- ops invites
+npm run cli -- ops uninvite 0x8f3c…e41a
+```
+
+`ops invite <wallet>` puts a wallet on the list, with an optional note on who it is. `ops invite --code` makes a code
+for someone whose wallet you do not have yet: `--uses` wallets may redeem it (1 by default), until `--expires` (hours
+with `h` or days with `d`, 14 days by default). It prints the code and its link once:
+
+```text
+Invite code 7K2QF-M9XRA-4VD1N-B8TCH-6PWZE-3, for 1 wallet until 2026-12-22T14:00:00Z. Send this link; it is shown only now:
+https://desk.shippedagents.com/hire?invite=7K2QF-M9XRA-4VD1N-B8TCH-6PWZE-3
+```
+
+The code holds 130 bits from the system's random source, in 26 characters of Crockford's base32 grouped by dashes, and
+reads back in any case, with or without the dashes. The person opens the link, connects a wallet and signs one message
+naming the desk, the code and the time; the web app takes the code out of the address bar as it opens. From the CLI
+it is `npm run cli -- invite redeem <code>`, and from the library `redeemInvite(code)`. The desk checks the signature,
+the time, the code, its expiry and its uses, then invites the wallet and spends a use in one transaction: two wallets
+racing for a code's last use cannot both have it, and a wallet that redeems the same code twice spends one. Every code
+that cannot be used, unknown, malformed, expired or spent, gets the same `403 invite_refused`: "This invite code
+cannot be used. Ask the person who sent it for a new one." Tries are limited by network address (a burst of 5, then
+one every five minutes) and by signing wallet (3, then one every ten minutes); `SA_LIMITS` sets both as `redeemIp`
+and `redeemWallet`.
+
+`ops invites` lists each invited wallet with its note, how it was added (`operator`, or `code` with that code's note)
+and when, then the codes, each named by the first eight hex digits of its hash, with its note, uses, uses spent and
+expiry. `ops status` adds one line after the pause: `INVITE ONLY: new work is taken from the 12 invited wallets
+alone.`, or `Open to any wallet.` Each change is logged at info, naming the wallet or the code's id.
+
+`ops uninvite <wallet>` stops new work for that wallet and nothing it already has. A job already accepted runs to its
+end. A run already paid, its payment held, runs and is delivered, and its payment is released as usual. A seat's
+holder keeps its messages, top-ups and renewal. A wallet taken off the list cannot let itself back in with the code it
+used; `ops invite` or a new code does.
+
+The desk keeps the list and the codes in its store, in three tables: `invites` (wallet, note, how it was added, the
+code's hash when a code added it, when), `invite_codes` (the code's sha256, note, uses, uses spent, expiry, when it was
+made) and `invite_redemptions` (the code's hash and each wallet that redeemed it). A restart keeps them, and a backup
+carries them to the desk it is restored to. No code is ever kept, logged, backed up, put in an error or served in
+`/v1/config`: only its hash, which cannot be turned back into it.
+
 ## Agents
 
 ### List agents
@@ -1444,6 +1502,10 @@ client or the reviewer, and the step.
 | `status` | `GET /v1/ops/status` |
 | `pause <reason>` | `POST /v1/ops/pause` |
 | `resume` | `POST /v1/ops/resume` |
+| `invite <wallet> [--note <who>]` | `POST /v1/ops/invites` |
+| `invite --code [--uses] [--expires] [--note]` | `POST /v1/ops/invites/codes` |
+| `uninvite <wallet>` | `DELETE /v1/ops/invites/<wallet>` |
+| `invites` | `GET /v1/ops/invites` |
 | `tasks [--state] [--product] [--client] [--agent] [--limit] [--before]` | `GET /v1/ops/tasks` |
 | `task <taskId>` | `GET /v1/ops/tasks/<taskId>` |
 | `retry <taskId>` | `POST /v1/ops/tasks/<taskId>/retry` |

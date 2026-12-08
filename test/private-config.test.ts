@@ -65,10 +65,16 @@ test("outside development mode the desk does not boot unless the blocked payees 
   await assert.rejects(boot({ ...config, blocked: [], blockedWallets: [], operators: [] }, { views: () => ({}) as never }), /^Error: SA_OPERATORS is not set\. Outside development mode it is required: the wallets, comma-separated, that sign operator requests/);
   await assert.rejects(boot({ ...config, blocked: [], blockedWallets: [], operators: [OPERATOR] }, { views: () => ({}) as never }), /^Error: SA_PUBLIC_URL is not set\. Outside development mode it is required: the desk's https address/);
 
+  // And whether it takes work from any wallet or invited ones only: a release has to choose.
+  await assert.rejects(boot({ ...config, blocked: [], blockedWallets: [], operators: [OPERATOR], publicUrl: "https://desk.example.test" }, { views: () => ({}) as never }), /^Error: SA_INVITE_ONLY is not set\. Outside development mode it is required: 1 to take work from invited wallets only, 0 to take it from any wallet\.$/);
+  assert.equal(loadConfig({ ...DEV_PRICES }).inviteOnly, null, "a development desk without the setting takes it as off");
+  assert.equal(loadConfig({ ...DEV_PRICES, SA_INVITE_ONLY: "1" }).inviteOnly, true);
+  assert.throws(() => loadConfig({ ...DEV_PRICES, SA_INVITE_ONLY: "yes" }), /SA_INVITE_ONLY is 1/);
+
   const warned = async (changes: Partial<Config>) => {
     const lines: string[] = [];
     // The boot goes on to open the enclave, which it cannot here; what it says before that is the point.
-    await assert.rejects(boot({ ...config, blocked: [], blockedWallets: [], trustedProxies: [], publicUrl: "https://desk.example.test", dataDir: "/dev/null/data", ...changes }, { views: () => ({}) as never, logger: logger({ write: (line) => lines.push(line) }) }));
+    await assert.rejects(boot({ ...config, blocked: [], blockedWallets: [], trustedProxies: [], publicUrl: "https://desk.example.test", inviteOnly: false, dataDir: "/dev/null/data", ...changes }, { views: () => ({}) as never, logger: logger({ write: (line) => lines.push(line) }) }));
     return lines.map((l) => JSON.parse(l) as { level: string; msg: string }).filter((l) => l.level === "warn").map((l) => l.msg);
   };
   const tdx = await warned({ operators: [OPERATOR] });

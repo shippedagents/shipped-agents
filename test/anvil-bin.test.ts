@@ -140,7 +140,7 @@ test("npm run rehearse:fork and the CI retry run a fork the endpoints refuse onc
   assert.equal(groups.err, `${REFUSED}\n${REFUSED}\n`, "the first group ran twice, each time on a fork of its own");
   assert.ok(groups.out.includes(`# Group 1 failed on fork trouble, so it runs once more on a fresh fork: ${REFUSED}`), groups.out);
   assert.ok(groups.out.includes("the run stopped at group 1."), groups.out);
-  assert.ok(groups.out.includes(`Retried: group 1 (crash-mid-payment, rotation-on-base) ran twice: ${REFUSED}`), groups.out);
+  assert.ok(groups.out.includes(`Retried: group 1 (crash-mid-payment, rotation-on-base, invite-only) ran twice: ${REFUSED}`), groups.out);
   assert.doesNotMatch(groups.out, /# Group 2 /, "no group runs after one that failed twice");
   const written = JSON.parse(readFileSync(results, "utf8")) as { groups: { runs: number; retried: string }[]; results: unknown[] };
   assert.deepEqual([written.groups.map((g) => [g.runs, g.retried]), written.results], [[[2, REFUSED]], []]);

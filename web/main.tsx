@@ -3,10 +3,12 @@ import { render } from "preact";
 import { Offline, Root } from "./app.tsx";
 import { Boundary } from "./boundary.tsx";
 import { loadDesk } from "./desk.ts";
+import { takeInvite } from "./invite.tsx";
 import { createWallets } from "./wallet.ts";
 
 const mount = document.getElementById("app")!;
 const wallets = createWallets();
+const invite = takeInvite();
 
 async function boot() {
   try {
@@ -14,7 +16,7 @@ async function boot() {
     mount.textContent = "";
     render(
       <Boundary>
-        <Root origin={location.origin} config={config} settings={settings} wallets={wallets} />
+        <Root origin={location.origin} config={config} settings={settings} wallets={wallets} invite={invite} />
       </Boundary>,
       mount,
     );

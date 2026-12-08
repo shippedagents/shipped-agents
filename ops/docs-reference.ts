@@ -61,6 +61,7 @@ const CLI_COMMANDS: [string, string[]][] = [
   ["accept", ["accept"]],
   ["reject", ["reject"]],
   ["withdraw", ["withdraw"]],
+  ["invite", ["invite"]],
   ["seat", ["seat"]],
   ["catalog", ["catalog"]],
   ["agents", ["agents"]],
@@ -230,6 +231,7 @@ const ROUTES: Record<string, string> = {
   "src/mcp.ts": "`/mcp`",
   "src/operator.ts": "`/v1/ops`",
   "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",
+  "src/invites.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only",
   "src/quote.ts": "`POST /v1/quotes`",
   "src/seats.ts": "`/v1/seats`",
   "src/sessions.ts": "`/v1/seats` reads on a read session",
@@ -248,6 +250,10 @@ const ROUTES: Record<string, string> = {
  */
 const API_ROUTES: Record<string, string | null> = {
   bad_request: "Routes that take a body",
+  stale_signature: "`POST /v1/invites/redeem`",
+  bad_signature: "`POST /v1/invites/redeem`",
+  // The desk always opens its invite list; only a test's desk can lack one.
+  unavailable: null,
   chain_unavailable: "`/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews",
   conflict: "Any route",
   internal: "Any route",
@@ -379,6 +385,7 @@ export function failures(): Failure[] {
 
 /** Codes a file raises on fewer routes than the file serves, placed one by one. */
 const CODE_ROUTES: Record<string, string> = {
+  "src/invites.ts invite_refused": "`POST /v1/invites/redeem`",
 };
 
 export function routesOf(f: Failure): string {

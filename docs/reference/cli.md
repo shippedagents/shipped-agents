@@ -118,6 +118,7 @@ Hire
   accept       Accept a delivered job, as its reviewer wallet.
   reject       Reject a delivered job, as its reviewer wallet. The client is refunded.
   withdraw     Withdraw a refund Shipped's registry holds for your wallet.
+  invite       Redeem an invite code for your wallet, on a desk in private beta.
 
 Run a seat
   seat         Run a seat you hold: messages, results, usage, notes, skills, secrets.
@@ -333,6 +334,18 @@ Example:
   npm run cli -- withdraw
 ```
 
+### `invite`
+
+```text
+Usage: npm run cli -- invite redeem <code>
+
+Your wallet signs the code, the desk and the time; the desk puts the wallet on its invite list, and it can then ask
+for quotes and hire. The code comes from the link you were sent: the part after ?invite=.
+
+Example:
+  npm run cli -- invite redeem 0ABCD-EFGHJ-KMNPQ-RSTVW-XYZ01-2
+```
+
 ### `seat`
 
 ```text
@@ -449,6 +462,14 @@ Commands:
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
   resume                       Take new work again.
+  invite <wallet> [--note <who>]
+                               Put a wallet on the invite list: while SA_INVITE_ONLY is on, it gets quotes and hires.
+  invite --code [--uses 1] [--expires 14d] [--note <who>]
+                               Make an invite code for someone whose wallet you do not have yet. The code and its link
+                               are printed once, here; the desk keeps only its hash. --expires takes hours (h) or days (d).
+  uninvite <wallet>            Take a wallet off the list: it gets no new quote, accept or paid hire. Work it already
+                               has goes on.
+  invites                      Each invited wallet with its note, how it was added and when, and the codes made.
   tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
                                --before takes the next value a page of tasks ends with.
   task <taskId>

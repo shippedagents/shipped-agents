@@ -23,7 +23,7 @@ import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, typ
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { catalogMessage, deskName, hiresMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { catalogMessage, deskName, hiresMessage, inviteMessage, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
@@ -674,6 +674,18 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /**
+   * Redeems an invite code for this client's wallet, on a desk in private beta: the wallet signs the code, the desk and
+   * the time, and the desk puts it on its invite list. Every code that cannot be used is refused with one sentence.
+   */
+  async function redeemInvite(code: string): Promise<{ invited: true; wallet: Address }> {
+    if (!options.wallet) throw new ShippedError("no_wallet", "Create the client with the wallet the invite is for.");
+    const [s, f] = await Promise.all([wallet(), facts()]);
+    const at = now();
+    const body = { code: code.trim(), wallet: s.address, at, signature: await s.signMessage(inviteMessage(code.trim(), f.publicUrl, at)) };
+    return JSON.parse((await api.send("POST", "/v1/invites/redeem", { body })).text) as { invited: true; wallet: Address };
+  }
+
+  /**
    * The report and its envelope exactly as the desk serves them, unverified. A report only its parties read needs
    * `headers` holding a read proof, or the client's wallet to sign one.
    */
@@ -1162,6 +1174,7 @@ export function createClient(options: ClientOptions = {}) {
     /** Step one of a job delivered in two steps, checked against the chain: what its reviewer rules on. */
     delivery,
     readRaw,
+    redeemInvite,
     /** Accepts a delivered job as its reviewer wallet. Refuses a report that fails verification unless `force`. */
     accept: (taskId: string, reason = "", opts: { force?: boolean; allowUnattested?: boolean } = {}) => rule("accept", taskId, reason, opts),
     /** Rejects a delivered job as its reviewer wallet. Shipped's registry credits the client, who withdraws it with `withdraw`. */

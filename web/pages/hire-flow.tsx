@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "preact/hooks";
 import type { Hire, Progress, ShippedAgents, Step } from "../../src/client.ts";
 import { formatUsdg, MARGIN } from "../../src/client/checks.ts";
 import { useApp } from "../app.tsx";
+import { InviteNotice, useInviteGate } from "../invite.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
 import { chainName, dateTime, short, span, usdg } from "../format.ts";
 import { href } from "../routes.ts";
@@ -378,9 +379,11 @@ export function PausedNotice() {
 }
 
 function ReviewStep({ hire, step, steps, onAnswer, headingLevel }: { hire: Hire; step: Step; steps: { title: string; body: string }[]; onAnswer: (ok: boolean) => void; headingLevel: 2 | 3 }) {
-  const { config } = useApp();
+  const { config, invited } = useApp();
   const terms = hire.quote.terms;
-  const paused = config.paused === true && !(terms.product === "seat" && terms.renews);
+  const renewing = terms.product === "seat" && Boolean(terms.renews);
+  const paused = config.paused === true && !renewing;
+  const gated = useInviteGate(renewing);
   const typed = JSON.stringify(hire.quote.typedData, null, 2);
   const Title = headingLevel === 2 ? "h2" : "h3";
   const Sub = headingLevel === 2 ? "h3" : "h4";
@@ -423,8 +426,9 @@ function ReviewStep({ hire, step, steps, onAnswer, headingLevel }: { hire: Hire;
         <Raw label="The terms, as the desk serves them">{JSON.stringify(terms, null, 2)}</Raw>
       </Disclosure>
       {paused && <PausedNotice />}
+      {gated && <InviteNotice />}
       <div class="btn-row">
-        <Button kind="solid" size="lg" disabled={paused} onClick={() => onAnswer(true)}>
+        <Button kind="solid" size="lg" disabled={paused || (gated && invited === false)} onClick={() => onAnswer(true)}>
           {terms.product === "job" ? "Sign with your wallet" : `Sign and pay ${usdg(terms.price.amount)}`}
         </Button>
         <Button kind="quiet" onClick={() => onAnswer(false)}>
