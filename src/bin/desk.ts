@@ -39,13 +39,17 @@ export interface DeskOptions {
   logger?: Logger;
   /** A development desk whose model and brief review are a script (ops/scripted.ts), marked so wherever it shows. */
   scripted?: Pick<BootOptions, "driver" | "screen" | "net">;
+  /** The agents' outbound guard on a development desk with a real model, such as one that also reaches a test product on this machine. */
+  net?: BootOptions["net"];
+  /** A development desk's payer on one chain, as the sweep's paid runs hand it the wallet they pay from. */
+  payer?: BootOptions["payer"];
 }
 
 /**
  * The desk as it is deployed: `boot` plus the public record, the numbers, MCP, A2A and the web app, all mounted.
  * Nothing runs in the background until `start`, whose jobs `run` stops on shutdown.
  */
-export async function openDesk(config: Config, { webDir = "web/dist", logger, scripted }: DeskOptions = {}) {
+export async function openDesk(config: Config, { webDir = "web/dist", logger, scripted, net, payer }: DeskOptions = {}) {
   let index: ReturnType<typeof indexer> | null = null;
   let site: ReturnType<typeof pages> | null = null;
   let record: PublicRecord | null = null;
@@ -55,6 +59,8 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
   // payment labels from every product the catalog ever listed: both are boot's defaults.
   const booted = await boot(config, {
     logger,
+    ...(net ? { net } : {}),
+    ...(payer ? { payer } : {}),
     ...(scripted ? { ...scripted, scripted: true } : {}),
     views: ({ config, chains, store, books, deskAccount, catalog, seatSkills, enclave, alerts, logger: log }) => {
       const registry = indexer({ db: store.db, reads: chains.reads, registry: config.engagementRegistry!, fromBlock: config.registryFromBlock });

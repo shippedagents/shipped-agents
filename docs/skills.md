@@ -98,7 +98,7 @@ for it, so a long reference costs nothing until it is needed.
 
 | Tool | What it does |
 | --- | --- |
-| `http_request` | Calls an HTTPS API on a host an active skill declares (on a commissioned run, also the product's own site). When the server answers 402, it pays the x402 offer once, within the caps and `maxPay`, and repeats the call. Redirects are not followed; bodies over 100,000 characters are cut off. |
+| `http_request` | Calls an HTTPS API on a host an active skill declares (on a commissioned run, also the product's own site). When the server answers 402, it pays the x402 offer once, within the caps and `maxPay`, and repeats the call. Its answer lists what the 402 asked (each offer's amount, token, payee, network and window), paid or not, and a 402 it did not pay comes back as the seller sent it, a payment waiting for funds included. An offer that allows an authorization longer than 900 seconds is signed for 900. Redirects are not followed; an HTML page comes without its scripts, styles, inline SVG and comments, and bodies over 100,000 characters are cut off. |
 | `pay_transfer` | Sends an allowed asset to an address as an on-chain transfer, waiting for it to be mined. |
 | `wallet_status` | The wallet's balances and what is left under every cap, every skill's limits and, on a seat, the month's allowance. |
 | `time_left` | The deadline, when the run is cut off, and the turns and tokens left. |
@@ -106,7 +106,7 @@ for it, so a long reference costs nothing until it is needed.
 | `shipped_record` | A wallet's public record on Shipped, to judge a payee or a seller. |
 | `notes_read`, `notes_write`, `notes_list` | A sealed notebook for the seat or the task. |
 | `skill_read` | Opens a skill's instructions or one of its files, in pages of 40,000 characters. `"catalog"` lists every listed product. |
-| `deliver` | Hands over the result, once. |
+| `deliver` | Hands over the result, once. On a commissioned run the report is first checked against the run's record: every address, status, amount, token, network and payee it states, and every line it quotes, has to be there, and nothing of the agent's own setup may be. A report that fails goes back once with the list; the second is taken, with the list kept beside it. |
 | `web_search`, `web_fetch` | Public pages, for research. The task's record keeps what a fetch returned, cut at 100,000 characters, and a search's results by address and title: their text reaches the model encrypted and is not available to the desk. |
 | `email_send`, `email_reply`, `email_threads`, `email_read` | A seat's mail, on a desk that has mail. |
 | `buy_card`, `card_status` | Prepaid cards for one stated purchase, on a desk that sells them. |

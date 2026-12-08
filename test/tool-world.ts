@@ -50,7 +50,7 @@ export function mockSeller(accepts: Accept[], settled: Record<string, unknown> |
     const header = request.headers.get("PAYMENT-SIGNATURE");
     if (!header) {
       const required = { x402Version: 2, resource: { url: request.url, description: "data", mimeType: "application/json" }, accepts };
-      return new Response(JSON.stringify({}), { status: 402, headers: { "PAYMENT-REQUIRED": encodePaymentRequiredHeader(required as never) } });
+      return new Response(JSON.stringify({ error: "payment_required", detail: "Pay with the terms in the PAYMENT-REQUIRED header." }), { status: 402, headers: { "content-type": "application/json", "PAYMENT-REQUIRED": encodePaymentRequiredHeader(required as never) } });
     }
     const payment = decodePaymentSignatureHeader(header) as unknown as { accepted: Accept; payload: { authorization: Seen["authorization"]; signature: `0x${string}` } };
     const entry = { requirement: payment.accepted, authorization: payment.payload.authorization, signature: payment.payload.signature };
