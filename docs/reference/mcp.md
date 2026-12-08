@@ -161,7 +161,7 @@ Hints: readOnly.
 
 ### `read_step_one`
 
-**Read step one of a job.** Fetch step one of a job delivered in two steps, what its reviewer rules on: what came of the work as the desk reads it from the record, the delivery time against the deadline, where the requests went (each origin with how many endpoints were tried there), the count of each checklist section (requests, payments, stuck points, endpoints) as the desk took it from the report with each section's salted hash, each payment with its transaction, and the hashes that bind the full report. The report itself stays sealed until the reviewer accepts the work on chain. A private job's step one needs the client's or the reviewer's read signature: personal_sign over the four lines "Shipped Agents", "Read task <taskId>", "Desk <publicUrl>", "At <unix seconds>", passed as wallet, at and signature.
+**Read step one of a job.** Fetch step one of a job delivered in two steps, what its reviewer rules on: what came of the work as the desk reads it from the record, the delivery time against the deadline, the count of each checklist section (requests, payments, stuck points, endpoints) and of the sites the requests went to, as the desk took them from the report, with each section's salted hash, each payment with its transaction, and the hashes that bind the full report. The report itself stays sealed until the reviewer accepts the work on chain. A private job's step one needs the client's or the reviewer's read signature: personal_sign over the four lines "Shipped Agents", "Read task <taskId>", "Desk <publicUrl>", "At <unix seconds>", passed as wallet, at and signature.
 
 Hints: readOnly, openWorld.
 

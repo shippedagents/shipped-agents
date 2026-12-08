@@ -7,7 +7,7 @@ import type { Line } from "./lines.ts";
  *
  * The desk writes it from the stored report when the agent delivers. Every field comes from the record (the transcript,
  * the payments, the delivery time), none from the agent's words: no summary, no request or answer, no stuck point's text,
- * no payment purpose, no path the agent requested; those stay in the sealed report. For each checklist section it holds
+ * no payment purpose, no site or path the agent requested; those stay in the sealed report. For each checklist section it holds
  * a count with the keccak256 of that section as the report holds it, salted with 32 random bytes the sealed report
  * keeps, so a short section (one payment's purpose, one stuck line) cannot be confirmed by hashing guesses. Once the
  * report is released, `checkDelivery` recomputes all of it from the report and its salt, so anyone can check each
@@ -15,9 +15,8 @@ import type { Line } from "./lines.ts";
  *
  * Public elsewhere already: the ids (the engagement on the Engagement Registry, the job on Shipped's registry, the
  * agent's record), the delivery time (the envelope), and each payment's label, product, payee, amount, asset and
- * transaction (the agent's public ledger and the chain). Where the requests went is given per origin with a count of
- * the endpoints tried there: on a research brief the paths are the work. Only on the client's own site, which the
- * client named itself, does step one list each method and path.
+ * transaction (the agent's public ledger and the chain). Where the requests went is a count of origins and of endpoints
+ * only: on a brief that asks which vendors or sources there are, the sites the agent visited are the answer.
  */
 export const DELIVERY_FORMAT = "shipped-agents/delivery/v1";
 
@@ -68,26 +67,14 @@ export interface DeliveryDocument {
   outcome: Outcome;
   /** When the report was stored, and the deadline the terms name. */
   delivered: { at: number; deadline: number | null };
-  /** Where the requests went, per origin. */
-  origins: Origin[];
-  /** Each section's size, as the desk counted it in the report. */
-  counts: Record<Section, number>;
+  /** Each section's size, as the desk counted it in the report, and how many origins the requests went to. */
+  counts: Record<Section, number> & { origins: number };
   /** keccak256 of the report's salt and each section's canonical JSON, as `sectionsOf` takes it from the report. */
   sections: Record<Section, Hash>;
   /** Each payment the agent made for the task, with its transaction: public already on the agent's ledger. */
   payments: { mark: string | null; product: string | null; chainId: number; amount: string; asset: string; to: string; via: string | null; tx: string | null; status: string }[];
   /** What binds the full report: its hash as it will be served, and the hashes its attestation covers. */
   report: { hash: Hash; deliverableHash: Hash; transcriptHead: Hash; ledgerHead: Hash; attestation: ReportLike["attestation"] };
-}
-
-/**
- * The requests to one origin: how many distinct endpoints (method and path) were tried there, and on the client's own
- * site each of them. A request with no URL, such as a search or an MCP tool, has its tool or server as its origin.
- */
-export interface Origin {
-  origin: string;
-  endpoints: number;
-  paths?: string[];
 }
 
 /**
@@ -143,19 +130,9 @@ function placeOf(line: Line): [string, string, string] | null {
   return null;
 }
 
-/**
- * Step one's origins for a report: each origin with the number of distinct endpoints tried there, sorted by origin,
- * and the method and path of each only where `own` says the origin is the client's own site.
- */
-export function originsOf(report: ReportLike, own: (origin: string) => boolean = () => false): Origin[] {
-  const tried = new Map<string, Set<string>>();
-  for (const [first] of sectionsOf(report).requests as Line[][]) {
-    const place = placeOf(first!);
-    if (!place) continue;
-    const [method, origin, path] = place;
-    tried.set(origin, (tried.get(origin) ?? new Set()).add([method, path].filter(Boolean).join(" ")));
-  }
-  return [...tried.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([origin, paths]) => ({ origin, endpoints: paths.size, ...(own(origin) ? { paths: [...paths].sort() } : {}) }));
+/** How many origins a report's requests went to. A request with no URL, such as a search or an MCP tool, has its tool or server as its origin. */
+function originCount(requests: readonly RequestLines[]): number {
+  return new Set(requests.map((r) => placeOf(r[0]!)?.[1]).filter((o): o is string => o !== undefined)).size;
 }
 
 /**
@@ -198,11 +175,8 @@ export function outcomeOf(report: ReportLike, deadline: number | null): Outcome 
   };
 }
 
-/**
- * Step one for a stored report, `served` exactly as its parties will read it, the deadline the terms name, and which
- * origins are the client's own site, whose paths step one lists.
- */
-export function deliveryOf(served: string, deadline: number | null, own: (origin: string) => boolean = () => false): DeliveryDocument {
+/** Step one for a stored report, `served` exactly as its parties will read it, and the deadline the terms name. */
+export function deliveryOf(served: string, deadline: number | null): DeliveryDocument {
   const report = JSON.parse(served) as ReportLike;
   const d = report.deliverable;
   const sections = sectionsOf(report);
@@ -218,8 +192,7 @@ export function deliveryOf(served: string, deadline: number | null, own: (origin
     termsHash: d.termsHash,
     outcome: outcomeOf(report, deadline),
     delivered: { at: d.deliveredAt, deadline },
-    origins: originsOf(report, own),
-    counts: Object.fromEntries(SECTIONS.map((s) => [s, sections[s].length])) as Record<Section, number>,
+    counts: { ...(Object.fromEntries(SECTIONS.map((s) => [s, sections[s].length])) as Record<Section, number>), origins: originCount(sections.requests as RequestLines[]) },
     sections: Object.fromEntries(SECTIONS.map((s) => [s, sectionHash(report.salt, sections[s])])) as Record<Section, Hash>,
     payments: d.payments.map((p) => ({ mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, tx: p.tx, status: p.status })),
     report: { hash: hashOf(served), deliverableHash: report.deliverableHash, transcriptHead: report.transcript.at(-1)!.hash, ledgerHead: d.ledgerHead, attestation: report.attestation },
@@ -228,9 +201,8 @@ export function deliveryOf(served: string, deadline: number | null, own: (origin
 
 /**
  * Every way a released report differs from the step one its job's evidence binds: its hash, the hashes its attestation
- * covers, the outcome, the delivery time, the origins, each section's salted hash and count, and each payment. An empty
- * list means every count step one showed checks against the report. The origins whose paths step one lists are taken
- * as the client's own site, and the report must give the same paths there and the same counts everywhere.
+ * covers, the outcome, the delivery time, each section's salted hash and count, the count of origins, and each payment.
+ * An empty list means every count step one showed checks against the report.
  */
 export function checkDelivery(delivery: string, served: string): string[] {
   const problems: string[] = [];
@@ -243,8 +215,7 @@ export function checkDelivery(delivery: string, served: string): string[] {
     return ["Step one or the report is not JSON."];
   }
   if (doc.format !== DELIVERY_FORMAT) return [`Step one is in a format this check does not know (${String(doc.format)}).`];
-  const listed = new Set((Array.isArray(doc.origins) ? doc.origins : []).filter((o) => o.paths).map((o) => o.origin));
-  const mine = deliveryOf(served, doc.delivered?.deadline ?? null, (origin) => listed.has(origin));
+  const mine = deliveryOf(served, doc.delivered?.deadline ?? null);
   if (doc.report?.hash !== mine.report.hash) problems.push("The report does not hash to the report hash step one holds.");
   for (const k of ["deliverableHash", "transcriptHead", "ledgerHead"] as const) if (doc.report?.[k] !== mine.report[k]) problems.push(`The report's ${k} differs from step one's.`);
   if (canonical(doc.report?.attestation ?? null) !== canonical(mine.report.attestation)) problems.push("The report's attestation differs from step one's.");
@@ -254,7 +225,7 @@ export function checkDelivery(delivery: string, served: string): string[] {
   }
   if (canonical(doc.outcome ?? null) !== canonical(mine.outcome)) problems.push("The report's record does not give the outcome step one shows.");
   if (doc.delivered?.at !== mine.delivered.at) problems.push("The report's delivery time is not the one step one shows.");
-  if (canonical(doc.origins ?? null) !== canonical(mine.origins)) problems.push("The report's requests did not go where step one says they went.");
+  if (doc.counts?.origins !== mine.counts.origins) problems.push(`Step one counts ${doc.counts?.origins} origins, and the report's requests went to ${mine.counts.origins}.`);
   if (canonical(doc.payments ?? null) !== canonical(mine.payments)) problems.push("The report's payments are not the ones step one lists.");
   for (const k of ["taskId", "agentId", "client", "engagementId", "jobId", "termsHash"] as const) if (doc[k] !== mine[k]) problems.push(`The report's ${k} is not step one's.`);
   return problems;

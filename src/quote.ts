@@ -241,6 +241,9 @@ export class QuoteError extends Error {
 
 const usdg = (units: bigint) => format(units, { decimals: 6, symbol: "USDG" });
 
+/** Why a desk that does not offer Shipped's council refuses a job naming it, at the quote and again at the accept. */
+export const COUNCIL_UNAVAILABLE = "Shipped's council does not review jobs on this desk yet: it cannot read the work it would rule on. Name a reviewer wallet instead, a second wallet of yours other than the client.";
+
 /** What Shipped's registry would refuse in a job's terms, in words that name this product's parties. */
 function registryRefusal(error: CallsError, { fee, bps }: { fee: bigint; bps: number }): QuoteError {
   switch (error.code) {
@@ -299,7 +302,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     if (request.deadline - config.minWorkSeconds < now + FUND_WINDOW) throw new QuoteError("bad_deadline", `A job is due at least ${Math.ceil((config.minWorkSeconds + FUND_WINDOW) / 60)} minutes from now, so it can be funded in time for the agent to take it.`);
     // A job is delivered in two steps, and its reviewer rules on step one, which a reviewer reads with a signed request.
     // Shipped's council does not sign one yet: it would rule on nothing, and the agent would lose its bond.
-    if (request.reviewer === "council" && !config.councilReadsStepOne) throw new QuoteError("council_unavailable", "Shipped's council does not review jobs on this desk yet: it cannot read the work it would rule on. Name a reviewer wallet instead, a second wallet of yours other than the client.");
+    if (request.reviewer === "council" && !config.councilReadsStepOne) throw new QuoteError("council_unavailable", COUNCIL_UNAVAILABLE);
     deadline = request.deadline;
     end = deadline + config.reviewWindow + DAY;
   } else if (request.product === "run") {

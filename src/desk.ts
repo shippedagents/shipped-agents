@@ -7,7 +7,6 @@ import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
 import { deliveryOf } from "./delivery.ts";
-import { sameSite } from "./tools.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -18,7 +17,7 @@ import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
-import { buildQuote, messageFromJson, messageToJson, onChainJob, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, COUNCIL_UNAVAILABLE, messageFromJson, messageToJson, onChainJob, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
@@ -274,6 +273,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (row.status === "expired" || row.expires_at < now()) throw new DeskError(410, "quote_expired", "That quote has expired. Ask for a new one.");
     if (row.status !== "open") throw new DeskError(409, "quote_used", "That quote has already been used. Ask for a new one.");
     if (await pool.reader.nonceUsed(message.client, message.nonce)) throw new DeskError(409, "nonce_used", "That signature was already used on chain. Ask for a new quote.");
+    // A council quote made while the desk offered the council is not taken after it stops: nothing is signed or recorded.
+    if (termsOfRow(row).review?.reviewer === "council" && !config.councilReadsStepOne) throw new DeskError(400, "council_unavailable", COUNCIL_UNAVAILABLE);
     refuseWallet(message.client, "client", route);
     admit(message.client);
     stillOffered(termsOfRow(row));
@@ -980,9 +981,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     evidenceFor(task, report) {
       const terms = termsOf(task);
       if (twoStep(terms)) {
-        // The client's own site is the one its terms name, as the agent's tools take it: a run's docs and their site.
-        const own = (origin: string) => URL.canParse(origin) && terms.docsUrl !== null && sameSite(new URL(origin).host, new URL(terms.docsUrl).host);
-        const delivery = canonical(deliveryOf(report, terms.deadline ?? null, own));
+        const delivery = canonical(deliveryOf(report, terms.deadline ?? null));
         store.tasks.update(task.id, { delivery });
         return { uri: `${config.publicUrl}/v1/tasks/${task.id}/delivery`, hash: keccak256(stringToBytes(delivery)) };
       }
