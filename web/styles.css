@@ -187,7 +187,10 @@ dialog::backdrop { background: var(--veil); }
 .crumbs a:hover { color: var(--ink); text-decoration: underline; }
 .page-head { display: grid; gap: 12px; margin-bottom: 32px; max-width: 760px; }
 .page-head h1 { font-size: clamp(38px, 6vw, 64px); line-height: 0.98; text-wrap: balance; }
-.lede { font-size: 17px; line-height: 1.55; color: var(--ink-2); max-width: 640px; }
+.lede { font-size: 17px; line-height: 1.55; color: var(--ink-2); max-width: 640px; overflow-wrap: anywhere; }
+/* A long unbroken value in running text (an address, a hash, an id) wraps instead of pushing the page past the screen:
+   engines differ on where a URL or a UUID may break. */
+p, li, dd, dt, td, th, figcaption, blockquote { overflow-wrap: break-word; }
 .split { display: grid; gap: 32px; align-items: start; }
 @media (min-width: 960px) { .split { grid-template-columns: minmax(0, 1fr) 400px; gap: 48px; } .split .aside { position: sticky; top: 96px; } }
 .section { margin-top: 48px; }

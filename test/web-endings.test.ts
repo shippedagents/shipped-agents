@@ -50,15 +50,31 @@ async function jobOf(client: TestWallet, reviewer: TestWallet, delivered: boolea
   return taskId;
 }
 
-/** Where the page is wider than the screen, as a list of what overflows; empty when nothing does. */
+/**
+ * Where the page is wider than the screen, as a list of what overflows; empty when nothing does. When the page scrolls
+ * sideways, the widest element that reaches past the screen is named with its text, so a failure says what to fix.
+ */
 const overflow = (page: Page) =>
   page.evaluate(`(() => {
     const width = document.documentElement.clientWidth;
     const out = [];
-    if (document.documentElement.scrollWidth > width) out.push("the page scrolls sideways: " + document.documentElement.scrollWidth + " px for " + width);
+    const describe = (el) => el.tagName.toLowerCase() + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\\s+/).join(".") : "") + " \\"" + (el.textContent || "").trim().replace(/\\s+/g, " ").slice(0, 80) + "\\"";
+    if (document.documentElement.scrollWidth > width) {
+      // How far each element reaches: its box, or its content where that overflows the box. The furthest wins, and
+      // of those reaching as far, the innermost.
+      let widest = null;
+      for (const el of document.body.querySelectorAll("*")) {
+        const box = el.getBoundingClientRect();
+        if (!box.width) continue;
+        const reach = Math.max(box.right, box.left + el.scrollWidth);
+        if (reach <= width + 0.5) continue;
+        if (!widest || reach > widest.reach + 0.5 || (Math.abs(reach - widest.reach) <= 0.5 && widest.el.contains(el))) widest = { el, reach };
+      }
+      out.push("the page scrolls sideways: " + document.documentElement.scrollWidth + " px for " + width + (widest ? ", widest " + describe(widest.el) + " to " + Math.round(widest.reach) + " px" : ""));
+    }
     for (const el of document.querySelectorAll(".page-head, .stamp, .notice, .btn")) {
       const box = el.getBoundingClientRect();
-      if (box.width && box.right > width + 0.5) out.push((el.className || el.tagName) + " runs off the screen");
+      if (box.width && box.right > width + 0.5) out.push(describe(el) + " runs off the screen");
     }
     return out;
   })()`) as Promise<string[]>;
@@ -151,6 +167,11 @@ async function check(page: Page, taskId: string, shown: Shown) {
       assert.match(((await page.locator(".page-head .lede").textContent()) ?? "").trim(), shown.report.lede, at);
     }
     assert.deepEqual(await overflow(page), [], `${at}: the report page fits`);
+    if (size.width === 390) {
+      // Engines differ on where a URL or a UUID may break, so the line must wrap where none can.
+      await page.evaluate(`document.querySelector(".page-head .lede").textContent = "${"0".repeat(400)}"`);
+      assert.deepEqual(await overflow(page), [], `${at}: a value with no place to break still fits`);
+    }
   }
 }
 
