@@ -21,7 +21,6 @@ import { until } from "./desk-world.ts";
 import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
 
 // The local chain is the only one these desks reach.
-process.env.SA_PAY_CHAINS = "";
 
 const DESK = "http://desk.test";
 const shop = getAddress("0x00000000000000000000000000000000000000b1");
@@ -43,7 +42,7 @@ const freePort = () =>
   });
 
 const configOf = (data: string, env: Record<string, string> = {}) =>
-  loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: data, SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: DESK, SA_OPERATORS: operator.address, ...env });
+  loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PAY_CHAINS: "", SA_DATA_DIR: data, SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: DESK, SA_OPERATORS: operator.address, ...env });
 
 /** A fetch that reaches `desk` in process for the desk's own URLs, as the network would. */
 const reach = (desk: (typeof desks)[number]) =>

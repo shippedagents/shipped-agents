@@ -339,7 +339,7 @@ export function pages(options: PagesOptions) {
   const registry = (() => {
     if (options.chains) return options.chains;
     try {
-      return chainRegistry();
+      return chainRegistry(config.env);
     } catch {
       return null;
     }

@@ -240,5 +240,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A desk started with settings of its own (`loadConfig(env)`, as the tests and the sweep start one) now runs by those
+  settings alone. The run, model-loop, screen, mail, card, network, send, cap, chain, memory and enclave settings were
+  read from the process's environment instead, so a run's token and time limits given that way had no effect.
 - The web app's build sheet keeps a field typed just after a hire link opens on it. It applied the link to the build
   as it stood a moment before, so a title typed in between was dropped and the quote stopped at the missing title.

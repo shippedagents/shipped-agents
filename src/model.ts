@@ -89,13 +89,21 @@ export interface ModelSettings {
   maxTokens: number;
   /** Input tokens at which the API compacts the conversation server-side. */
   compactAt: number;
+  /** Show the model its meter after each round of tool results. */
+  meter?: boolean;
 }
 
 /**
  * Env: `SA_MAX_TOKENS_PER_TURN` (64,000), `SA_COMPACT_AT` (150,000 input tokens), `SA_TASK_MAX_INPUT_TOKENS`
  * (4,000,000, cache reads included) and `SA_TASK_MAX_OUTPUT_TOKENS` (200,000): the last two are a task's ceilings.
+ * `SA_METER`: 1 shows the model its meter.
  */
 export function modelSettings(env: NodeJS.ProcessEnv = process.env) {
+  const flag = (key: string) => {
+    const value = env[key] ?? "0";
+    if (value !== "0" && value !== "1") throw new Error(`${key} is 1 or 0.`);
+    return value === "1";
+  };
   const int = (key: string, fallback: number, min: number) => {
     const value = Number(env[key] ?? fallback);
     if (!Number.isInteger(value) || value < min) throw new Error(`${key} is a whole number of at least ${min}.`);
@@ -106,6 +114,7 @@ export function modelSettings(env: NodeJS.ProcessEnv = process.env) {
     compactAt: int("SA_COMPACT_AT", 150_000, 50_000),
     taskInputTokens: int("SA_TASK_MAX_INPUT_TOKENS", 4_000_000, 100_000),
     taskOutputTokens: int("SA_TASK_MAX_OUTPUT_TOKENS", 200_000, 10_000),
+    meter: flag("SA_METER"),
   };
 }
 
@@ -134,6 +143,9 @@ const MCP_LARGE = 100_000;
 const RESULT_MAX = 120_000;
 const RESULT_END = 2_000;
 const ONLY_DELIVER = "This task is out of budget, so only deliver is accepted now. Call deliver with what you have.";
+
+/** What the system prompt says of the meter, when a run shows it. */
+export const METER_NOTE = "After each round of tool results the runtime appends one line starting [meter]: the desk's own count of this run's turns, context, tokens, cost and minutes, each against its limit where it has one, so you can budget the rest of the work.";
 
 /** A tool result within `RESULT_MAX`, never split inside a character. */
 function bounded(text: string): string {
@@ -190,13 +202,23 @@ export const toolsFor = (specs: ToolSpec[], research: boolean): BetaToolUnion[] 
  * The request a run keeps for its whole life. Only servers that can connect now are kept: one whose secret is not
  * stored stays out, as the skill's text tells the model, rather than joining halfway and changing the tool set.
  */
-function freeze(run: Run): FrozenRequest {
+function freeze(run: Run, meter: boolean): FrozenRequest {
   const resolve = run.mcp?.resolve ?? (() => null);
   const mcp = (run.mcp?.connectors ?? []).filter((c) => c.ready && (c.secret === null || resolve(c.skill, c.secret) !== null));
-  return { system: run.system, tools: toolsFor(run.tools, run.research), mcp: mcp.map((c) => ({ ...c })) };
+  const tools = toolsFor(run.tools, run.research);
+  return meter ? { system: `${run.system}\n\n${METER_NOTE}`, tools, mcp: mcp.map((c) => ({ ...c })), meter } : { system: run.system, tools, mcp: mcp.map((c) => ({ ...c })) };
 }
 
-const fresh = (run: Run, now: number): RunState => ({ version: 1, messages: [{ role: "user", content: run.prompt }], started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: now, request: freeze(run), dropped: [] });
+const fresh = (run: Run, now: number, meter: boolean): RunState => ({ version: 1, messages: [{ role: "user", content: run.prompt }], started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: now, request: freeze(run, meter), dropped: [] });
+
+const count = (n: number) => n.toLocaleString("en");
+
+/** The tokens the model read on one turn: its last iteration's, when the server ran more than one. */
+function contextOf(message: BetaMessage): number {
+  const u = message.usage.iterations?.at(-1) ?? message.usage;
+  const created = "cache_creation_input_tokens" in u ? (u.cache_creation_input_tokens ?? 0) : 0;
+  return u.input_tokens + (u.cache_read_input_tokens ?? 0) + created;
+}
 
 /** An assistant turn the server paused in the middle of its own tool use; sending it back resumes it. */
 const pausedOn = (message: BetaMessageParam) => Array.isArray(message.content) && ["server_tool_use", "mcp_tool_use"].includes((message.content.at(-1) as { type?: string } | undefined)?.type ?? "");
@@ -254,9 +276,9 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     const reply = (output: unknown, isError: boolean) => ({ content: bounded(scrub(JSON.stringify(output)) as string), isError });
     const specs = new Map(run.tools.map((spec) => [spec.name, spec]));
     const limits = run.limits;
-    const state = run.checkpoint?.load() ?? fresh(run, now());
+    const state = run.checkpoint?.load() ?? fresh(run, now(), settings.meter === true);
     // A checkpoint written before requests were frozen: freeze what this process would send.
-    state.request ??= freeze(run);
+    state.request ??= freeze(run, settings.meter === true);
     state.dropped ??= [];
     const frozen = state.request;
     const save = () => {
@@ -329,6 +351,9 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const used = usageOf(message, settings.model);
       state.input += used.input + used.cacheRead + used.write5m + used.write1h;
       state.output += used.output;
+      state.cacheRead = (state.cacheRead ?? 0) + used.cacheRead;
+      state.costNanos = (state.costNanos ?? 0) + used.costNanos;
+      state.context = contextOf(message);
       // Thinking blocks are signed and go back byte for byte; everything else loses any secret value it carries.
       const content = message.content.map((b) => (b.type === "thinking" || b.type === "redacted_thinking" ? b : (scrub(b) as BetaContentBlock)));
       state.messages.push({ role: "assistant", content: content as BetaMessageParam["content"] } as BetaMessageParam);
@@ -374,6 +399,13 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       } else if (state.input >= l.inputTokens * 0.8 || state.output >= l.outputTokens * 0.8 || state.turns >= l.turns * 0.8) {
         notify("budget_80", "Four fifths of this task's model budget is used. Plan to deliver within the next few turns; time_left shows what remains.");
       }
+    }
+
+    /** The meter's line, from the desk's own counts of this run. */
+    function meter(): string {
+      const of = (limit: number | undefined) => (limit === undefined ? "" : ` of ${count(limit)}`);
+      const minutes = limits ? `; ${Math.floor((now() - limits.startedAt) / 60)} of ${Math.round((limits.cutoff - limits.startedAt) / 60)} minutes` : "";
+      return `[meter] turn ${state.turns}${of(limits?.turns)}; context ${count(state.context ?? 0)} tokens; input ${count(state.input)}${of(limits?.inputTokens)} tokens, ${count(state.cacheRead ?? 0)} of them read from cache; output ${count(state.output)}${of(limits?.outputTokens)} tokens; cost $${((state.costNanos ?? 0) / 1e9).toFixed(2)} at the desk's prices${minutes}`;
     }
 
     function goFinal(why: string) {
@@ -444,6 +476,13 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         save();
       }
       const content: BetaToolResultBlockParam[] = uses.map((use) => ({ type: "tool_result", tool_use_id: use.id, content: state.results[use.id]!.content, is_error: state.results[use.id]!.isError }));
+      // The meter goes on the round's last result, so the history is only appended to and the cache holds. A delivered
+      // run is not asked again, so its last round has none: the record shows only lines the model read.
+      if (frozen.meter && !delivered()) {
+        const line = meter();
+        content.at(-1)!.content = `${content.at(-1)!.content as string}\n\n${line}`;
+        run.transcript.add({ type: "meter", text: line });
+      }
       state.messages.push({ role: "user", content });
       state.started = [];
       state.results = {};
@@ -522,8 +561,8 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
 }
 
 export function claudeDriver(config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 4 })): Driver {
-  const { maxTokens, compactAt } = modelSettings();
-  return loopDriver(client.beta.messages as unknown as MessagesApi, { model: config.model.name, effort: config.model.effort, maxTokens, compactAt });
+  const { maxTokens, compactAt, meter } = modelSettings(config.env);
+  return loopDriver(client.beta.messages as unknown as MessagesApi, { model: config.model.name, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });
 }
 
 /** As much of what the model read as `http_request` returns of a body. Past it the record keeps the length and hash. */

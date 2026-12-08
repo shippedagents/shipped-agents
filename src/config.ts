@@ -82,6 +82,12 @@ export interface Config {
   /** Where what needs a person is also sent, as signed JSON, and the shared secret that signs it. */
   alerts: { webhook: string | null; secret: string | null };
   seats: SeatSettings;
+  /**
+   * The settings this config was loaded from. Every other setting the desk reads (the worker's, the model loop's, the
+   * screen's, mail, cards, nets, sends, caps and chains) is read from here, so a desk started with settings of its own,
+   * as the tests and the sweep start one, never mixes them with the process's.
+   */
+  env: NodeJS.ProcessEnv;
 }
 
 /** How a seat's month runs and what its usage costs. Every duration is in seconds and every amount in USDG units. */
@@ -433,6 +439,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       topupMax,
       schedules: { max: int(env, "SA_SEAT_SCHEDULES", 5), perDay: int(env, "SA_SEAT_RUNS_PER_DAY", 12, 1), gap: int(env, "SA_SEAT_SCHEDULE_GAP", 3_600, 60), late: int(env, "SA_SEAT_SCHEDULE_LATE", 1_800, 60) },
     },
+    env,
   };
 }
 

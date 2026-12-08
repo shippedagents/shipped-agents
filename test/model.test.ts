@@ -8,7 +8,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, BetaMessageParam, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { loopDriver, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { loopDriver, METER_NOTE, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { verifyLines } from "../src/lines.ts";
 import { usageOf } from "../src/prices.ts";
 import type { RunState } from "../src/runs.ts";
@@ -608,4 +608,83 @@ test("a summary is one low-effort call with no tools, and a refusal is an error"
   assert.equal(await driver.summarize!("Fold these.", "exchange one"), "The client wants weekly reports.");
   assert.deepEqual([requests[0]!.system, requests[0]!.output_config, requests[0]!.tools, requests[0]!.fallbacks], ["Fold these.", { effort: "low" }, undefined, "default"]);
   await assert.rejects(driver.summarize!("Fold these.", "exchange two"), /declined/);
+});
+
+/** Two turns of tool calls, then a delivery, with token counts large enough to show in the meter. */
+const metered = () => [
+  { content: [use("m1", "notes_write", { name: "plan", text: "x" })], stop_reason: "tool_use", usage: { ...usage(50_000, 2_000), cache_creation_input_tokens: 10_000 } },
+  { content: [use("m2", "http_request", { url: "https://docs.example.com" }), use("m3", "notes_write", { name: "found", text: "y" })], stop_reason: "tool_use", usage: { ...usage(1_000, 3_000), cache_read_input_tokens: 60_000 } },
+  { content: [use("m4", "deliver", { summary: "done" })], stop_reason: "tool_use", usage: usage(500, 400) },
+] as unknown as Reply[];
+
+function meteredRun(meter: boolean | undefined) {
+  const replies = metered();
+  const { api, requests } = stub([...replies]);
+  const t = tools();
+  const tx = transcript(join(temp(), "t.jsonl"));
+  let clock = 1_000;
+  const run = () => loopDriver(api, { ...settings, ...(meter === undefined ? {} : { meter }) }).run({ system: "RULES", prompt: "Do the work.", tools: t.specs, transcript: tx, research: false, checkpoint: memory(), limits: limits(), now: () => clock, onTurn: () => void (clock += 125), delivered: t.delivered });
+  return { run, requests, tx, replies };
+}
+
+const resultsOf = (params: MessageCreateParamsBase) => (params.messages.at(-1)!.content as { content: string }[]).map((r) => r.content);
+
+test("with the meter on, each round's last tool result ends with one line of the desk's own counts, and the transcript keeps the line", async () => {
+  const on = meteredRun(true);
+  assert.equal((await on.run()).stop, "delivered");
+  assert.equal(String((on.requests[0]!.system as { text: string }[])[0]!.text), `RULES\n\n${METER_NOTE}`, "one sentence in the system prompt says what the line is");
+  const lines = on.tx.lines().filter((l) => l.type === "meter").map((l) => (l as { text: string }).text);
+  assert.equal(lines.length, 2, "one line per round of tool results");
+  for (const [round, line] of lines.entries()) {
+    const used = on.replies.slice(0, round + 1).map((r) => usageOf(message(r), "claude-opus-5-5"));
+    const sum = (key: "input" | "output" | "cacheRead" | "write5m" | "write1h" | "costNanos") => used.reduce((n, u) => n + u[key], 0);
+    const last = used.at(-1)!;
+    const minutes = Math.floor((125 * (round + 1)) / 60);
+    assert.equal(line, `[meter] turn ${round + 1} of 40; context ${(last.input + last.cacheRead + last.write5m + last.write1h).toLocaleString("en")} tokens; input ${(sum("input") + sum("cacheRead") + sum("write5m") + sum("write1h")).toLocaleString("en")} of 1,000,000 tokens, ${sum("cacheRead").toLocaleString("en")} of them read from cache; output ${sum("output").toLocaleString("en")} of 100,000 tokens; cost $${(sum("costNanos") / 1e9).toFixed(2)} at the desk's prices; ${minutes} of 150 minutes`);
+    const results = resultsOf(on.requests[round + 1]!);
+    assert.ok(results.at(-1)!.endsWith(`\n\n${line}`), "on the round's last result");
+    assert.ok(results.slice(0, -1).every((r) => !r.includes("[meter]")), "and on no other");
+  }
+  assert.equal(lines[1], "[meter] turn 2 of 40; context 61,000 tokens; input 121,000 of 1,000,000 tokens, 60,000 of them read from cache; output 5,000 of 100,000 tokens; cost $0.37 at the desk's prices; 4 of 150 minutes");
+  assert.equal(verifyLines(on.tx.lines()), null);
+});
+
+test("the meter keeps the history append-only and the cache breakpoints where they were", async () => {
+  const on = meteredRun(true);
+  await on.run();
+  const off = meteredRun(false);
+  await off.run();
+  for (const [i, params] of on.requests.entries()) {
+    assert.deepEqual(params.cache_control, off.requests[i]!.cache_control);
+    assert.deepEqual((params.system as { cache_control?: unknown }[]).map((b) => b.cache_control), (off.requests[i]!.system as { cache_control?: unknown }[]).map((b) => b.cache_control));
+    assert.ok(!JSON.stringify(params.messages).includes("cache_control"), "no breakpoint inside the conversation");
+    const next = on.requests[i + 1];
+    if (next) assert.deepEqual(next.messages.slice(0, params.messages.length), params.messages, "each request starts with the one before it, byte for byte");
+  }
+});
+
+test("with the meter off, or unset, requests and the transcript are what they were before it", async () => {
+  const unset = meteredRun(undefined);
+  await unset.run();
+  const off = meteredRun(false);
+  await off.run();
+  const on = meteredRun(true);
+  await on.run();
+  assert.equal(JSON.stringify(off.requests), JSON.stringify(unset.requests));
+  assert.ok(!JSON.stringify(off.requests).includes("[meter]"));
+  assert.deepEqual(off.requests[0]!.system, [{ type: "text", text: "RULES", cache_control: { type: "ephemeral" } }]);
+  assert.equal(off.tx.lines().filter((l) => l.type === "meter").length, 0);
+  // The meter adds its sentence and its lines, and nothing else.
+  const stripped = JSON.stringify(on.requests).replaceAll(`\\n\\n${METER_NOTE}`, "").replace(/\\n\\n\[meter\][^"]*/g, "");
+  assert.equal(stripped, JSON.stringify(off.requests));
+});
+
+test("a run keeps the meter setting it started with when it resumes", async () => {
+  const checkpoint = memory();
+  const first = setup([{ content: [use("r1", "notes_write", { name: "a", text: "x" })], stop_reason: "tool_use" }, () => Promise.reject(new Anthropic.APIConnectionError({ message: "gone" }))], { checkpoint, limits: limits(), now: () => 2_000 });
+  await assert.rejects(first.go());
+  const { api, requests } = stub([{ content: [use("r2", "deliver", { summary: "done" })], stop_reason: "tool_use" }]);
+  const t = tools();
+  await loopDriver(api, { ...settings, meter: true }).run({ system: "RULES", prompt: "Do the work.", tools: t.specs, transcript: first.tx, research: false, checkpoint, limits: limits(), now: () => 2_000, delivered: t.delivered });
+  assert.ok(!JSON.stringify(requests).includes("[meter]"), "started without the meter, it stays without it");
 });
