@@ -8,6 +8,7 @@ import { USDG } from "../chain.ts";
 import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
 import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { endingLine } from "../client/endings.ts";
 import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
@@ -234,7 +235,8 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     ["Client", task.client],
     ["Engagement", task.engagementId],
     ["Job", task.jobId],
-    ["Report", task.sealed ? `Sealed. ${task.sealed}` : task.report ? `${task.report} (${task.visibility === "public" ? "public" : task.product === "job" ? "for the client and the reviewer" : "for the client"})` : null],
+    // The state line already says why a two-step job's report is held, at each point it can be.
+    ["Report", task.sealed ? (endingLine(task) ? "Sealed" : `Sealed. ${task.sealed}`) : task.report ? `${task.report} (${task.visibility === "public" ? "public" : task.product === "job" ? "for the client and the reviewer" : "for the client"})` : null],
     ["Step one", task.delivery ?? null],
     ["Envelope", task.envelope],
     ["Payment", task.payment ? `${usdgText(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],

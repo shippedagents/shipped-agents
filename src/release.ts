@@ -16,6 +16,8 @@ export function sealedWhy(task: Pick<TaskRow, "id" | "outcome" | "report" | "rel
       return `Nobody ruled before the review window closed, so the client was credited its price and the report stays sealed. ${stepOne}`;
     case "invalid":
       return `The reviewer ruled that the job cannot be judged, which settles as if nobody had ruled, so the report stays sealed. ${stepOne}`;
+    case "accepted":
+      return "The reviewer accepted the work on chain. The desk releases the report to the client and the reviewer within a minute.";
     case "conceded":
     case "unfunded":
       return `The job ended without an acceptance, so the report stays sealed. ${stepOne}`;

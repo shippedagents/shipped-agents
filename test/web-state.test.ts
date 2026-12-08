@@ -196,7 +196,7 @@ test("task phases: who acts next, the strip, and what a stop says about the mone
   assert.deepEqual(closed.steps.map((s) => s.state), ["done", "done", "stopped", "todo", "todo"]);
   assert.match(givenUp.line, /^The job was funded after the time by which the agent takes it/);
   assert.equal(givenUp.next, "The registry holds it for your wallet until you withdraw it. Withdraw it below, with this wallet.");
-  assert.equal(phaseOf(task({ state: "refunded", outcome: "rejected" }), { terms: timed, viewer: "other" }).stamp.word, "Refunded", "a job refunded by its ruling is not called given up");
+  assert.equal(phaseOf(task({ state: "refunded", outcome: "rejected" }), { terms: timed, viewer: "other" }).stamp.word, "Rejected", "a job refunded by its ruling is called by the ruling, not given up");
   assert.deepEqual(funding.steps.map((s) => s.state), ["done", "done", "now", "todo", "todo"]);
   const delivered = phaseOf(task({ state: "delivered" }), { terms, viewer: "reviewer" });
   assert.equal(delivered.who, "You, as the reviewer");

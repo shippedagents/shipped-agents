@@ -7,6 +7,7 @@ import { leaks, routePaths } from "../ops/marker-scan.ts";
 import { A2A_PATH, mountA2a } from "../src/a2a.ts";
 import { signRead } from "../src/access.ts";
 import { createClient, Sealed } from "../src/client.ts";
+import { STEP_ONE_WAITS } from "../src/client/endings.ts";
 import { SEALED_SUMMARY } from "../src/envelope.ts";
 import { COUNCIL_UNAVAILABLE } from "../src/quote.ts";
 import { remoteHiring } from "../src/hiring.ts";
@@ -98,7 +99,11 @@ test("before an acceptance is on chain, no route or client serves the report, it
     clean(`MCP to ${who}`, await mcp(taskId, viewer ?? undefined));
   }
   h.store.db.prepare("delete from rate_buckets").run();
-  clean("A2A GetTask", await a2a(taskId));
+  const said = await a2a(taskId);
+  clean("A2A GetTask", said);
+  assert.ok(said.includes(STEP_ONE_WAITS), "A2A says step one waits for the ruling and the report is sealed");
+  h.store.db.prepare("delete from rate_buckets").run();
+  assert.ok((await mcp(taskId, buyer)).includes(STEP_ONE_WAITS), "and so does the MCP server's task status");
   const view = (await (await h.request(`/v1/tasks/${taskId}`)).json()) as { sealed: string | null };
   assert.match(view.sealed!, /^The report is sealed until the reviewer accepts the work on chain/);
 
