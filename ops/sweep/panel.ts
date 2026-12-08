@@ -12,7 +12,8 @@
 // panel's caps, a payment, a start and the panel, each given on the command line and held under ceilings here; only to
 // the schedule's payees; USDC on Base by the exact scheme only. --pay fork pays the planted product on forks of Base
 // from a key made for the run and thrown away; --pay base pays a real product from the panel's own wallet.
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { closeSync, copyFileSync, existsSync, fsyncSync, linkSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -28,12 +29,12 @@ import { sameSite } from "../../src/tools.ts";
 import { certificates, FORK_USDC, heldOnBase, modelKey, runOne, type Paying, type Product, type RunCaps } from "../sweep.ts";
 import { checkCombined, combine, combinedMarkdown, disagreementsOf, evidenceFor, resultOf, type ModelApi, type Served, type StartRun } from "./combined.ts";
 import { hostOf, PANEL_ENDPOINTS, PANEL_PLANTED } from "./faulty.ts";
-import { lockLedger, payingAccount, payLedger, settle, type Paid, type PayLedger } from "./pay.ts";
+import { lockLedger, PANEL_CEILINGS, payingAccount, payLedger, PayRefused, settle, type Paid, type PayLedger } from "./pay.ts";
 import type { SweepRecord } from "./record.ts";
 import { sealPanel, stepOneMarkdown } from "./seal.ts";
 
-/** The most a panel's caps may be set to, in USDC's smallest unit. */
-export const CEILINGS = { perPayment: 5_000_000n, perStart: 20_000_000n, perPanel: 100_000_000n } as const;
+/** The most a panel's caps may be set to, in USDC's smallest unit; the key holds them there too (ops/sweep/pay.ts). */
+export const CEILINGS = PANEL_CEILINGS;
 
 export interface PanelCaps {
   perPayment: bigint;
@@ -60,11 +61,14 @@ export function capsOf(values: { "per-payment"?: string; "per-start"?: string; "
   return caps;
 }
 
+/** A schedule's id, which names the panel's wallet files: at most 40 lowercase letters, digits and inner dashes, never a path. */
+const SLUG = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
+
 const address = z.string().refine((a) => isAddress(a), "Give an address as 0x and 40 hex digits.").transform((a) => getAddress(a));
 
 const SCHEDULE = z
   .object({
-    id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/, "The id is lowercase letters, digits and dashes, such as acme-2026-12."),
+    id: z.string().regex(SLUG, "The id is a short slug of lowercase letters, digits and dashes, such as acme-2026-12: it names the panel's wallet."),
     product: z.string().min(1).max(100),
     docsUrl: z.url({ protocol: /^https$/, error: "Give the docs as an https URL." }),
     endpoints: z.array(z.object({ method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]), url: z.url({ protocol: /^https$/, error: "Give each endpoint as an https URL." }), what: z.string().min(3).max(200) })).min(1).max(5, "A panel names at most five endpoints."),
@@ -149,25 +153,27 @@ export function startDeskCaps(left: { panel: bigint; start: bigint }, caps: Pane
 
 /** The key a start pays through: the sweep's, held to the panel's caps and the schedule's payees. */
 export function startKey(wallet: PrivateKeyAccount, { ledger, schedule, start, model, caps }: { ledger: PayLedger; schedule: Pick<Schedule, "id" | "payees">; start: number; model: string; caps: PanelCaps }) {
+  if (caps.perPayment > CEILINGS.perPayment || caps.perStart > CEILINGS.perStart || caps.perPanel > CEILINGS.perPanel) throw new PayRefused(`A panel's caps are at most ${usdc(CEILINGS.perPayment)} a payment, ${usdc(CEILINGS.perStart)} a start and ${usdc(CEILINGS.perPanel)} a panel.`);
   return (terms: Parameters<typeof payingAccount>[1]["terms"], fromBlock: bigint) => payingAccount(wallet, { ledger, terms, product: schedule.id, model, fromBlock, caps: { perCall: caps.perPayment, total: caps.perPanel }, panel: { panel: schedule.id, start, perStart: caps.perStart, payees: schedule.payees } });
 }
 
 const dollars = (nanos: number) => (nanos / 1e9).toFixed(2);
 
 /** What the panel would do, as it is read before anything is signed. */
-export function panelPlanText({ schedule, wallet, held, caps, models, budget, signed, rehearsal }: { schedule: Schedule; wallet: Address; held: { usdc: bigint; eth: bigint }; caps: PanelCaps; models: readonly string[]; budget: number; signed: bigint; rehearsal: boolean }): string {
+export function panelPlanText({ schedule, wallet, held, caps, models, budget, signed, rehearsal, need, where }: { schedule: Schedule; wallet: Address; held: { usdc: bigint; eth: bigint }; caps: PanelCaps; models: readonly string[]; budget: number; signed: bigint; rehearsal: boolean; need: bigint; where: { file: string; made: boolean } | null }): string {
   const used = [...new Set(models)];
-  const worst = BigInt(models.length) * caps.perStart < caps.perPanel ? BigInt(models.length) * caps.perStart : caps.perPanel;
   return [
     `A panel of ${models.length} cold ${models.length === 1 ? "start" : "starts"} on ${schedule.product}, from ${schedule.docsUrl}.`,
-    rehearsal ? `A rehearsal on forks of Base, paying the planted product from a wallet made for it, ${wallet}. Each start's fork gives that wallet ${usdc(FORK_USDC)}; nothing it signs is worth anything on Base itself.` : `Real payments on Base, from the panel's wallet ${wallet}. It holds ${usdc(held.usdc)} and ${formatUnits(held.eth, 18)} ETH on Base. Sellers settle the payments, so it needs no ETH.`,
+    rehearsal
+      ? `A rehearsal on forks of Base, paying the planted product from a wallet made for it, ${wallet}. Each start's fork gives that wallet ${usdc(FORK_USDC)}; nothing it signs is worth anything on Base itself.`
+      : `Real payments on Base, from this panel's own wallet ${wallet} (${where!.file}${where!.made ? ", made just now" : ""}), which pays for schedule ${schedule.id} and no other. It holds ${usdc(held.usdc)} and ${formatUnits(held.eth, 18)} ETH on Base. Sellers settle the payments, so it needs no ETH.`,
     "",
     `Endpoints (${schedule.endpoints.length}):`,
     ...schedule.endpoints.map((e, i) => `  ${i + 1}. ${e.method} ${e.url}`),
     `Payees, the only ones it pays (${schedule.payees.length}): ${schedule.payees.join(", ")}.`,
     `Caps, held at the key: at most ${usdc(caps.perPayment)} a payment, ${usdc(caps.perStart)} a start and ${usdc(caps.perPanel)} for the panel, in USDC on Base by the exact scheme only (ceilings ${usdc(CEILINGS.perPayment)}, ${usdc(CEILINGS.perStart)} and ${usdc(CEILINGS.perPanel)}). Signed for this panel so far: ${usdc(signed)}.`,
     `Starts: ${models.map((m, i) => `${i + 1} on ${m}`).join(", ")}.`,
-    `Worst case in payments: ${usdc(worst)}.`,
+    `Worst case in payments: ${usdc(need)}, what this panel can still pay${signed ? ` after the ${usdc(signed)} it signed for already` : ""}.${rehearsal ? "" : held.usdc < need ? ` The wallet holds ${usdc(need - held.usdc)} less than that.` : " The wallet covers it."}`,
     `Model use: at most ${budget.toFixed(2)} US dollars. A start's worst case is ${used.map((m) => `${dollars(startWorstNanos(m))} on ${m}`).join(" and ")}, so a start runs only while that fits what is left.`,
   ].join("\n");
 }
@@ -182,32 +188,66 @@ export function panelPaidText(entries: readonly Paid[], caps: PanelCaps, rehears
   return [...lines, "", `Paid for this panel: ${usdc(paid)} of its ${usdc(caps.perPanel)} cap.`].join("\n");
 }
 
-const panelWallet = () => join(homedir(), ".config", "shipped", "panel-wallet.key");
-const panelLedger = () => join(homedir(), ".config", "shipped", "panel-wallet.ledger.jsonl");
+/** Where the panel for schedule `id` keeps its key and its ledger: a pair of its own, so no two panels share funds or a cap. */
+export function panelFiles(id: string) {
+  if (!SLUG.test(id)) throw new Error(`The schedule's id ${JSON.stringify(id)} is not a short slug of lowercase letters, digits and dashes, so it cannot name the panel's wallet.`);
+  const dir = join(homedir(), ".config", "shipped");
+  return { dir, key: join(dir, `panel-wallet-${id}.key`), ledger: join(dir, `panel-wallet-${id}.ledger.jsonl`) };
+}
 
 /**
- * The wallet a panel pays from. A rehearsal gets one made for it and thrown away; only a real panel reads, or first
- * makes, the panel's own, and a dry run only reads it.
+ * Writes a new key to `file` unless one is there. The key goes to a temporary file in the same folder, readable by its
+ * owner only and flushed to disk, which is then linked into place, so a crash leaves either no key file or a whole one.
  */
-export function panelPayments(mode: "fork" | "base", out: string, dryRun: boolean): { wallet: PrivateKeyAccount | null; ledger: string } {
-  if (mode === "fork") return { wallet: privateKeyToAccount(generatePrivateKey()), ledger: join(out, "pay-ledger.jsonl") };
-  const file = panelWallet();
-  if (!dryRun) {
-    mkdirSync(join(homedir(), ".config", "shipped"), { recursive: true, mode: 0o700 });
+export function makeKey(file: string, fill: (fd: number, text: string) => void = (fd, text) => void writeSync(fd, text)): boolean {
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    const fd = openSync(tmp, "wx", 0o600);
     try {
-      writeFileSync(file, `${generatePrivateKey()}\n`, { mode: 0o600, flag: "wx" });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      fill(fd, `${generatePrivateKey()}\n`);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
     }
+    try {
+      linkSync(tmp, file);
+      return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+      throw error;
+    }
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+/**
+ * The wallet a panel pays from. A rehearsal gets one made for it and thrown away. A real panel has its own, named by
+ * the schedule's id: a dry run only reads it, and a real run makes it the first time.
+ */
+export function panelPayments(mode: "fork" | "base", out: string, dryRun: boolean, id: string): { wallet: PrivateKeyAccount | null; ledger: string; made: boolean } {
+  if (mode === "fork") return { wallet: privateKeyToAccount(generatePrivateKey()), ledger: join(out, "pay-ledger.jsonl"), made: false };
+  const files = panelFiles(id);
+  let made = false;
+  if (!dryRun) {
+    mkdirSync(files.dir, { recursive: true, mode: 0o700 });
+    made = makeKey(files.key);
   }
   let key: string;
   try {
-    key = readFileSync(file, "utf8").trim();
+    key = readFileSync(files.key, "utf8").trim();
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { wallet: null, ledger: panelLedger() };
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { wallet: null, ledger: files.ledger, made };
     throw error;
   }
-  return { wallet: privateKeyToAccount(key as Hex), ledger: panelLedger() };
+  return { wallet: privateKeyToAccount(key as Hex), ledger: files.ledger, made };
+}
+
+/** What the panel can still pay: its cap less what it signed, and no more than its starts still to run at their cap. */
+export function worstLeft(caps: PanelCaps, signed: bigint, starts: number): bigint {
+  const left = caps.perPanel > signed ? caps.perPanel - signed : 0n;
+  const byStarts = BigInt(starts) * caps.perStart;
+  return byStarts < left ? byStarts : left;
 }
 
 interface Spend {
@@ -229,7 +269,7 @@ export function startsIn(dir: string, models: readonly string[]): StartRun[] {
 }
 
 export async function panelMain(args: string[], { held: readHeld = heldOnBase, api }: { held?: typeof heldOnBase; api?: ModelApi } = {}) {
-  const { values } = parseArgs({ args, options: { panel: { type: "string" }, starts: { type: "string", default: "5" }, models: { type: "string", default: "claude-opus-5-5,claude-fable-5-2" }, out: { type: "string" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, "per-payment": { type: "string" }, "per-start": { type: "string" }, "per-panel": { type: "string" }, budget: { type: "string", default: "60" }, port: { type: "string", default: "8681" }, again: { type: "string", multiple: true } } });
+  const { values } = parseArgs({ args, options: { panel: { type: "string" }, starts: { type: "string", default: "5" }, models: { type: "string", default: "claude-opus-5-5,claude-fable-5-2" }, out: { type: "string" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, "per-payment": { type: "string" }, "per-start": { type: "string" }, "per-panel": { type: "string" }, budget: { type: "string", default: "60" }, port: { type: "string", default: "8681" }, again: { type: "string", multiple: true }, "allow-short": { type: "boolean", default: false } } });
   const planted = values.panel === "planted";
   if (!values.out) throw new Error("--out is required: the panel's folder, where each start's record and report and the combined report go.");
   if (values.pay !== "fork" && values.pay !== "base") throw new Error("A panel pays the product: --pay fork for the planted product, on forks of Base, or --pay base for a real one.");
@@ -260,27 +300,32 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
 
   const mode = values.pay;
   const rehearsal = mode === "fork";
-  const money = panelPayments(mode, out, values["dry-run"]);
+  const money = panelPayments(mode, out, values["dry-run"], schedule.id);
+  const where = rehearsal ? "" : panelFiles(schedule.id).key.replace(homedir(), "~");
   if (!money.wallet) {
-    say(`No panel wallet exists yet (${panelWallet().replace(homedir(), "~")}): the real run makes one, and it holds nothing until it is funded.`);
+    say(`This panel's wallet, for ${schedule.id}, does not exist yet (${where}): the real run makes it and stops for it to be funded.`);
     return;
   }
   const wallet = money.wallet;
+  const again = new Set(values.again ?? []);
+  const toRun = models.filter((_, i) => again.has(String(i + 1)) || !existsSync(join(dir, `start-${i + 1}.record.json`))).length;
   const ledger = payLedger(money.ledger);
   // One paid run at a time holds the ledger, from before it reads the totals until it ends; a dry run only reads.
   const release = values["dry-run"] ? () => {} : lockLedger(ledger.file);
   try {
     const held = rehearsal ? { usdc: FORK_USDC, eth: 0n } : await readHeld(wallet.address);
     const signed = ledger.committed((e) => e.panel === schedule.id);
-    const plan = panelPlanText({ schedule, wallet: wallet.address, held, caps, models, budget, signed, rehearsal });
+    const need = worstLeft(caps, signed, toRun);
+    const plan = panelPlanText({ schedule, wallet: wallet.address, held, caps, models, budget, signed, rehearsal, need, where: rehearsal ? null : { file: where, made: money.made } });
     writeFileSync(join(out, "plan.md"), `${plan}\n`);
     say(plan);
     if (values["dry-run"]) {
       say("\nDry run: nothing was signed and nothing was sent.");
       return;
     }
-    if (held.usdc === 0n) {
-      say("\nThe wallet holds no USDC on Base, so nothing was run.");
+    // A wallet that holds less than the panel can still pay stops it here, unless the owner chose to run short.
+    if (!rehearsal && held.usdc < need && !values["allow-short"]) {
+      say(`\nThe wallet ${wallet.address} holds ${usdc(held.usdc)} on Base, less than the ${usdc(need)} this panel can still pay, so nothing was run. Send it ${usdc(need - held.usdc)} on Base and run the same command again, or add --allow-short to run anyway: each start then begins only while the wallet holds its whole cap.`);
       process.exitCode = 1;
       return;
     }
@@ -293,7 +338,6 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
       spend.runs.push({ id, model, nanos, at: new Date().toISOString() });
       writeFileSync(spendFile, `${JSON.stringify(spend, null, 2)}\n`);
     };
-    const again = new Set(values.again ?? []);
     const product: Product & { planted?: typeof PANEL_PLANTED } = { id: schedule.id, name: schedule.product, operator: "", docsUrl: schedule.docsUrl, firstCall: { method: schedule.endpoints[0]!.method, url: schedule.endpoints[0]!.url, what: "" }, ...(planted ? { planted: PANEL_PLANTED } : {}) };
     const certDir = mkdtempSync(join(tmpdir(), "panel-tls-"));
     const tls = certificates(certDir);
@@ -316,8 +360,8 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
         }
         if (!rehearsal) {
           const now = (await readHeld(wallet.address)).usdc;
-          if (now === 0n) {
-            say(`Stopped before start ${n}: the wallet holds no USDC on Base.`);
+          if (now < left.start) {
+            say(`Stopped before start ${n}: the wallet holds ${usdc(now)} on Base, less than the ${usdc(left.start)} the start may pay.`);
             break;
           }
         }

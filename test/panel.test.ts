@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -13,11 +13,13 @@ import { checkDelivery } from "../src/delivery.ts";
 import { checkReport as checkEnvelope, envelopeOf } from "../src/envelope.ts";
 import { verifyLines, type Line, type Step } from "../src/lines.ts";
 import { checkCombined, combine, combinedMarkdown, disagreementsOf, endpointOf, evidenceFor, resultOf, unbacked, type Disagreement, type ModelApi, type Served, type StartRun } from "../ops/sweep/combined.ts";
-import { capsOf, CEILINGS, leftOf, modelsFor, panelBrief, panelMain, plantedSchedule, scheduleOf, startDeskCaps, startKey, startWorstNanos } from "../ops/sweep/panel.ts";
-import { payLedger, termsSeen } from "../ops/sweep/pay.ts";
+import { capsOf, CEILINGS, leftOf, makeKey, modelsFor, panelBrief, panelFiles, panelMain, plantedSchedule, scheduleOf, startDeskCaps, startKey, startWorstNanos, worstLeft } from "../ops/sweep/panel.ts";
+import { payingAccount, payLedger, termsSeen } from "../ops/sweep/pay.ts";
+import { baseOffer, cleanup, context, dataSkill, mockSeller, output, seller, USDC_RULE, USDG_RULE } from "./tool-world.ts";
 import { sealPanel, stepOneMarkdown } from "../ops/sweep/seal.ts";
 
 const dirs: string[] = [];
+after(cleanup);
 after(() => {
   for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
 });
@@ -31,6 +33,7 @@ const ORIGIN = "https://fir.example.com";
 const P1 = getAddress("0x1111111111111111111111111111111111111111");
 const P2 = getAddress("0x2222222222222222222222222222222222222222");
 const OTHER = getAddress("0x3333333333333333333333333333333333333333");
+const SELLER = getAddress(seller);
 const NOW = 1_800_000_000;
 const nonce = () => `0x${randomBytes(32).toString("hex")}` as Hash;
 const tx = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hash;
@@ -321,40 +324,153 @@ test("a panel pays: --pay fork on the planted product only, --pay base on a real
   });
 });
 
-test("a dry run makes no key, signs nothing, writes no ledger and holds nothing, and prints the plan", async () => {
+/** Every line `work` prints. */
+async function said(work: () => Promise<unknown>): Promise<string> {
+  const lines: string[] = [];
+  const log = console.log;
+  const code = process.exitCode;
+  console.log = (...parts: unknown[]) => void lines.push(parts.join(" "));
+  try {
+    await work();
+  } finally {
+    console.log = log;
+    // A run that stops sets the process's exit code, as the command line needs; the test runner would read it as a failure.
+    process.exitCode = code;
+  }
+  return lines.join("\n");
+}
+
+const held = (usdc: bigint) => async () => ({ usdc, eth: 0n, reads: null as never });
+
+test("a dry run says which wallet the panel's id uses and whether it exists, and makes, signs, writes and locks nothing", async () => {
   await withHome(async (home) => {
     const file = join(home, "schedule.json");
     writeFileSync(file, JSON.stringify(schedule));
     const out = join(home, "out");
-    const said: string[] = [];
-    const log = console.log;
-    console.log = (line: string) => said.push(line);
-    try {
-      await panelMain(["--panel", file, "--pay", "base", "--dry-run", "--out", out, ...caps], { held: async () => assert.fail("no wallet, so nothing is read") });
-      const shipped = join(home, ".config", "shipped");
-      assert.match(said.join("\n"), /No panel wallet exists yet/);
-      assert.equal(existsSync(join(shipped, "panel-wallet.key")), false, "a dry run makes no key");
-      mkdirSync(shipped, { recursive: true });
-      writeFileSync(join(shipped, "panel-wallet.key"), `${generatePrivateKey()}\n`, { mode: 0o600 });
-      said.length = 0;
-      await panelMain(["--panel", file, "--pay", "base", "--dry-run", "--out", out, ...caps], { held: async () => ({ usdc: 12_000_000n, eth: 0n, reads: null as never }) });
-      const text = said.join("\n");
-      for (const line of [/A panel of 5 cold starts on Fir Markets/, /It holds 12 USDC and 0 ETH on Base/, /Payees, the only ones it pays \(2\): 0x1111111111111111111111111111111111111111, 0x2222222222222222222222222222222222222222\./, /at most 5 USDC a payment, 20 USDC a start and 100 USDC for the panel/, /Starts: 1 on claude-opus-5-5, 2 on claude-fable-5-2, 3 on claude-opus-5-5/, /Worst case in payments: 100 USDC/, /Dry run: nothing was signed and nothing was sent\./]) assert.match(text, line);
-      assert.deepEqual(readdirSync(shipped).sort(), ["panel-wallet.key"], "no ledger and no lock");
-    } finally {
-      console.log = log;
+    const shipped = join(home, ".config", "shipped");
+    const none = await said(() => panelMain(["--panel", file, "--pay", "base", "--dry-run", "--out", out, ...caps], { held: async () => assert.fail("no wallet, so nothing is read") }));
+    assert.match(none, /This panel's wallet, for fir-2026-12, does not exist yet \(~\/\.config\/shipped\/panel-wallet-fir-2026-12\.key\): the real run makes it/);
+    assert.equal(existsSync(shipped), false, "a dry run makes no key");
+    mkdirSync(shipped, { recursive: true });
+    makeKey(join(shipped, "panel-wallet-fir-2026-12.key"));
+    const text = await said(() => panelMain(["--panel", file, "--pay", "base", "--dry-run", "--out", out, ...caps], { held: held(12_000_000n) }));
+    for (const line of [/A panel of 5 cold starts on Fir Markets/, /from this panel's own wallet 0x[0-9a-fA-F]{40} \(~\/\.config\/shipped\/panel-wallet-fir-2026-12\.key\), which pays for schedule fir-2026-12 and no other\. It holds 12 USDC and 0 ETH on Base/, /Payees, the only ones it pays \(2\): 0x1111111111111111111111111111111111111111, 0x2222222222222222222222222222222222222222\./, /at most 5 USDC a payment, 20 USDC a start and 100 USDC for the panel/, /Starts: 1 on claude-opus-5-5, 2 on claude-fable-5-2, 3 on claude-opus-5-5/, /Worst case in payments: 100 USDC, what this panel can still pay\. The wallet holds 88 USDC less than that\./, /Dry run: nothing was signed and nothing was sent\./]) assert.match(text, line);
+    assert.deepEqual(readdirSync(shipped).sort(), ["panel-wallet-fir-2026-12.key"], "no ledger and no lock");
+  });
+});
+
+test("each panel has its own wallet, named by its schedule's id, so a renamed or second panel starts with an empty one", async () => {
+  await withHome(async (home) => {
+    const run = async (id: string, money: bigint) => {
+      const file = join(home, `${id}.json`);
+      writeFileSync(file, JSON.stringify({ ...schedule, id }));
+      return said(() => panelMain(["--panel", file, "--pay", "base", "--out", join(home, id), ...caps], { held: held(money) }));
+    };
+    // A real run makes the wallet, says where to send what, and stops: it holds less than the panel can pay.
+    const first = await run("acme-2026-12", 0n);
+    assert.match(first, /this panel's own wallet (0x[0-9a-fA-F]{40}) \(~\/\.config\/shipped\/panel-wallet-acme-2026-12\.key, made just now\)/);
+    assert.match(first, /holds 0 USDC on Base, less than the 100 USDC this panel can still pay, so nothing was run\. Send it 100 USDC on Base/);
+    const again = await run("acme-2026-12", 0n);
+    const address = (text: string) => /own wallet (0x[0-9a-fA-F]{40})/.exec(text)![1];
+    assert.equal(address(again), address(first), "the same id keeps its wallet");
+    assert.doesNotMatch(again, /made just now/);
+    const renamed = await run("acme-2026-12b", 0n);
+    assert.notEqual(address(renamed), address(first), "a renamed id is a new wallet, with nothing in it");
+    assert.notEqual(panelFiles("acme-2026-12").ledger, panelFiles("acme-2026-12b").ledger, "and a ledger of its own");
+    assert.equal(statSync(panelFiles("acme-2026-12").key).mode & 0o777, 0o600);
+    for (const id of ["../acme", "acme/2026", "Acme", "-acme", "acme-", "a".repeat(41), ""]) {
+      assert.throws(() => panelFiles(id), /not a short slug/);
+      assert.throws(() => scheduleOf(JSON.stringify({ ...schedule, id })), /short slug/);
     }
   });
+});
+
+test("a panel whose wallet holds less than it can still pay runs only when the owner says so", async () => {
+  await withHome(async (home) => {
+    const file = join(home, "schedule.json");
+    writeFileSync(file, JSON.stringify(schedule));
+    const out = join(home, "out");
+    const short = await said(() => panelMain(["--panel", file, "--pay", "base", "--out", out, ...caps], { held: held(99_999_999n) }));
+    assert.match(short, /less than the 100 USDC this panel can still pay, so nothing was run\. Send it 0\.000001 USDC/);
+    // Past the check, the run goes on to the model: here there is no model key, which is as far as a test goes.
+    await assert.rejects(panelMain(["--panel", file, "--pay", "base", "--out", out, ...caps, "--allow-short"], { held: held(99_999_999n) }), /No model key/);
+    await assert.rejects(panelMain(["--panel", file, "--pay", "base", "--out", out, ...caps], { held: held(100_000_000n) }), /No model key/);
+    assert.equal(worstLeft(CAPS, 0n, 5), 100_000_000n);
+    assert.equal(worstLeft(CAPS, 0n, 2), 40_000_000n, "two starts left can pay two starts' caps");
+    assert.equal(worstLeft(CAPS, 95_000_000n, 5), 5_000_000n, "and never past what the panel has left");
+  });
+});
+
+test("a key file is whole or absent: written to a temporary file, flushed, then linked into place", () => {
+  const dir = scratch();
+  const file = join(dir, "panel-wallet-x.key");
+  assert.throws(() => makeKey(file, () => assert.fail("the disk filled up mid-write")), /disk filled up/);
+  assert.deepEqual(readdirSync(dir), [], "no key file and no temporary file are left behind");
+  assert.equal(makeKey(file), true);
+  const key = readFileSync(file, "utf8");
+  assert.match(key, /^0x[0-9a-f]{64}\n$/);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.equal(makeKey(file), false, "a key already there is kept");
+  assert.equal(readFileSync(file, "utf8"), key);
+  assert.deepEqual(readdirSync(dir), ["panel-wallet-x.key"]);
 });
 
 test("a paid panel takes the ledger's lock first, so two at once cannot pay twice", async () => {
   await withHome(async (home) => {
     const shipped = join(home, ".config", "shipped");
     mkdirSync(shipped, { recursive: true });
-    writeFileSync(join(shipped, "panel-wallet.key"), `${generatePrivateKey()}\n`, { mode: 0o600 });
-    writeFileSync(join(shipped, "panel-wallet.ledger.jsonl.lock"), "4242 2026-12-08T10:00:00.000Z\n");
+    makeKey(join(shipped, "panel-wallet-fir-2026-12.key"));
+    writeFileSync(join(shipped, "panel-wallet-fir-2026-12.ledger.jsonl.lock"), "4242 2026-12-08T10:00:00.000Z\n");
     const file = join(home, "schedule.json");
     writeFileSync(file, JSON.stringify(schedule));
     await assert.rejects(panelMain(["--panel", file, "--pay", "base", "--out", join(home, "out"), ...caps], { held: async () => assert.fail("the lock comes before any read") }), /Another paid run holds the ledger \(4242 /);
   });
+});
+
+test("the ceilings hold at the key, whatever caps its caller passes", () => {
+  const wallet = privateKeyToAccount(generatePrivateKey());
+  const ledger = payLedger(join(scratch(), "ledger.jsonl"));
+  const terms = termsSeen([schedule.docsUrl]);
+  const key = (caps: { perCall: bigint; total: bigint }, perStart: bigint) => () => payingAccount(wallet, { ledger, terms, product: schedule.id, model: "m", fromBlock: 1n, caps, panel: { panel: schedule.id, start: 1, perStart, payees: schedule.payees } });
+  assert.doesNotThrow(key({ perCall: 5_000_000n, total: 100_000_000n }, 20_000_000n));
+  assert.throws(key({ perCall: 5_000_001n, total: 100_000_000n }, 20_000_000n), /takes no caps over its ceilings of 5 USDC a payment, 20 USDC a start and 100 USDC a panel: it was given 5\.000001 USDC a payment/);
+  assert.throws(key({ perCall: 5_000_000n, total: 100_000_000n }, 20_000_001n), /it was given 20\.000001 USDC a start/);
+  assert.throws(key({ perCall: 5_000_000n, total: 100_000_001n }, 20_000_000n), /it was given 100\.000001 USDC a panel/);
+  for (const over of [{ ...CAPS, perPayment: 6_000_000n }, { ...CAPS, perStart: 21_000_000n }, { ...CAPS, perPanel: 101_000_000n }]) assert.throws(() => startKey(wallet, { ledger, schedule, start: 1, model: "m", caps: over }), /A panel's caps are at most 5 USDC a payment, 20 USDC a start and 100 USDC a panel/);
+});
+
+test("a panel's payment goes through http_request and the x402 library to the panel's key, and the agent's key signs nothing", async () => {
+  const panelKey = privateKeyToAccount(generatePrivateKey());
+  const hash = `0x${"cd".repeat(32)}` as Hash;
+  const skill = { skills: [{ ...dataSkill, spend: [USDG_RULE, USDC_RULE].map((r) => ({ chainId: r.chainId, asset: r.asset, perCall: 10n ** 30n, perJob: 10n ** 30n })) }] };
+  const world = (payees: readonly Address[], caps = CAPS) => {
+    const ledger = payLedger(join(scratch(), "ledger.jsonl"));
+    const terms = termsSeen(["https://api.acme.test/"]);
+    const shop = mockSeller([baseOffer({ amount: "50000" })], { success: true, transaction: hash, network: "eip155:8453", payer: panelKey.address });
+    const watched = { ...shop, handler: async (request: Request) => {
+      const res = await shop.handler(request);
+      terms.note(request.url, res);
+      return res;
+    } };
+    const payer = { chainId: 8453, account: startKey(panelKey, { ledger, schedule: { id: "acme-2026-12", payees: [...payees] }, start: 2, model: "m", caps })(terms, 1n) };
+    return { ledger, shop, ...context({ ...skill, payer }, { rules: [USDG_RULE, USDC_RULE], seller: watched, chains: [{ id: 8453, balance: 1_000_000n }], homeBalance: 0n }) };
+  };
+
+  const paid = world([SELLER]);
+  const result = await paid.call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows the brief needs", skill: "acme-data" });
+  assert.equal(result.ok, true, JSON.stringify(result.output));
+  assert.ok(output(result).paid, JSON.stringify(result.output));
+  assert.deepEqual([(output(result).paid as { chain: string }).chain, (output(result).paid as { status: string }).status], ["Base", "settled"]);
+  const [seen] = paid.shop.seen;
+  assert.equal(getAddress(seen!.authorization.from), panelKey.address, "the panel's key signed, not the agent");
+  const [entry] = paid.ledger.entries();
+  assert.deepEqual([entry!.nonce, entry!.amount, entry!.panel, entry!.start, entry!.payee], [seen!.authorization.nonce, "50000", "acme-2026-12", 2, SELLER]);
+
+  // The key's own refusals come back the same way, and nothing reaches the seller: a payee the schedule does not name,
+  // and a start's cap below the price.
+  for (const [refused, why] of [[world([P2]), /it pays 0x00000000000000000000000000000000000000B1, which the panel's schedule does not name/i], [world([SELLER], { ...CAPS, perStart: 40_000n }), /past the 0\.04 USDC a start may pay/]] as const) {
+    const out = output(await refused.call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows the brief needs", skill: "acme-data" }));
+    assert.match(String(out.refused), why);
+    assert.deepEqual([refused.shop.seen.length, refused.ledger.entries().length], [0, 0]);
+  }
 });

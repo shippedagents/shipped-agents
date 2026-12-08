@@ -16,6 +16,8 @@ import { writeAtomic } from "../../src/seal.ts";
 
 /** In USDC's smallest unit, six decimals. */
 export const PAY_CAPS = { perCall: 100_000n, total: 3_000_000n };
+/** The most any panel's caps may be, whoever sets them: 5 USDC a payment, 20 a start and 100 a panel. */
+export const PANEL_CEILINGS = { perPayment: 5_000_000n, perStart: 20_000_000n, perPanel: 100_000_000n } as const;
 /** The longest a signed authorization stays valid, so one that was never used stops counting soon after. */
 export const PAY_WINDOW_SECONDS = 900;
 const USDC_DOMAIN = { name: "USD Coin", version: "2" };
@@ -189,6 +191,11 @@ export function payingAccount(account: PrivateKeyAccount, { ledger, terms, produ
   const refuse = (why: string): never => {
     throw new PayRefused(`The ${panel ? "panel" : "sweep"}'s wallet refused to sign: ${why}.`);
   };
+  // A panel's caps are held under the ceilings here, at the key, whatever its caller passes.
+  if (panel) {
+    const over = [caps.perCall > PANEL_CEILINGS.perPayment && `${usdc(caps.perCall)} a payment`, panel.perStart > PANEL_CEILINGS.perStart && `${usdc(panel.perStart)} a start`, caps.total > PANEL_CEILINGS.perPanel && `${usdc(caps.total)} a panel`].filter(Boolean);
+    if (over.length) throw new PayRefused(`The panel's wallet takes no caps over its ceilings of ${usdc(PANEL_CEILINGS.perPayment)} a payment, ${usdc(PANEL_CEILINGS.perStart)} a start and ${usdc(PANEL_CEILINGS.perPanel)} a panel: it was given ${over.join(" and ")}.`);
+  }
   const whole = (value: unknown) => (typeof value === "bigint" ? value : /^\d+$/.test(String(value)) ? BigInt(String(value)) : refuse("an amount in it is not a whole number"));
   const address = (value: unknown) => (isAddress(String(value)) ? getAddress(String(value)) : refuse("an address in it is not one"));
 
