@@ -3,6 +3,7 @@ import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { formatUnits } from "viem";
 import { decodePaymentRequiredHeader, encodePaymentSignatureHeader } from "@x402/core/http";
+import { endingLine } from "./client/endings.ts";
 import { DeskError } from "./desk.ts";
 import { remoteHiring, type Hiring, type QuoteView, type TaskView } from "./hiring.ts";
 import { inProcess } from "./mcp.ts";
@@ -78,6 +79,7 @@ function signStep(quote: QuoteView) {
 
 /** A desk task as the A2A state a client acts on. A job's delivery waits for its reviewer, so it is not complete yet. */
 function stateOf(t: TaskView): { state: State; say: string } {
+  const ending = endingLine(t);
   switch (t.state) {
     case "paying":
       return { state: "working", say: "The payment is settling. The engagement opens once it lands." };
@@ -88,11 +90,11 @@ function stateOf(t: TaskView): { state: State; say: string } {
     case "working":
       return { state: "working", say: t.product === "seat" ? "The seat is active. Instruct it over the seat API." : "The agent is working." };
     case "delivered":
-      return t.product === "job" ? { state: "input-required", say: "The report is delivered. The reviewer accepts or rejects it on Shipped." } : { state: "completed", say: "The report is delivered." };
+      return t.product === "job" ? { state: "input-required", say: ending ?? "The report is delivered. The reviewer accepts or rejects it on Shipped." } : { state: "completed", say: "The report is delivered." };
     case "paid":
-      return { state: "completed", say: "The reviewer accepted the work and the agent was paid." };
+      return { state: "completed", say: ending ?? "The reviewer accepted the work and the agent was paid." };
     case "refunded":
-      return { state: "failed", say: "The job's money went back to the client." };
+      return { state: "failed", say: ending ?? "The job's money went back to the client." };
     case "ended":
       return { state: "completed", say: "The seat ended." };
     default:

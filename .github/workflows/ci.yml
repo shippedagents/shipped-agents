@@ -84,7 +84,7 @@ jobs:
       - run: npm ci --ignore-scripts
       - name: Install the ${{ matrix.engine }} that playwright-core expects
         run: npx playwright-core install --with-deps ${{ matrix.engine }}
-      - run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/web-browser.test.ts test/web-dev-wallet.test.ts test/web-boundary.test.ts test/web-mail.test.ts test/web-phone.test.ts test/web-a11y.test.ts
+      - run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/web-browser.test.ts test/web-dev-wallet.test.ts test/web-boundary.test.ts test/web-mail.test.ts test/web-phone.test.ts test/web-a11y.test.ts test/web-endings.test.ts
         env:
           WEB_BROWSER: ${{ matrix.engine }}
 
