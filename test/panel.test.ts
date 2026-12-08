@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
@@ -406,12 +406,21 @@ test("a key file is whole or absent: written to a temporary file, flushed, then 
   const file = join(dir, "panel-wallet-x.key");
   assert.throws(() => makeKey(file, () => assert.fail("the disk filled up mid-write")), /disk filled up/);
   assert.deepEqual(readdirSync(dir), [], "no key file and no temporary file are left behind");
+  /** The key file's text and permissions, read through one open file. */
+  const opened = () => {
+    const fd = openSync(file, "r");
+    try {
+      return { text: readFileSync(fd, "utf8"), mode: fstatSync(fd).mode & 0o777 };
+    } finally {
+      closeSync(fd);
+    }
+  };
   assert.equal(makeKey(file), true);
-  const key = readFileSync(file, "utf8");
-  assert.match(key, /^0x[0-9a-f]{64}\n$/);
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const made = opened();
+  assert.match(made.text, /^0x[0-9a-f]{64}\n$/);
+  assert.equal(made.mode, 0o600);
   assert.equal(makeKey(file), false, "a key already there is kept");
-  assert.equal(readFileSync(file, "utf8"), key);
+  assert.deepEqual(opened(), made);
   assert.deepEqual(readdirSync(dir), ["panel-wallet-x.key"]);
 });
 
