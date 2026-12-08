@@ -85,9 +85,11 @@ export interface Config {
   /**
    * The settings this config was loaded from. Every other setting the desk reads (the worker's, the model loop's, the
    * screen's, mail, cards, nets, sends, caps and chains) is read from here, so a desk started with settings of its own,
-   * as the tests and the sweep start one, never mixes them with the process's.
+   * as the tests and the sweep start one, never mixes them with the process's. Not enumerable, so a spread or
+   * `JSON.stringify` of the config never carries the environment, secrets included; a copy made by spreading has none,
+   * and its readers fall back to the process's settings, as `loadConfig()` with no argument does.
    */
-  env: NodeJS.ProcessEnv;
+  readonly env?: NodeJS.ProcessEnv;
 }
 
 /** How a seat's month runs and what its usage costs. Every duration is in seconds and every amount in USDG units. */
@@ -385,7 +387,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (topupMin > topupMax) throw new Error("SA_TOPUP_MIN is above SA_TOPUP_MAX, so no top-up could be ordered.");
   const priced = prices(env, dev);
   const bondShare = bondBps(env);
-  return {
+  const config: Config = {
     dataDir,
     dev,
     host,
@@ -439,8 +441,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       topupMax,
       schedules: { max: int(env, "SA_SEAT_SCHEDULES", 5), perDay: int(env, "SA_SEAT_RUNS_PER_DAY", 12, 1), gap: int(env, "SA_SEAT_SCHEDULE_GAP", 3_600, 60), late: int(env, "SA_SEAT_SCHEDULE_LATE", 1_800, 60) },
     },
-    env,
   };
+  return Object.defineProperty(config, "env", { value: env, enumerable: false });
 }
 
 function percent(env: NodeJS.ProcessEnv, key: string, fallback: number): number {

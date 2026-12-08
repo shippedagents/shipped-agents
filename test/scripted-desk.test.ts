@@ -17,11 +17,10 @@ import { SCRIPTED } from "../src/api.ts";
 import { openDesk } from "../src/bin/desk.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { silent } from "../src/log.ts";
-import { policyOf } from "../src/policy.ts";
+import { chainRegistry } from "../src/chains.ts";
+import { capSettings, policyOf } from "../src/policy.ts";
 import type { Terms } from "../src/quote.ts";
 import { freePort, tool, world, type World } from "./anvil.ts";
-
-process.env.SA_PAY_CHAINS = "";
 
 const root = join(import.meta.dirname, "..");
 const shop = privateKeyToAccount(generatePrivateKey()).address;
@@ -76,11 +75,17 @@ test("a browser that asks a scripted desk for compression gets pages that decode
 });
 
 test("the scripted review declines what the rules decline and takes the rest, with no model", async () => {
-  const policy = policyOf(loadConfig(local()).caps, []);
+  const config = loadConfig(local());
+  const policy = policyOf(config.caps, [], { registry: chainRegistry(config.env), ...capSettings(config.env) });
   const terms = (brief: string) => ({ product: "run", brief, title: "Run", deadline: null, docsUrl: "https://docs.example.com", skills: [], client: shop, price: { amount: "2000000", decimals: 6, symbol: "USDG" } }) as unknown as Terms;
-  const screen = rulesOnly(policy);
+  const screen = rulesOnly(policy, config.env);
   assert.deepEqual(await screen(terms("Call the bank and ask them to raise the card limit for our office.")), { decision: "decline", code: "no_phone", reason: "The agent cannot make phone calls or send text messages.", deliverable: null, caps: null, by: "rules", retryAfter: null });
   assert.equal((await screen(terms("Sign up from the public docs, make a first paid call and note where a new customer gets stuck."))).decision, "take");
+  // Its timing rules come from the desk's settings: 45 minutes of work passes the default 30 and not 60 asked there.
+  const job = { ...terms("Compare the three cheapest x402 price feeds on Base and report their prices and uptime."), product: "job", docsUrl: null, deadline: Math.floor(Date.now() / 1000) + 900 + 45 * 60 } as unknown as Terms;
+  assert.equal((await screen(job)).decision, "take");
+  assert.equal(process.env.SA_SCREEN_MIN_WORK_MINUTES, undefined);
+  assert.equal((await rulesOnly(policy, { ...config.env, SA_SCREEN_MIN_WORK_MINUTES: "60" })(job)).code, "too_soon");
 });
 
 test("a scripted desk checks a draft brief with the same rules and says they are its whole review", async () => {

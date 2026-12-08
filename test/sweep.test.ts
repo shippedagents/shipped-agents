@@ -122,7 +122,11 @@ test("the halves are fixed and disjoint, the brief is one the desk takes, and a 
   const brief = briefOf("the latest USD price of ETH.");
   assert.ok(brief.length >= 20 && brief.length <= 1_500, `${brief.length} characters`);
   assert.match(brief, /do not refer back to this brief\.$/, "the team reads the report, not the sweep's instructions");
-  assert.equal(worstCaseNanos("claude-opus-5-5"), (1_500_000 * 4 + 60_000 * 20) * 1000 + 600 * 10_000_000);
+  // A run can pass its caps by three turns (the one that crosses, then two final turns), each reading up to the
+  // compaction trigger and writing up to a turn's output; input at the cache-write price, the higher on Opus 5.5.
+  assert.equal(worstCaseNanos("claude-opus-5-5"), ((1_500_000 + 3 * 150_000) * 5 + (60_000 + 3 * 64_000) * 20) * 1000 + 32 * 20 * 10_000_000);
+  assert.equal((worstCaseNanos("claude-opus-5-5") / 1e9).toFixed(2), "21.19", "13.20 before: the caps alone, at the input price, without the turns past them");
+  assert.equal(worstCaseNanos("claude-opus-5-5", { turns: 10, input: 200_000, output: 10_000, seconds: 600, perTurn: 8_000 }), ((200_000 + 450_000) * 5 + (10_000 + 24_000) * 20) * 1000 + 12 * 20 * 10_000_000, "a turn held lower writes less past the cap");
   assert.throws(() => worstCaseNanos("claude-unknown"), /No price/);
   const robots = (body: string) => (async () => new Response(body)) as unknown as typeof fetch;
   assert.equal(await robotsAllow("https://a.example/api/v1", robots("User-agent: *\nDisallow: /api\n")), false);

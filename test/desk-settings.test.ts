@@ -9,9 +9,11 @@ import { zeroAddress, type Address } from "viem";
 import { rulesOnly } from "../ops/scripted.ts";
 import { openDesk } from "../src/bin/desk.ts";
 import { USDG } from "../src/chain.ts";
+import { BASE, chainRegistry } from "../src/chains.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { silent } from "../src/log.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
+import { check } from "../src/policy.ts";
 import { world, type World } from "./anvil.ts";
 
 /** Every setting a desk reads past its config: the run's, the model loop's, the screen's, mail, cards, nets, sends, caps and chains. */
@@ -52,7 +54,7 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("a desk started with settings of its own runs by them alone: with none in the process, a run stops at the input tokens and the time its settings allow", async () => {
+test("a desk started with settings of its own runs by them alone: with none in the process, a run stops at the input tokens and the time its settings allow, payments meet its dollar cap, and agents pay on its chains only", async () => {
   const kept = Object.fromEntries(READ_PAST_CONFIG.map((key) => [key, process.env[key]]));
   for (const key of READ_PAST_CONFIG) delete process.env[key];
   let desk: Awaited<ReturnType<typeof openDesk>> | null = null;
@@ -71,6 +73,10 @@ test("a desk started with settings of its own runs by them alone: with none in t
       SA_TASK_MAX_INPUT_TOKENS: "100000",
       SA_TASK_MAX_SECONDS: "600",
       SA_WORK_ATTEMPTS: "1",
+      // Five USDG a payment by the asset's own rule, and half a dollar across every stablecoin.
+      SA_CAPS: JSON.stringify([{ chainId: 31337, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "5000000", perJob: "20000000", perDay: "50000000" }]),
+      SA_DOLLAR_ASSETS: `31337:${USDG}`,
+      SA_CAPS_TOTAL: JSON.stringify({ perPayment: "0.5", perJob: "1", perDay: "2" }),
     });
     // Every turn reads 60,000 input tokens and takes another note, and never delivers.
     const requests: MessageCreateParamsBase[] = [];
@@ -86,7 +92,7 @@ test("a desk started with settings of its own runs by them alone: with none in t
       },
     };
     const driver = loopDriver(api, { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 });
-    desk = await openDesk(config, { webDir: join(dir, "no-web"), logger: silent, scripted: { driver, screen: ({ policy }) => rulesOnly(policy) } });
+    desk = await openDesk(config, { webDir: join(dir, "no-web"), logger: silent, scripted: { driver, screen: ({ policy, config }) => rulesOnly(policy, config.env) } });
     const { keys, store, worker } = desk.booted;
 
     // One agent of the desk's own and one paid run for it, as the worker finds them after a hire.
@@ -112,6 +118,17 @@ test("a desk started with settings of its own runs by them alone: with none in t
     assert.equal(store.tasks.get(taskId)!.state, "failed", "nothing was delivered");
     const end = readFileSync(join(config.dataDir, "transcripts", `${taskId}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { type: string; stop?: string }).find((l) => l.type === "end");
     assert.equal(end?.stop, "budget");
+
+    // The payment cap and the pay chains came from the settings too.
+    const { policy, chains, app } = desk.booted;
+    const usdg = config.caps.find((r) => r.chainId === 31337 && r.symbol === "USDG")!;
+    const dollar = { chainId: 31337, asset: usdg.asset, amount: 1_000_000n, to: client };
+    assert.ok(usdg.perPayment >= dollar.amount, "the asset's own rule lets a dollar through");
+    assert.throws(() => check(policy, dollar, { job: 0n, day: 0n }, account.address), (e: Error & { code?: string }) => e.code === "over_total_payment_cap", "the settings' half-dollar cap stops it");
+    assert.ok(chainRegistry({}).pay.includes(BASE), "unset, agents would pay on Base too");
+    assert.ok(!chains.registry!.pay.includes(BASE), "the settings say the home chain only");
+    const listed = (await (await app.request("/v1/config")).json()) as { caps: { chainId: number }[] };
+    assert.deepEqual([...new Set(listed.caps.map((c) => c.chainId))], [31337], "and the desk offers caps on the home chain only");
   } finally {
     await desk?.booted.worker.stop().catch(() => {});
     desk?.booted.store.close();
