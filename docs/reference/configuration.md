@@ -122,6 +122,7 @@ dollars.
 | `SA_COMPACT_AT` | Desk, measured | `150000` | The input size, in tokens, at which a run's history is compacted. | `src/model.ts` |
 | `SA_TASK_MAX_INPUT_TOKENS` | Desk, measured | `4000000` | The most input tokens one task may use, cache reads included. | `src/model.ts` |
 | `SA_TASK_MAX_OUTPUT_TOKENS` | Desk, measured | `200000` | The most output tokens one task may use. | `src/model.ts` |
+| `SA_METER` | Desk, measured | `0` | 1 shows the model a meter after each round of tool results: one line with its turns, context, tokens, cost and minutes, from the desk's own metering. | `src/model.ts` |
 
 ### Work
 

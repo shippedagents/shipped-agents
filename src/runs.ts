@@ -38,6 +38,10 @@ export interface RunState {
   /** Tokens counted against the task's ceilings: everything read (cache reads and writes included) and written. */
   input: number;
   output: number;
+  /** Of `input`, the tokens read from the cache; the cost of every turn so far, in nanodollars; the last turn's context. */
+  cacheRead?: number;
+  costNanos?: number;
+  context?: number;
   /** Runtime notices already given, so a resumed run does not repeat them. */
   notices: string[];
   /** Turns the model has had since it was told to deliver now. */
@@ -57,6 +61,8 @@ export interface FrozenRequest {
   system: string;
   tools: BetaToolUnion[];
   mcp: Connector[];
+  /** The run shows the model its meter (SA_METER); fixed for the run, as the system prompt that explains it is. */
+  meter?: boolean;
 }
 
 const now = () => Math.floor(Date.now() / 1000);
