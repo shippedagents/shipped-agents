@@ -372,7 +372,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
 export function PausedNotice() {
   return (
     <Notice title="This desk is not taking new work at the moment" role="status">
-      <p>Nothing can be quoted or signed here for now, and nothing was recorded or charged. Your build is kept in this browser: ask for a quote once the desk takes work again.</p>
+      <p>Your build is kept in this browser. Ask for a quote once the desk takes work again.</p>
     </Notice>
   );
 }
