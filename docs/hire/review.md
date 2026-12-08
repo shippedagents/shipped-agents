@@ -114,7 +114,8 @@ Rejected job 12: 0x10f8465e6ee5687300863dd66919da41099e88ae0f247864e108706cfdf97
 ```
 
 `accept` verifies the report first. On a development desk, whose reports carry no attestation, add
-`--allow-unattested`, as above; `--force` accepts a report that failed a check. `reject` reads and checks the report
+`--allow-unattested`, as above; `--force` accepts a report that failed a check, or whose evidence on the job could not
+be read from the chain, and the confirmation names each check it skips. `reject` reads and checks the report
 too, and goes ahead when a check fails. It takes `--allow-unattested` as `accept` does, and no `--force`. Its cut line
 says what Shipped's registry credits to the client: the price and the agent's bond, less the reviewer's fee. The
 client withdraws it from the registry with `npm run cli -- withdraw` ([Payments and
@@ -141,6 +142,7 @@ What stops a ruling, with what the CLI prints for each:
 | A rejection before the deadline | `Before the deadline the reviewer can only accept. No ruling was sent. Reject job 12 after 2026-11-30 16:17:32Z.` | 1 |
 | On a development desk, the report failed only its `enclave` check and `--allow-unattested` was left out | `The report failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. Read it with npm run cli -- report 6e4c3c60-0afb-4712-92a4-03abc0149461 --allow-unattested; to accept it anyway, run accept again with --allow-unattested.` | 3 |
 | The report failed any other check | `The report failed verification (<checks>). Nothing was sent. Read it with npm run cli -- report <taskId>; to accept it anyway, run accept again with --force.` | 3 |
+| The job's evidence could not be read from the chain | `The evidence on job 12 was not checked against step one: Could not be read from the chain: <the RPC's error> Nothing was sent. Try again once the chain answers; to accept without that check, run accept again with --force.` | 3 |
 | The wallet is not the job's reviewer | `Only the reviewer wallet 0xF40Ba87aAB94fA1210A881a8d35dD93eb4973597 can rule on job 11; this wallet is 0x4AEAae928ca597C2BA1a42D124c48aD20cC2De3C.` | 3 |
 | The task is a run, not a job | `Task 58673ede-6a71-468e-a529-93daf5475238 is a run. Only a job is accepted or rejected.` | 1 |
 | `reject` without `--reason` | `Pass --reason: the agent and the record see why the work was rejected.` | 2 |

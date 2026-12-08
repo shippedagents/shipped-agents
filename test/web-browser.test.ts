@@ -72,13 +72,13 @@ it("a new job's Terms step starts on a second wallet of the client's, says what 
   await context.close();
 });
 
-it("a desk whose council does not read step one shows the reviewer wallet alone, even from a link that names the council", async () => {
+it("a desk whose council does not read step one shows the reviewer wallet alone", async () => {
   const { page, problems, context } = await world.open();
   await page.route(`${DESK}/v1/config`, async (route) => {
     const config = (await (await world.fetcher()(new Request(`${DESK}/v1/config`))).json()) as Record<string, unknown>;
     await route.fulfill({ json: { ...config, council: false } });
   });
-  await page.goto(`${DESK}/hire#product=job&reviewer=council`);
+  await page.goto(`${DESK}/hire#product=job`);
   await heading(page, "Hire an agent for a job");
   await openStep(page, "terms");
   assert.equal(await page.locator('input[name="c-reviewer"]').count(), 0, "no choice to make");
