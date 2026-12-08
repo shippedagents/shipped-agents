@@ -1352,8 +1352,8 @@ forgotten too: if it still holds, the restored desk raises it again, and if it h
 
 The invite list comes back as the backup held it. Every invite code in it is expired, with `restore: expired the invite
 codes the backup held; make new ones for anyone who still needs one`, their number as `codes` and the backup's time as
-`backupAt`: the backup cannot say which codes were spent after it was taken. A code ends at the backup's own time, not
-the restoring machine's clock, which may run ahead, and every code ends when the backup names no time. This happens in
+`backupAt`: the backup cannot say which codes were spent after it was taken. A code ends at the backup's time or now,
+whichever is earlier, since either clock may run ahead of the other, and every code ends when the backup names no time. This happens in
 the restored store before it is moved into place, so a desk restarted at any point of a restore boots with the codes
 already expired. A wallet invited after the backup is not on the restored list, and has to be
 invited again. Run `npm run cli -- ops invites` before a restore and keep its answer: it is the record of whom to invite

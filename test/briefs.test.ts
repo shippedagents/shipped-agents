@@ -5,8 +5,8 @@ import { Hono, type Context } from "hono";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { USDG } from "../src/chain.ts";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
-import { verifyMessage } from "viem";
-import { partyOf } from "../src/access.ts";
+import { verifyMessage, type Address, type Hex } from "viem";
+import { partyOf, verifier } from "../src/access.ts";
 import { mountBriefs, type PrivateBeta } from "../src/briefs.ts";
 import { DEFAULT_LIMITS, type Limits } from "../src/config.ts";
 import { DeskError } from "../src/errors.ts";
@@ -136,6 +136,46 @@ test("while the desk is invite only, the model reads a brief only for an invited
   const later = await d.check({ product: "job", title: "Price feed comparison", brief: `${BRIEF} Second draft.` }, "203.0.113.7", await proof(INVITED, briefsMessage(DESK, NOW - BRIEF_WINDOW + 60), NOW - BRIEF_WINDOW + 60));
   assert.equal(later.body.by, "model", "one signature serves every check for the hour, with or without client in the body");
   assert.equal(d.reviewed.length, 2);
+});
+
+test("the brief check takes a signature as the desk's other signed requests do: another 65-byte form of a wallet's signature gets the fixed rules as unsigned, a contract wallet's own is accepted", async () => {
+  const at = { "x-wallet-at": String(NOW) };
+  const plain = { getCode: async () => "0x" as const, verifyMessage: async () => false };
+  const d = desk({ privateBeta: beta({ signedBy: (address, message, signature) => verifier(plain)({ address, message, signature }) }) });
+  const named = { ...job(), client: INVITED.address };
+  const signature = await INVITED.signMessage({ message: briefsMessage(DESK, NOW) });
+  const r = signature.slice(2, 66);
+  const s = BigInt(`0x${signature.slice(66, 130)}`);
+  const v = parseInt(signature.slice(130), 16);
+  const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
+  const forms: [string, string][] = [
+    ["v as 0 or 1", `0x${r}${s.toString(16).padStart(64, "0")}${(v - 27).toString(16).padStart(2, "0")}`],
+    ["the high-s twin", `0x${r}${(N - s).toString(16).padStart(64, "0")}${(v === 27 ? 28 : 27).toString(16)}`],
+  ];
+  for (const [what, other] of forms) {
+    assert.equal(await verifyMessage({ address: INVITED.address, message: briefsMessage(DESK, NOW), signature: other as Hex }), true, `${what} recovers to the wallet`);
+    const answer = await d.check(named, "203.0.113.7", { "x-wallet": INVITED.address, ...at, "x-wallet-signature": other });
+    assert.deepEqual([answer.status, answer.body.by, answer.body.unreviewed?.code, answer.body.unreviewed?.retryAfter], [200, "rules", "unsigned", null], `${what}: refused like a wrong signature, not "ask again in a minute"`);
+  }
+  assert.equal((await d.check(named, "203.0.113.7", { "x-wallet": INVITED.address, ...at, "x-wallet-signature": signature })).body.by, "model", "the form wallets return");
+
+  // A contract wallet signs in its own form, and the chain says whether it is the account's (ERC-1271).
+  const contract: Address = "0x00000000000000000000000000000000000000a1";
+  const own = `0x${"12".repeat(65)}` as Hex;
+  let up = true;
+  const asked: string[] = [];
+  const chain = {
+    getCode: async () => "0x6080" as const,
+    verifyMessage: async ({ message, signature: sent }: { message: string; signature: Hex }) => (up ? (asked.push(message), message === briefsMessage(DESK, NOW) && sent === own) : Promise.reject(new Error("fetch failed"))),
+  };
+  const account = desk({ privateBeta: beta({ invited: (wallet) => wallet === contract, signedBy: (address, message, sent) => verifier(chain as never)({ address, message, signature: sent }) }) });
+  const headers = { "x-wallet": contract, ...at, "x-wallet-signature": own };
+  assert.equal((await account.check({ ...job(), client: contract }, "203.0.113.7", headers)).body.by, "model", "accepted through the chain");
+  assert.deepEqual(asked, [briefsMessage(DESK, NOW)]);
+  assert.equal((await account.check({ ...job(`${BRIEF} Once more.`), client: contract }, "203.0.113.7", { ...headers, "x-wallet-signature": `0x${"34".repeat(65)}` })).body.unreviewed?.code, "unsigned", "the chain refuses another signature");
+  up = false;
+  const down = await account.check({ ...job(`${BRIEF} Again.`), client: contract }, "203.0.113.7", headers);
+  assert.deepEqual([down.body.by, down.body.unreviewed?.code, down.body.unreviewed?.retryAfter], ["rules", "review_unavailable", 60], "only a chain that cannot be read is worth asking again for");
 });
 
 test("a brief signature is not a read proof: the task's report refuses it", async () => {
