@@ -212,6 +212,7 @@ const nextFor = (task: TaskView, { quoteId, funded = false }: Shown) => {
     case "working":
       return `The agent is on it. ${follow}`;
     case "delivered":
+      if (task.product === "job" && task.sealed) return `Read and check step one, what the reviewer rules on: ${CLI} report ${id}\nThe reviewer then runs accept or reject; an acceptance releases the report.`;
       return task.product === "job" ? `Read and verify the report: ${CLI} report ${id}\nThe reviewer then runs accept or reject.` : `Read and verify the report: ${CLI} report ${id}`;
     case "refunded":
       return task.product === "job" ? `Shipped's registry holds the refund for the client's wallet. Withdraw it from that wallet: ${CLI} withdraw` : null;
