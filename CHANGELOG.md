@@ -224,3 +224,8 @@ All notable changes to this project are recorded here. The format follows
 - The rule that two hires may not show the same picture. The desk no longer refuses a quote, an accept
   or a payment over a picture, and the build never asks for a second signature because of one. `GET /v1/figures/:seed`
   and the `figure_taken` and `figure_unknown` codes are gone.
+
+### Fixed
+
+- The web app's build sheet keeps a field typed just after a hire link opens on it. It applied the link to the build
+  as it stood a moment before, so a title typed in between was dropped and the quote stopped at the missing title.
