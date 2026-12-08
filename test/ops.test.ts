@@ -435,12 +435,12 @@ test("a restore whose move a restart cut short is finished at the next start, wi
   db.prepare("insert into alert_events (body) values (?)").run("{}");
   db.close();
   writeFileSync(join(dir, ".restore", ".complete"), "");
-  const lines: { msg: string; events?: number }[] = [];
+  const lines: { msg: string; events?: number; codes?: number }[] = [];
   tidy(dir, logger({ write: (line) => void lines.push(JSON.parse(line)) }));
   const moved = new DatabaseSync(join(dir, "desk.sqlite"));
   assert.equal((moved.prepare("select count(*) as n from alert_events").get() as { n: number }).n, 0);
   moved.close();
-  assert.deepEqual(lines.map((l) => [l.msg, l.events]), [["restore: finished moving the restored backup into place", undefined], ["restore: dropped the alert events the backup held", 1]]);
+  assert.deepEqual(lines.map((l) => [l.msg, l.events ?? l.codes]), [["restore: finished moving the restored backup into place", undefined], ["restore: dropped the alert events the backup held", 1], ["restore: expired the invite codes the backup held; make new ones for anyone who still needs one", 0]]);
   rmSync(dir, { recursive: true, force: true });
 });
 
