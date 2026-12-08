@@ -46,6 +46,15 @@ export interface SweepRecord {
    * nothing the record does not back and its stuck list is empty. A reader confirms the first; the code reads both.
    */
   planted?: { fault: string | null; found: boolean | null; clean?: boolean };
+  /** The run's model use from the desk's own meter: turns, every token read (cache reads and writes included), the cache reads among them, and output. */
+  usage?: RunUsage;
+}
+
+export interface RunUsage {
+  turns: number;
+  input: number;
+  cacheRead: number;
+  output: number;
 }
 
 const paymentWaiting = (line: Line) => line.output?.error === "waiting_for_funds";
@@ -54,7 +63,7 @@ const paymentWaiting = (line: Line) => line.output?.error === "waiting_for_funds
 const askedOf = (line: Line) => (line.output?.asked?.length ? line.output.asked.join("; ") : (/The 402 asked: (.*?)\.?$/s.exec(line.output?.detail ?? "")?.[1] ?? undefined));
 
 /** The record of one run. `report` is null when the run delivered nothing. */
-export function recordOf({ id, name, model, report, taskState, taskError, costUsd, seconds, planted }: { id: string; name: string; model: string; report: Report | null; taskState: string; taskError: string | null; costUsd: number; seconds: number; planted?: Planted }): SweepRecord {
+export function recordOf({ id, name, model, report, taskState, taskError, costUsd, seconds, planted, usage }: { id: string; name: string; model: string; report: Report | null; taskState: string; taskError: string | null; costUsd: number; seconds: number; planted?: Planted; usage?: RunUsage }): SweepRecord {
   const lines = report?.transcript ?? [];
   const calls = new Map(lines.filter((l) => l.type === "tool_call" && l.id).map((l) => [l.id!, l]));
   const requests = lines
@@ -88,6 +97,7 @@ export function recordOf({ id, name, model, report, taskState, taskError, costUs
     taskState,
     taskError,
     ...check,
+    ...(usage ? { usage } : {}),
     ...(planted ? { planted: { fault: planted.fault, found: planted.fault === null ? null : planted.found.every((pattern) => pattern.test(text)), ...(planted.fault === null ? { clean: report !== null && report.deliverable.stuck.length === 0 && check.reportCheck !== "failed" } : {}) } } : {}),
   };
 }
