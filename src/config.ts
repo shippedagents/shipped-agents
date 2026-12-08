@@ -37,6 +37,11 @@ export interface Config {
   /** How long after a job's fund-by time a payment that landed by then is still taken, in seconds. */
   fundByGrace: number;
   reviewWindow: number;
+  /**
+   * Whether Shipped's council reads step one with its members' keys, so the desk offers it as the reviewer of a job
+   * delivered in two steps. Off by default: today the council fetches evidence without a read proof.
+   */
+  councilReadsStepOne: boolean;
   caps: AssetRule[];
   /** Payees agents may never pay, or null when the setting is absent. Private: kept in encrypted env, never written to the compose file or any output. */
   blocked: Address[] | null;
@@ -374,6 +379,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     minWorkSeconds: minWork(env, fundByGrace),
     fundByGrace,
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
+    councilReadsStepOne: env.SA_COUNCIL_READS_STEP_ONE === "1",
     caps,
     blocked: blocked === undefined ? null : list(blocked),
     blockedWallets: blockedWallets === undefined ? null : list(blockedWallets),
@@ -435,6 +441,7 @@ export function publicView(config: Config) {
     minWorkSeconds: config.minWorkSeconds,
     fundByGrace: config.fundByGrace,
     reviewWindow: config.reviewWindow,
+    council: config.councilReadsStepOne,
     caps: config.caps.map((c) => ({ ...c, perPayment: c.perPayment.toString(), perJob: c.perJob.toString(), perDay: c.perDay.toString() })),
     model: config.model.name,
     takesWork: config.model.apiKey !== null,

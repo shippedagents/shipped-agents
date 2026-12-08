@@ -154,7 +154,7 @@ function siteOf(host: string) {
   return `${getDomain(hostname, { allowPrivateDomains: true }) ?? hostname}:${port}`;
 }
 
-const sameSite = (host: string, own: string) => siteOf(host) === siteOf(own);
+export const sameSite = (host: string, own: string) => siteOf(host) === siteOf(own);
 
 const TEXTUAL = /^(text\/|application\/(json|xml|javascript|x-www-form-urlencoded|ld\+json|problem\+json|.*\+json|.*\+xml))/i;
 

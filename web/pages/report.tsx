@@ -1,7 +1,7 @@
 import { useEffect, useState } from "preact/hooks";
 import { formatEther, isAddress, zeroAddress } from "viem";
 import { USDG } from "@shippedcalls/sdk";
-import type { ReportResult, TaskView } from "../../src/client.ts";
+import { Sealed, type DeliveryResult, type ReportResult, type TaskView } from "../../src/client.ts";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
@@ -12,7 +12,7 @@ import { listOf, summarize } from "../verdict.ts";
 import { Addr, Button, Disclosure, download, Loading, Markdown, Notice, ProblemNotice, Raw, Skeleton } from "../ui.tsx";
 import { txLink, useTerms } from "./task.tsx";
 
-type Payment = NonNullable<ReportResult["report"]>["deliverable"]["payments"][number];
+type Payment = Omit<NonNullable<ReportResult["report"]>["deliverable"]["payments"][number], "purpose"> & { purpose?: string };
 
 const LABELS: Record<string, string> = { earned: "Earned", commissioned: "Commissioned" };
 const STATUS: Record<string, string> = { settled: "Settled", pending: "Pending", settlement_pending: "Settling", failed: "Failed", refused: "Refused" };
@@ -23,10 +23,11 @@ function amountOf(p: Payment) {
   return `${p.amount} units of ${short(p.asset)}`;
 }
 
-/** The payments an agent made on this work, each with its label, and the legend for the labels shown. */
+/** The payments an agent made on this work, each with its label, and the legend for the labels shown. Step one lists them without what each was for. */
 export function Payments({ payments }: { payments: Payment[] }) {
   const { config } = useApp();
   if (payments.length === 0) return <p class="muted">The agent made no payments on this work.</p>;
+  const purposes = payments.some((p) => p.purpose !== undefined);
   return (
     <>
       <table class="payments">
@@ -36,7 +37,7 @@ export function Payments({ payments }: { payments: Payment[] }) {
             <th scope="col">Label</th>
             <th scope="col">Paid to</th>
             <th scope="col">Amount</th>
-            <th scope="col">For</th>
+            {purposes && <th scope="col">For</th>}
             <th scope="col">Status</th>
           </tr>
         </thead>
@@ -67,7 +68,7 @@ export function Payments({ payments }: { payments: Payment[] }) {
                 <td data-label="Amount" class="amount">
                   {amountOf(p)}
                 </td>
-                <td data-label="For">{p.purpose}</td>
+                {purposes && <td data-label="For">{p.purpose}</td>}
                 <td data-label="Status">{tx ? <a href={tx} target="_blank" rel="noopener">{STATUS[p.status] ?? p.status}</a> : (STATUS[p.status] ?? p.status)}</td>
               </tr>
             );
@@ -154,10 +155,83 @@ const pretty = (raw: string) => {
   }
 };
 
+/** Step one, what a job's reviewer rules on while the report is sealed: the counts, the payments and how it checks. */
+function StepOne({ result }: { result: DeliveryResult }) {
+  const d = result.delivery;
+  if (!d) return <Notice title="Step one cannot be read"><p>The desk served something that is not step one.</p></Notice>;
+  return (
+    <section class="stack" aria-labelledby="step-one-head">
+      <h2 id="step-one-head">Step one</h2>
+      <dl class="terms">
+        <dt>Delivered</dt>
+        <dd>
+          {dateTime(d.delivered.at)}
+          {d.delivered.deadline !== null ? `, ${d.outcome.onTime ? "by" : "after"} the deadline of ${dateTime(d.delivered.deadline)}` : ""}
+        </dd>
+        <dt>Requests recorded</dt>
+        <dd>{d.counts.requests}, to {d.counts.endpoints} {d.counts.endpoints === 1 ? "endpoint" : "endpoints"}</dd>
+        {d.outcome.paidCalls && (
+          <>
+            <dt>Paid calls that worked</dt>
+            <dd>
+              {d.outcome.paidCalls.succeeded} of {d.outcome.paidCalls.paid} answered with a success
+            </dd>
+          </>
+        )}
+        <dt>Places it got stuck</dt>
+        <dd>{d.counts.stuck}</dd>
+        <dt>Payments</dt>
+        <dd>{d.counts.payments}</dd>
+        <dt>Report's hash</dt>
+        <dd class="addr">{d.report.hash}</dd>
+      </dl>
+      <h3>Where the requests went</h3>
+      {d.origins.length ? (
+        <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+          {d.origins.map((o) => (
+            <li key={o.origin}>
+              <span class="addr">{o.origin}</span>: {o.endpoints} {o.endpoints === 1 ? "endpoint" : "endpoints"}
+              {o.paths && (
+                <ul style={{ paddingLeft: "1.2em" }}>
+                  {o.paths.map((p) => (
+                    <li key={p} class="addr">
+                      {p}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p class="muted">The agent made no request to the outside.</p>
+      )}
+      <p class="muted">Paths are listed only on the client's own site. Elsewhere they are part of the work and stay in the sealed report.</p>
+      <p class="muted">The desk took all of this from the record, none of it from the agent's words, and bound each count to that part's hash: once the report is released, the page checks every count against it.</p>
+      <Payments payments={d.payments} />
+      <h3>Checks</h3>
+      <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+        {result.verdict.checks.map((c) => (
+          <li key={c.name}>
+            <strong>{c.ok ? "Passed" : "Failed"}:</strong> {c.detail}
+          </li>
+        ))}
+        {result.verdict.notChecked.map((c) => (
+          <li key={c.name}>
+            <strong>Not checked:</strong> {c.detail}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export function ReportPage({ taskId }: { taskId: string }) {
   const { anon, session, connect, config } = useApp();
   const [task, setTask] = useState<TaskView | null>(null);
   const [result, setResult] = useState<ReportResult | null>(null);
+  const [sealed, setSealed] = useState<Sealed | null>(null);
+  const [stepOne, setStepOne] = useState<DeliveryResult | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [reading, setReading] = useState(false);
   const terms = useTerms(task);
@@ -179,14 +253,21 @@ export function ReportPage({ taskId }: { taskId: string }) {
       }
       setResult(await client.report(task.id, { allowUnattested: config.runtime === "dev" }));
     } catch (e) {
-      setError(e);
+      if (!(e instanceof Sealed)) return setError(e);
+      // A job delivered in two steps: the report is held, and its parties read step one in its place.
+      setSealed(e);
+      try {
+        setStepOne(await (task.visibility === "parties" ? session!.client : anon).delivery(task.id, { allowUnattested: config.runtime === "dev" }));
+      } catch (inner) {
+        setError(inner);
+      }
     } finally {
       setReading(false);
     }
   };
 
   useEffect(() => {
-    if (task?.report && task.visibility === "public" && !result) void read();
+    if (task?.report && task.visibility === "public" && !result && !sealed) void read();
   }, [task]);
 
   if (!task) {
@@ -221,6 +302,49 @@ export function ReportPage({ taskId }: { taskId: string }) {
         <A href={href.task(task.id)} class="btn btn-solid">
           Follow the task
         </A>
+      </div>
+    );
+  }
+
+  if (task.sealed) {
+    const forbidden = problemOf(error).code === "not_a_party" || (error as { status?: number } | null)?.status === 403;
+    return (
+      <div class="wrap page">
+        {crumbs}
+        <header class="page-head">
+          <h1 tabIndex={-1}>{sealed?.state === "releasing" ? "The report is on its way" : "This report is sealed"}</h1>
+          <p class="lede">{sealed?.message ?? task.sealed}</p>
+        </header>
+        <div class="stack" style={{ maxWidth: "720px" }}>
+          {stepOne ? (
+            <StepOne result={stepOne} />
+          ) : (
+            <>
+              {task.visibility === "parties" && <p>Step one is read by {task.product === "job" ? "the client and the reviewer" : "the client"}: your wallet signs a message that proves which wallet you are, which grants nothing else and moves no money.</p>}
+              {forbidden ? (
+                <Notice title="This wallet cannot read step one">
+                  <p>
+                    It is not this job's client or reviewer. The client is <span class="addr">{task.client}</span>. Switch accounts in your wallet, then sign again.
+                  </p>
+                </Notice>
+              ) : error !== null ? (
+                <ProblemNotice error={error} onRetry={read} />
+              ) : null}
+              <div class="btn-row">
+                <Button kind="solid" size="lg" busy={reading} onClick={read}>
+                  {task.visibility === "public" || session ? "Read step one" : "Connect a wallet to read step one"}
+                </Button>
+              </div>
+            </>
+          )}
+          {task.product === "job" && task.state === "delivered" && viewerOf(task, terms, session?.account ?? null) === "reviewer" && (
+            <p>
+              <A href={href.task(task.id)} class="btn">
+                Back to the task to rule on it
+              </A>
+            </p>
+          )}
+        </div>
       </div>
     );
   }

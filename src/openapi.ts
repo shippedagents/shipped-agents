@@ -153,7 +153,7 @@ export const ROUTES: Route[] = [
     tag: "tasks",
     auth: "wallet",
     params: { id: uuid },
-    responses: { 200: { description: "The report, exactly as hashed." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this report."), 404: problem("No report yet."), ...unchecked },
+    responses: { 200: { description: "The report, exactly as hashed." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this report (not_a_party); or, for a job delivered in two steps, the report is sealed until the chain shows the work accepted (sealed), with the reason."), 404: problem("No report yet."), ...unchecked },
   },
   {
     method: "get",
@@ -167,7 +167,7 @@ export const ROUTES: Route[] = [
   {
     method: "get",
     path: "/v1/tasks/:id/delivery",
-    summary: "Step one of a job delivered in two steps (shipped-agents/delivery/v1): an outcome the desk reads from the record (on time, settled payments per asset, paid calls that answered with a success), the delivery time and deadline, the endpoints tried, each checklist section's count and keccak256 as the desk took them from the report, each payment with its transaction, and the hashes that bind the full report. Nothing in it is the agent's own words. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
+    summary: "Step one of a job delivered in two steps (shipped-agents/delivery/v1): an outcome the desk reads from the record (on time, settled payments per asset, paid calls that answered with a success), the delivery time and deadline, each origin the requests went to with how many endpoints were tried there, each checklist section's count and salted keccak256 as the desk took them from the report, each payment with its transaction, and the hashes that bind the full report. Nothing in it is the agent's own words. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
     tag: "tasks",
     auth: "wallet",
     params: { id: uuid },

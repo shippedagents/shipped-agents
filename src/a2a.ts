@@ -107,7 +107,7 @@ function stateOf(t: TaskView): { state: State; say: string } {
  * the desk's routes in process, as the request that asked, so the desk's limits count that caller.
  */
 export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring, "quote">; publicUrl: string }) {
-  const howTo = `To get a quote, send a data part with a quote request. Hire an agent: {"product":"job","client":"0x…","title":"…","brief":"…","amount":"<USDG>","deadline":<unix seconds>,"reviewer":"0x…"}, with the amount as a decimal string within the job range at ${publicUrl}/v1/config, and as reviewer a second wallet of yours or "council" for Shipped's council. Commission a run: {"product":"run","client":"0x…","docsUrl":"https://…","brief":"…"}. Take a monthly seat: {"product":"seat","client":"0x…","brief":"…"}. The answer is a task holding the terms and the EIP-712 typed data your client wallet signs. Every step: ${publicUrl}/llms.txt`;
+  const howTo = `To get a quote, send a data part with a quote request. Hire an agent: {"product":"job","client":"0x…","title":"…","brief":"…","amount":"<USDG>","deadline":<unix seconds>,"reviewer":"0x…"}, with the amount as a decimal string within the job range at ${publicUrl}/v1/config, and as reviewer a second wallet of yours, or "council" for Shipped's council where /v1/config shows council true. Commission a run: {"product":"run","client":"0x…","docsUrl":"https://…","brief":"…"}. Take a monthly seat: {"product":"seat","client":"0x…","brief":"…"}. The answer is a task holding the terms and the EIP-712 typed data your client wallet signs. Every step: ${publicUrl}/llms.txt`;
   // Quotes this process issued, and the desk task each became, by quote id: enough to answer GetTask by quote id.
   // After a restart a task is still read by its desk task id, which every answer carries as metadata.shippedTaskId.
   const quotes = new Map<string, { quote: QuoteView; contextId: string }>();
@@ -126,7 +126,7 @@ export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring
     if (deskTask.fund) artifacts.push({ artifactId: "funding", name: "Funding", description: "The Shipped job to fund and the agreement to check it against.", parts: [{ data: deskTask.fund }] });
     if (deskTask.envelope) {
       const response = await fetcher(deskTask.envelope);
-      if (response.ok) artifacts.push({ artifactId: "envelope", name: "Report envelope", description: "Every hash the attestation covers and the summary, without the body. Anyone can read it.", parts: [{ data: JSON.parse(await response.text()) }, { text: `The full report: ${deskTask.report}${deskTask.visibility === "parties" ? " (for the client and reviewer, on a wallet signature)" : ""}` }] });
+      if (response.ok) artifacts.push({ artifactId: "envelope", name: "Report envelope", description: "Every hash the attestation covers and the summary, without the body. Anyone can read it.", parts: [{ data: JSON.parse(await response.text()) }, { text: deskTask.sealed ?? `The full report: ${deskTask.report}${deskTask.visibility === "parties" ? " (for the client and reviewer, on a wallet signature)" : ""}` }] });
     }
     return { id, contextId, state, say, artifacts, metadata: { shippedTaskId: deskTask.id, status: deskTask.status } };
   }

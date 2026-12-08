@@ -146,7 +146,7 @@ next }`. It needs no wallet. `request` is the quote request:
 | `product` | all | `job`, `run` or `seat`. |
 | `client` | all | The wallet that signs and pays. |
 | `brief` | all | 20 to 1,500 characters. |
-| `visibility` | all | `public` or `parties`. A council-reviewed job is always `public`; otherwise a run defaults to `public`, a job with a reviewer wallet and a seat to `parties`. |
+| `visibility` | all | `public` or `parties`, the default for every product, a council-reviewed job included. |
 | `ownPayees` | all | Up to 20 addresses where your own products are paid. |
 | `title` | job | 3 to 96 characters. |
 | `amount` | job | The price in USDG as a decimal string, within the desk's job range at `/v1/config`. |

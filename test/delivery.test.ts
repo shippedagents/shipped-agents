@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { keccak256, stringToBytes, zeroHash } from "viem";
+import { concat, keccak256, stringToBytes, stringToHex, zeroHash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { signRead } from "../src/access.ts";
 import { createClient } from "../src/client.ts";
@@ -15,7 +15,7 @@ import { hireWorld, type HireWorld } from "./hire-world.ts";
 
 // Words that sit only in what step one must not show: a request's body, an answer, a stuck point's text, a payment's
 // purpose and the agent's own summary, where an agent puts its best finding.
-const MARKS = { body: "Pangolin31aa", answer: "Tapir77bc", stuck: "Kiwi90de", purpose: "Dugong12ef", summary: "Narwhal44ab" };
+const MARKS = { body: "Pangolin31aa", answer: "Tapir77bc", stuck: "Kiwi90de", purpose: "Dugong12ef", summary: "Narwhal44ab", path: "Okapi55ff" };
 
 const dir = mkdtempSync(join(tmpdir(), "sa-delivery-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -24,12 +24,12 @@ after(() => rmSync(dir, { recursive: true, force: true }));
  * A report as the worker stores it: two requests and an answer each, a fetched page, two calls paid over x402 (one
  * answered with a success, one with an error) unless told not to, one payment and a stuck point.
  */
-function reportWith({ paidCalls = true, stuck = [`The signup page asked for a phone: ${MARKS.stuck}.`], payments = [{ mark: "commissioned", product: null, chainId: 4663, amount: "1000000", asset: "0x0000000000000000000000000000000000000001", to: "0x00000000000000000000000000000000000000a1", via: null, purpose: `Quote ${MARKS.purpose}`, tx: `0x${"ab".repeat(32)}`, status: "settled" }] } = {}) {
+function reportWith({ salt = null as `0x${string}` | null, paidCalls = true, stuck = [`The signup page asked for a phone: ${MARKS.stuck}.`], payments = [{ mark: "commissioned", product: null, chainId: 4663, amount: "1000000", asset: "0x0000000000000000000000000000000000000001", to: "0x00000000000000000000000000000000000000a1", via: null, purpose: `Quote ${MARKS.purpose}`, tx: `0x${"ab".repeat(32)}`, status: "settled" }] } = {}) {
   const tx = transcript(join(dir, `${crypto.randomUUID()}.jsonl`), { now: () => 1_800_000_000 });
   tx.add({ type: "brief", text: "Sign up and make a first paid call." });
   tx.add({ type: "tool_call", id: "c1", name: "http_request", input: { url: "https://api.example.com/v1/signup?ref=x", method: "POST", body: MARKS.body, purpose: "Sign up" } });
   tx.add({ type: "tool_result", id: "c1", name: "http_request", ok: true, output: { status: 201, body: MARKS.answer } });
-  tx.add({ type: "tool_call", id: "c2", name: "http_request", input: { url: "https://api.example.com/v1/quote", purpose: "First call" } });
+  tx.add({ type: "tool_call", id: "c2", name: "http_request", input: { url: `https://api.example.com/v1/sellers/${MARKS.path}`, purpose: "First call" } });
   tx.add({ type: "tool_result", id: "c2", name: "http_request", ok: false, output: { status: 402 } });
   tx.add({ type: "server_tool", name: "web_fetch", input: { url: "https://docs.example.com/start" }, output: { text: MARKS.answer } });
   tx.add({ type: "tool_call", id: "c3", name: "notes_write", input: { name: "plan", text: "Pay, then deliver." } });
@@ -43,15 +43,15 @@ function reportWith({ paidCalls = true, stuck = [`The signup page asked for a ph
   const deliverable = { format: "shipped-agents/deliverable/v1", heading: "Delivered", taskId: "6f1c0b8e-1111-4111-8111-111111111111", product: "job", agentId: "12", agentWallet: "0x00000000000000000000000000000000000000c2", client: "0x00000000000000000000000000000000000000c1", engagementId: "7", jobId: "101", termsHash: `0x${"11".repeat(32)}`, summary: `The docs say 0.10 and the API asks 0.75: ${MARKS.summary}.`, body: `# Result\n\n${MARKS.answer}`, stuck, payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: 1_800_000_100 };
   const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
   tx.add({ type: "deliver", deliverable: deliverableHash });
-  return canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { type: "dev", quote: null, attestation: null, reportData: zeroHash } });
+  return canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { type: "dev", quote: null, attestation: null, reportData: zeroHash }, ...(salt ? { salt } : {}) });
 }
 
 test("step one counts each checklist section from the report, binds each by its hash, and shows nothing the agent wrote", () => {
   const report = reportWith();
   const doc = deliveryOf(report, 1_800_000_200);
-  assert.deepEqual(doc.counts, { requests: 5, payments: 1, stuck: 1, endpoints: 3 }, "four calls and a fetched page; notes are no request");
-  assert.deepEqual(doc.endpoints, ["GET https://api.example.com/v1/quote", "GET https://docs.example.com/start", "POST https://api.example.com/v1/signup"], "each endpoint once, with no query");
-  assert.deepEqual(sectionsOf(JSON.parse(report)).endpoints, doc.endpoints);
+  assert.deepEqual(doc.counts, { requests: 5, payments: 1, stuck: 1, endpoints: 4 }, "four calls and a fetched page; notes are no request");
+  assert.deepEqual(sectionsOf(JSON.parse(report)).endpoints, ["GET https://api.example.com/v1/quote", `GET https://api.example.com/v1/sellers/${MARKS.path}`, "GET https://docs.example.com/start", "POST https://api.example.com/v1/signup"], "the sealed section holds each endpoint once, with no query");
+  assert.deepEqual(doc.origins, [{ origin: "https://api.example.com", endpoints: 3 }, { origin: "https://docs.example.com", endpoints: 1 }], "step one gives each origin and how many endpoints were tried there, no path");
   assert.deepEqual(doc.delivered, { at: 1_800_000_100, deadline: 1_800_000_200 });
   assert.deepEqual(doc.outcome, { onTime: true, settled: [{ chainId: 4663, asset: "0x0000000000000000000000000000000000000001", amount: "1000000", payments: 1 }], paidCalls: { paid: 2, succeeded: 1 } }, "the desk read each paid call's own answer");
   assert.ok(!("result" in doc), "no line by the agent");
@@ -64,6 +64,29 @@ test("step one counts each checklist section from the report, binds each by its 
   const unpaid = deliveryOf(reportWith({ paidCalls: false }), 1_800_000_200).outcome;
   assert.ok(!("paidCalls" in unpaid), "with no paid call, the record cannot say which worked, so the field is left out");
   assert.deepEqual(deliveryOf(reportWith({ payments: [] }), 1_800_000_200).outcome.settled, [], "nothing settled, nothing summed");
+});
+
+test("step one lists paths only on the client's own site, and the check holds the report to them", () => {
+  const report = reportWith();
+  const doc = deliveryOf(report, 1_800_000_200, (origin) => origin === "https://docs.example.com");
+  assert.deepEqual(doc.origins, [{ origin: "https://api.example.com", endpoints: 3 }, { origin: "https://docs.example.com", endpoints: 1, paths: ["GET /start"] }]);
+  assert.deepEqual(checkDelivery(canonical(doc), report), []);
+  const claimed = { ...doc, origins: [doc.origins[0]!, { ...doc.origins[1]!, paths: ["GET /pricing"] }] };
+  assert.match(checkDelivery(canonical(claimed), report).join(" "), /The report's requests did not go where step one says they went\./);
+});
+
+test("each section's hash is salted with the report's own salt, so a short section cannot be confirmed by a guess", () => {
+  const salt = `0x${"5a".repeat(32)}` as const;
+  const report = reportWith({ salt });
+  const doc = deliveryOf(report, 1_800_000_200);
+  const sections = sectionsOf(JSON.parse(report));
+  const guess = keccak256(stringToBytes(canonical(sections.stuck)));
+  assert.notEqual(doc.sections.stuck, guess, "the stuck line, guessed right, does not give step one's hash without the salt");
+  assert.equal(doc.sections.stuck, keccak256(concat([salt, stringToHex(canonical(sections.stuck))])));
+  assert.deepEqual(checkDelivery(canonical(doc), report), [], "the released report carries the salt, so the check recomputes every hash");
+  assert.ok(!canonical(doc).includes("5a5a5a"), "step one does not carry the salt");
+  const other = reportWith({ salt: `0x${"6b".repeat(32)}` });
+  assert.match(checkDelivery(canonical(doc), other).join(" "), /stuck section does not hash to the hash step one holds/);
 });
 
 test("a report that differs from its step one fails the check, naming the section", () => {
@@ -113,13 +136,25 @@ test("a job delivered in two steps posts step one's hash as its evidence and ser
   }
   const doc = JSON.parse(task.delivery!) as DeliveryDocument;
   assert.equal(doc.counts.payments, 1);
+  const salt = (JSON.parse(task.report!) as { salt?: string }).salt;
+  assert.match(salt ?? "", /^0x[0-9a-f]{64}$/, "the sealed report keeps the salt its step one's hashes are salted with");
+  assert.notEqual(doc.sections.payments, keccak256(stringToBytes(canonical(sectionsOf(JSON.parse(task.report!)).payments))));
   assert.equal(doc.delivered.deadline, deadline);
 
-  const read = await createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1 }).report(taskId, { allowUnattested: true });
+  // The reviewer rules on step one: the client checks its hash is the job's evidence and its payments are on chain.
+  const reading = createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1 });
+  const stepOne = await reading.delivery(taskId);
+  const checked = (name: string) => stepOne.verdict.checks.find((c) => c.name === name);
+  assert.ok(checked("evidence")?.ok, checked("evidence")?.detail);
+  assert.match(checked("evidence")!.detail, /is this step one's hash/);
+  assert.ok(checked("payments")?.ok, checked("payments")?.detail);
+
+  // Once the worker reads the acceptance on chain, the report is released and held to step one.
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const read = await reading.report(taskId, { allowUnattested: true });
   const check = (name: string) => read.verdict.checks.find((c) => c.name === name);
   assert.ok(check("delivery")?.ok, check("delivery")?.detail);
   assert.ok(check("evidence")?.ok, check("evidence")?.detail);
-  assert.match(check("evidence")!.detail, /is this step one's hash/);
 });
 
 test("a run, and a job whose terms predate v2, are delivered whole with no step one", async () => {

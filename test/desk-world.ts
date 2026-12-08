@@ -59,7 +59,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean> } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -105,6 +105,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     SA_PRICE_SEAT: "3",
     SA_OPERATORS: operator.address,
     SA_CAPS: JSON.stringify([{ chainId: 31337, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "5000000", perJob: "20000000", perDay: "50000000" }]),
+    // The council reads step one with its members' keys here, so tests can name it; a desk turns this on only once it does.
+    SA_COUNCIL_READS_STEP_ONE: "1",
     ...env,
   });
   const store = openStore(dataDir);
@@ -211,6 +213,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     metrics: registry,
     lifecycle,
     log,
+    ...(councilMember ? { councilMember } : {}),
   });
 
   const env0 = (ip: string) => ({ incoming: { socket: { remoteAddress: ip } } });

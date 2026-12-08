@@ -22,7 +22,7 @@ Prices, caps and addresses the desk works with, and the till x402 payments go to
 
 Answers:
 
-- `200` The public configuration. Fields: `chainId`, `publicUrl`, `runtime`, `engagementRegistry`, `revenueWallet`, `treasury`, `prices`, `workerBondBps`, `minWorkSeconds`, `fundByGrace`, `reviewWindow`, `caps`, `model`, `takesWork`, `work`, `email`, `buy`, `seats`, `till`.
+- `200` The public configuration. Fields: `chainId`, `publicUrl`, `runtime`, `engagementRegistry`, `revenueWallet`, `treasury`, `prices`, `workerBondBps`, `minWorkSeconds`, `fundByGrace`, `reviewWindow`, `council`, `caps`, `model`, `takesWork`, `work`, `email`, `buy`, `seats`, `till`.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
@@ -313,7 +313,7 @@ A task's state, links and payment.
 
 Answers:
 
-- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `delivery`, `payment`, `fund`, `fundedAt`, `outcome`, `updatedAt`.
+- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `sealed`, `delivery`, `payment`, `fund`, `fundedAt`, `outcome`, `updatedAt`.
 - `404` No task has that id.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -336,7 +336,7 @@ Answers:
 - `200` The report, exactly as hashed.
 - `400` The read proof is malformed.
 - `401` Sign the read request.
-- `403` Only the client and the reviewer read this report.
+- `403` Only the client and the reviewer read this report (not_a_party); or, for a job delivered in two steps, the report is sealed until the chain shows the work accepted (sealed), with the reason.
 - `404` No report yet.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -368,7 +368,7 @@ Answers:
 
 ### `GET /v1/tasks/{id}/delivery`
 
-Step one of a job delivered in two steps (shipped-agents/delivery/v1): an outcome the desk reads from the record (on time, settled payments per asset, paid calls that answered with a success), the delivery time and deadline, the endpoints tried, each checklist section's count and keccak256 as the desk took them from the report, each payment with its transaction, and the hashes that bind the full report. Nothing in it is the agent's own words. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.
+Step one of a job delivered in two steps (shipped-agents/delivery/v1): an outcome the desk reads from the record (on time, settled payments per asset, paid calls that answered with a success), the delivery time and deadline, each origin the requests went to with how many endpoints were tried there, each checklist section's count and salted keccak256 as the desk took them from the report, each payment with its transaction, and the hashes that bind the full report. Nothing in it is the agent's own words. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.
 
 Signed: **wallet**.
 

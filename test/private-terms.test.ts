@@ -115,6 +115,8 @@ test("a private job's title and brief reach its client and reviewer alone: no pu
   const { envelope } = await h.deliver(taskId, { summary });
   await h.postDelivered(taskId);
   assert.equal((JSON.parse(envelope) as { summary: string }).summary, PRIVATE_SUMMARY, "the public envelope carries the fixed line");
+  // Once the work is accepted on chain, the worker releases the report to the parties.
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
   const verified = await createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1 }).report(taskId, { allowUnattested: true });
   assert.equal(verified.report?.deliverable.summary, summary, "and the parties read the agent's own with the report");
   assert.ok(verified.verdict.checks.find((c) => c.name === "envelope")?.ok, "which is the one its envelope describes");

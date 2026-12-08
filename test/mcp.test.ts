@@ -19,7 +19,7 @@ import { fakeDesk, recording } from "./fake-desk.ts";
 
 type Result = { content: { type: string; text: string }[]; isError?: boolean };
 
-const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://desk.shippedagents.com", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
+const config = loadConfig({ ...DEV_PRICES, SA_COUNCIL_READS_STEP_ONE: "1", SA_PUBLIC_URL: "https://desk.shippedagents.com", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
 const client = "0x00000000000000000000000000000000000000C1";
 const agentWallet = "0x00000000000000000000000000000000000000a1";
 

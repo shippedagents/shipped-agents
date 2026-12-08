@@ -46,6 +46,8 @@ test("the documented cast and curl examples sign what the desk checks, through a
   const id = randomUUID();
   h.store.tasks.add({ id, product: "job", quote_id: q.quoteId, engagement_id: "1", agent_id: h.agentId, client: client.address, job_id: "42", payment_key: null, signature: null, parent: null, brief: null, state: "working" });
   await h.deliver(id);
+  // The job's acceptance is on chain and the worker has released its report, as it does when it reads one.
+  h.store.tasks.update(id, { released_at: Math.floor(Date.now() / 1000) });
 
   const report = JSON.parse(await run(signing[0]!, { SHIPPED_AGENTS_KEY: key, TASK: id, DESK: reached })) as { format?: string; deliverable?: { taskId: string } };
   assert.deepEqual([report.format, report.deliverable?.taskId], ["shipped-agents/report/v1", id], "the desk accepted the read proof");

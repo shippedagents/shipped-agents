@@ -324,9 +324,10 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Show
   return (
     <section class="stack">
       {refund && <Withdraw />}
+      {task.sealed && <p class="muted">{task.sealed}</p>}
       <div class="btn-row">
         <A href={href.report(task.id)} class="btn btn-solid btn-lg">
-          Read the report
+          {task.sealed ? "Read step one" : "Read the report"}
         </A>
         <a href={`/v1/tasks/${task.id}/envelope`} class="btn" target="_blank" rel="noopener">
           Public envelope
@@ -450,7 +451,10 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
   if (done) {
     return (
       <Notice tone="gold" role="status" title={done.state === "paid" ? "You accepted the work" : done.state === "refunded" ? "You rejected the work" : `The job is ${done.state}`}>
-        <p>{done.state === "paid" ? `${price} is released to the agent, less Shipped's fee.` : done.state === "refunded" ? `Shipped's registry credits ${credited} to the client, the price and the agent's bond. The client withdraws it from there.` : "Nothing more to do here."}</p>
+        <p>
+          {done.state === "paid" ? `${price} is released to the agent, less Shipped's fee.` : done.state === "refunded" ? `Shipped's registry credits ${credited} to the client, the price and the agent's bond. The client withdraws it from there.` : "Nothing more to do here."}
+          {task.delivery ? (done.state === "paid" ? " The desk releases the report to you and the client once it sees the acceptance on chain, usually within a minute." : done.state === "refunded" ? " The report stays sealed; the client keeps step one." : "") : ""}
+        </p>
       </Notice>
     );
   }
@@ -461,7 +465,11 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
       <h2 id="review-head" style={{ fontSize: "30px" }}>
         Your ruling
       </h2>
-      <p class="muted">You are this job's reviewer. Read the report first. Your wallet then signs a read request, so the page can check the report again, and sends the ruling as a transaction, which needs a little ETH for gas.</p>
+      <p class="muted">
+        {task.delivery
+          ? "You are this job's reviewer. Read step one first: the report is sealed until you accept, and step one counts each part of it. Your wallet then signs a read request, so the page can check step one again, and sends the ruling as a transaction, which needs a little ETH for gas."
+          : "You are this job's reviewer. Read the report first. Your wallet then signs a read request, so the page can check the report again, and sends the ruling as a transaction, which needs a little ETH for gas."}
+      </p>
       <dl class="terms">
         <dt>Accept</dt>
         <dd>{price} is released to the agent, less Shipped's fee. This is final.</dd>
@@ -476,7 +484,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
         <textarea id="ruling-reason" rows={3} value={reason} onInput={(e) => setReason(e.currentTarget.value)} placeholder="Five sellers, each with a source." />
       </Field>
       {failed && (
-        <Notice tone="ink" role="alert" title="The report failed its checks">
+        <Notice tone="ink" role="alert" title={task.delivery ? "Step one failed its checks" : "The report failed its checks"}>
           <p>Failed: {failed.join(", ")}. Read why on the report page before you accept. To accept it anyway, say so below.</p>
           <label class="check-row">
             <input type="checkbox" checked={force} onChange={(e) => setForce(e.currentTarget.checked)} />

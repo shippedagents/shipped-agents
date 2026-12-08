@@ -7,6 +7,7 @@ import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
 import { deliveryOf } from "./delivery.ts";
+import { sameSite } from "./tools.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -979,7 +980,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     evidenceFor(task, report) {
       const terms = termsOf(task);
       if (twoStep(terms)) {
-        const delivery = canonical(deliveryOf(report, terms.deadline ?? null));
+        // The client's own site is the one its terms name, as the agent's tools take it: a run's docs and their site.
+        const own = (origin: string) => URL.canParse(origin) && terms.docsUrl !== null && sameSite(new URL(origin).host, new URL(terms.docsUrl).host);
+        const delivery = canonical(deliveryOf(report, terms.deadline ?? null, own));
         store.tasks.update(task.id, { delivery });
         return { uri: `${config.publicUrl}/v1/tasks/${task.id}/delivery`, hash: keccak256(stringToBytes(delivery)) };
       }

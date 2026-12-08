@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { RPC_URLS } from "@shippedcalls/sdk";
+import { keccak256, stringToBytes, zeroHash } from "viem";
+import { canonical, RPC_URLS } from "@shippedcalls/sdk";
 import { buildWeb } from "../ops/build-web.ts";
 import { openDesk, webRpc } from "../src/bin/desk.ts";
-import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import { logger } from "../src/log.ts";
 import { ROUTES } from "../src/openapi.ts";
+import { buildQuote, messageToJson, quoteRequest } from "../src/quote.ts";
+import { leaks, routePaths } from "../ops/marker-scan.ts";
 import { chainProbes } from "../src/server.ts";
 import { world, type World } from "./anvil.ts";
 
@@ -20,6 +23,7 @@ let dir: string;
 let webDir: string;
 let desk: Awaited<ReturnType<typeof openDesk>>;
 let jobs: { stop: () => unknown }[] = [];
+let config: Config;
 const lines: { level: string; msg: string; agentId?: string; error?: { message: string } }[] = [];
 const mine = (blocks: number) => w.reads.request({ method: "anvil_mine", params: [`0x${blocks.toString(16)}`] } as never);
 
@@ -29,7 +33,7 @@ before(async () => {
   dir = mkdtempSync(join(tmpdir(), "sa-desk-entry-"));
   const web = await buildWeb({ out: join(dir, "web") });
   webDir = web.out;
-  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test" });
+  config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test" });
   desk = await openDesk(config, { webDir: web.out, logger: logger({ write: (line) => void lines.push(JSON.parse(line)) }) });
   jobs = desk.start();
   // The desk indexes 20 blocks behind the head.
@@ -95,6 +99,40 @@ const OUTSIDE_THE_API: Record<string, string> = {
   "GET /web/settings.json": "The web app's own settings, described in docs/web.md.",
   "GET /web/*": "The web app's files, described in docs/web.md.",
 };
+
+test("before a job's acceptance, no route the deployed desk mounts, the public record and the numbers included, serves its report or summary, public or not", async () => {
+  const { app, store, deskAccount } = desk.booted;
+  const MARKS = ["Wombat83cd", "Ibex29ab"];
+  const client = "0x00000000000000000000000000000000000000C1";
+  const now = Math.floor(Date.now() / 1000);
+  const ids = { tasks: [] as string[], quotes: [] as string[], terms: [] as string[], agents: ["1"] };
+  for (const visibility of ["public", "parties"] as const) {
+    const request = quoteRequest.parse({ product: "job", client, title: "Market scan", brief: "Find the five largest x402 sellers on Base.", amount: "10", deadline: now + 2 * 3600, reviewer: "0x00000000000000000000000000000000000000C2", visibility });
+    const q = buildQuote(request, { config, provider: deskAccount.address, agentId: 1n, agentWallet: w.accounts.agent.address, now, registry: w.registry });
+    store.quotes.add({ id: q.terms.quoteId, product: "job", agent_id: "1", client, caller: null, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, private: canonical(q.private), expires_at: q.terms.validUntil });
+    const taskId = crypto.randomUUID();
+    store.tasks.add({ id: taskId, product: "job", quote_id: q.terms.quoteId, engagement_id: null, agent_id: "1", client, job_id: "5", payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+    const deliverable = { taskId, product: "job", agentId: "1", agentWallet: w.accounts.agent.address, client, engagementId: null, jobId: "5", termsHash: q.termsHash, summary: `The cheapest is ${MARKS[0]}.`, body: `# Result\n\n${MARKS[1]}`, stuck: [], payments: [], ledgerHead: zeroHash, deliveredAt: now };
+    const transcript = [{ seq: 0, at: now, type: "deliver", prev: zeroHash, hash: keccak256(stringToBytes(taskId)) }];
+    store.tasks.move(taskId, "working", "delivered", { report: canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash: keccak256(stringToBytes(canonical(deliverable))), transcript, attestation: { type: "dev", quote: null, attestation: null, reportData: zeroHash } }) });
+    ids.tasks.push(taskId);
+    ids.quotes.push(q.terms.quoteId);
+    ids.terms.push(q.termsHash.toLowerCase());
+  }
+  const leaked: string[] = [];
+  for (const { path } of routePaths(app.routes, ids)) {
+    store.db.prepare("delete from rate_buckets").run();
+    leaked.push(...leaks(await (await app.request(path)).text(), MARKS).map((m) => `${path}: ${m}`));
+  }
+  for (const id of ids.tasks) {
+    store.db.prepare("delete from rate_buckets").run();
+    const a2a = await app.request("/a2a", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id } }) });
+    leaked.push(...leaks(await a2a.text(), MARKS).map((m) => `A2A GetTask ${id}: ${m}`));
+  }
+  assert.deepEqual(leaked, []);
+  assert.ok(routePaths(app.routes, ids).some((p) => p.path.startsWith("/numbers")) && routePaths(app.routes, ids).some((p) => p.path === "/agents/1/ledger.jsonl"), "the record and the numbers were searched");
+  store.db.prepare("delete from rate_buckets").run();
+});
 
 test("every route the desk serves is in the API document, or listed with where it is described instead", () => {
   // Middleware is registered as ALL with a handler that takes next; an endpoint for every method takes the context only.

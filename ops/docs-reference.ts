@@ -247,6 +247,7 @@ const ROUTES: Record<string, string> = {
  */
 const API_ROUTES: Record<string, string | null> = {
   bad_request: "Routes that take a body",
+  chain_unavailable: "`/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews",
   conflict: "Any route",
   internal: "Any route",
   not_delivered: "`/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery`",
@@ -258,6 +259,7 @@ const API_ROUTES: Record<string, string | null> = {
   payment_required: null,
   payments_off: "x402 pay routes",
   rate_limited: "Any route but `/health` and `/ready`",
+  sealed: "`/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/evidence/{n}`",
   shutting_down: "Any route",
   signature_required: "`GET /v1/terms/{hash}/private`",
   too_large: "Routes that take a body",

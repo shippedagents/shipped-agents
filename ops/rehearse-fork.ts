@@ -44,7 +44,7 @@ import { formatTime } from "../src/client/checks.ts";
 import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
 import { checkDelivery } from "../src/delivery.ts";
-import { checkReport, PRIVATE_SUMMARY } from "../src/envelope.ts";
+import { checkReport, SEALED_SUMMARY } from "../src/envelope.ts";
 import { readEntries } from "../src/ledger.ts";
 import type { Logger } from "../src/log.ts";
 import { scriptedDriver, type Driver, type Step } from "../src/model.ts";
@@ -354,16 +354,26 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.equal(keccak256(stringToBytes(stepOne)), posted[0]!.args.contentHash, "the hash on chain is the served step one's");
       assert.ok(!stepOne.includes("The rehearsal ran."), "step one carries no body");
       assert.deepEqual((JSON.parse(stepOne) as { counts: Record<string, number> }).counts, { requests: 0, payments: 1, stuck: 1, endpoints: 0 }, "the desk counted the report");
+      assert.match((await (await fetch(`${API}/v1/tasks/${taskId}/envelope`)).json() as { summary: string }).summary, /stays sealed until the reviewer accepts/, "the envelope keeps the agent's summary back while the report is sealed");
       const envelope = await (await fetch(`${API}/v1/tasks/${taskId}/envelope`)).text();
-      assert.equal((await fetch(`${API}/v1/tasks/${taskId}/report`)).status, 401, "the report needs a party's signature");
-      const party = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(reviewer, taskId, API) });
-      assert.equal(party.status, 200);
-      const read = await party.text();
-      assert.deepEqual(checkReport(read, envelope), [], "the report the reviewer read is the one the envelope describes");
-      assert.deepEqual(checkDelivery(stepOne, read), [], "and holds every count step one showed");
+      const sealed = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(reviewer, taskId, API) });
+      assert.deepEqual([sealed.status, ((await sealed.json()) as { error: string }).error], [403, "sealed"], "the report is sealed to the reviewer until the acceptance is on chain");
 
       await shipped(reviewer).jobs.accept(jobId, "Rehearsal accepted.");
       await drive(taskId, "paid", "the collection and the sweep");
+      // The report is released once the acceptance is 20 blocks deep, about two seconds of Robinhood Chain's blocks: a
+      // fork mines a block only for a transaction, so the rehearsal mines them, on the same clock.
+      assert.equal(app.store.tasks.get(taskId)!.released_at, null, "not released while the acceptance is near the head");
+      await test.mine({ blocks: 20, interval: 0 });
+      await until(async () => {
+        await app.worker.tick();
+        return app.store.tasks.get(taskId)!.released_at !== null;
+      }, "the report's release once the acceptance is deep enough");
+      const party = await fetch(`${API}/v1/tasks/${taskId}/report`, { headers: await signRead(client, taskId, API) });
+      assert.equal(party.status, 200);
+      const read = await party.text();
+      assert.deepEqual(checkReport(read, envelope), [], "the report the client read is the one the envelope describes");
+      assert.deepEqual(checkDelivery(stepOne, read), [], "and holds every count step one showed");
       const settled = await deed(jobId);
       assert.deepEqual([settled.status, settled.ruling], [SETTLED, RULING.accepted]);
       assert.equal(await owed(agentAddress), 0n, "the agent collected everything it was owed");
@@ -380,7 +390,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const change = moved(before, await moneyOf({ client: client.address, agent: agentAddress, reviewer: reviewer.address, treasury: shippedTreasury, revenue }));
       assert.deepEqual(change, { client: -10_000_000n, agent: -1_000_000n, reviewer: 0n, treasury: fee(11_000_000n), revenue: swept });
       const entries = await publicHolds(agent.id, book.map((p) => p.tx));
-      return `job ${jobId} opened empty; the client checked it and funded ${usdg(10_000_000n)} by hand as llms.txt shows, and the agent posted its ${usdg(1_000_000n)} bond in the next pass; the over-cap payment was refused; the reviewer read the private report on a signature and accepted; the agent collected ${usdg(collected)} (price and bond less Shipped's ${settled.feeBps / 100}% fee), kept its bond, swept ${usdg(swept)} to revenue and is down only the ${usdg(1_000_000n)} dataset; all four entries on the public ledger (${entries} entries). Client ${usdg(change.client!)}, agent ${usdg(change.agent!)}, reviewer ${usdg(change.reviewer!)}, treasury ${usdg(change.treasury!)}`;
+      return `job ${jobId} opened empty; the client checked it and funded ${usdg(10_000_000n)} by hand as llms.txt shows, and the agent posted its ${usdg(1_000_000n)} bond in the next pass; the over-cap payment was refused; the reviewer read step one on a signature, found the report sealed, and accepted, which released it to the client; the agent collected ${usdg(collected)} (price and bond less Shipped's ${settled.feeBps / 100}% fee), kept its bond, swept ${usdg(swept)} to revenue and is down only the ${usdg(1_000_000n)} dataset; all four entries on the public ledger (${entries} entries). Client ${usdg(change.client!)}, agent ${usdg(change.agent!)}, reviewer ${usdg(change.reviewer!)}, treasury ${usdg(change.treasury!)}`;
     },
   },
   {
@@ -1464,10 +1474,29 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.equal(accepted.quote.terms.visibility, "parties");
       await app.worker.tick();
       await drive(accepted.taskId, "delivered", "the private job's delivery");
+      // Before the acceptance is on chain, nothing the agent wrote reaches anyone, its client and reviewer included.
+      const early: string[] = [];
+      const ids0 = { tasks: [accepted.taskId], quotes: [accepted.quote.quoteId], terms: [app.store.quotes.get(accepted.quote.quoteId)!.terms_hash], agents: [agent.id.toString()] };
+      for (const viewer of [null, client, reviewer, fresh()]) {
+        for (const { path } of routePaths(app.app.routes, ids0)) {
+          // The search asks faster than any client may: the allowance is filled before each ask.
+          app.store.db.prepare("delete from rate_buckets").run();
+          const said = await (await fetch(`${API}${path}`, { headers: viewer ? await signRead(viewer, accepted.taskId, API) : {} })).text();
+          early.push(...leaks(said, SECRET.sealed).map((m) => `${path} to ${viewer?.address ?? "anyone"}: ${m}`));
+        }
+      }
+      assert.deepEqual(early, [], "the summary and the body stay sealed until the acceptance");
       const envelope = JSON.parse(await (await fetch(`${API}/v1/tasks/${accepted.taskId}/envelope`)).text()) as { summary: string };
-      assert.equal(envelope.summary, PRIVATE_SUMMARY, "the public envelope carries the fixed line, not the agent's summary");
+      assert.equal(envelope.summary, SEALED_SUMMARY, "the public envelope carries the fixed line, not the agent's summary");
       await shipped(reviewer).jobs.accept(accepted.jobId, "Accepted: every vendor has a source.");
       await drive(accepted.taskId, "paid", "the private job's collection");
+      await test.mine({ blocks: 20, interval: 0 });
+      await until(async () => {
+        await app.worker.tick();
+        return app.store.tasks.get(accepted.taskId)!.released_at !== null;
+      }, "the private job's release once the acceptance is deep enough");
+      const released = await (await fetch(`${API}/v1/tasks/${accepted.taskId}/report`, { headers: await signRead(client, accepted.taskId, API) })).text();
+      assert.ok(released.includes("Narwhal55ab"), "the acceptance released the report to its client");
 
       const conceded = await openJob(client, reviewer.address, { title: SECRET.title, brief: `${SECRET.brief} ${FAIL}` });
       await drive(conceded.taskId, "failed", "the private job's concession");
@@ -1500,7 +1529,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const quotes = [accepted.quote.quoteId, conceded.quote.quoteId, runQuote.quoteId, seatQuote.quoteId];
       const ids = { tasks: [accepted.taskId, conceded.taskId, runTask, seatTask, sent.taskId], quotes, terms: quotes.map((id) => app.store.quotes.get(id)!.terms_hash), agents: [agent.id.toString(), seatId] };
       const leaked: string[] = [];
-      const look = (what: string, said: string) => leaked.push(...leaks(said, SECRET.marks).map((m) => `${what}: ${m}`));
+      const look = (what: string, said: string) => leaked.push(...leaks(said, [...SECRET.marks, ...SECRET.sealed]).map((m) => `${what}: ${m}`));
       // The desk limits how fast one address reads it; the search waits as it is told to, as any client should.
       const patient = async <T,>(work: () => Promise<T>): Promise<T> => {
         for (;;) {
@@ -1699,6 +1728,9 @@ const config = loadConfig({
   SA_REGISTRY_FROM_BLOCK: deployed.blockNumber.toString(),
   SA_REVENUE_WALLET: revenue,
   SA_PUBLIC_URL: API,
+  // The council scenarios stand in for a council that reads step one with its members' keys, which Shipped's does not
+  // yet; a desk offers the council only with this on.
+  SA_COUNCIL_READS_STEP_ONE: "1",
   SA_IDLE_SEATS: "1",
   SA_PRICE_RUN: "2",
   SA_PRICE_SEAT: "3",
@@ -1732,6 +1764,8 @@ const SECRET = {
   host: "wombat55d1.example.com",
   skill: "numbat4e8b-notes",
   marks: ["okapi7f3a", "quokka91c2", "wombat55d1", "numbat4e8b"],
+  /** Words only the agent writes, in its summary and its report's body: sealed to everyone until an acceptance. */
+  sealed: ["quoll61cd", "narwhal55ab"],
 };
 const ownFile = (name: string, content: string): Entry => ({ path: name, kind: "file", executable: false, bytes: Buffer.from(content) });
 
@@ -1758,7 +1792,7 @@ function script(prompt: string): Step[] {
     ...(prompt.includes("commissioned run") ? [] : [pay(shop, "1", "Dataset needed for the brief")]),
     pay(shop, "50", "Over the cap on purpose"),
     // An agent's summary restates its task, as a model's does: a private hire's envelope must not carry it.
-    ...(prompt.includes(FAIL) ? [] : [deliver(prompt.includes(SECRET.brief) ? `Mapped the ${SECRET.brief}` : "Delivered the rehearsal result.", "# Result\n\nThe rehearsal ran.", ["Nothing; the 50 USDG payment was refused by the cap, as intended."])]),
+    ...(prompt.includes(FAIL) ? [] : [deliver(prompt.includes(SECRET.brief) ? `Mapped the ${SECRET.brief} The cheapest is Quoll61cd.` : "Delivered the rehearsal result.", prompt.includes(SECRET.brief) ? "# Result\n\nNarwhal55ab. The rehearsal ran." : "# Result\n\nThe rehearsal ran.", ["Nothing; the 50 USDG payment was refused by the cap, as intended."])]),
   ];
 }
 

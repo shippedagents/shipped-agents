@@ -1,5 +1,6 @@
+import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, type Address, type Hash, type Hex } from "viem";
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { CallsError, canonical, deedsAbi } from "@shippedcalls/sdk";
 import { CONCEDE_GAS, gasFee, JOB_GAS, type Agent, type AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
@@ -18,7 +19,7 @@ import { notebook } from "./notes.ts";
 import { blockAt, CLOCK_MARGIN, resolve } from "./payments.ts";
 import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
-import { termsOf as termsOfRow, type Terms } from "./quote.ts";
+import { termsOf as termsOfRow, twoStep, type Terms } from "./quote.ts";
 import { openMemory, openRuns, openUsage, usageOf, type Holding, type RunState } from "./runs.ts";
 import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
@@ -84,6 +85,15 @@ const REVIEWED = new Set([1, 2, 3, 4]);
 const INVALID_RULING = 4;
 /** Nobody ruled in time, and the job settled at its default split. */
 const DEFAULT_RULING = 6;
+/** A settled deed's status, and the share an acceptance pays its creator. */
+const SETTLED = 4;
+const ACCEPTED_BPS = 10_000;
+/**
+ * How far below the head an acceptance must be before it releases a sealed report: the depth the indexer reads the
+ * Engagement Registry at. On Robinhood Chain, about two seconds of blocks; enough that an acceptance a node behind the
+ * head or a short reorg takes back has released nothing.
+ */
+const RELEASE_DEPTH = 20n;
 /** What a client is told while its funded job waits for the agent. */
 const WAITING = "The agent is finishing other work. It posts its bond and starts this job as soon as it is free; if that is not by the job's fund-by time, it gives the job up and your whole payment is credited back to you.";
 /** Why a bond's ledger entry failed when its transaction never landed: the bond may be posted again. */
@@ -698,7 +708,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (!(last?.type === "deliver" && last.deliverable === deliverableHash)) tx.add({ type: "deliver", deliverable: deliverableHash });
     const attested = keccak256(stringToBytes(canonical({ deliverableHash, transcriptHead: tx.head() })));
     const attestation = await enclave.attest(attested);
-    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...attestation, reportData: attested } });
+    // A report delivered in two steps carries the salt its step one's section hashes are salted with, so the hashes
+    // cannot be confirmed by guessing a short section before the report is released.
+    const salt = twoStep(termsOf(task)) ? { salt: toHex(randomBytes(32)) } : {};
+    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...attestation, reportData: attested }, ...salt });
     if (!store.tasks.move(task.id, "working", "delivered", { report })) return;
     log(`task ${task.id}: delivered`);
     await afterDelivery(store.tasks.get(task.id)!, agent);
@@ -729,12 +742,25 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     };
   }
 
-  /** What follows a stored report: the evidence on the job, the desk's hook, and for a job the settlement. */
+  /**
+   * What follows a stored report: the evidence on the job, the desk's hook, and for a job the settlement. The release
+   * and the settlement never wait on the evidence: a reviewer may accept a job whose evidence has not landed, and its
+   * report is released all the same. Evidence that failed is posted again on a later pass while the job is open; the
+   * registry refuses evidence on a settled job.
+   */
   async function afterDelivery(task: TaskRow, agent: Agent) {
+    let unposted: Error | null = null;
     if (task.job_id && !runs.evidencePosted(task.id) && task.report) {
       const evidence = hooks.evidenceFor?.(task, task.report) ?? { uri: `${config.publicUrl}/v1/tasks/${task.id}/report`, hash: keccak256(stringToBytes(task.report)) };
-      const { tx } = await sends("evidence", task, () => agent.shipped.jobs.evidence(task.job_id!, evidence.uri, evidence.hash));
-      runs.postedEvidence(task.id, tx.hash);
+      const { state } = await agent.shipped.jobs.get(task.job_id);
+      if (state !== "paid" && state !== "partly_paid" && state !== "refunded") {
+        try {
+          const { tx } = await sends("evidence", task, () => agent.shipped.jobs.evidence(task.job_id!, evidence.uri, evidence.hash));
+          runs.postedEvidence(task.id, tx.hash);
+        } catch (error) {
+          unposted = error as Error;
+        }
+      }
     }
     if (runs.exists(task.id) && !runs.hooked(task.id)) {
       if (task.product === "seat" && task.parent) await remember(task, "delivered");
@@ -742,6 +768,24 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       runs.markHooked(task.id);
     }
     if (task.job_id && task.state === "delivered") await settle(store.tasks.get(task.id)!, agent);
+    // Thrown last, so the pass backs off before the evidence is tried again, with everything else done.
+    if (unposted && store.tasks.get(task.id)!.state === "delivered") throw unposted;
+  }
+
+  /**
+   * Releases a job's sealed report once its acceptance is RELEASE_DEPTH blocks below the head. Read there and not at
+   * the head, so an acceptance a reorg takes back has released nothing. Until then a later pass asks again.
+   */
+  async function release(task: TaskRow) {
+    if (task.released_at !== null || !task.job_id) return;
+    const head = await chains.reads.getBlockNumber({ cacheTime: 0 });
+    if (head < RELEASE_DEPTH) return;
+    // A job opened within the last RELEASE_DEPTH blocks is not there yet, and the registry reverts for it.
+    const deed = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id)], blockNumber: head - RELEASE_DEPTH }).catch((error: Error) => {
+      if (error instanceof BaseError && error.walk((e) => e instanceof ContractFunctionRevertedError)) return null;
+      throw error;
+    });
+    if (deed?.status === SETTLED && deed.remainderBps === ACCEPTED_BPS) store.tasks.update(task.id, { released_at: now() });
   }
 
   /** What a seat message asked and what came of it goes into the seat's memory for its next run. */
@@ -805,6 +849,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       store.tasks.move(task.id, from, "refunded", { outcome: outcomeOf(deed) });
       return;
     }
+    // The chain shows the work accepted: a report held until then is released once the acceptance is deep enough, before
+    // the money is collected and swept where it already is, so its client waits on the chain alone. Not deep yet, the
+    // money goes on and a later pass releases it. A restart before this line meets the same chain on the next pass.
+    if (job.state === "paid" && task.released_at === null) await release(task).catch((error: Error) => log(`task ${task.id}: release not read: ${error.message.slice(0, 160)}`, "warn"));
     const book = books(agent.id);
     const scope = `task:${task.id}`;
     const terms = termsOf(task);
@@ -1023,6 +1071,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const pending = task.job_id !== null || (runs.exists(task.id) && !runs.hooked(task.id));
       if (!pending || !pollDue(task, eager)) continue;
       const step = launch(task, "after", afterDelivery);
+      if (step) started.push(step);
+    }
+    // A job paid out before its acceptance was deep enough to release its report.
+    for (const task of store.tasks.unreleased()) {
+      if (!pollDue(task, eager)) continue;
+      const step = launch(task, "after", release);
       if (step) started.push(step);
     }
     // A job's bond is at stake if its run starts late, so jobs start before runs; otherwise the oldest goes first. No

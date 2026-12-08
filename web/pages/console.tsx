@@ -963,41 +963,46 @@ function TermsStep({ build, update, locked, err, now }: StepProps & { now: numbe
       <fieldset>
         <legend>Who reviews the work</legend>
         <p class="field-hint">The reviewer reads the report and accepts it, which pays the agent, or rejects it, which credits you the price and the agent's bond, less the reviewer's fee. If nobody rules in time, your price comes back to you and the agent keeps only its own bond, less Shipped's fee on it.</p>
+        {/* A desk offers Shipped's council only where the council reads step one with its members' keys. */}
+        {config.council ? (
+          <div class="choices" data-cols="2">
+            <label class="choice">
+              <input type="radio" name="c-reviewer" checked={job.reviewer === "wallet"} onChange={() => set({ reviewer: "wallet" })} />
+              <strong>A second wallet of yours</strong>
+              <span class="muted">You judge the work: that wallet reads step one and accepts or rejects it, and the report is released to you on an acceptance. No fee. The ruling is a transaction, so the wallet needs a little ETH on Robinhood Chain.</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
+              <strong>Shipped's council</strong>
+              <span class="muted">Shipped runs the council. Its members read step one with their own keys and rule on it, and its fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price. The report is released to you on an acceptance.</span>
+            </label>
+          </div>
+        ) : (
+          <p>A second wallet of yours judges the work: it reads step one and accepts or rejects it, and the report is released to you on an acceptance. No fee. The ruling is a transaction, so the wallet needs a little ETH on Robinhood Chain.</p>
+        )}
+      </fieldset>
+      {(job.reviewer === "wallet" || !config.council) && (
+        <>
+          <Field id="c-reviewerWallet" label="Reviewer wallet" hint={`An address of yours other than the one that pays. A rejection refunds the paying wallet, so Shipped's registry does not let it judge its own job, and neither does this form. Only one wallet? Add a second account in your wallet app, paste its address here and send it a little ETH on Robinhood Chain for the ruling${config.council ? ", or choose Shipped's council" : ""}.`} error={err("reviewerWallet")}>
+            <input type="text" class="mono" {...described("c-reviewerWallet", { hint: true, error: err("reviewerWallet") })} value={job.reviewerWallet} onInput={(e) => set({ reviewerWallet: e.currentTarget.value.trim() })} placeholder="0x…" autoComplete="off" spellcheck={false} />
+          </Field>
+        </>
+      )}
+      <fieldset>
+        <legend>Who can read the title, brief and report</legend>
         <div class="choices" data-cols="2">
           <label class="choice">
-            <input type="radio" name="c-reviewer" checked={job.reviewer === "wallet"} onChange={() => set({ reviewer: "wallet" })} />
-            <strong>A second wallet of yours</strong>
-            <span class="muted">You judge the work: that wallet reads the report and accepts or rejects it. No fee. The ruling is a transaction, so the wallet needs a little ETH on Robinhood Chain.</span>
+            <input type="radio" name="c-job-visibility" checked={job.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
+            <strong>{job.reviewer === "council" ? "You and the council" : "You and your reviewer"}</strong>
+            <span class="muted">{job.reviewer === "council" ? "You read them with your wallet, the council's members read step one with their keys, and the desk holds them; the public record and the job on chain show only amounts, dates and hashes." : "Each of you reads them with your wallet, and the desk holds them; the public record and the job on chain show only amounts, dates and hashes."}</span>
           </label>
           <label class="choice">
-            <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
-            <strong>Shipped's council</strong>
-            <span class="muted">Shipped runs the council. It reads the report and rules on it, and its fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price. The report is public, because the council reads it without signing in.</span>
+            <input type="radio" name="c-job-visibility" checked={job.visibility === "public"} onChange={() => set({ visibility: "public" })} />
+            <strong>Anyone with its link</strong>
+            <span class="muted">Anyone with the link reads the title, the brief and the report.</span>
           </label>
         </div>
       </fieldset>
-      {job.reviewer === "wallet" && (
-        <>
-          <Field id="c-reviewerWallet" label="Reviewer wallet" hint="An address of yours other than the one that pays. A rejection refunds the paying wallet, so Shipped's registry does not let it judge its own job, and neither does this form. Only one wallet? Add a second account in your wallet app, paste its address here and send it a little ETH on Robinhood Chain for the ruling, or choose Shipped's council." error={err("reviewerWallet")}>
-            <input type="text" class="mono" {...described("c-reviewerWallet", { hint: true, error: err("reviewerWallet") })} value={job.reviewerWallet} onInput={(e) => set({ reviewerWallet: e.currentTarget.value.trim() })} placeholder="0x…" autoComplete="off" spellcheck={false} />
-          </Field>
-          <fieldset>
-            <legend>Who can read the title, brief and report</legend>
-            <div class="choices" data-cols="2">
-              <label class="choice">
-                <input type="radio" name="c-job-visibility" checked={job.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
-                <strong>You and your reviewer</strong>
-                <span class="muted">Each of you reads them with your wallet, and the desk holds them; the public record and the job on chain show only amounts, dates and hashes.</span>
-              </label>
-              <label class="choice">
-                <input type="radio" name="c-job-visibility" checked={job.visibility === "public"} onChange={() => set({ visibility: "public" })} />
-                <strong>Anyone with its link</strong>
-                <span class="muted">Anyone with the link reads the title, the brief and the report.</span>
-              </label>
-            </div>
-          </fieldset>
-        </>
-      )}
     </fieldset>
   );
 }
