@@ -173,7 +173,7 @@ function siteOf(host: string) {
   return `${getDomain(hostname, { allowPrivateDomains: true }) ?? hostname}:${port}`;
 }
 
-const sameSite = (host: string, own: string) => siteOf(host) === siteOf(own);
+export const sameSite = (host: string, own: string) => siteOf(host) === siteOf(own);
 
 /**
  * An HTML page without what only a browser uses: scripts, styles, inline SVG and comments. On many sites those are

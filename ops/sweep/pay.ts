@@ -2,7 +2,8 @@
 // the key, below the desk and the x402 library, so no path through either can sign past them: USDC on Base only, by
 // the exact scheme's transfer authorization only, at most 0.10 a call and 3 in total across the sweep, and only to a
 // payee and amount a 402 from the product's own site named. Every signature goes into a ledger before it exists, and
-// the ledger takes each payment's transaction from the chain.
+// the ledger takes each payment's transaction from the chain. A panel (ops/sweep/panel.ts) pays through the same key
+// with its own caps: a payment, a start and the whole panel, and only to the payees its schedule names.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
@@ -15,6 +16,8 @@ import { writeAtomic } from "../../src/seal.ts";
 
 /** In USDC's smallest unit, six decimals. */
 export const PAY_CAPS = { perCall: 100_000n, total: 3_000_000n };
+/** The most any panel's caps may be, whoever sets them: 5 USDC a payment, 20 a start and 100 a panel. */
+export const PANEL_CEILINGS = { perPayment: 5_000_000n, perStart: 20_000_000n, perPanel: 100_000_000n } as const;
 /** The longest a signed authorization stays valid, so one that was never used stops counting soon after. */
 export const PAY_WINDOW_SECONDS = 900;
 const USDC_DOMAIN = { name: "USD Coin", version: "2" };
@@ -41,6 +44,9 @@ export interface Paid {
   /** signed: the signature exists and counts; settled: the chain used it; unused: it expired and the chain never did. */
   status: "signed" | "settled" | "unused";
   tx: Hash | null;
+  /** A panel's payment: the panel and the start that signed it. */
+  panel?: string;
+  start?: number;
 }
 
 /** The ledger of every payment the sweep's wallet signed, one JSON line each, kept beside the wallet. */
@@ -56,8 +62,8 @@ export function payLedger(file: string) {
   return {
     file,
     entries,
-    /** Everything signed that the chain has not shown to be unused: a signature counts from the moment it exists. */
-    committed: () => entries().filter((e) => e.status !== "unused").reduce((sum, e) => sum + BigInt(e.amount), 0n),
+    /** Everything signed that the chain has not shown to be unused, of the entries `of` picks: a signature counts from the moment it exists. */
+    committed: (of: (e: Paid) => boolean = () => true) => entries().filter((e) => e.status !== "unused" && of(e)).reduce((sum, e) => sum + BigInt(e.amount), 0n),
     add: (entry: Paid) => write([...entries(), entry]),
     update: (nonce: Hash, patch: Partial<Paid>) => write(entries().map((e) => (e.nonce === nonce ? { ...e, ...patch } : e))),
   };
@@ -165,14 +171,31 @@ const shapeOf = (types: Record<string, unknown> | undefined) => {
 };
 
 /**
+ * What a panel's start may sign besides the caps of a call and of the whole panel, which come in `caps`: what this start
+ * may sign for in all, and the payees the schedule names, the only ones it pays.
+ */
+export interface PanelStart {
+  panel: string;
+  start: number;
+  perStart: bigint;
+  payees: readonly Address[];
+}
+
+/**
  * The wallet a paid run pays from, as the desk holds it for Base. It signs the exact scheme's USDC transfer
  * authorization on Base within the caps, recording it first, and nothing else: no transaction on any chain, no raw
- * hash, message, delegation or other typed data. The desk's agent keeps its own key for what it sends.
+ * hash, message, delegation or other typed data. The desk's agent keeps its own key for what it sends. With `panel`,
+ * `caps.total` is the panel's own and counts only its payments, and each start and payee is held as the panel says.
  */
-export function payingAccount(account: PrivateKeyAccount, { ledger, terms, product, model, caps = PAY_CAPS, fromBlock, limit, payee, now = () => Math.floor(Date.now() / 1000) }: { ledger: PayLedger; terms: Pick<Terms, "named">; product: string; model: string; caps?: typeof PAY_CAPS; fromBlock: bigint; limit?: bigint; payee?: string | null; now?: () => number }): PrivateKeyAccount {
+export function payingAccount(account: PrivateKeyAccount, { ledger, terms, product, model, caps = PAY_CAPS, fromBlock, limit, payee, panel, now = () => Math.floor(Date.now() / 1000) }: { ledger: PayLedger; terms: Pick<Terms, "named">; product: string; model: string; caps?: typeof PAY_CAPS; fromBlock: bigint; limit?: bigint; payee?: string | null; panel?: PanelStart; now?: () => number }): PrivateKeyAccount {
   const refuse = (why: string): never => {
-    throw new PayRefused(`The sweep's wallet refused to sign: ${why}.`);
+    throw new PayRefused(`The ${panel ? "panel" : "sweep"}'s wallet refused to sign: ${why}.`);
   };
+  // A panel's caps are held under the ceilings here, at the key, whatever its caller passes.
+  if (panel) {
+    const over = [caps.perCall > PANEL_CEILINGS.perPayment && `${usdc(caps.perCall)} a payment`, panel.perStart > PANEL_CEILINGS.perStart && `${usdc(panel.perStart)} a start`, caps.total > PANEL_CEILINGS.perPanel && `${usdc(caps.total)} a panel`].filter(Boolean);
+    if (over.length) throw new PayRefused(`The panel's wallet takes no caps over its ceilings of ${usdc(PANEL_CEILINGS.perPayment)} a payment, ${usdc(PANEL_CEILINGS.perStart)} a start and ${usdc(PANEL_CEILINGS.perPanel)} a panel: it was given ${over.join(" and ")}.`);
+  }
   const whole = (value: unknown) => (typeof value === "bigint" ? value : /^\d+$/.test(String(value)) ? BigInt(String(value)) : refuse("an amount in it is not a whole number"));
   const address = (value: unknown) => (isAddress(String(value)) ? getAddress(String(value)) : refuse("an address in it is not one"));
 
@@ -200,10 +223,16 @@ export function payingAccount(account: PrivateKeyAccount, { ledger, terms, produ
     }
     // And only to the payee the sweep recorded, when it kept one, which the owner saw in the plan.
     if (payee && to !== getAddress(payee)) refuse(`it pays ${to}, and the sweep recorded ${getAddress(payee)} as this product's payee`);
-    const committed = ledger.committed();
-    if (committed + value > caps.total) refuse(`it would take what the sweep has signed for to ${usdc(committed + value)}, past the ${usdc(caps.total)} total`);
+    // A panel pays only the payees its schedule names, and each start no more than its share.
+    if (panel) {
+      if (!panel.payees.some((p) => getAddress(p) === to)) refuse(`it pays ${to}, which the panel's schedule does not name as one of the product's payees`);
+      const started = ledger.committed((e) => e.panel === panel.panel && e.start === panel.start);
+      if (started + value > panel.perStart) refuse(`it would take what start ${panel.start} has signed for to ${usdc(started + value)}, past the ${usdc(panel.perStart)} a start may pay`);
+    }
+    const committed = panel ? ledger.committed((e) => e.panel === panel.panel) : ledger.committed();
+    if (committed + value > caps.total) refuse(panel ? `it would take what the panel has signed for to ${usdc(committed + value)}, past the ${usdc(caps.total)} a panel may pay` : `it would take what the sweep has signed for to ${usdc(committed + value)}, past the ${usdc(caps.total)} total`);
     if (ledger.entries().some((e) => e.nonce === m.nonce)) refuse("its nonce was signed for before");
-    ledger.add({ at: new Date(at * 1000).toISOString(), product, model, url: asked!.url, payee: to, amount: value.toString(), nonce: m.nonce as Hash, validBefore: Number(before), block: fromBlock.toString(), status: "signed", tx: null });
+    ledger.add({ at: new Date(at * 1000).toISOString(), product, model, url: asked!.url, payee: to, amount: value.toString(), nonce: m.nonce as Hash, validBefore: Number(before), block: fromBlock.toString(), status: "signed", tx: null, ...(panel ? { panel: panel.panel, start: panel.start } : {}) });
     return account.signTypedData(typed as never);
   }
 

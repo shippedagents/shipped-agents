@@ -14,6 +14,9 @@ const PRICES: Record<string, { input: number; output: number; cacheRead: number;
   "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2, write5m: 10, write1h: 16 },
 };
 
+/** A model's prices, or null when the table does not list it. */
+export const priceOf = (model: string) => PRICES[model] ?? null;
+
 export interface TurnUsage {
   model: string;
   input: number;
