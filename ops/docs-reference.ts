@@ -229,6 +229,7 @@ const ROUTES: Record<string, string> = {
   "src/lifecycle.ts": "`/v1/seats`, renewal quotes, `/v1/ops`",
   "src/mcp.ts": "`/mcp`",
   "src/operator.ts": "`/v1/ops`",
+  "src/pause.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while an operator has paused the desk",
   "src/quote.ts": "`POST /v1/quotes`",
   "src/seats.ts": "`/v1/seats`",
   "src/sessions.ts": "`/v1/seats` reads on a read session",

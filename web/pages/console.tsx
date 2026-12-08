@@ -24,7 +24,7 @@ import { bundleOf, type Report } from "../skills.ts";
 import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } from "../uploads.ts";
 import { shown, type Listing, type Terms } from "../types.ts";
 import type { HireResult } from "./hire-flow.tsx";
-import { HireFlowBody, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
+import { HireFlowBody, PausedNotice, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
 
 /** Session and local storage, or a store that keeps nothing when the browser refuses them. */
 function storage(which: "sessionStorage" | "localStorage"): Store {
@@ -671,6 +671,7 @@ function EntryNotice({ build }: { build: Build }) {
       </Notice>
     );
   }
+  if (config.paused === true && !build.renew) return <PausedNotice />;
   const closed = build.product ? openFor(config, build.product) : null;
   if (!closed) return null;
   return (
@@ -887,7 +888,18 @@ function Updated({ ids, build, listings, locked, onRead, onKeep }: { ids: string
   );
 }
 
-function TermsStep({ build, update, locked, err, now }: StepProps & { now: number }) {
+function TermsStep(props: StepProps & { now: number }) {
+  const { config } = useApp();
+  if (config.paused !== true || props.build.renew) return <TermsFields {...props} />;
+  return (
+    <div class="stack">
+      <PausedNotice />
+      <TermsFields {...props} />
+    </div>
+  );
+}
+
+function TermsFields({ build, update, locked, err, now }: StepProps & { now: number }) {
   const { config } = useApp();
   if (build.product === null) return <p class="muted">The terms follow from the engagement. Choose one under Engagement first.</p>;
   if (build.product === "seat") {
@@ -1084,7 +1096,9 @@ function ReviewStep({
 }) {
   const { config, session, saved } = useApp();
   const blockers = STEPS.flatMap((s) => Object.entries(problems[s.key]).map(([field, message]) => ({ step: s, field, message: message! })));
-  const closed = !config.takesWork || (build.product !== null && openFor(config, build.product) !== null);
+  // A paused desk takes no new work; a seat's holder renewing it is not new work.
+  const paused = config.paused === true && !build.renew;
+  const closed = paused || !config.takesWork || (build.product !== null && openFor(config, build.product) !== null);
   const oldSigned = Boolean(hire && saved.hire(hire.quote.quoteId)?.signature);
 
   // The flow stays mounted while it runs, task id or not: unmounting it would stop the hire between two signatures.
@@ -1093,6 +1107,7 @@ function ReviewStep({
   return (
     <div class="stack">
       {reach}
+      {paused && <PausedNotice />}
       {stale && (
         <Notice title="The build changed after this quote" role="status">
           <p>The quote is for the build as it was. Ask for a new one to sign the build as it is now. {oldSigned ? "Your wallet signed the old one, and the signature was not sent to the desk." : "Nothing was signed with the old one."} Nothing was charged.</p>

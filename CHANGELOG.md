@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- An operator's pause: `ops pause <reason>`, `ops resume` and `ops status`, or `SA_PAUSED=1` at start. While it lasts the
+  desk takes no new quote, job accept or paid hire, each refused with `503 paused` and nothing recorded or charged,
+  and everything already taken runs to its end; a seat's holder keeps its messages, top-ups and renewal. The pause is
+  kept across restarts, and shows in `/v1/config`, `/ready`, the `paused` gauge and alert, and the web app's build
+  sheet.
+
 - The desk: quotes, signed engagements, an x402 till that holds payments until delivery and refunds failed work, the
   HTTP API with its OpenAPI document, operator routes signed by operator wallets.
 - The agent runtime: the work loop with resumable runs, built-in tools and skills, spend caps per payment, task and

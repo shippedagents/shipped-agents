@@ -42,6 +42,8 @@ export interface Config {
    * delivered in two steps. Off by default: today the council fetches evidence without a read proof.
    */
   councilReadsStepOne: boolean;
+  /** Start paused: the desk takes no new work until an operator runs ops resume (src/pause.ts). */
+  paused: boolean;
   caps: AssetRule[];
   /** Payees agents may never pay, or null when the setting is absent. Private: kept in encrypted env, never written to the compose file or any output. */
   blocked: Address[] | null;
@@ -380,6 +382,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     fundByGrace,
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
     councilReadsStepOne: env.SA_COUNCIL_READS_STEP_ONE === "1",
+    paused: env.SA_PAUSED === "1",
     caps,
     blocked: blocked === undefined ? null : list(blocked),
     blockedWallets: blockedWallets === undefined ? null : list(blockedWallets),

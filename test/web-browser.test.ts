@@ -1332,6 +1332,29 @@ it("a desk that takes no work says so on entry and asks for no quote, and the bu
   await context.close();
 });
 
+it("a paused desk says so before the form is filled and at Terms and Review, offers nothing to sign, and keeps the build", async () => {
+  const { page, problems, context } = await world.open();
+  await page.route(`${DESK}/v1/config`, async (route) => {
+    const config = (await (await world.fetcher()(new Request(`${DESK}/v1/config`))).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...config, paused: true } });
+  });
+  const said = "This desk is not taking new work at the moment";
+  await fillJob(page, { title: "Paused market scan" });
+  assert.ok(await page.getByRole("status").filter({ hasText: said }).first().isVisible(), "said at the top of the build sheet");
+  await openStep(page, "terms");
+  await page.locator("#step-terms-body").getByText(said).waitFor();
+  await openStep(page, "review");
+  await page.locator("#step-review-body").getByText(said).waitFor();
+  const ask = page.getByRole("button", { name: /Get a quote|Connect a wallet and get a quote/ });
+  assert.equal(await ask.isDisabled(), true, "nothing to ask for or sign");
+  await page.reload();
+  await heading(page, "Hire an agent for a job");
+  await openStep(page, "brief");
+  assert.equal(await page.getByLabel("Title", { exact: true }).inputValue(), "Paused market scan", "the build is kept");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("the top strip says a development desk's reports are not attested, and a scripted desk's work is canned", async () => {
   const { page, problems, context } = await world.open();
   await page.goto(`${DESK}/`);
