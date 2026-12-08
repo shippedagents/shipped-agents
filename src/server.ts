@@ -140,16 +140,24 @@ export function settingChecks(config: Pick<Config, "dev" | "blocked" | "blockedW
   };
 }
 
+/** Why a desk outside development mode does not start on these settings, or null when it starts. */
+export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl">): string | null {
+  if (config.dev) return null;
+  if (config.blocked === null) return "SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.";
+  if (config.blockedWallets === null) return "SA_BLOCKED_WALLETS is not set. Outside development mode it is required: the wallets the desk takes no work from, as client or reviewer, comma-separated, or empty to block none.";
+  if (!config.operators.length) return "SA_OPERATORS is not set. Outside development mode it is required: the wallets, comma-separated, that sign operator requests such as refunds, backups and wallet rotations.";
+  if (!config.publicUrl.startsWith("https://")) return "SA_PUBLIC_URL is not set. Outside development mode it is required: the desk's https address, such as https://desk.shippedagents.com.";
+  return null;
+}
+
 /** Everything the one enclave runs: the desk, the till, the agent pool, the worker and the HTTP API. */
 export async function boot(config: Config, options: BootOptions) {
   if (options.scripted && !config.dev) throw new Error("A scripted desk runs only in development mode (SA_DEV=1): its work is canned.");
   if (options.scripted && !(options.driver && options.screen)) throw new Error("A scripted desk needs the script's driver and screen.");
   if (options.payer && !config.dev) throw new Error("A desk with a payer of its own runs only in development mode (SA_DEV=1).");
   const work: Work = options.scripted ? "scripted" : "model";
-  if (!config.dev && config.blocked === null) throw new Error("SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.");
-  if (!config.dev && config.blockedWallets === null) throw new Error("SA_BLOCKED_WALLETS is not set. Outside development mode it is required: the wallets the desk takes no work from, as client or reviewer, comma-separated, or empty to block none.");
-  if (!config.dev && !config.operators.length) throw new Error("SA_OPERATORS is not set. Outside development mode it is required: the wallets, comma-separated, that sign operator requests such as refunds, backups and wallet rotations.");
-  if (!config.dev && !config.publicUrl.startsWith("https://")) throw new Error("SA_PUBLIC_URL is not set. Outside development mode it is required: the desk's https address, such as https://desk.shippedagents.com.");
+  const refused = startRefusal(config);
+  if (refused) throw new Error(refused);
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
   if (!config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
   if (!config.dev && !config.trustedProxies.length) log.warn("no trusted proxy is set (SA_TRUSTED_PROXIES): behind the ingress every client has the ingress's address");
