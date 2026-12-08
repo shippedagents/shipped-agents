@@ -3,7 +3,7 @@
 // keccak256 goes on the job as the evidence. A second run reuses what the first sealed, so the hash never changes.
 //
 //   node ops/hand/deliver.ts --key <file> --rpc <url> [--chain 4663] --out <panel folder> [--agent-id <id>] [--dry-run]
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { canonical } from "@shippedcalls/sdk";
@@ -19,21 +19,30 @@ import { carry, connect, day, deedOf, jobFile, keyFrom, onRegistry, readJob, usd
 export function sealedFor(out: string, job: HandJob, agentId: string, deliveredAt?: number): { sealed: string; stepOne: string; stepOneHash: Hash; fresh: boolean } {
   const dir = join(out, "delivery");
   const files = { sealed: join(dir, "sealed.json"), stepOne: join(dir, "step-one.json"), text: join(dir, "step-one.md") };
-  if (existsSync(files.stepOne)) {
-    const stepOne = readFileSync(files.stepOne, "utf8");
-    return { sealed: readFileSync(files.sealed, "utf8"), stepOne, stepOneHash: keccak256(stringToBytes(stepOne)), fresh: false };
+  let kept: string | null = null;
+  try {
+    kept = readFileSync(files.stepOne, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
+  if (kept !== null) return { sealed: readFileSync(files.sealed, "utf8"), stepOne: kept, stepOneHash: keccak256(stringToBytes(kept)), fresh: false };
   const schedule = scheduleOf(readFileSync(join(out, "schedule.json"), "utf8"));
   const starts = join(out, "starts");
   const models = readdirSync(starts).filter((f) => /^start-\d+\.record\.json$/.test(f)).sort((a, b) => Number(/\d+/.exec(a)![0]) - Number(/\d+/.exec(b)![0])).map((f) => (JSON.parse(readFileSync(join(starts, f), "utf8")) as SweepRecord).model);
   if (!models.length) throw new Error(`No start has run in ${out}: run the panel first.`);
-  if (!existsSync(join(out, "combined.json"))) throw new Error(`No combined report in ${out}: the panel has not finished, or its report did not pass the fact check (check.json).`);
-  const combined = { ...(JSON.parse(readFileSync(join(out, "combined.json"), "utf8")) as Omit<Combined, "results">), results: [] };
+  let words: string;
+  try {
+    words = readFileSync(join(out, "combined.json"), "utf8");
+  } catch {
+    throw new Error(`No combined report in ${out}: the panel has not finished, or its report did not pass the fact check (check.json).`);
+  }
+  const combined = { ...(JSON.parse(words) as Omit<Combined, "results">), results: [] };
   const { sealed, stepOne, stepOneHash, document } = sealPanel({ id: schedule.id, starts: startsIn(starts, models), combined, termsHash: keccak256(stringToBytes(canonical(schedule))), parties: { client: job.client, agentId, agentWallet: job.worker, jobId: job.jobId, engagementId: null, deadline: job.deadline }, ...(deliveredAt ? { deliveredAt } : {}) });
   mkdirSync(dir, { recursive: true });
   writeFileSync(files.sealed, sealed);
-  writeFileSync(files.stepOne, stepOne);
   writeFileSync(files.text, stepOneMarkdown(schedule.product, document, stepOneHash));
+  // Step one is written last and never over another: once it exists, the delivery is sealed.
+  writeFileSync(files.stepOne, stepOne, { flag: "wx" });
   return { sealed, stepOne, stepOneHash, fresh: true };
 }
 
