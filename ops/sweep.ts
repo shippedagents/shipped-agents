@@ -14,6 +14,9 @@
 // pays real sellers on Base. Without --pay nothing of that wallet is used. The model's use is metered at src/runs.ts prices, brief reviews included, and
 // the sweep stops before a product whose worst case would take the total past --budget; spend is kept in
 // <out>/spend.json across runs, so a pilot and the full sweep share one budget.
+//
+// With --panel, the harness runs one product's panel instead: several cold starts shared between models, one combined
+// report, and step one with the sealed report for a delivery in two steps (ops/sweep/panel.ts).
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { lookup } from "node:dns/promises";
@@ -37,7 +40,7 @@ import { guard, NetError, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
 import { BASE_USDC, DOMAIN, hostOf, PLANTED, PLANTED_PRICE, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
-import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, type Paid, type PayLedger } from "./sweep/pay.ts";
+import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, type Paid, type PayLedger, type Terms } from "./sweep/pay.ts";
 import { lastAsked, planOf, usdc, type Plan } from "./sweep/preflight.ts";
 import { recordOf, stuckSample, summaryTable, type Report, type SweepRecord } from "./sweep/record.ts";
 
@@ -47,14 +50,23 @@ export const USER_AGENT = "Mozilla/5.0 (compatible; agent-sweep/1.0)";
 /** Fixed, so the two halves are the same on every machine and every day. */
 const SEED = "sweep-2026-12-03";
 /** Per run: model turns, input and output tokens, and wall time. The budget's worst case is read from these. */
-const CAPS = { turns: 30, input: 1_500_000, output: 60_000, seconds: 1_200 };
+const CAPS: RunCaps = { turns: 30, input: 1_500_000, output: 60_000, seconds: 1_200 };
+
+/** A run's model caps, and the most one turn may write when a panel holds it to less than the desk's own. */
+export interface RunCaps {
+  turns: number;
+  input: number;
+  output: number;
+  seconds: number;
+  perTurn?: number;
+}
 /** Dollars per million tokens, as src/runs.ts prices them; web search at Anthropic's ten dollars a thousand. */
 const PRICES: Record<string, { input: number; output: number }> = { "claude-opus-5-5": { input: 4, output: 20 }, "claude-fable-5-2": { input: 8, output: 40 } };
 const SEARCH_NANOS = 10_000_000;
 /** The most web searches one run can make: twenty a request, a request a turn. */
 const SEARCHES = CAPS.turns * 20;
 
-interface Product {
+export interface Product {
   id: string;
   name: string;
   operator: string;
@@ -151,7 +163,7 @@ export function payModeOf(value: string | undefined): "fork" | "base" | null {
   throw new Error(`--pay is fork (a rehearsal on a fork of Base) or base (real payments on Base), not ${JSON.stringify(value)}.`);
 }
 
-interface Paying {
+export interface Paying {
   mode: "fork" | "base";
   wallet: PrivateKeyAccount;
   ledger: PayLedger;
@@ -159,6 +171,8 @@ interface Paying {
   limits?: Map<string, bigint>;
   /** On Base, the payee each product's recorded 402 named, when the record kept it. */
   payees?: Map<string, string | null>;
+  /** A panel's start: the key it pays through and the desk's caps for it, in place of the sweep's. */
+  start?: { key: (terms: Terms, fromBlock: bigint) => PrivateKeyAccount; caps: () => ReturnType<typeof payCaps> };
 }
 
 /**
@@ -176,7 +190,7 @@ export function payCaps(committed: bigint, limit?: bigint) {
 }
 
 /** What a rehearsal's wallet holds on each product's fork of Base. */
-const FORK_USDC = 1_000_000n;
+export const FORK_USDC = 1_000_000n;
 
 /** A fork of Base from its public endpoints, for the paid phase's rehearsal. Its chain id is Base's own. */
 async function startBaseFork(port: number): Promise<ChildProcess> {
@@ -245,8 +259,20 @@ export function sweepNet(ca: string): () => Net {
   };
 }
 
+/** What a panel's start sets that a sweep's run takes from the product: its files' name, brief, caps and payees. */
+export interface RunShape {
+  /** The stem of the run's files in `out`. */
+  file?: string;
+  brief?: string;
+  caps?: RunCaps;
+  /** The product's own addresses beyond its docs: a 402 from their sites names terms the key may pay. */
+  urls?: string[];
+  /** Planted products' payees by id, in place of the ones made for the run. */
+  payTo?: Record<string, Address>;
+}
+
 /** One product's run on a fresh fork and desk: hire, wait, read the report and the metered use, take everything down. */
-async function runOne(product: Product & { planted?: Planted }, { model, port, out, ca, tls, key, paying }: { model: string; port: number; out: string; ca: string; tls: { key: string; cert: string }; key: string; paying: Paying | null }) {
+export async function runOne(product: Product & { planted?: Planted }, { model, port, out, ca, tls, key, paying, file = product.id, brief = briefOf(product.firstCall.what), caps = CAPS, urls = [], payTo: pinned = {} }: { model: string; port: number; out: string; ca: string; tls: { key: string; cert: string }; key: string; paying: Paying | null } & RunShape) {
   const LOCAL = `http://127.0.0.1:${port}`;
   const API = `http://127.0.0.1:${port + 1}`;
   const BASE_LOCAL = `http://127.0.0.1:${port + 3}`;
@@ -264,7 +290,7 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
   await portFree(port + 1, "desk");
   const anvil = await startFork(anvilBin().path, forkEndpoints(), port, { patience: forkPatience() });
   const dataDir = mkdtempSync(join(tmpdir(), "shipped-agents-sweep-"));
-  const logFile = join(out, `${product.id}.desk.log`);
+  const logFile = join(out, `${file}.desk.log`);
   let faulty: Awaited<ReturnType<typeof serveFaulty>> | null = null;
   let desk: Awaited<ReturnType<typeof serveDesk>> | null = null;
   let baseFork: ChildProcess | null = null;
@@ -290,7 +316,7 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
     const deployed = await pub.waitForTransactionReceipt({ hash: await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [IDENTITY_REGISTRY] }) });
     if (product.planted) {
       const settler = privateKeyToAccount(generatePrivateKey());
-      const payTo = Object.fromEntries(PLANTED.map((p) => [p.id, privateKeyToAccount(generatePrivateKey()).address]));
+      const payTo = { ...Object.fromEntries(PLANTED.map((p) => [p.id, privateKeyToAccount(generatePrivateKey()).address])), ...pinned };
       if (paying?.mode === "fork") {
         // On the fork of Base the settler needs Base's gas, and each payee's balance is written so the fork holds it.
         await createTestClient({ mode: "anvil", transport: http(BASE_LOCAL) }).setBalance({ address: settler.address, value: parseEther("1") });
@@ -304,7 +330,7 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
       }
     }
     const docsUrl = product.planted ? `${faulty!.origin(product.planted.id)}/docs` : product.docsUrl;
-    const terms = paying ? termsSeen([docsUrl, product.firstCall.url || docsUrl]) : null;
+    const terms = paying ? termsSeen([docsUrl, product.firstCall.url || docsUrl, ...urls]) : null;
     const operator = privateKeyToAccount(generatePrivateKey());
     const config = loadConfig({
       ...process.env,
@@ -322,17 +348,18 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
       SA_IDLE_SEATS: "0",
       SA_WORKERS: "1",
       SA_WORK_ATTEMPTS: "1",
-      SA_MAX_ITERATIONS: String(CAPS.turns),
-      SA_TASK_MAX_INPUT_TOKENS: String(CAPS.input),
-      SA_TASK_MAX_OUTPUT_TOKENS: String(CAPS.output),
-      SA_TASK_MAX_SECONDS: String(CAPS.seconds),
-      ...(paying ? { SA_CAPS: JSON.stringify(payCaps(paying.ledger.committed(), paying.limits?.get(product.id))) } : {}),
+      SA_MAX_ITERATIONS: String(caps.turns),
+      SA_TASK_MAX_INPUT_TOKENS: String(caps.input),
+      SA_TASK_MAX_OUTPUT_TOKENS: String(caps.output),
+      SA_TASK_MAX_SECONDS: String(caps.seconds),
+      ...(caps.perTurn ? { SA_MAX_TOKENS_PER_TURN: String(caps.perTurn) } : {}),
+      ...(paying ? { SA_CAPS: JSON.stringify(paying.start ? paying.start.caps() : payCaps(paying.ledger.committed(), paying.limits?.get(product.id))) } : {}),
     });
     // The desk connects its other chains from the process's own environment, so the rehearsal's Base goes there.
     if (paying?.mode === "fork") process.env[`SA_RPC_URL_${BASE}`] = BASE_LOCAL;
     const net = terms ? terms.watch(sweepNet(ca)) : sweepNet(ca);
     // The agent keeps its own key for everything it sends; the paying wallet only signs its payments on Base.
-    const payer = paying ? { payer: { chainId: BASE, account: payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, fromBlock, limit: paying.limits?.get(product.id), payee: paying.payees?.get(product.id) }) } } : {};
+    const payer = paying ? { payer: { chainId: BASE, account: paying.start ? paying.start.key(terms!, fromBlock) : payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, fromBlock, limit: paying.limits?.get(product.id), payee: paying.payees?.get(product.id) }) } } : {};
     desk = await serveDesk(config, { webDir: join(tmpdir(), "no-web-app"), logger: logger({ write: (line) => appendFileSync(logFile, `${line}\n`) }), net, ...payer });
     const booted = desk.booted;
     if (paying?.mode === "fork") assert.deepEqual(booted.chains.networks?.get(BASE)?.urls, [BASE_LOCAL], "the rehearsal's desk is not on the fork of Base");
@@ -364,21 +391,21 @@ async function runOne(product: Product & { planted?: Planted }, { model, port, o
     await fund(client.address, "0.05", "20");
     const hiring = createClient({ desk: API, chainId: 4663, wallet: client, rpc: LOCAL, limit: "10" });
     const started = Date.now();
-    const { task } = await hiring.commissionRun({ product: "run", client: client.address, docsUrl, brief: briefOf(product.firstCall.what) }, { maxPrice: "5" });
-    const done = await hiring.waitFor(task.id, { timeout: CAPS.seconds + 600 }).catch(() => hiring.task(task.id));
+    const { task } = await hiring.commissionRun({ product: "run", client: client.address, docsUrl, brief }, { maxPrice: "5" });
+    const done = await hiring.waitFor(task.id, { timeout: caps.seconds + 600 }).catch(() => hiring.task(task.id));
     const seconds = Math.round((Date.now() - started) / 1000);
     taskId = task.id;
-    const reportRes = await fetch(`${API}/v1/tasks/${task.id}/report`);
-    const reportText = reportRes.ok ? await reportRes.text() : null;
+    // A run's report is for its parties, so it is read with the client's read signature.
+    const reportText = await hiring.readRaw(task.id).then((r) => r.raw, () => null);
     const nanos = metered();
     clearInterval(mining);
-    if (reportText) writeFileSync(join(out, `${product.id}.report.json`), reportText);
+    if (reportText) writeFileSync(join(out, `${file}.report.json`), reportText);
     const report = reportText ? (JSON.parse(reportText) as Report) : null;
-    if (report) writeFileSync(join(out, `${product.id}.md`), reportMarkdown(product.name, report));
+    if (report) writeFileSync(join(out, `${file}.md`), reportMarkdown(product.name, report));
     // A Base that cannot be read now leaves each payment signed, and so counted, until a later run reads it.
     if (paying && baseReads) await settle(paying.ledger, baseReads, paying.wallet.address).catch((error: Error) => say(`  the payments could not be read from Base: ${error.message.split("\n")[0]}`));
-    const record = recordOf({ id: product.id, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, seconds, ...(product.planted ? { planted: product.planted } : {}) });
-    writeFileSync(join(out, `${product.id}.record.json`), `${JSON.stringify(record, null, 2)}\n`);
+    const record = recordOf({ id: file, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, seconds, ...(product.planted ? { planted: product.planted } : {}) });
+    writeFileSync(join(out, `${file}.record.json`), `${JSON.stringify(record, null, 2)}\n`);
     return { record, nanos };
   } catch (error) {
     // A run that fails after the model worked still spent, and the budget counts it. An unreadable meter counts
@@ -424,7 +451,7 @@ export const reportMarkdown = (title: string, report: Report) => {
 const MODELS = ["claude-opus-5-5", "claude-fable-5-2"];
 
 /** The model key from the command's environment, or else from the owner's keys file. It is never printed. */
-function modelKey(): string | null {
+export function modelKey(): string | null {
   if (process.env.SA_ANTHROPIC_API_KEY) return process.env.SA_ANTHROPIC_API_KEY;
   const file = join(homedir(), ".config", "shipped", "keys.env");
   if (!existsSync(file)) return null;
@@ -433,7 +460,7 @@ function modelKey(): string | null {
 }
 
 /** What a wallet holds on Base, read from Base's public endpoints. */
-async function heldOnBase(address: Address) {
+export async function heldOnBase(address: Address) {
   const reads = createPublicClient({ transport: http(specOf(chainRegistry({}), BASE)!.rpc[0]!, { timeout: 30_000 }) });
   const [usdcHeld, eth] = await Promise.all([reads.readContract({ address: USDC_BASE, abi: erc20Abi, functionName: "balanceOf", args: [address] }), reads.getBalance({ address })]);
   return { usdc: usdcHeld, eth, reads };
@@ -480,6 +507,7 @@ export function paymentsFor(mode: "fork" | "base", out: string, dryRun = false):
 }
 
 export async function main(args: string[] = process.argv.slice(2), { held: readHeld = heldOnBase }: { held?: typeof heldOnBase } = {}) {
+  if (args.includes("--panel")) return (await import("./sweep/panel.ts")).panelMain(args, { held: readHeld });
   const { values } = parseArgs({ args, options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, spend: { type: "string" }, again: { type: "string", multiple: true } } });
   const again = new Set(values.again ?? []);
   const mode = payModeOf(values.pay);
@@ -621,8 +649,9 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
   }
 }
 
+// Not awaited at the top level: the panel's module imports this one, and an entry still evaluating would never resolve it.
 if (import.meta.main) {
-  await main().catch((error: Error) => {
+  void main().catch((error: Error) => {
     console.error(error.message);
     process.exit(1);
   });
