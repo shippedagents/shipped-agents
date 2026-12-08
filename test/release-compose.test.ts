@@ -7,7 +7,7 @@ import { USDG } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { assertMeasured } from "../src/enclave.ts";
 import { isSecretSetting, measuredEnvironment, SERVICE } from "../src/evidence.ts";
-import { settingChecks } from "../src/server.ts";
+import { settingChecks, startRefusal } from "../src/server.ts";
 
 const root = join(import.meta.dirname, "..");
 const template = readFileSync(join(root, "deploy", "docker-compose.template.yml"), "utf8");
@@ -127,4 +127,37 @@ test("the release settings are every name the desk reads but SA_DEV and the secr
   // The operator CLI signs with SA_OPERATOR_KEY; the desk never reads it.
   const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !isSecretSetting(name)).sort();
   assert.deepEqual(desk, [...SETTINGS].sort());
+});
+
+test("every setting the desk does not start without is passed by the documented first deploy or named in the release file", () => {
+  const environment = measuredEnvironment(renderCompose(template, release), SERVICE)!;
+  const secrets = [...environment].filter(([, value]) => value.startsWith("${")).map(([name]) => name);
+  const filled: Record<string, string> = { SA_ANTHROPIC_API_KEY: "sk-test", SA_RPC_URL: "https://rpc.example", SA_RPC_URL_8453: "https://base.example" };
+  const env: Record<string, string> = Object.fromEntries([...environment].map(([name, value]) => [name, value.startsWith("${") ? (filled[name] ?? "") : value]));
+  const starts = (e: Record<string, string>) => {
+    try {
+      return startRefusal(loadConfig(e)) === null;
+    } catch {
+      return false;
+    }
+  };
+  assert.ok(starts(env), "the desk starts on a release made as the page says");
+  const required = Object.keys(env).filter((name) => {
+    const without = { ...env };
+    delete without[name];
+    return !starts(without);
+  });
+  assert.ok(["SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS", "SA_OPERATORS", "SA_PUBLIC_URL", "SA_PRICE_RUN"].every((name) => required.includes(name)), `the desk's own refusals are found: ${required.join(", ")}`);
+  const page = readFileSync(join(root, "docs", "release.md"), "utf8");
+  const first = /```sh\n\s*(phala deploy -c deploy\/releases\/<release>\/docker-compose\.yml -n shipped-agents[\s\S]*?)```/.exec(page)![1]!;
+  const passed = new Set([...first.matchAll(/-e ([A-Z0-9_]+)=/g)].map((m) => m[1]!));
+  for (const name of secrets) assert.ok(passed.has(name), `the compose reads ${name}, and the documented first deploy does not pass it`);
+  const example = JSON.parse(readFileSync(join(root, "deploy", "release.example.json"), "utf8")) as Release;
+  const compose = page.slice(page.indexOf("### Write the release compose"));
+  // The template writes some settings itself, such as the proxies the desk trusts: no release file names those.
+  const written = new Set([...template.matchAll(/^ {6}(SA_[A-Z0-9_]+): "[^"]*"$/gm)].map((m) => m[1]!));
+  for (const name of required.filter((n) => !secrets.includes(n) && !written.has(n))) {
+    assert.ok(name in example.settings, `the desk does not start without ${name}, and deploy/release.example.json leaves it out`);
+    assert.ok(compose.includes(`\`${name}\``), `the desk does not start without ${name}, and the page does not name it where the release file is written`);
+  }
 });

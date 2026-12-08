@@ -38,7 +38,7 @@ The `Dockerfile` builds the image in three stages:
 
 | Stage | Base | What it does |
 | --- | --- | --- |
-| `web` | `node:24.22.3-bookworm-slim`, pinned by digest | installs every dependency from the lockfile with install scripts off, and builds the web app |
+| `web` | `node:24.23.0-bookworm-slim`, pinned by digest | installs every dependency from the lockfile with install scripts off, and builds the web app |
 | `build` | the same image | installs the production dependencies only, without optional ones and with install scripts off, and copies `src/`, `skills/` and the web build |
 | runtime | `gcr.io/distroless/nodejs24-debian12:nonroot`, pinned by digest | the result: no shell and no package manager, running as user 65532, `/data` writable by that user, port 8080, `src/bin/desk.ts` as the command |
 
@@ -113,10 +113,14 @@ key service.
      --kms base --image dstack-0.6.5 -t tdx.medium --node <node> \
      --no-public-logs --no-public-sysinfo --no-pre-launch-script \
      -e SA_ANTHROPIC_API_KEY=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
-     -e SA_ALERT_WEBHOOK_SECRET= -e SA_BLOCKED_PAYEES=... -e CLOUDFLARE_API_TOKEN=... --prepare-only
+     -e SA_ALERT_WEBHOOK_SECRET= -e SA_BLOCKED_PAYEES=... -e SA_BLOCKED_WALLETS=... -e CLOUDFLARE_API_TOKEN=... \
+     --prepare-only
    ```
 
    The mail secrets and `SA_ALERT_WEBHOOK_SECRET` are passed empty when the desk has no mail or no alert webhook.
+   `SA_BLOCKED_PAYEES` and `SA_BLOCKED_WALLETS` are passed every time, empty to block none: if either is not set at
+   all, the compose stops and the desk does not start. The first release starts closed, with `SA_PAUSED` set to `1`
+   in its release file ([Write the release compose](#write-the-release-compose)).
 
    - `--kms base`: key release is governed by the app's own `DstackApp` on Base, not by Phala's backend.
    - `--image dstack-0.6.5`: the code needs dstack's v1 guest API (0.6.0 or later), and 0.6.5 is the image both
@@ -193,8 +197,8 @@ It prints the path of the compose file it wrote and the file's sha256.
 
 The release file names the release, the image by digest, the desk's domain, the gateway's domain and the settings:
 `SA_PUBLIC_URL`, `SA_CHAIN_ID`, `SA_ENGAGEMENT_REGISTRY`, `SA_REGISTRY_FROM_BLOCK`, `SA_REVENUE_WALLET`,
-`SA_TREASURY`, `SA_OPERATORS` and `SA_DATA_DIR` are required, and so are the four prices, because a release never runs
-in development mode. The script writes every setting into the compose as a literal value, adds an `SA_RPC_URL_<chainId>` secret for
+`SA_TREASURY`, `SA_OPERATORS` and `SA_DATA_DIR` are required, and so are the four prices, `SA_PRICE_JOB_MIN`,
+`SA_PRICE_JOB_MAX`, `SA_PRICE_RUN` and `SA_PRICE_SEAT`, because a release never runs in development mode. The script writes every setting into the compose as a literal value, adds an `SA_RPC_URL_<chainId>` secret for
 each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), and refuses:
 
 - an image not pinned by digest, in the release file or anywhere in the template;
@@ -210,6 +214,17 @@ each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), 
 - `SA_HOST`: a release leaves it out, so the desk listens on every interface and the ingress reaches it;
 - a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII, and any setting the
   compose would read from the environment.
+
+Three optional settings decide how a release opens and which jobs it takes:
+
+- `SA_PAUSED`: `1` starts the desk paused. It takes no new quote, accept or paid hire, and work already accepted runs
+  to its end. This is how the first release starts closed: check it, then open it with `npm run cli -- ops resume`.
+  Leave the setting out of the next release, because with it every start pauses the desk again
+  ([Pause new work](operate/operations.md#pause-new-work)).
+- `SA_BOND_DAY`: the most an agent locks in bonds over a day, in USDG. When it is set, the desk does not start unless
+  it holds at least one bond on the largest job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`.
+- `SA_COUNCIL_READS_STEP_ONE`: `1` offers Shipped's council as a job's reviewer. Leave it out until the council reads
+  step one with its members' keys: without it, a job names a second wallet of the client's as its reviewer.
 
 Spaces and double quotes are allowed, so JSON settings such as `SA_CAPS` and `SA_LIMITS` can be released; a value that
 holds a double quote is written single-quoted. Commit the release file and the generated compose.
@@ -359,7 +374,8 @@ release like any other, approved by the Safe.
 2. **Approve its compose hash.** Get the hash with `phala deploy ... --prepare-only` as for any release; the Safe calls
    `addComposeHash(0x<hash>)`. A backup sealed under an earlier app key epoch opens only while this hash is also
    allowed at that epoch (`addComposeHashAtEpoch`).
-3. **Deploy it to the replacement CVM** with `phala deploy --commit`, with the same encrypted variables as before. The
+3. **Deploy it to the replacement CVM** with `phala deploy --commit`, with the same encrypted variables as the first
+   deploy, every `-e` in [One-time setup](#one-time-setup), `SA_BLOCKED_PAYEES` and `SA_BLOCKED_WALLETS` included. The
    desk starts on the empty data volume and waits: `/ready` answers 503 with one failing check, `restore`, and every
    other route answers 503 `restoring`.
 4. **Send the backup** from a machine that holds an operator key:
