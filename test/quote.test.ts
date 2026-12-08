@@ -6,7 +6,7 @@ import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { priceFloor } from "../src/client/checks.ts";
 import { buildQuote, jobSuffix, messageFromJson, messageToJson, onChainJob, QuoteError, quoteRequest, termsOf } from "../src/quote.ts";
 
-const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
+const config = loadConfig({ ...DEV_PRICES, SA_COUNCIL_READS_STEP_ONE: "1", SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
 const now = 1_800_000_000;
 const ctx = { config, provider: "0x3333333333333333333333333333333333333333" as Address, agentId: 22n, agentWallet: "0x4444444444444444444444444444444444444444" as Address, now, registry: "0x1111111111111111111111111111111111111111" as Address };
 const client = "0x2222222222222222222222222222222222222222";
@@ -56,6 +56,13 @@ test("job quotes refuse what Shipped's registry would", () => {
   assert.throws(() => buildQuote(job({ reviewer: client }), ctx), /different wallet from the client/);
   assert.throws(() => buildQuote(job({ reviewer: ctx.agentWallet }), ctx), /^Error: The reviewer is the agent's own wallet\. Name another wallet, or the council\.$/);
   assert.throws(() => buildQuote(job({ ownPayees: [client] }), ctx), /other than the client/);
+});
+
+test("a desk whose council does not read step one refuses a quote naming it, and names the reviewer wallet instead", () => {
+  const off = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
+  assert.equal(off.councilReadsStepOne, false, "off unless set");
+  assert.throws(() => buildQuote(job({ reviewer: "council" }), { ...ctx, config: off }), (e: unknown) => e instanceof QuoteError && e.code === "council_unavailable" && e.message === "Shipped's council does not review jobs on this desk yet: it cannot read the work it would rule on. Name a reviewer wallet instead, a second wallet of yours other than the client.");
+  assert.equal(buildQuote(job(), { ...ctx, config: off }).terms.product, "job", "a reviewer wallet is quoted as before");
 });
 
 test("a council-reviewed job carries the council's fee", () => {

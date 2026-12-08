@@ -1,0 +1,197 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { Hono } from "hono";
+import type { Address, PrivateKeyAccount } from "viem";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { leaks, routePaths } from "../ops/marker-scan.ts";
+import { A2A_PATH, mountA2a } from "../src/a2a.ts";
+import { signRead } from "../src/access.ts";
+import { createClient, Sealed } from "../src/client.ts";
+import { SEALED_SUMMARY } from "../src/envelope.ts";
+import { remoteHiring } from "../src/hiring.ts";
+import { mountMcp } from "../src/mcp.ts";
+import { until } from "./desk-world.ts";
+import { hireWorld, type HireWorld } from "./hire-world.ts";
+
+// Words only the sealed report holds: one in its body, one in the agent's summary, one in the interim evidence that
+// quotes the work.
+const MARKS = ["narwhal55ab", "quoll61cd", "axolotl72ef"];
+const BODY = "# Result\n\nThe five sellers are listed with sources. Narwhal55ab.";
+const SUMMARY = "Listed the five sellers; the cheapest is Quoll61cd.";
+
+let council: Address[] = [];
+/** Every address the desk asked the council's membership about. */
+const asked: Address[] = [];
+let h: HireWorld;
+before(async () => {
+  h = await hireWorld({ councilMember: async (address) => (asked.push(address), council.includes(address)) });
+});
+after(() => h.stop());
+
+/** A job quoted, accepted and funded, delivered with the marked report, and its step one posted as the evidence. */
+async function deliveredJob(reviewer: Address | "council", visibility: "public" | "parties" = "parties") {
+  const buyer = await h.client(20_000_000n);
+  const deadline = Math.floor(Date.now() / 1000) + 2 * 3600;
+  const q = await h.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline, reviewer, visibility });
+  const accepted = await h.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await h.sign(buyer, q) });
+  const taskId = ((await accepted.json()) as { task: { id: string } }).task.id;
+  await until(() => h.store.tasks.get(taskId)!.state === "awaiting_funds", "the job to open");
+  h.fundJob();
+  await h.deliver(taskId, { body: BODY, summary: SUMMARY });
+  await h.postDelivered(taskId);
+  h.interim.set(`${taskId}:1`, JSON.stringify({ summary: "Progress on the sellers: Axolotl72ef so far." }));
+  return { buyer, taskId, quoteId: q.quoteId, termsHash: h.store.quotes.get(q.quoteId)!.terms_hash };
+}
+
+/** The A2A endpoint and the MCP server over this desk, as the deployed desk mounts them. */
+function surfaces() {
+  const app = new Hono();
+  app.all("/v1/*", (c) => h.fetcher()(c.req.raw));
+  const hiring = remoteHiring(h.config.publicUrl, h.fetcher());
+  mountA2a(app, { hiring, publicUrl: h.config.publicUrl });
+  mountMcp(app, { hiring, verify: async () => ({ ok: true }), publicUrl: h.config.publicUrl });
+  return {
+    a2a: async (id: string) => (await app.request(A2A_PATH, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "GetTask", params: { id } }) })).text(),
+    /** What the desk's MCP read tools answer for the task, with `as`'s read proof when given. */
+    mcp: async (taskId: string, as?: PrivateKeyAccount) => {
+      const client = new Client({ name: "test", version: "1" });
+      await client.connect(new StreamableHTTPClientTransport(new URL(`${h.config.publicUrl}/mcp`), { fetch: async (url, init) => app.request(String(url), init) }));
+      try {
+        const proof = as ? await signRead(as, taskId, h.config.publicUrl) : null;
+        const args = { taskId, ...(proof ? { wallet: proof["x-wallet"], at: Number(proof["x-wallet-at"]), signature: proof["x-wallet-signature"] } : {}) };
+        const said = [];
+        for (const name of ["task_status", "read_report", "read_step_one"]) said.push(JSON.stringify(await client.callTool({ name, arguments: args })));
+        return said.join("\n");
+      } finally {
+        await client.close();
+      }
+    },
+  };
+}
+
+test("before an acceptance is on chain, no route or client serves the report, its summary or the interim evidence, to the client, the reviewer or anyone", async () => {
+  const reviewer = await h.client();
+  const stranger = await h.client();
+  const { buyer, taskId, quoteId, termsHash } = await deliveredJob(reviewer.address);
+  const { a2a, mcp } = surfaces();
+  const clean = (what: string, text: string) => assert.deepEqual(leaks(text, MARKS), [], `${what} carries the sealed report`);
+  // The scan asks far faster than any client may: the desk's request allowance is filled before each ask, so a rate
+  // limit never stands in for an answer.
+  const ask = (path: string, headers: Record<string, string> = {}) => {
+    h.store.db.prepare("delete from rate_buckets").run();
+    return h.request(path, { headers });
+  };
+  const paths = routePaths(h.app.routes, { tasks: [taskId], quotes: [quoteId], terms: [termsHash], agents: [h.agentId] });
+  for (const viewer of [null, buyer, reviewer, stranger]) {
+    const who = viewer ? viewer.address : "anyone";
+    for (const { path } of paths) {
+      const headers = viewer ? await signRead(viewer, taskId, h.config.publicUrl) : {};
+      clean(`${path} to ${who}`, await (await ask(path, headers)).text());
+    }
+    for (const path of [`/v1/tasks/${taskId}/report`, `/v1/tasks/${taskId}/evidence/1`]) {
+      const res = await ask(path, viewer ? await signRead(viewer, taskId, h.config.publicUrl) : {});
+      assert.equal(res.status, 403, `${path} to ${who}`);
+      assert.equal(((await res.json()) as { error: string }).error, "sealed");
+    }
+    h.store.db.prepare("delete from rate_buckets").run();
+    clean(`MCP to ${who}`, await mcp(taskId, viewer ?? undefined));
+  }
+  h.store.db.prepare("delete from rate_buckets").run();
+  clean("A2A GetTask", await a2a(taskId));
+  const view = (await (await h.request(`/v1/tasks/${taskId}`)).json()) as { sealed: string | null };
+  assert.match(view.sealed!, /^The report is sealed until the reviewer accepts the work on chain/);
+
+  const reading = createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1 });
+  const refused = await reading.report(taskId, { allowUnattested: true }).then(() => null, (e: unknown) => e);
+  assert.ok(refused instanceof Sealed && refused.state === "sealed", String(refused));
+  const stepOne = await reading.delivery(taskId, { allowUnattested: true });
+  assert.deepEqual(stepOne.verdict.failures, [], JSON.stringify(stepOne.verdict.checks));
+  clean("step one", stepOne.raw);
+
+  // The worker saw the acceptance on chain and released the report, as it does.
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const read = await reading.report(taskId, { allowUnattested: true });
+  assert.ok(read.verdict.checks.find((c) => c.name === "delivery")?.ok, "the released report holds every count step one showed");
+  assert.match(read.report!.deliverable.body, /Narwhal55ab/, "to its parties");
+  assert.equal((await h.request(`/v1/tasks/${taskId}/report`, { headers: await signRead(stranger, taskId, h.config.publicUrl) })).status, 403, "and to nobody else");
+  assert.equal(((await (await h.request(`/v1/tasks/${taskId}`)).json()) as { sealed: string | null }).sealed, null);
+});
+
+test("a public job's report, summary and envelope are sealed on every route until the acceptance, and then the report is anyone's", async () => {
+  const reviewer = await h.client();
+  const { taskId, quoteId, termsHash } = await deliveredJob(reviewer.address, "public");
+  const { a2a, mcp } = surfaces();
+  const clean = (what: string, text: string) => assert.deepEqual(leaks(text, MARKS), [], `${what} carries the sealed report`);
+  for (const { path } of routePaths(h.app.routes, { tasks: [taskId], quotes: [quoteId], terms: [termsHash], agents: [h.agentId] })) {
+    h.store.db.prepare("delete from rate_buckets").run();
+    clean(path, await (await h.request(path)).text());
+  }
+  h.store.db.prepare("delete from rate_buckets").run();
+  clean("A2A GetTask", await a2a(taskId));
+  h.store.db.prepare("delete from rate_buckets").run();
+  clean("MCP", await mcp(taskId));
+  const envelope = (await (await h.request(`/v1/tasks/${taskId}/envelope`)).json()) as { summary: string };
+  assert.equal(envelope.summary, SEALED_SUMMARY, "a public job's envelope carries the fixed line while the report is sealed");
+  assert.equal((await h.request(`/v1/tasks/${taskId}/report`)).status, 403);
+
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const read = await h.request(`/v1/tasks/${taskId}/report`);
+  assert.equal(read.status, 200, "once released, a public job's report is anyone's to read");
+  assert.match(await read.text(), /Narwhal55ab/);
+});
+
+test("a read proof's signature is checked before the council's membership is read from the chain", async () => {
+  const member = await h.client();
+  council = [member.address];
+  const { taskId } = await deliveredJob("council");
+  const outsider = await h.client();
+  asked.length = 0;
+  // A proof that names the member's address but is signed by another key.
+  const forged = { ...(await signRead(outsider, taskId, h.config.publicUrl)), "x-wallet": member.address };
+  const res = await h.request(`/v1/tasks/${taskId}/delivery`, { headers: forged });
+  assert.deepEqual([res.status, ((await res.json()) as { error: string }).error], [401, "bad_signature"]);
+  assert.deepEqual(asked, [], "no chain read for a proof that does not hold");
+  assert.equal((await h.request(`/v1/tasks/${taskId}/delivery`, { headers: await signRead(member, taskId, h.config.publicUrl) })).status, 200);
+  assert.deepEqual(asked, [member.address], "a proof that holds is then asked about");
+});
+
+test("an ending without an acceptance keeps the report sealed, and the task says which ending it was", async () => {
+  const reviewer = await h.client();
+  const { taskId } = await deliveredJob(reviewer.address);
+  for (const [outcome, said] of [
+    ["rejected", /^The reviewer rejected the work, so the report stays sealed/],
+    ["silence", /^Nobody ruled before the review window closed/],
+    ["invalid", /^The reviewer ruled that the job cannot be judged/],
+  ] as const) {
+    h.store.db.prepare("update tasks set outcome = ? where id = ?").run(outcome, taskId);
+    const res = await h.request(`/v1/tasks/${taskId}/report`, { headers: await signRead(reviewer, taskId, h.config.publicUrl) });
+    assert.equal(res.status, 403, outcome);
+    assert.match(((await res.json()) as { detail: string }).detail, said);
+    assert.match(((await (await h.request(`/v1/tasks/${taskId}`)).json()) as { sealed: string }).sealed, said);
+  }
+});
+
+test("a job Shipped's council reviews is private by default, and the council's members read its step one with their own keys", async () => {
+  const member = await h.client();
+  council = [member.address];
+  const { taskId, quoteId } = await deliveredJob("council");
+  assert.equal((JSON.parse(h.store.quotes.get(quoteId)!.terms) as { visibility: string }).visibility, "parties");
+  assert.equal((await h.request(`/v1/tasks/${taskId}/delivery`)).status, 401);
+  const outsider = await h.client();
+  assert.equal((await h.request(`/v1/tasks/${taskId}/delivery`, { headers: await signRead(outsider, taskId, h.config.publicUrl) })).status, 403);
+  const read = await h.request(`/v1/tasks/${taskId}/delivery`, { headers: await signRead(member, taskId, h.config.publicUrl) });
+  assert.equal(read.status, 200, "a member of the council reads step one");
+  assert.equal((await h.request(`/v1/tasks/${taskId}/report`, { headers: await signRead(member, taskId, h.config.publicUrl) })).status, 403, "and nothing sealed");
+});
+
+test("a run paid over x402 is released at delivery", async () => {
+  const buyer = await h.client(10_000_000n);
+  const run = await h.quote({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make one paid call." });
+  const row = h.store.quotes.get(run.quoteId)!;
+  h.store.tasks.add({ id: crypto.randomUUID(), product: "run", quote_id: row.id, engagement_id: null, agent_id: h.agentId, client: buyer.address, job_id: null, payment_key: null, signature: null, parent: null, brief: null, state: "working" });
+  const taskId = h.store.tasks.forQuote(row.id)!.id;
+  await h.deliver(taskId, { body: BODY });
+  const res = await h.request(`/v1/tasks/${taskId}/report`, { headers: await signRead(buyer, taskId, h.config.publicUrl) });
+  assert.equal(res.status, 200);
+  assert.match(await res.text(), /Narwhal55ab/);
+});

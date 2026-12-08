@@ -3,6 +3,7 @@ import { DEEDS } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import { publicTermsOf, type PrivateTerms, type PublicTerms, type Quote } from "./quote.ts";
+import { sealedWhy } from "./release.ts";
 import { paymentView, type PaymentRow } from "./settlement.ts";
 import type { AcceptedView, QuoteView, TaskView, fundSchema } from "./shapes.ts";
 import type { Store, TaskRow } from "./store.ts";
@@ -67,6 +68,7 @@ export function taskView(task: TaskRow, { config, store, payments, chainNotice }
     report: task.report ? `${at}/report` : null,
     envelope: task.report ? `${at}/envelope` : null,
     delivery: task.delivery ? `${at}/delivery` : null,
+    sealed: sealedWhy(task, terms, config.publicUrl),
     payment: payment ? paymentView(payment) : null,
     fund: task.state === "awaiting_funds" ? fundOf(task, terms) : null,
     fundedAt: task.product === "job" ? (task.funded_at ?? null) : null,

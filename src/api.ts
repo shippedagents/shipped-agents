@@ -3,7 +3,8 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { routePath } from "hono/route";
-import { getAddress, keccak256, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
+import { getAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
+import { COUNCIL } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
@@ -14,11 +15,12 @@ import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
 import { publicView, type Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
-import { envelopeOf } from "./envelope.ts";
+import { envelopeOf, SEALED_SUMMARY } from "./envelope.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
 import { messageFromJson, privateHire, publicTermsOf, type PrivateTerms } from "./quote.ts";
+import { sealedWhy } from "./release.ts";
 import { engagementTypedData } from "./registry.ts";
 import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, SHUTTING_DOWN, type Limiter } from "./limits.ts";
 import type { Logger } from "./log.ts";
@@ -77,6 +79,8 @@ const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 const QUOTING = new Set(["POST /v1/quotes"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
 const JSON_RPC = new Set(["/mcp", "/a2a"]);
+const COUNCIL_ABI = parseAbi(["function isMember(address account) view returns (bool)"]);
+
 /** Headers for an answer that holds what only a hire's parties read. */
 const PRIVATE_HEADERS = { "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" };
 
@@ -123,9 +127,14 @@ export interface ApiDeps {
   work?: Work;
   /** What a development harness knows about the chain, such as a fork gone stale; null when nothing is wrong. */
   chainNotice?: () => string | null;
+  /**
+   * Whether an address is one of Shipped's council members, as the council contract says: they read step one of a job
+   * the council reviews, with their own keys. Defaults to asking the chain.
+   */
+  councilMember?: (address: Address) => Promise<boolean>;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -419,16 +428,31 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return part;
   }
 
+  const onCouncil = (address: Address) =>
+    reads.readContract({ address: COUNCIL, abi: COUNCIL_ABI, functionName: "isMember", args: [address] }).catch(() => {
+      throw new DeskError(503, "chain_unavailable", "Whether this wallet sits on Shipped's council could not be read from the chain right now. Try again in a minute.", 60);
+    });
+
+  /** Refuses, to anyone, what a job delivered in two steps holds back until the chain shows the work accepted. */
+  function unsealed(task: TaskRow) {
+    const why = sealedWhy(task, desk.termsOf(task), config.publicUrl);
+    if (why) throw new DeskError(403, "sealed", why);
+  }
+
   /** Serves what only a task's parties may read when its terms say so: the report and the agent's interim evidence. */
-  async function forParties(c: Context, task: TaskRow, body: string, what?: string) {
-    const restricted = desk.termsOf(task).visibility === "parties";
-    if (restricted) await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), ...(what ? { what } : {}) });
+  async function forParties(c: Context, task: TaskRow, body: string, what?: string, council = false) {
+    const terms = desk.termsOf(task);
+    const restricted = terms.visibility === "parties";
+    // Shipped's council rules on step one: its members read it with their own keys, and nothing more.
+    const member = council && terms.review?.reviewer === "council" ? (councilMember ?? onCouncil) : undefined;
+    if (restricted) await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), ...(what ? { what } : {}), ...(member ? { member } : {}) });
     return c.body(body, 200, { "content-type": "application/json; charset=utf-8", "cache-control": restricted ? "private, no-store" : "public, max-age=300", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
   }
 
   app.get("/v1/tasks/:id/report", async (c) => {
     const task = taskOf(c);
     if (!task.report) throw new DeskError(404, "not_delivered", "The report is not ready yet. Follow the task until it is delivered.");
+    unsealed(task);
     return forParties(c, task, task.report);
   });
 
@@ -437,6 +461,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const n = c.req.param("n");
     const document = /^[1-9]\d{0,5}$/.test(n) ? evidence(task.id, Number(n)) : null;
     if (!document) throw new DeskError(404, "not_found", "The agent posted no evidence with that number on this task.");
+    // Interim evidence quotes the work, so it is held with the report.
+    unsealed(task);
     return forParties(c, task, document);
   });
 
@@ -444,7 +470,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.get("/v1/tasks/:id/delivery", async (c) => {
     const task = taskOf(c);
     if (!task.delivery) throw new DeskError(404, "not_delivered", task.report ? "This task's report is delivered whole, with no step one. Read the report." : "Step one is not ready yet. Follow the task until it is delivered.");
-    return forParties(c, task, task.delivery, "step one of this delivery");
+    return forParties(c, task, task.delivery, "step one of this delivery", true);
   });
 
   app.get("/v1/tasks/:id/envelope", (c) => {
@@ -452,7 +478,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!task.report) throw new DeskError(404, "not_delivered", "The report is not ready yet. Follow the task until it is delivered.");
     let envelope = task.envelope;
     if (!envelope) {
-      envelope = envelopeOf(task.report, !privateHire(desk.termsOf(task)));
+      // A sealed report's envelope carries the fixed line whatever the hire's visibility. It is kept as first served,
+      // so a public job's envelope served before the release keeps the line; its released report carries the summary.
+      const sealed = sealedWhy(task, desk.termsOf(task), config.publicUrl) !== null;
+      envelope = sealed ? envelopeOf(task.report, false, SEALED_SUMMARY) : envelopeOf(task.report, !privateHire(desk.termsOf(task)));
       store.tasks.update(task.id, { envelope });
     }
     return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });

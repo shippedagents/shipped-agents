@@ -72,11 +72,16 @@ function parse(report: string): Report {
  */
 export const PRIVATE_SUMMARY = "The summary is in the report, which only this hire's parties read.";
 
+/** The summary a sealed report's envelope carries, whatever the hire's visibility, until the report is released. */
+export const SEALED_SUMMARY = "The summary is in the report, which stays sealed until the reviewer accepts the work on chain.";
+
+const HELD = new Set([PRIVATE_SUMMARY, SEALED_SUMMARY]);
+
 /**
  * The envelope for a report, serialized once: these bytes are what is served and hashed. `keepsSummary` is false for
- * a hire whose terms keep the client's words private, whose envelope carries `PRIVATE_SUMMARY`.
+ * a hire whose terms keep the client's words private, or whose report is sealed; its envelope carries `instead`.
  */
-export function envelopeOf(report: string, keepsSummary = true): string {
+export function envelopeOf(report: string, keepsSummary = true, instead = PRIVATE_SUMMARY): string {
   const r = parse(report);
   const d = r.deliverable;
   const envelope: Envelope = {
@@ -89,7 +94,7 @@ export function envelopeOf(report: string, keepsSummary = true): string {
     engagementId: d.engagementId,
     jobId: d.jobId,
     termsHash: d.termsHash,
-    summary: keepsSummary ? d.summary : PRIVATE_SUMMARY,
+    summary: keepsSummary ? d.summary : instead,
     deliveredAt: d.deliveredAt,
     deliverableHash: r.deliverableHash,
     transcriptHead: r.transcript.at(-1)!.hash,
@@ -116,7 +121,7 @@ export function checkReport(report: string, envelope: string): string[] {
   if (verifyLines(r.transcript) !== null) problems.push("The transcript does not hash-chain.");
   if (r.transcript.at(-1)?.hash !== e.transcriptHead) problems.push("The transcript head differs from the envelope's.");
   if (r.deliverable.ledgerHead !== e.ledgerHead) problems.push("The ledger head differs from the envelope's.");
-  if ((r.deliverable.summary !== e.summary && e.summary !== PRIVATE_SUMMARY) || r.deliverable.taskId !== e.taskId) problems.push("The summary or task differs from the envelope's.");
+  if ((r.deliverable.summary !== e.summary && !HELD.has(e.summary)) || r.deliverable.taskId !== e.taskId) problems.push("The summary or task differs from the envelope's.");
   const reportData = hashOf(canonical({ deliverableHash: e.deliverableHash, transcriptHead: e.transcriptHead }));
   if (r.attestation.reportData !== reportData || e.attestation.reportData !== reportData) problems.push("The attestation does not cover this deliverable and transcript.");
   if (canonical(r.attestation) !== canonical(e.attestation)) problems.push("The attestation differs from the envelope's.");

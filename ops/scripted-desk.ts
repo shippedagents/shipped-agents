@@ -227,8 +227,22 @@ async function tour({ vars, pool, dataDir, prices }: { vars: Record<string, stri
     expect(job, [0], "hire job");
     const jobTask = row(job.out, "Task", "hire job");
     expect(await cli(["status", jobTask, "--wait", "--timeout", "300"]), [0], "status --wait");
-    expect(await cli(["report", jobTask, "--allow-unattested"]), [0], "report");
+    // The job is delivered in two steps: the reviewer reads step one while the report is sealed (exit 5), accepts, and
+    // the desk releases the report once its worker reads the acceptance on chain.
+    const stepOne = await cli(["report", jobTask, "--allow-unattested"], { SHIPPED_AGENTS_KEY: vars.REVIEWER_KEY! });
+    expect(stepOne, [5], "report while the report is sealed");
+    assert.match(stepOne.out, /^SEALED: /m, "report: step one, and why the report is sealed");
     expect(await cli(["accept", jobTask, "--reason", "Canned, as the scripted desk says.", "--allow-unattested", "--yes"], { SHIPPED_AGENTS_KEY: vars.REVIEWER_KEY! }), [0], "accept");
+    // The desk releases the report once the acceptance is 20 blocks deep, about two seconds of Robinhood Chain's blocks.
+    // A fork mines a block only for a transaction, so the tour mines them, on the same clock.
+    const mine = () => fetch(vars.SHIPPED_AGENTS_RPC!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "anvil_mine", params: ["0x14", "0x0"] }) });
+    let released = await cli(["report", jobTask, "--allow-unattested"]);
+    for (let i = 0; i < 60 && released.status === 5; i++) {
+      await mine();
+      await new Promise((resolve) => setTimeout(resolve, 2_000));
+      released = await cli(["report", jobTask, "--allow-unattested"]);
+    }
+    expect(released, [0], "report once the acceptance released it");
     assert.equal(vars.CLIENT, privateKeyToAccount(vars.SHIPPED_AGENTS_KEY as Hex).address, "CLIENT is the client wallet's address");
     // A catalog skill, listed by the client and approved by the operator, loaded by a job that names it: the job's load
     // goes on the skill chain, and verify ledger checks it against the job's terms.

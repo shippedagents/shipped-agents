@@ -1,8 +1,8 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import type { Address } from "viem";
+import { custom, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { CheckFailed, createClient, DeskRefusal, OverLimit, type ClientOptions, type Step } from "../src/client.ts";
+import { CheckFailed, createClient, DeskRefusal, OverLimit, Sealed, type ClientOptions, type Step } from "../src/client.ts";
 import { contentHash } from "../src/client/messages.ts";
 import { seatMessage } from "../src/signing.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
@@ -51,7 +51,7 @@ const clientFor = (wallet: ClientOptions["wallet"], extra: Partial<ClientOptions
 
 const job = (client: Address, reviewer: Address) => ({ product: "job" as const, client, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer });
 
-test("a job from quote to accepted report: the reviewer reads the parties report, verifies it on chain, and accepts", async () => {
+test("a job from quote to released report: the reviewer rules on step one, verified on chain, and the acceptance releases the report", async () => {
   const buyer = await h.client(10_000_000n);
   const reviewer = await h.client();
   const sdk = shippedJobs();
@@ -76,16 +76,16 @@ test("a job from quote to accepted report: the reviewer reads the parties report
   await h.postDelivered(task.id);
 
   const stranger = clientFor(privateKeyToAccount(generatePrivateKey()));
-  await assert.rejects(stranger.report(task.id), (e: unknown) => (e as { status?: number }).status === 403, "a stranger cannot read a parties report");
+  await assert.rejects(stranger.delivery(task.id), (e: unknown) => (e as { status?: number }).status === 403, "a stranger cannot read step one");
+  await assert.rejects(stranger.report(task.id), (e: unknown) => e instanceof Sealed && e.state === "sealed", "nor anyone the report before the acceptance");
 
+  // The reviewer rules on step one: its hash is the job's evidence, and its payment is on chain.
   const review = clientFor(reviewer, { jobs: sdk.jobs });
-  const read = await review.report(task.id, { allowUnattested: true });
-  assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
-  assert.equal(read.verdict.ok, true, "the enclave failure on a development runtime is allowed");
-  assert.equal(read.verdict.checks.find((c) => c.name === "enclave")?.ok, false, "and stays failed in checks");
-  assert.deepEqual(read.verdict.checks.filter((c) => c.ok).map((c) => c.name).sort(), ["attestation", "deliverable", "delivery", "engagement", "envelope", "evidence", "payments", "task", "transcript"]);
-  assert.match(read.verdict.warnings.join(" "), /development runtime/);
-  assert.match(read.report!.deliverable.body, /The work, in full/);
+  const stepOne = await review.delivery(task.id, { allowUnattested: true });
+  assert.deepEqual(stepOne.verdict.failures, [], JSON.stringify(stepOne.verdict.checks));
+  assert.deepEqual(stepOne.verdict.checks.filter((c) => c.ok).map((c) => c.name).sort(), ["attestation", "engagement", "evidence", "payments", "step_one"]);
+  assert.equal(stepOne.verdict.checks.find((c) => c.name === "enclave")?.ok, false, "a development runtime's attestation fails, allowed");
+  await assert.rejects(review.report(task.id), (e: unknown) => e instanceof Sealed, "the reviewer too reads step one alone");
 
   await assert.rejects(client.accept(task.id, "Looks right."), (e: unknown) => e instanceof CheckFailed && e.check === "reviewer", "the client is not the reviewer");
   const ruled = await review.accept(task.id, "Five sellers, each with a source.", { allowUnattested: true });
@@ -93,9 +93,19 @@ test("a job from quote to accepted report: the reviewer reads the parties report
   assert.ok(sdk.calls.includes(`accept ${hire.jobId} Five sellers, each with a source.`));
   const twice = await review.accept(task.id, "Again.", { allowUnattested: true });
   assert.equal(twice.tx, null, "a job already ruled on is not ruled on again");
+
+  // The worker releases the report when it reads the acceptance on chain; the reviewer then reads it in full.
+  h.store.tasks.update(task.id, { released_at: Math.floor(Date.now() / 1000) });
+  const read = await review.report(task.id, { allowUnattested: true });
+  assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
+  assert.equal(read.verdict.ok, true, "the enclave failure on a development runtime is allowed");
+  assert.equal(read.verdict.checks.find((c) => c.name === "enclave")?.ok, false, "and stays failed in checks");
+  assert.deepEqual(read.verdict.checks.filter((c) => c.ok).map((c) => c.name).sort(), ["attestation", "deliverable", "delivery", "engagement", "envelope", "evidence", "payments", "task", "transcript"]);
+  assert.match(read.verdict.warnings.join(" "), /development runtime/);
+  assert.match(read.report!.deliverable.body, /The work, in full/);
 });
 
-test("a tampered report is returned with the failing check named, and the reviewer cannot accept it by accident", async () => {
+test("a step one that is not the job's evidence fails its check and is not accepted by accident, and a report changed after it fails once released", async () => {
   const buyer = await h.client(10_000_000n);
   const reviewer = await h.client();
   const sdk = shippedJobs();
@@ -103,16 +113,54 @@ test("a tampered report is returned with the failing check named, and the review
   const { report } = await h.deliver(task.id);
   await h.postDelivered(task.id);
   assert.equal((await h.request(`/v1/tasks/${task.id}/envelope`)).status, 200, "the envelope is fixed when first served");
-  h.store.tasks.update(task.id, { report: report.replace("The work, in full.", "Different work.") });
+  const posted = h.store.tasks.get(task.id)!.delivery!;
+  const edited = JSON.parse(posted) as { counts: { requests: number } };
+  h.store.tasks.update(task.id, { delivery: JSON.stringify({ ...edited, counts: { ...edited.counts, requests: edited.counts.requests + 3 } }) });
 
   const review = clientFor(reviewer, { jobs: sdk.jobs });
-  const read = await review.report(task.id, { allowUnattested: true });
-  assert.equal(read.verdict.ok, false);
-  assert.deepEqual(read.verdict.failures, ["envelope", "deliverable", "delivery"], "and it is not the report step one binds");
-  await assert.rejects(review.accept(task.id, "Fine.", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "report" && e.message === "The report failed verification (envelope, deliverable, delivery). Nothing was sent. Read it with report; to accept it anyway, call accept again with force: true in its options.");
+  const stepOne = await review.delivery(task.id, { allowUnattested: true });
+  assert.equal(stepOne.verdict.ok, false);
+  assert.deepEqual(stepOne.verdict.failures, ["evidence"], "the served step one is not the one whose hash is on the job");
+  await assert.rejects(review.accept(task.id, "Fine.", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "report" && e.message === "Step one failed verification (evidence). Nothing was sent. Read it with delivery; to accept it anyway, call accept again with force: true in its options.");
   assert.ok(!sdk.calls.some((c) => c.startsWith("accept")), "nothing was sent");
-  const rejected = await review.reject(task.id, "The report does not match its envelope.", { allowUnattested: true });
+  const rejected = await review.reject(task.id, "Step one does not match the job's evidence.", { allowUnattested: true });
   assert.equal(rejected.state, "refunded");
+
+  // A report the desk changed after delivery is caught by the client who reads it once it is released.
+  h.store.tasks.update(task.id, { delivery: posted, released_at: Math.floor(Date.now() / 1000), report: report.replace("The work, in full.", "Different work.") });
+  const read = await clientFor(buyer).report(task.id, { allowUnattested: true });
+  assert.deepEqual(read.verdict.failures, ["envelope", "deliverable", "delivery"], "it is not the report step one binds");
+});
+
+test("an acceptance whose evidence could not be read from the chain is refused, and only force sends it, naming what was not checked", async () => {
+  const buyer = await h.client(10_000_000n);
+  const reviewer = await h.client();
+  const sdk = shippedJobs();
+  const { task } = await clientFor(buyer, { jobs: sdk.jobs }).hireJob(job(buyer.address, reviewer.address));
+  await h.deliver(task.id);
+  await h.postDelivered(task.id);
+  // An RPC that answers everything but the logs the evidence is read from.
+  const transport = custom({
+    async request({ method, params }: { method: string; params?: unknown }) {
+      if (method === "eth_getLogs") throw new Error("upstream timed out");
+      const res = await fetch(h.w.url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+      const body = (await res.json()) as { result?: unknown; error?: { message: string } };
+      if (body.error) throw new Error(body.error.message);
+      return body.result;
+    },
+  });
+  const steps: Step[] = [];
+  const review = clientFor(reviewer, { jobs: sdk.jobs, transport, rpc: undefined, confirm: (step) => (steps.push(step), true) });
+  const stepOne = await review.delivery(task.id, { allowUnattested: true });
+  assert.equal(stepOne.verdict.ok, true, "nothing failed");
+  assert.match(stepOne.verdict.notChecked.find((c) => c.name === "evidence")!.detail, /^Could not be read from the chain/);
+  await assert.rejects(review.accept(task.id, "Fine.", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "evidence" && /^The evidence on job \d+ was not checked against step one: Could not be read from the chain: .+ Nothing was sent\. Try again once the chain answers; to accept without that check, call accept again with force: true in its options\.$/.test(e.message));
+  assert.ok(!sdk.calls.some((c) => c.startsWith("accept")), "nothing was sent");
+  const forced = await review.accept(task.id, "Accepted without the chain.", { allowUnattested: true, force: true });
+  assert.ok(forced.tx);
+  assert.match(steps.at(-1)!.lines.join("\n"), /^Accepted without these checks: evidence \(Could not be read from the chain/m);
+  // The tests after this one start with the desk's request allowance full.
+  h.store.db.prepare("delete from rate_buckets").run();
 });
 
 test("a run paid over x402 into the till, followed to delivery, with a public report that verifies", async () => {

@@ -47,7 +47,7 @@ test("link: an empty build takes a link and says what it set; a build with anyth
   const fresh = arrival(emptyBuild(), `product=job&amount=10&reviewer=council`, NOW);
   assert.equal(fresh.offer?.mode, "told");
   assert.deepEqual([fresh.build.product, fresh.build.job.amount], ["job", "10"]);
-  assert.deepEqual(fresh.offer!.changes.map((c) => [c.label, c.to]), [["Engagement", "A job"], ["Price", "10 USDG"], ["Reviewer", "Shipped's council"], ["Who reads the report", "Public"]], "an empty build starts on a second wallet of the client's, so a link that names the council says so");
+  assert.deepEqual(fresh.offer!.changes.map((c) => [c.label, c.to]), [["Engagement", "A job"], ["Price", "10 USDG"], ["Reviewer", "Shipped's council"], ["Who reads the report", "You and the council"]], "an empty build starts on a second wallet of the client's, so a link that names the council says so, and who then reads the report");
 
   const mine = job();
   const offered = arrival(mine, `product=job&reviewer=${attacker}&report=public&amount=500&due=${NOW + DAY}`, NOW);

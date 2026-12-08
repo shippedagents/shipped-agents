@@ -88,14 +88,21 @@ test("a job through the client with the real Shipped SDK: funded, delivered, ver
   const delivered = await client.waitFor(task.id, { interval: 250, timeout: 60 });
   assert.equal(delivered.state, "delivered", delivered.error ?? "");
 
+  // The job is delivered in two steps: the reviewer rules on step one while the report is sealed.
   const reviewer = clientFor(reviewerKey);
-  const read = await reviewer.report(task.id, { allowUnattested: true });
-  assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
-  for (const name of ["engagement", "evidence", "payments"]) assert.ok(read.verdict.checks.some((c) => c.name === name && c.ok), name);
+  const stepOne = await reviewer.delivery(task.id, { allowUnattested: true });
+  assert.deepEqual(stepOne.verdict.failures, [], JSON.stringify(stepOne.verdict.checks));
+  for (const name of ["evidence", "payments"]) assert.ok(stepOne.verdict.checks.some((c) => c.name === name && c.ok), name);
   const ruled = await reviewer.accept(task.id, "Accepted through the client.", { allowUnattested: true });
   assert.match(ruled.tx!, /^0x[0-9a-f]{64}$/);
   await app.worker.tick();
   assert.equal((await client.task(task.id)).state, "paid");
+  // Released once the acceptance is 20 blocks deep; a fork mines a block only for a transaction.
+  await anvilTest.mine({ blocks: 20, interval: 0 });
+  await app.worker.tick();
+  const read = await reviewer.report(task.id, { allowUnattested: true });
+  assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
+  for (const name of ["engagement", "evidence", "payments", "delivery"]) assert.ok(read.verdict.checks.some((c) => c.name === name && c.ok), name);
 });
 
 test("a run through the client: paid into the till, delivered and verified", { skip: !enabled && "set SA_FORK_TEST=1" }, async () => {

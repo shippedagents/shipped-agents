@@ -57,7 +57,7 @@ const READ_PROOF = `personal_sign over the four lines "Shipped Agents", "Read ta
 const CHECKS = "it is the report its public envelope describes, its transcript hash chain is whole, the attestation covers it, the job's evidence on chain is its hash, the engagement on the Engagement Registry names this client, and each payment it lists is on chain";
 const VERDICT = "verdict.ok is false and verdict.failures names each failed check when anything does not match; never treat such a report as delivered. With allowUnattested, a development runtime's failed enclave check leaves verdict.ok true: it stays failed in verdict.checks and verdict.warnings says it was allowed. Items in verdict.notChecked were not checked and did not pass.";
 
-const VISIBILITY = `Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. A council-reviewed job is always public. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote.`;
+const VISIBILITY = `Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote.`;
 
 const json = (value: unknown): CallToolResult => ({ content: [{ type: "text", text: JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v), 2) }] });
 
@@ -115,7 +115,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
         title: z.string().optional().describe("Jobs only. 3 to 96 characters."),
         amount: z.string().optional().describe("Jobs only. The price in USDG as a decimal string, within the job price range /v1/config publishes."),
         deadline: z.number().int().optional().describe("Jobs only. When the work is due, in unix seconds, one hour to 14 days from now."),
-        reviewer: z.string().optional().describe('Jobs only. Who accepts or rejects the work: a second wallet of the client\'s, never the client itself, or "council" for Shipped\'s council.'),
+        reviewer: z.string().optional().describe('Jobs only. Who accepts or rejects the work: a second wallet of the client\'s, never the client itself, or "council" for Shipped\'s council where /v1/config shows council true.'),
         docsUrl: z.string().optional().describe("Runs only. The https URL of the product's public docs. The agent starts there and nowhere else."),
         skills: z.array(z.string()).optional().describe("Seats only. Up to 20 catalog skill names; list_catalog shows them."),
         agentId: z.string().optional().describe("Seats only. The seat the client holds, to renew it."),
@@ -199,6 +199,21 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
           if (error instanceof ShippedError && error.code === "no_wallet") throw new DeskError(401, "signature_required", `Only the task's parties (the client, and a job's reviewer wallet) can read this report, so it was not fetched and none of its checks ran. Pass a party's read signature: ${READ_PROOF}.`);
           throw error;
         }
+      },
+    );
+
+    tool(
+      "read_step_one",
+      {
+        title: "Read step one of a job",
+        description: `Fetch step one of a job delivered in two steps, what its reviewer rules on: what came of the work as the desk reads it from the record, the delivery time against the deadline, where the requests went (each origin with how many endpoints were tried there), the count of each checklist section (requests, payments, stuck points, endpoints) as the desk took it from the report with each section's salted hash, each payment with its transaction, and the hashes that bind the full report. The report itself stays sealed until the reviewer accepts the work on chain. ${signs ? `Fetched with a signature from ${signing!.address}, which grants read access only, and checked against the job's evidence and the payments on chain.` : `A private job's step one needs the client's or the reviewer's read signature: ${READ_PROOF}.`}`,
+        inputSchema: signs ? z.object({ taskId }) : z.object({ taskId, wallet: address.optional(), at: z.number().int().optional(), signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional() }),
+        annotations: { readOnlyHint: true, openWorldHint: true },
+      },
+      async ({ taskId, wallet, at, signature }: { taskId: string; wallet?: string; at?: number; signature?: string }) => {
+        const proof = wallet && at !== undefined && signature ? { "x-wallet": wallet, "x-wallet-at": String(at), "x-wallet-signature": signature } : undefined;
+        const result = await client.delivery(taskId, { headers: proof });
+        return { verdict: result.verdict, delivery: result.delivery };
       },
     );
 
@@ -295,7 +310,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
         brief: z.string().describe("What will be delivered and how anyone can tell it is done, 20 to 1,500 characters."),
         amount: z.string().describe("The price in USDG as a decimal string, within the job price range /v1/config publishes."),
         deadline: z.number().int().describe("When the work is due, in unix seconds, one hour to 14 days from now."),
-        reviewer: z.string().describe('A second wallet of the user\'s, which judges the work, or "council" for Shipped\'s council (its fee, which the quote states, comes out of the price). Never this wallet: Shipped refunds the client on a rejection, so the client cannot review.'),
+        reviewer: z.string().describe('A second wallet of the user\'s, which judges the work, or "council" for Shipped\'s council where the desk\'s /v1/config shows council true (its fee, which the quote states, comes out of the price). Never this wallet: Shipped refunds the client on a rejection, so the client cannot review.'),
         visibility,
         resumeQuoteId: resumeId,
       }),
@@ -361,7 +376,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
         taskId,
         decision: z.enum(["accept", "reject"]),
         reason: z.string().optional().describe("Why, on the record. Required to reject."),
-        force: z.boolean().optional().describe("Accept even though the report failed verification."),
+        force: z.boolean().optional().describe("Accept even though the report failed verification, or its evidence could not be read from the chain."),
         allowUnattested: z.boolean().optional(),
       }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },

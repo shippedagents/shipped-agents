@@ -118,7 +118,6 @@ None of these refusals charges you. Where a payment of yours is already under wa
 | `bad_request` | 400 | The body is not JSON, has a field the desk does not know, or a field breaks its rule. The detail names each field, such as `brief: Write the brief in 20 to 1,500 characters.; request: Unrecognized key: "price"`. | Fix each field it names. |
 | `bad_deadline` | 400 | A job's deadline is less than an hour or more than 14 days away, or, on a desk with a longer `minWorkSeconds`, too close to fund in time; the detail names the least. | Pick a deadline in that range. |
 | `below_minimum`, `above_maximum` | 400 | A job's price is outside the desk's range. The detail names the bound. | Read `prices.jobMin` and `prices.jobMax` at `/v1/config`. |
-| `council_reads_public` | 400 | A council job asked for a private report. | Drop `visibility`, or name a reviewer wallet. |
 | `reviewer_is_client` | 400 | The reviewer is the client wallet. The CLI refuses this before asking (exit 2). | Name the council or another wallet. |
 | `fee_over_cap` | 400 | The council's fee is more than a tenth of the price and the bond. The detail names the least that works. | Raise the price, or name a reviewer wallet, which has no fee. |
 | `bad_payees` | 400 | `ownPayees` lists the client itself. | Leave it out: the client always counts as its own. |

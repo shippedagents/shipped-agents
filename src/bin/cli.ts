@@ -7,7 +7,7 @@ import { formatUnits, getAddress, isAddress, zeroAddress, type Address } from "v
 import { USDG } from "../chain.ts";
 import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
-import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, ShippedError, Unreachable, type ClientOptions, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
@@ -234,7 +234,8 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     ["Client", task.client],
     ["Engagement", task.engagementId],
     ["Job", task.jobId],
-    ["Report", task.report ? `${task.report} (${task.visibility === "public" ? "public" : task.product === "job" ? "for the client and the reviewer" : "for the client"})` : null],
+    ["Report", task.sealed ? `Sealed. ${task.sealed}` : task.report ? `${task.report} (${task.visibility === "public" ? "public" : task.product === "job" ? "for the client and the reviewer" : "for the client"})` : null],
+    ["Step one", task.delivery ?? null],
     ["Envelope", task.envelope],
     ["Payment", task.payment ? `${usdgText(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],
     ["Updated", time(task.updatedAt)],
@@ -292,7 +293,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
         return a;
       }),
       deadline: values.deadline ? deadlineOf(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
-      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? The address of a second wallet of yours, or council for Shipped's council: ", (a) => (a === "council" ? a : address(a, "--reviewer"))),
+      reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? The address of a second wallet of yours, or council where the desk offers Shipped's council: ", (a) => (a === "council" ? a : address(a, "--reviewer"))),
       ...(list(values, "skill").length ? { skills: list(values, "skill") } : {}),
     } as QuoteInput;
   } else if (product === "run") {
@@ -418,12 +419,53 @@ function verdictLine(taskId: string, { ok, checks, failures, notChecked }: Repor
   ].filter(Boolean).join(" ");
 }
 
+/** Step one, what a job's reviewer rules on while its report is sealed, and how it checks against the chain. */
+function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
+  if (d) {
+    io.out(`Step one of task ${task.id}, what the reviewer rules on\n`);
+    const due = d.delivered.deadline === null ? "" : `, ${d.outcome.onTime ? "by" : "after"} the deadline ${time(d.delivered.deadline)}`;
+    const settled = d.outcome.settled.map((s) => `${paid(s)} in ${s.payments === 1 ? "1 payment" : `${s.payments} payments`}`).join("; ");
+    const calls = d.outcome.paidCalls ? `${d.outcome.paidCalls.succeeded} of ${d.outcome.paidCalls.paid} answered with a success` : null;
+    io.out(rows([["Delivered", `${time(d.delivered.at)}${due}`], ["Requests", `${d.counts.requests}, to ${d.counts.endpoints} endpoints`], ["Paid calls", calls], ["Settled", settled || "Nothing"], ["Stuck", `${d.counts.stuck} ${d.counts.stuck === 1 ? "place" : "places"}`], ["Report hash", d.report.hash]], ""));
+    // Only on the client's own site does step one list paths; elsewhere the paths are the work, sealed in the report.
+    const origins = d.origins.map((o) => [`  ${o.origin}: ${o.endpoints === 1 ? "1 endpoint" : `${o.endpoints} endpoints`}`, ...(o.paths ?? []).map((p) => `    ${p}`)].join("\n"));
+    io.out(`\nWhere the requests went:\n${origins.join("\n") || "  Nowhere"}`);
+    if (d.payments.length) {
+      io.out("\nPayments the agent made:");
+      for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${paid(p).padStart(14)} to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}`);
+    }
+    io.out("");
+  }
+  io.out("Checks");
+  for (const c of verdict.checks) io.out(`  ${c.ok ? "ok  " : "FAIL"}  ${c.name.padEnd(12)} ${c.detail}`);
+  for (const c of verdict.notChecked) io.out(`  --    ${c.name.padEnd(12)} Not checked: ${c.detail}`);
+  for (const w of verdict.warnings) io.out(`Warning: ${w}`);
+}
+
 async function report(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
   const { values, positionals } = parse(argv, { out: { type: "string" }, "allow-unattested": { type: "boolean" } });
   if (values.help || positionals.length !== 1) return help(io, "report", values.help ? EXIT.ok : EXIT.usage);
   const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
-  const result = await client.report(positionals[0]!, { allowUnattested: values["allow-unattested"] === true });
+  const taskId = positionals[0]!;
+  const result = await client.report(taskId, { allowUnattested: values["allow-unattested"] === true }).catch((error: unknown) => {
+    if (error instanceof Sealed) return error;
+    throw error;
+  });
+  // A job delivered in two steps: the report is held, and its parties read step one in its place.
+  if (result instanceof Sealed) {
+    const one = await client.delivery(taskId).catch((error: unknown) => {
+      if (error instanceof ShippedError && (error.code === "no_wallet" || error instanceof DeskRefusal)) return null;
+      throw error;
+    });
+    if (values.json) json(io, { sealed: { state: result.state, detail: result.message, stepOne: result.stepOne }, delivery: one && { verdict: one.verdict, delivery: one.delivery } });
+    else {
+      if (one) printStepOne(io, one);
+      else io.out(`Step one is read with the client's or the reviewer's key: set SHIPPED_AGENTS_KEY and run ${CLI} report ${taskId} again.`);
+      io.out(`\n${result.state === "releasing" ? "RELEASING" : "SEALED"}: ${result.message}`);
+    }
+    return EXIT.waiting;
+  }
   if (values.out) writeFileSync(values.out, result.raw);
   if (values.json) json(io, { verdict: result.verdict, report: result.report, envelope: result.envelope, task: result.task });
   else if (values.out) io.out(`Saved the report, byte for byte as served, to ${values.out}. Verdict: ${verdictLine(result.task.id, result.verdict).split(":")[0]}.`);
@@ -449,15 +491,22 @@ async function rule(decision: "accept" | "reject", argv: string[], ctx: Context)
   const client = await clientFor(values, ctx, { needsWallet: true });
   const accepting = () =>
     client.accept(taskId, reason ?? "", { allowUnattested: values["allow-unattested"] === true, force: values.force === true }).catch(async (error: unknown) => {
+      if (error instanceof CheckFailed && error.check === "evidence") throw new CheckFailed("evidence", error.message.replace("call accept again with force: true in its options", "run accept again with --force"));
       if (!(error instanceof CheckFailed) || error.check !== "report") throw error;
+      // A job delivered in two steps is ruled on step one, which `report` prints while the report is sealed.
+      const what = error.message.startsWith("Step one") ? "Step one" : "The report";
       const failed = /\(([^)]+)\)/.exec(error.message)?.[1] ?? "a check";
-      if (failed === "enclave" && (await client.config()).runtime === "dev") throw new CheckFailed("report", `The report failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. Read it with ${CLI} report ${taskId} --allow-unattested; to accept it anyway, run accept again with --allow-unattested.`);
-      throw new CheckFailed("report", `The report failed verification (${failed}). Nothing was sent. Read it with ${CLI} report ${taskId}; to accept it anyway, run accept again with --force.`);
+      if (failed === "enclave" && (await client.config()).runtime === "dev") throw new CheckFailed("report", `${what} failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. Read it with ${CLI} report ${taskId} --allow-unattested; to accept it anyway, run accept again with --allow-unattested.`);
+      throw new CheckFailed("report", `${what} failed verification (${failed}). Nothing was sent. Read it with ${CLI} report ${taskId}; to accept it anyway, run accept again with --force.`);
     });
   const result = decision === "accept" ? await accepting() : await client.reject(taskId, reason!);
   if (values.json) json(io, result);
   else if (!result.tx) io.out(`Job ${result.jobId} was already ruled on (${result.state}). Nothing was sent.`);
-  else io.out(`${decision === "accept" ? "Accepted" : "Rejected"} job ${result.jobId}: ${result.tx}`);
+  else {
+    io.out(`${decision === "accept" ? "Accepted" : "Rejected"} job ${result.jobId}: ${result.tx}`);
+    const task = await client.task(taskId);
+    if (task.delivery) io.out(decision === "accept" ? `The desk releases the report to you and the client once it sees the acceptance on chain, usually within a minute. Read it with ${CLI} report ${taskId}.` : "The report stays sealed; the client keeps step one.");
+  }
   return EXIT.ok;
 }
 
@@ -728,10 +777,10 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
   --brief <text>        What will be delivered and how anyone can tell, 20 to 1,500 characters.
   --amount <USDG>       The price in USDG, within the job range the desk publishes at /v1/config.
   --deadline <when>     3d, 48h, a date such as 2026-12-03, or unix seconds. One hour to 14 days ahead.
-  --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council (its fee
-                        comes out of the price). Never this wallet: a rejection refunds it.
+  --reviewer <who>      A second wallet of yours, which judges the work, or council for Shipped's council where the
+                        desk offers it (its fee comes out of the price). Never this wallet: a rejection refunds it.
   --visibility <who>    parties, the default: you and your reviewer read the title, brief and report, which the
-                        desk holds. public: anyone with the link reads them. A council job is public.
+                        desk holds. public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
   --skill <name>        A catalog skill the job loads, at the version listed when you ask for the quote. Repeat for
@@ -828,7 +877,7 @@ Verifies the report first and refuses one that fails a check unless --force. Acc
 the agent. Sends a transaction from the reviewer wallet, which needs a little ETH for gas.
 
   --reason <text>       Why, on the job's public record.
-  --force               Accept a report that failed a check.
+  --force               Accept a report that failed a check, or whose evidence could not be read from the chain.
   --allow-unattested    Accept a report from a development runtime, with a warning.
 
 Example:

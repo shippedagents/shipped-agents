@@ -135,7 +135,7 @@ test("a wallet short of USDG at accept is told the command that takes the hire u
   assert.match(t.text(), new RegExp(`^This wallet holds 0 USDG\\. Funding this job takes 10 USDG\\. .* To accept again: npm run cli -- hire job --resume ${quote} --yes$`, "m"));
 });
 
-test("hire job with flags, then the reviewer reads, verifies and accepts the report", async () => {
+test("hire job with flags; the reviewer reads step one while the report is sealed, accepts, and reads the released report", async () => {
   const clientKey = generatePrivateKey();
   const reviewerKey = generatePrivateKey();
   const reviewer = privateKeyToAccount(reviewerKey).address;
@@ -170,14 +170,53 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   await h.deliver(taskId, { payments: [await h.pay(privateKeyToAccount(generatePrivateKey()).address, 250_000n)] });
   await h.postDelivered(taskId);
 
+  // While the report is sealed, the reviewer reads step one in its place, and nothing of the report.
   const read = terminal(reviewerKey);
-  assert.equal(await read.run(["report", taskId, "--allow-unattested"]), EXIT.ok, read.text());
-  assert.match(read.text(), /^  ok    envelope /m);
+  assert.equal(await read.run(["report", taskId, "--allow-unattested"]), EXIT.waiting, read.text());
+  assert.match(read.text(), /^Step one of task [0-9a-f-]{36}, what the reviewer rules on$/m);
+  assert.match(read.text(), /^  ok    evidence /m);
   assert.match(read.text(), /^  ok    payments /m);
   assert.match(read.text(), /^  \w+ +0\.25 USDG to 0x[0-9a-fA-F]{40}  /m, "a purchase reads in its token, with the symbol");
   assert.doesNotMatch(read.text(), /\d units\b/, "never in base units");
-  assert.match(read.text(), /NOT FULLY CHECKED: task \S+ report passed .*envelope.*\. enclave failed and was allowed by --allow-unattested\./, "an excused check is named, never counted as passed");
-  assert.doesNotMatch(read.text(), /^VERIFIED/m);
+  assert.match(read.text(), /^SEALED: The report is sealed until the reviewer accepts the work on chain/m);
+  assert.doesNotMatch(read.text(), /The work, in full/, "nothing of the report");
+  const anyone = terminal(null);
+  assert.equal(await anyone.run(["report", taskId]), EXIT.waiting, anyone.text());
+  assert.match(anyone.text(), /^Step one is read with the client's or the reviewer's key/m);
+
+  // Accepting checks step one: on a development desk its attestation fails unless allowed.
+  const refused = terminal(reviewerKey);
+  assert.equal(await refused.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes"]), EXIT.check, refused.text());
+  assert.equal(refused.text(), `Step one failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. Read it with npm run cli -- report ${taskId} --allow-unattested; to accept it anyway, run accept again with --allow-unattested.`, "on a development desk the hint is the flag for its runtime");
+  const posted = h.store.tasks.get(taskId)!.delivery!;
+  h.store.tasks.update(taskId, { delivery: posted.replace('"stuck":0', '"stuck":4') });
+  const tampered = terminal(reviewerKey);
+  assert.equal(await tampered.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.check, tampered.text());
+  assert.equal(tampered.text(), `Step one failed verification (evidence). Nothing was sent. Read it with npm run cli -- report ${taskId}; to accept it anyway, run accept again with --force.`);
+  h.store.tasks.update(taskId, { delivery: posted });
+  assert.ok(!fund.some((c) => c.startsWith(`accept`)), "nothing was sent");
+
+  const forced = terminal(reviewerKey);
+  assert.equal(await forced.run(["reject", taskId, "--reason", "Missing sources.", "--force"]), EXIT.usage, "reject takes no --force: no check stops it");
+  assert.match(forced.text(), /There is no option --force/);
+  const rejected = terminal(reviewerKey);
+  assert.equal(await rejected.run(["reject", taskId, "--reason", "Missing sources.", "--allow-unattested", "--yes"]), EXIT.ok, `the accept line's flag rejects too: ${rejected.text()}`);
+  assert.match(rejected.text(), /^Rejected job \d+: 0x(ef){32}$/m, "a step one that fails a check can still be rejected");
+  assert.match(rejected.text(), /^The report stays sealed; the client keeps step one\.$/m);
+
+  const accept = terminal(reviewerKey);
+  assert.equal(await accept.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.ok, accept.text());
+  assert.match(accept.text(), /Accepted job \d+: 0x(cd){32}/);
+  assert.match(accept.text(), /^The desk releases the report to you and the client once it sees the acceptance on chain, usually within a minute\. Read it with npm run cli -- report [0-9a-f-]{36}\.$/m);
+
+  // The worker releases the report when it reads the acceptance on chain.
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const released = terminal(reviewerKey);
+  assert.equal(await released.run(["report", taskId, "--allow-unattested"]), EXIT.ok, released.text());
+  assert.match(released.text(), /^  ok    envelope /m);
+  assert.match(released.text(), /^  ok    delivery /m, "the released report holds every count step one showed");
+  assert.match(released.text(), /NOT FULLY CHECKED: task \S+ report passed .*delivery.*\. enclave failed and was allowed by --allow-unattested\./, "an excused check is named, never counted as passed");
+  assert.doesNotMatch(released.text(), /^VERIFIED/m);
 
   const saved = terminal(reviewerKey);
   const file = join(home, "report.json");
@@ -191,28 +230,6 @@ test("hire job with flags, then the reviewer reads, verifies and accepts the rep
   const strictSaved = terminal(reviewerKey);
   assert.equal(await strictSaved.run(["report", taskId, "--out", file]), EXIT.check);
   assert.equal(strictSaved.text(), `Saved the report, byte for byte as served, to ${file}. Verdict: NOT VERIFIED.`);
-
-  const refused = terminal(reviewerKey);
-  assert.equal(await refused.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes"]), EXIT.check, refused.text());
-  assert.equal(refused.text(), `The report failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. Read it with npm run cli -- report ${taskId} --allow-unattested; to accept it anyway, run accept again with --allow-unattested.`, "on a development desk the hint is the flag for its runtime");
-  const report = h.store.tasks.get(taskId)!.report!;
-  h.store.tasks.update(taskId, { report: report.replace("The work, in full.", "Other work.") });
-  const tampered = terminal(reviewerKey);
-  assert.equal(await tampered.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.check, tampered.text());
-  assert.equal(tampered.text(), `The report failed verification (envelope, deliverable, delivery). Nothing was sent. Read it with npm run cli -- report ${taskId}; to accept it anyway, run accept again with --force.`);
-  h.store.tasks.update(taskId, { report });
-  assert.ok(!fund.some((c) => c.startsWith(`accept`)), "nothing was sent");
-
-  const forced = terminal(reviewerKey);
-  assert.equal(await forced.run(["reject", taskId, "--reason", "Missing sources.", "--force"]), EXIT.usage, "reject takes no --force: no check stops it");
-  assert.match(forced.text(), /There is no option --force/);
-  const rejected = terminal(reviewerKey);
-  assert.equal(await rejected.run(["reject", taskId, "--reason", "Missing sources.", "--allow-unattested", "--yes"]), EXIT.ok, `the accept line's flag rejects too: ${rejected.text()}`);
-  assert.match(rejected.text(), /^Rejected job \d+: 0x(ef){32}$/m, "a report that fails a check can still be rejected");
-
-  const accept = terminal(reviewerKey);
-  assert.equal(await accept.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.ok, accept.text());
-  assert.match(accept.text(), /Accepted job \d+: 0x(cd){32}/);
 });
 
 test("hire job asks for what is missing in a terminal, and stops when the answer is no", async () => {

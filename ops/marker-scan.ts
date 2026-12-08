@@ -31,7 +31,7 @@ export function routePaths(routes: readonly { method: string; path: string }[], 
   for (const { method, path: route } of routes) {
     if (method !== "GET" || seen.has(route)) continue;
     seen.add(route);
-    let paths = [route.replace(/\{[^}]*\}/g, "")];
+    let paths = [unpatterned(route)];
     for (const [, name] of route.matchAll(/:(\w+)/g)) {
       const values = valuesFor(route, name!, ids);
       paths = paths.flatMap((p) => values.map((v) => p.replace(new RegExp(`:${name}(?![\\w])`), encodeURIComponent(v))));
@@ -42,20 +42,37 @@ export function routePaths(routes: readonly { method: string; path: string }[], 
   return out;
 }
 
+/** A route without the patterns its parameters carry, `{…}`, nested braces included. */
+function unpatterned(route: string): string {
+  let out = "";
+  let depth = 0;
+  for (const c of route) {
+    if (c === "{") depth++;
+    else if (c === "}") depth--;
+    else if (depth === 0) out += c;
+  }
+  return out;
+}
+
 function valuesFor(route: string, name: string, ids: Ids): string[] {
   const under = (...prefixes: string[]) => prefixes.some((p) => route.startsWith(p));
   if (name === "hash") return ids.terms;
   if (name === "taskId") return ids.tasks;
   if (name === "agentId") return ids.agents;
   if (name === "n") return ["1", "2"];
+  // A parameter that takes one of a few words, such as the web app's pages for each product or seat tab: each of them.
+  const words = new RegExp(`:${name}\\{([\\w|]+)\\}`).exec(route)?.[1];
+  if (words) return words.split("|");
   if (name === "file") return ids.checkpoints?.length ? ids.checkpoints : ["0.json"];
   // A note, a topup, a catalog product or an operator's record: none of them carries what a client wrote in its terms.
   if (name === "name" || name === "topupId") return ["notes"];
   if (name === "id") {
     if (under("/v1/tasks/", "/tasks/", "/v1/ops/tasks/")) return ids.tasks;
-    if (under("/v1/quotes/")) return ids.quotes;
+    if (under("/v1/quotes/", "/quotes/")) return ids.quotes;
     if (under("/agents/", "/v1/agents/", "/seats/", "/v1/seats/", "/v1/ops/agents/", "/v1/ops/seats/")) return ids.agents;
     if (under("/v1/catalog/", "/catalog/", "/products/", "/v1/ops/catalog/")) return ["none"];
+    // The web app's page for a catalog listing, which a hire's words never reach.
+    if (under("/list/")) return ["00000000-0000-4000-8000-000000000000"];
     if (under("/v1/ops/")) return ["none"];
   }
   throw new Error(`The route ${route} takes :${name}, which ops/marker-scan.ts does not fill. Name its ids there so the route is searched.`);

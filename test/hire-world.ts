@@ -1,13 +1,14 @@
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { concat, createTestClient, encodeAbiParameters, http, keccak256, numberToHex, pad, stringToBytes, toEventSelector, zeroHash, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
+import { concat, createTestClient, encodeAbiParameters, http, keccak256, numberToHex, pad, stringToBytes, toEventSelector, toHex, zeroHash, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical, DEEDS } from "@shippedcalls/sdk";
 import { USDG } from "../src/chain.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { envelopeOf, type Deliverable } from "../src/envelope.ts";
-import { privateHire, termsOf } from "../src/quote.ts";
+import { privateHire, termsOf, twoStep } from "../src/quote.ts";
 import type { QuoteRow } from "../src/store.ts";
 import { transcript } from "../src/transcript.ts";
 import { deskWorld, type DeskWorld, type Jobs } from "./desk-world.ts";
@@ -86,7 +87,8 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
     const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
     tx.add({ type: "deliver", deliverable: deliverableHash });
     const reportData = keccak256(stringToBytes(canonical({ deliverableHash, transcriptHead: tx.head() })));
-    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await enclave.attest(reportData)), reportData } });
+    const salt = twoStep(terms) ? { salt: toHex(randomBytes(32)) } : {};
+    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await enclave.attest(reportData)), reportData }, ...salt });
     if (task.state !== "working") d.store.tasks.update(taskId, { state: "working" });
     d.store.tasks.update(taskId, { state: "delivered", report });
     return { report, envelope: envelopeOf(report, !privateHire(terms)) };

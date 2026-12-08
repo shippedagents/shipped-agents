@@ -18,7 +18,6 @@ export interface JobForm {
   /** A second wallet of the client's by default: the buyer judges the work. */
   reviewer: "wallet" | "council";
   reviewerWallet: string;
-  /** Only for a wallet reviewer: the council always reads the report publicly. */
   visibility: Visibility;
 }
 
@@ -78,7 +77,7 @@ export function councilShort(form: Pick<JobForm, "amount" | "reviewer">, config:
   return form.reviewer === "council" && AMOUNT.test(amount) && units(amount) < floor ? `Shipped's council reviews jobs of ${usdg(floor)} or more on this desk. Raise the price, or choose a second wallet of yours to review it.` : null;
 }
 
-export function checkJob(form: JobForm, { config, client, now }: { config: Pick<DeskConfig, "prices" | "workerBondBps">; client: Address | null; now: number }): Errors {
+export function checkJob(form: JobForm, { config, client, now }: { config: Pick<DeskConfig, "prices" | "workerBondBps" | "council">; client: Address | null; now: number }): Errors {
   const errors: Errors = {};
   const title = length(form.title, LIMITS.title, "title");
   if (title) errors.title = title;
@@ -94,11 +93,14 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   else if (short) errors.amount = short;
   if (form.deadline === null) errors.deadline = "Pick when the work is due.";
   else if (form.deadline <= now + 60) errors.deadline = "Pick a time in the future.";
+  // A desk offers Shipped's council only where it reads step one; elsewhere a link that names it gets the wallet field.
+  const orCouncil = config.council ? ", or choose Shipped's council" : "";
+  if (form.reviewer === "council" && !config.council) errors.reviewerWallet = "Shipped's council does not review jobs on this desk yet. Paste the address of a second wallet of yours.";
   if (form.reviewer === "wallet") {
     const wallet = form.reviewerWallet.trim();
-    if (!wallet) errors.reviewerWallet = "Paste the address of your second wallet, or choose Shipped's council.";
+    if (!wallet) errors.reviewerWallet = `Paste the address of your second wallet${orCouncil}.`;
     else if (!isAddress(wallet, { strict: false })) errors.reviewerWallet = "This is not a wallet address. It starts with 0x and has 40 more characters.";
-    else if (client && getAddress(wallet) === client) errors.reviewerWallet = "This is the wallet that pays, which cannot judge its own job. Paste another wallet of yours, or choose Shipped's council.";
+    else if (client && getAddress(wallet) === client) errors.reviewerWallet = `This is the wallet that pays, which cannot judge its own job. Paste another wallet of yours${orCouncil}.`;
   }
   return errors;
 }
@@ -153,7 +155,7 @@ export function jobRequest(form: JobForm, client: Address, skills: readonly stri
     amount: form.amount.trim(),
     deadline: form.deadline!,
     reviewer: council ? "council" : getAddress(form.reviewerWallet.trim()),
-    visibility: council ? "public" : form.visibility,
+    visibility: form.visibility,
     ...(skills.length ? { skills: [...skills] } : {}),
   };
 }
