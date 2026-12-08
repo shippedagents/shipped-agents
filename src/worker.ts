@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { CallsError, canonical, deedsAbi } from "@shippedcalls/sdk";
 import { CONCEDE_GAS, gasFee, JOB_GAS, type Agent, type AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
@@ -780,8 +780,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (task.released_at !== null || !task.job_id) return;
     const head = await chains.reads.getBlockNumber({ cacheTime: 0 });
     if (head < RELEASE_DEPTH) return;
-    const deed = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id)], blockNumber: head - RELEASE_DEPTH });
-    if (deed.status === SETTLED && deed.remainderBps === ACCEPTED_BPS) store.tasks.update(task.id, { released_at: now() });
+    // A job opened within the last RELEASE_DEPTH blocks is not there yet, and the registry reverts for it.
+    const deed = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id)], blockNumber: head - RELEASE_DEPTH }).catch((error: Error) => {
+      if (error instanceof BaseError && error.walk((e) => e instanceof ContractFunctionRevertedError)) return null;
+      throw error;
+    });
+    if (deed?.status === SETTLED && deed.remainderBps === ACCEPTED_BPS) store.tasks.update(task.id, { released_at: now() });
   }
 
   /** What a seat message asked and what came of it goes into the seat's memory for its next run. */
@@ -848,7 +852,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // The chain shows the work accepted: a report held until then is released once the acceptance is deep enough, before
     // the money is collected and swept where it already is, so its client waits on the chain alone. Not deep yet, the
     // money goes on and a later pass releases it. A restart before this line meets the same chain on the next pass.
-    if (job.state === "paid" && task.released_at === null) await release(task);
+    if (job.state === "paid" && task.released_at === null) await release(task).catch((error: Error) => log(`task ${task.id}: release not read: ${error.message.slice(0, 160)}`, "warn"));
     const book = books(agent.id);
     const scope = `task:${task.id}`;
     const terms = termsOf(task);
