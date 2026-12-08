@@ -10,7 +10,6 @@ import { logger } from "../src/log.ts";
 import { world, type World } from "./anvil.ts";
 
 /** The deployed desk's own boot, paused: at start with SA_PAUSED, kept across a restart, and lifted. */
-process.env.SA_PAY_CHAINS = "";
 
 const DESK = "http://desk.test";
 const TOKEN = "scraper-token-for-the-pause-test";
@@ -21,7 +20,7 @@ let dir: string;
 const desks: Awaited<ReturnType<typeof openDesk>>[] = [];
 
 const configOf = (env: Record<string, string> = {}) =>
-  loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: DESK, SA_METRICS_TOKEN_SHA256: createHash("sha256").update(TOKEN).digest("hex"), ...env });
+  loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PAY_CHAINS: "", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: DESK, SA_METRICS_TOKEN_SHA256: createHash("sha256").update(TOKEN).digest("hex"), ...env });
 
 /** Opens the desk on the one data directory, closing the one before, as a restart does. */
 async function restart(env: Record<string, string> = {}) {

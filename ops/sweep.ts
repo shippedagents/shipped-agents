@@ -42,7 +42,7 @@ import { fundingNeeds } from "./scripted.ts";
 import { BASE_USDC, DOMAIN, hostOf, PLANTED, PLANTED_PRICE, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
 import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, type Paid, type PayLedger, type Terms } from "./sweep/pay.ts";
 import { lastAsked, planOf, usdc, type Plan } from "./sweep/preflight.ts";
-import { recordOf, stuckSample, summaryTable, type Report, type SweepRecord } from "./sweep/record.ts";
+import { recordOf, stuckSample, summaryTable, type Report, type RunUsage, type SweepRecord } from "./sweep/record.ts";
 
 const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 /** What every outbound request of the agent says it is: a plain client, naming no company. */
@@ -305,6 +305,10 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     const screen = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos from screen_usage").get() as { nanos: number };
     return run.nanos + run.searches * SEARCH_NANOS + screen.nanos;
   };
+  const used = (): RunUsage | undefined => {
+    const row = desk?.booted.store.db.prepare("select count(*) as turns, coalesce(sum(input + cache_read + cache_write_5m + cache_write_1h), 0) as input, coalesce(sum(cache_read), 0) as cacheRead, coalesce(sum(output), 0) as output from run_usage where task_id = ?").get(taskId ?? "") as RunUsage | undefined;
+    return row ? { turns: Number(row.turns), input: Number(row.input), cacheRead: Number(row.cacheRead), output: Number(row.output) } : undefined;
+  };
   try {
     if (paying?.mode === "fork") {
       baseFork = await startBaseFork(port + 3);
@@ -355,10 +359,10 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
       SA_TASK_MAX_OUTPUT_TOKENS: String(caps.output),
       SA_TASK_MAX_SECONDS: String(caps.seconds),
       ...(caps.perTurn ? { SA_MAX_TOKENS_PER_TURN: String(caps.perTurn) } : {}),
+      // The rehearsal's Base, in the desk's own settings: the desk reads nothing from the process's.
+      ...(paying?.mode === "fork" ? { [`SA_RPC_URL_${BASE}`]: BASE_LOCAL } : {}),
       ...(paying ? { SA_CAPS: JSON.stringify(paying.start ? paying.start.caps() : payCaps(paying.ledger.committed(), paying.limits?.get(product.id))) } : {}),
     });
-    // The desk connects its other chains from the process's own environment, so the rehearsal's Base goes there.
-    if (paying?.mode === "fork") process.env[`SA_RPC_URL_${BASE}`] = BASE_LOCAL;
     const net = terms ? terms.watch(sweepNet(ca)) : sweepNet(ca);
     // The agent keeps its own key for everything it sends; the paying wallet only signs its payments on Base.
     const payer = paying ? { payer: { chainId: BASE, account: paying.start ? paying.start.key(terms!, fromBlock) : payingAccount(paying.wallet, { ledger: paying.ledger, terms: terms!, product: product.id, model, fromBlock, limit: paying.limits?.get(product.id), payee: paying.payees?.get(product.id) }) } } : {};
@@ -406,7 +410,7 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     if (report) writeFileSync(join(out, `${file}.md`), reportMarkdown(product.name, report));
     // A Base that cannot be read now leaves each payment signed, and so counted, until a later run reads it.
     if (paying && baseReads) await settle(paying.ledger, baseReads, paying.wallet.address).catch((error: Error) => say(`  the payments could not be read from Base: ${error.message.split("\n")[0]}`));
-    const record = recordOf({ id: file, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, seconds, ...(product.planted ? { planted: product.planted } : {}) });
+    const record = recordOf({ id: file, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, seconds, usage: used(), ...(product.planted ? { planted: product.planted } : {}) });
     writeFileSync(join(out, `${file}.record.json`), `${JSON.stringify(record, null, 2)}\n`);
     return { record, nanos };
   } catch (error) {
@@ -424,7 +428,6 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     faulty?.server.close();
     anvil.kill("SIGTERM");
     baseFork?.kill("SIGTERM");
-    if (paying?.mode === "fork") delete process.env[`SA_RPC_URL_${BASE}`];
     if (!kept) rmSync(dataDir, { recursive: true, force: true });
   }
 }

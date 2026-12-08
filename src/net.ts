@@ -116,6 +116,8 @@ const systemResolve: Resolve = (host) => dnsLookup(host, { all: true, verbatim: 
 
 export interface GuardOptions {
   limits?: Partial<NetLimits>;
+  /** Where the limits `limits` leaves out are read: a desk's own settings, or the process's. */
+  env?: NodeJS.ProcessEnv;
   resolve?: Resolve;
   /** Addresses let through despite the block list. Tests only: their servers listen on loopback. */
   allow?: (address: string) => boolean;
@@ -135,8 +137,8 @@ export interface Net {
   limits: NetLimits;
 }
 
-export function guard({ limits: overrides = {}, resolve = systemResolve, allow = () => false, ca, transport }: GuardOptions = {}): Net {
-  const limits = { ...netLimits(), ...overrides };
+export function guard({ limits: overrides = {}, env, resolve = systemResolve, allow = () => false, ca, transport }: GuardOptions = {}): Net {
+  const limits = { ...netLimits(env), ...overrides };
   const cut = new WeakSet<Response>();
   let used = 0;
 

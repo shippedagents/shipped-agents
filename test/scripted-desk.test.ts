@@ -29,7 +29,7 @@ let w: World;
 let dir: string;
 let desk: Awaited<ReturnType<typeof openDesk>>;
 
-const local = (env: Record<string, string> = {}) => ({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: join(dir, `data-${Math.random().toString(36).slice(2)}`), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test", ...env });
+const local = (env: Record<string, string> = {}) => ({ ...DEV_PRICES, SA_DEV: "1", SA_PAY_CHAINS: "", SA_DATA_DIR: join(dir, `data-${Math.random().toString(36).slice(2)}`), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test", ...env });
 
 before(async () => {
   w = await world();

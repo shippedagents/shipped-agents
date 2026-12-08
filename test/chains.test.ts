@@ -48,6 +48,8 @@ const nodes: Node[] = [];
 let robinhood: Node;
 let base: Node;
 let chains: Chains;
+/** The settings the chains were connected with: a send waits as these say, not as the process's do. */
+let chainEnv: NodeJS.ProcessEnv;
 const env = () => ({ SA_RPC_URL_8453: base.url, SA_CHAINS: JSON.stringify([{ id: BASE, gas: true }]), SA_PAY_CHAINS: String(BASE) });
 
 async function start(chainId: number): Promise<Node> {
@@ -103,7 +105,8 @@ async function submitAuthorization(chainId: number, asset: Address, seen: Pick<S
 
 before(async () => {
   [robinhood, base] = await Promise.all([start(4663), start(BASE)]);
-  chains = connect({ chainId: 4663, rpc: robinhood.url, env: env() });
+  chainEnv = env();
+  chains = connect({ chainId: 4663, rpc: robinhood.url, env: chainEnv });
   for (const net of chains.networks!.values()) {
     net.reads.pollingInterval = 20;
     net.reads.cacheTime = 0;
@@ -167,11 +170,11 @@ test("pay_transfer pays on Base, and a Base transfer cut off by a restart is res
   assert.match(JSON.stringify((await call("pay_transfer", { to: seller, amount: "1", asset: "USDC", chain: "robinhood", purpose: "Wrong chain" })).output), /USDC is not sent on Robinhood Chain\. There you can send/);
 
   await base.test.setAutomine(false);
-  process.env.SA_RECEIPT_TIMEOUT_MS = "300";
+  chainEnv.SA_RECEIPT_TIMEOUT_MS = "300";
   try {
     const stuck = await call("pay_transfer", { to: seller, amount: "0.001", asset: "ETH", chain: "base", purpose: "Gas money on Base" }, "toolu_b2");
     assert.match(JSON.stringify(stuck.output), /outcome_unknown/);
-    delete process.env.SA_RECEIPT_TIMEOUT_MS;
+    delete chainEnv.SA_RECEIPT_TIMEOUT_MS;
     // The agent moves on Robinhood Chain past the Base transaction's nonce; read on the wrong chain, the stuck Base
     // transfer would look replaced and be failed while it can still land.
     for (let i = 0; i < 3; i++) await confirm(reads(4663), await submit(chains.writer(account), account, { to: seller, value: 1n }), { poll: 20 });
@@ -180,7 +183,7 @@ test("pay_transfer pays on Base, and a Base transfer cut off by a restart is res
     const open = book.payments().find((p) => p.call === "toolu_b2")!;
     assert.equal((await resolve(chains.reads, book, open, account.address)).status, "sent", "still open: it may land on Base");
   } finally {
-    delete process.env.SA_RECEIPT_TIMEOUT_MS;
+    delete chainEnv.SA_RECEIPT_TIMEOUT_MS;
     await base.test.setAutomine(true);
   }
   await base.test.mine({ blocks: 1 });

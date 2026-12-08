@@ -15,6 +15,8 @@ export type Step =
   /** A call Anthropic's MCP connector made to a server a skill declares, and what came back. */
   | { type: "mcp_call"; id: string; server: string; name: string; input: unknown }
   | { type: "mcp_result"; id: string; server: string; ok: boolean; output: unknown }
+  /** The meter line the runtime appended to a round's last tool result, as the model read it. */
+  | { type: "meter"; text: string }
   /** Why the run stopped. `aborted` is a pause: the run resumes from its checkpoint. */
   | { type: "end"; stop: string; detail: string }
   /** Named `deliverable` because `hash` already holds the line's own hash. */

@@ -21,7 +21,7 @@ import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import { termsOf as termsOfRow, twoStep, type Terms } from "./quote.ts";
 import { usageOf } from "./prices.ts";
-import { openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
+import { memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
@@ -181,12 +181,12 @@ export const FUNDING_PER_PASS = 4;
  * tokens are read from it per request, and every value in it is scrubbed from transcripts, checkpoints and
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(), net = () => guard(), vault, cards = null, seatAllowance, gas, payer, checkReports = true }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled">; payer?: Payer; checkReports?: boolean }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled">; payer?: Payer; checkReports?: boolean }) {
   const now = () => Math.floor(Date.now() / 1000);
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
-  const memory = openMemory(store.db, enclave.sealer, { summarize: driver.summarize });
-  const model = modelSettings();
+  const memory = openMemory(store.db, enclave.sealer, { summarize: driver.summarize, settings: memorySettings(config.env) });
+  const model = modelSettings(config.env);
   const baseOf = (task: TaskRow) => (task.parent ? store.tasks.get(task.parent)! : task);
   const termsOf = (task: TaskRow): Terms => termsOfRow(store.quotes.get(baseOf(task).quote_id)!);
   const holdingOf = (task: TaskRow): Holding => ({ agentId: task.agent_id, client: task.client });
