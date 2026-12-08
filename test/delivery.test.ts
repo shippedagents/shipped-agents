@@ -51,7 +51,7 @@ test("step one counts each checklist section from the report, binds each by its 
   const doc = deliveryOf(report, 1_800_000_200);
   assert.deepEqual(doc.counts, { requests: 5, payments: 1, stuck: 1, endpoints: 4, origins: 2 }, "four calls and a fetched page on two sites; notes are no request");
   assert.deepEqual(sectionsOf(JSON.parse(report)).endpoints, ["GET https://api.example.com/v1/quote", `GET https://api.example.com/v1/sellers/${MARKS.path}`, `GET https://${MARKS.site}.example/start`, "POST https://api.example.com/v1/signup"], "the sealed section holds each endpoint once, with no query");
-  assert.ok(!canonical(doc).includes("api.example.com"), "step one names no site the agent visited: on a brief that asks which vendors there are, they are the answer");
+  assert.doesNotMatch(canonical(doc), /api\.example\.com|https:/, "step one names no site the agent visited: on a brief that asks which vendors there are, they are the answer");
   assert.deepEqual(doc.delivered, { at: 1_800_000_100, deadline: 1_800_000_200 });
   assert.deepEqual(doc.outcome, { onTime: true, settled: [{ chainId: 4663, asset: "0x0000000000000000000000000000000000000001", amount: "1000000", payments: 1 }], paidCalls: { paid: 2, succeeded: 1 } }, "the desk read each paid call's own answer");
   assert.ok(!("result" in doc), "no line by the agent");
