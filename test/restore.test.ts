@@ -105,6 +105,10 @@ test("a desk restored from its backup into an empty data directory serves the sa
   const block = await w.reads.getBlockNumber();
   booted.till.hold({ taskId: crypto.randomUUID(), quoteId: crypto.randomUUID(), block, payload: { signature: toHex(new Uint8Array(65)), authorization: { from: w.accounts.clientB.address, to: booted.till.address, value: "3000000", validAfter: "0", validBefore: String(now + 200), nonce: toHex(crypto.getRandomValues(new Uint8Array(32))) } } });
 
+  // The invite list: a wallet an operator added, and a code not yet redeemed.
+  booted.invites.add(w.accounts.clientA.address, "Acme, by email");
+  const { code } = booted.invites.code({ uses: 1, expiresAt: now + 86_400, note: "Beta list" });
+
   // Two alert events still waiting for a webhook when the backup is taken.
   for (const event of ["raised", "cleared"]) booted.store.db.prepare("insert into alert_events (body) values (?)").run(JSON.stringify({ event, alert: { kind: "funding", key: "funding:desk" } }));
 
@@ -120,7 +124,8 @@ test("a desk restored from its backup into an empty data directory serves the sa
   const archive = join(dir, "desk.sealed");
   assert.equal(await opsMain(["backup", "--out", archive], { env, fetcher: reach(first), out, err: out }), 0, printed.join("\n"));
   const rows = (desk: typeof first, sql: string) => JSON.stringify(desk.booted.store.db.prepare(sql).all());
-  const before = ["select * from agents order by agent_id", "select * from seat_holdings", "select * from till_payments", "select * from record_checkpoints"].map((sql) => rows(first, sql));
+  const kept = ["select * from agents order by agent_id", "select * from seat_holdings", "select * from till_payments", "select * from record_checkpoints", "select * from invites"];
+  const before = kept.map((sql) => rows(first, sql));
 
   // A new data directory on the same app: in development the sealing key is the one file carried over.
   const second = join(dir, "second");
@@ -149,7 +154,13 @@ test("a desk restored from its backup into an empty data directory serves the sa
   const restored = await opening;
   desks.push(restored);
 
-  assert.deepEqual(["select * from agents order by agent_id", "select * from seat_holdings", "select * from till_payments", "select * from record_checkpoints"].map((sql) => rows(restored, sql)), before);
+  assert.deepEqual(kept.map((sql) => rows(restored, sql)), before);
+  assert.equal(restored.booted.invites.invited(w.accounts.clientA.address), true, "the invite list came back");
+  // The backup cannot say which codes were spent after it was taken, so every code it held is expired.
+  assert.throws(() => restored.booted.invites.redeem(code, w.accounts.clientB.address), { code: "invite_refused" });
+  const backupAt = (JSON.parse(printed.at(-1)!) as { restored: { at: number } }).restored.at;
+  assert.deepEqual(restored.booted.invites.codes().map((c) => [c.note, c.expiresAt]), [["Beta list", backupAt]], "ended as of the backup's own time");
+  assert.deepEqual(lines.filter((l) => l.msg.startsWith("restore: expired")).map((l) => [l.msg, (l as { codes?: number }).codes, (l as { backupAt?: number }).backupAt]), [["restore: expired the invite codes the backup held; make new ones for anyone who still needs one", 1, backupAt]]);
   assert.equal(restored.booted.keys.load("agent-pool").address, wallet.address, "the agent's key came back");
   assert.equal(restored.booted.deskAccount.address, booted.deskAccount.address);
   assert.equal(restored.booted.till.address, booted.till.address);

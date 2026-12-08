@@ -3,16 +3,18 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { routePath } from "hono/route";
-import { getAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
+import { getAddress, isAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
 import { COUNCIL } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
-import { partyOf, verifier, type OperatorAuth } from "./access.ts";
+import { partyOf, READ_WINDOW, verifier, type OperatorAuth } from "./access.ts";
+import { INVITE_REFUSED } from "./invites.ts";
+import { inviteMessage, isInviteCode } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
-import { publicView, type Config } from "./config.ts";
+import { publicView, type Bucket, type Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
 import { envelopeOf, SEALED_SUMMARY } from "./envelope.ts";
@@ -84,7 +86,7 @@ const COUNCIL_ABI = parseAbi(["function isMember(address account) view returns (
 /** Headers for an answer that holds what only a hire's parties read. */
 const PRIVATE_HEADERS = { "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" };
 
-const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
@@ -350,13 +352,47 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, paused: Boolean(ops.pause?.state()), till: getAddress(till.address) }));
   });
 
+  // Redeeming an invite code: the wallet signs the code, the desk and the time, and is invited if the code holds. Every
+  // code that cannot be used is refused alike, and the code is never logged, kept or sent back.
+  app.post("/v1/invites/redeem", async (c) => {
+    const body = (await c.req.json().catch(() => null)) as { code?: unknown; wallet?: unknown; at?: unknown; signature?: unknown } | null;
+    const code = typeof body?.code === "string" ? body.code : "";
+    const wallet = typeof body?.wallet === "string" && isAddress(body.wallet) ? getAddress(body.wallet) : null;
+    const at = Number(body?.at);
+    const signature = typeof body?.signature === "string" && /^0x[0-9a-fA-F]+$/.test(body.signature) ? (body.signature as Hex) : null;
+    if (!code || !wallet || !Number.isInteger(at) || !signature) throw new DeskError(400, "bad_request", "Send code, wallet, at and signature: the wallet signs the four lines \"Shipped Agents\", \"Redeem invite <code>\", \"Desk " + config.publicUrl + "\" and \"At <unix seconds>\" (personal_sign).");
+    const tried = (rule: string, key: string, bucket: Bucket) => {
+      const take = limits.take(`${rule}:${key}`, bucket);
+      if (!take.ok) throw new DeskError(429, "rate_limited", `Too many invite codes tried from here. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
+    };
+    if (!ops.invites) throw new DeskError(503, "unavailable", "Invites are not available on this desk.");
+    tried("redeem-ip", callerOf(c), config.limits.redeemIp);
+    // A code of the wrong shape gets the refusal every unusable code gets, before it reaches a signed message.
+    if (!isInviteCode(code)) throw new DeskError(403, "invite_refused", INVITE_REFUSED);
+    if (Math.abs(Math.floor(Date.now() / 1000) - at) > READ_WINDOW) throw new DeskError(401, "stale_signature", `The signature is more than ${READ_WINDOW / 60} minutes from this desk's clock. Sign again with the time now.`);
+    if (!(await verifier(reads)({ address: wallet, message: inviteMessage(code, config.publicUrl, at), signature }))) throw new DeskError(401, "bad_signature", "The signature is not this wallet's over the code, this desk and the time.");
+    // By wallet once the wallet has signed, so nobody can use up another wallet's tries.
+    tried("redeem-wallet", wallet.toLowerCase(), config.limits.redeemWallet);
+    const entry = ops.invites.redeem(code, wallet);
+    log.info("desk: invite redeemed", { wallet, via: entry.via });
+    return c.json({ invited: true, wallet });
+  });
+
+  // Whether a wallet is invited: what a quote naming it would show anyway, so the console can say so before the form.
+  app.get("/v1/invites/check", (c) => {
+    const wallet = c.req.query("wallet") ?? "";
+    if (!isAddress(wallet)) throw new DeskError(400, "bad_request", "Pass wallet, an address.");
+    return c.json({ inviteOnly: config.inviteOnly === true, invited: config.inviteOnly !== true || Boolean(ops.invites?.invited(wallet)) });
+  });
+
   app.post("/v1/quotes", async (c) => {
     const body = await c.req.json().catch(() => {
       throw new DeskError(400, "bad_request", "The body is not JSON.");
     });
     return c.json(quoteView(desk.quote(body, callerOf(c)), config), 201);
   });
-  mountBriefs(app, { advise, limits, buckets: config.limits, callerOf, pricing: config });
+  const invites = ops.invites;
+  mountBriefs(app, { advise, limits, buckets: config.limits, callerOf, pricing: config, privateBeta: config.inviteOnly === true && invites ? { invited: (wallet) => invites.invited(wallet), requestAccessUrl: config.requestAccessUrl, desk: config.publicUrl, signedBy: (address, message, signature) => verifier(reads)({ address, message, signature }) } : null });
   mountHires(app, { store, db: store.db, reads, publicUrl: config.publicUrl });
 
   // A hire picked up again after a restart: the quote as it was issued, where it stands, and the task it became.

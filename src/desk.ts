@@ -108,9 +108,11 @@ export interface DeskDeps {
   unstaged?: (quoteId: string) => string[];
   /** The operator's pause (src/pause.ts): while it is on, no new quote, accept or paid hire is taken. */
   pause?: Pick<Pause, "refuse">;
+  /** Invite only (src/invites.ts): refuses a wallet not on the list while SA_INVITE_ONLY is on. */
+  invited?: (wallet: string) => void;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), unstaged = () => [], pause = { refuse: () => {} } }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(), unstaged = () => [], pause = { refuse: () => {} }, invited = () => {} }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -221,9 +223,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     const request = parsed.data;
     // The holder of a seat renews it while the desk is paused: the pause stops new work, not a month already held.
-    if (!(request.product === "seat" && request.agentId)) pause.refuse();
+    const renewing = request.product === "seat" && Boolean(request.agentId);
+    if (!renewing) pause.refuse();
     refuseWallet(request.client, "client", "quote");
     if (request.product === "job" && request.reviewer !== "council") refuseWallet(request.reviewer, "reviewer", "quote");
+    // Invite only gates the client, after the blocked list; the reviewer is not gated, and a seat's holder renews.
+    if (!renewing) invited(request.client);
     admitQuote(request.client, caller);
     store.quotes.expire();
     const pins: CatalogPin[] = [];
@@ -282,6 +287,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // A council quote made while the desk offered the council is not taken after it stops: nothing is signed or recorded.
     if (termsOfRow(row).review?.reviewer === "council" && !config.councilReadsStepOne) throw new DeskError(400, "council_unavailable", COUNCIL_UNAVAILABLE);
     refuseWallet(message.client, "client", route);
+    if (!renewal(row)) invited(message.client);
     admit(message.client);
     stillOffered(termsOfRow(row));
     return { row, message, prior: null };
@@ -491,6 +497,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const row = store.quotes.get(quoteId)!;
     const parsed = exactPayload.safeParse(payload);
     if (!parsed.success) throw new DeskError(400, "bad_payment", "The x402 payment is not an exact EIP-3009 USDG authorization.");
+    // A paid hire is gated by its payer as well as its client, before the payment settles.
+    if (!renewal(row)) invited(parsed.data.authorization.from);
     const block = await reads.getBlockNumber();
     const id = randomUUID();
     const renewing = renewal(row);

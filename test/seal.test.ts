@@ -4,7 +4,11 @@ import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rena
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { restoreBackup } from "../src/backup.ts";
+import { openInvites } from "../src/invites.ts";
 import { keystore } from "../src/keystore.ts";
+import { logger } from "../src/log.ts";
 import { backupBlobs, backupFrames, BackupError, EpochMismatch, header, isEnd, RESTORING, reseal, restore, sealedFiles, sealer, settleRestore, shred, writeAtomic, type BackupFile, type Epochs, type Sealer } from "../src/seal.ts";
 
 const root = (byte: number) => new Uint8Array(32).fill(byte);
@@ -129,6 +133,37 @@ const collect = async <T>(source: AsyncIterable<T>) => {
   return out;
 };
 const archiveOf = (files: BackupFile[], key: Sealer, at?: number) => collect(backupFrames(files, key, at));
+
+test("a restore ends the backup's invite codes by the backup's own time in the staged store, all of them when it names no time, so a restart right after the move finds them ended", async () => {
+  const key = sealer(root(1));
+  const enclave = { sealer: key, sealerAt: async () => key };
+  const source = temp();
+  const db = new DatabaseSync(join(source, "desk.sqlite"));
+  const invites = openInvites(db, () => 1_699_000_000);
+  invites.code({ uses: 1, expiresAt: 1_800_000_000, note: "open past the backup" });
+  invites.code({ uses: 1, expiresAt: 1_699_500_000, note: "ended before it" });
+  db.close();
+  const ends = (dir: string) => {
+    const copy = new DatabaseSync(join(dir, "desk.sqlite"));
+    try {
+      return (copy.prepare("select note, expires_at from invite_codes order by note").all() as { note: string; expires_at: number }[]).map((r) => [r.note, r.expires_at]);
+    } finally {
+      copy.close();
+    }
+  };
+  const lines: { msg: string; codes?: number; backupAt?: number | null }[] = [];
+  const log = logger({ write: (line) => void lines.push(JSON.parse(line)) });
+
+  // Cut right after the move, before anything else a restore does: this machine's clock, ahead or not, played no part.
+  const dated = join(temp(), "data");
+  assert.equal((await restoreBackup(await archiveOf(filesOf(source), key, 1_700_000_000), dated, enclave, log)).at, 1_700_000_000);
+  assert.deepEqual(ends(dated), [["ended before it", 1_699_500_000], ["open past the backup", 1_700_000_000]]);
+  const undated = join(temp(), "data");
+  assert.equal((await restoreBackup(await archiveOf(filesOf(source), key, Number.NaN), undated, enclave, log)).at, null);
+  assert.deepEqual(ends(undated), [["ended before it", 0], ["open past the backup", 0]], "a backup that names no time ends them all");
+  const said = "restore: expired the invite codes the backup held; make new ones for anyone who still needs one";
+  assert.deepEqual(lines.map((l) => [l.msg, l.codes, l.backupAt]), [[said, 1, 1_700_000_000], [said, 2, null]]);
+});
 
 test("a backup restores into another data directory of the same app, also after a key rotation", async () => {
   const dir = temp();

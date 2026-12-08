@@ -25,6 +25,7 @@ import { replaceStaged, secretsNeeded, stageOf, uploadConflicts, type Staged } f
 import { shown, type Listing, type Terms } from "../types.ts";
 import type { HireResult } from "./hire-flow.tsx";
 import { HireFlowBody, PausedNotice, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
+import { InviteNotice, RedeemInvite, useInviteGate } from "../invite.tsx";
 
 /** Session and local storage, or a store that keeps nothing when the browser refuses them. */
 function storage(which: "sessionStorage" | "localStorage"): Store {
@@ -216,18 +217,25 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const advice = adviceOf(build);
   const draftKey = JSON.stringify(draftOf(build));
 
-  /** Asks the desk about the brief as it stands. Its answer is kept with the draft it read; a later edit sets it aside. */
-  const checkBrief = async (): Promise<Advice | null> => {
+  /**
+   * Asks the desk about the brief as it stands. Its answer is kept with the draft it read; a later edit sets it aside.
+   * In a private beta a connected wallet's checks go through its reader, which sends the wallet's signature for full
+   * reviews once it has one; `sign` asks the wallet for it, after the client chose to.
+   */
+  const checkBrief = async (sign = false): Promise<Advice | null> => {
     const draft = draftOf(build);
-    if (!draft || Object.keys(problems.brief).length || adviceOf(build)) return adviceOf(build);
+    if (!draft || Object.keys(problems.brief).length || (adviceOf(build) && !sign)) return adviceOf(build);
     const key = JSON.stringify(draft);
     setChecking(key);
     setCheckProblem(null);
     try {
-      const answer = await anon.checkBrief({ ...draft, ...(session ? { client: session.account } : {}) });
+      const request = { ...draft, ...(session ? { client: session.account } : {}) };
+      const answer = config.inviteOnly === true && session ? await session.reader.checkBrief(request, { sign }) : await anon.checkBrief(request);
       setBuild((b) => (JSON.stringify(draftOf(b)) === key ? { ...b, check: { for: draft, advice: answer } } : b));
       return answer;
     } catch (e) {
+      // A signature the client turned down leaves the answer the desk already gave.
+      if (sign && adviceOf(build)) return adviceOf(build);
       setCheckProblem(problemOf(e));
       return null;
     } finally {
@@ -453,11 +461,12 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             setHire(kept.quoteId ? saved.hire(kept.quoteId) : null);
             setOpen("review");
           }} />
+          <RedeemInvite />
           <EntryNotice build={build} />
           <OrderNews progress={progress} open={open} />
           <ol class="build-sheet" aria-label="Build sheet">
             {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
-            {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} locked={locked} />} />)}
+            {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} onSign={config.inviteOnly === true && session ? () => void checkBrief(true) : null} locked={locked} />} />)}
             {step("skills", <>{unsent && <Notice tone="ink" role="alert" title="Your skill's files did not reach the desk"><p>Add it again here, then ask for the quote again.</p></Notice>}<SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} /></>)}
             {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
             {step("wallet", <WalletStep build={build} />)}
@@ -668,6 +677,7 @@ function Waiting({ hires, kept, onContinue }: { hires: Hire[]; kept: Build | nul
 
 function EntryNotice({ build }: { build: Build }) {
   const { config } = useApp();
+  const gated = useInviteGate(Boolean(build.renew));
   if (!config.takesWork) {
     return (
       <Notice title="Hiring opens when the first agents go live" role="status">
@@ -676,6 +686,7 @@ function EntryNotice({ build }: { build: Build }) {
     );
   }
   if (config.paused === true && !build.renew) return <PausedNotice />;
+  if (gated) return <InviteNotice />;
   const closed = build.product ? openFor(config, build.product) : null;
   if (!closed) return null;
   return (
@@ -725,7 +736,7 @@ function EngagementStep({ build, update, locked, err }: StepProps) {
 const count = (value: string, max: number) => ({ n: value.trim().length, max });
 
 /** The desk's answer on the brief, under the field. A decline is the field's own error, so it is not repeated here. */
-function BriefAnswer({ advice, earlier, checking, problem, onCheck, locked }: { advice: Advice | null; earlier: boolean; checking: boolean; problem: Problem | null; onCheck: () => void; locked: boolean }) {
+function BriefAnswer({ advice, earlier, checking, problem, onCheck, onSign, locked }: { advice: Advice | null; earlier: boolean; checking: boolean; problem: Problem | null; onCheck: () => void; onSign: (() => void) | null; locked: boolean }) {
   const ask = (label: string) =>
     !locked && (
       <div class="btn-row">
@@ -748,6 +759,7 @@ function BriefAnswer({ advice, earlier, checking, problem, onCheck, locked }: { 
     );
   }
   if (advice?.decision === "declined") return null;
+  const signable = advice?.unreviewed?.code === "unsigned" && onSign !== null;
   if (advice) {
     return (
       <div class="stack-sm brief-answer" role="status">
@@ -758,13 +770,25 @@ function BriefAnswer({ advice, earlier, checking, problem, onCheck, locked }: { 
             </p>
             {advice.deliverable && <p>What the agent would deliver: {advice.deliverable}</p>}
           </>
+        ) : signable ? (
+          <p>
+            <strong>{advice.reason}</strong> Sign once with your wallet, and for the next hour the desk also tells you whether it takes each brief and what the agent would deliver.
+          </p>
         ) : (
           <p>
             <strong>{advice.reason}</strong> {advice.unreviewed?.reason}
           </p>
         )}
         <p class="field-hint">The desk reads the brief once more when you sign, with the price and the terms, and that reading decides.</p>
-        {!advice.complete && ask("Check the brief again")}
+        {signable ? (
+          !locked && (
+            <div class="btn-row">
+              <Button onClick={onSign}>Sign for a full review</Button>
+            </div>
+          )
+        ) : (
+          !advice.complete && ask("Check the brief again")
+        )}
       </div>
     );
   }
@@ -894,10 +918,12 @@ function Updated({ ids, build, listings, locked, onRead, onKeep }: { ids: string
 
 function TermsStep(props: StepProps & { now: number }) {
   const { config } = useApp();
-  if (config.paused !== true || props.build.renew) return <TermsFields {...props} />;
+  const gated = useInviteGate(Boolean(props.build.renew));
+  const paused = config.paused === true && !props.build.renew;
+  if (!paused && !gated) return <TermsFields {...props} />;
   return (
     <div class="stack">
-      <PausedNotice />
+      {paused ? <PausedNotice /> : <InviteNotice />}
       <TermsFields {...props} />
     </div>
   );
@@ -1098,11 +1124,13 @@ function ReviewStep({
   beforePay: (hire: Hire) => Promise<void>;
   reach: ComponentChildren;
 }) {
-  const { config, session, saved } = useApp();
+  const { config, session, saved, invited } = useApp();
   const blockers = STEPS.flatMap((s) => Object.entries(problems[s.key]).map(([field, message]) => ({ step: s, field, message: message! })));
   // A paused desk takes no new work; a seat's holder renewing it is not new work.
   const paused = config.paused === true && !build.renew;
-  const closed = paused || !config.takesWork || (build.product !== null && openFor(config, build.product) !== null);
+  // On an invite-only desk, a connected wallet that is not on the list gets nothing to sign.
+  const gated = useInviteGate(Boolean(build.renew));
+  const closed = paused || (gated && invited === false) || !config.takesWork || (build.product !== null && openFor(config, build.product) !== null);
   const oldSigned = Boolean(hire && saved.hire(hire.quote.quoteId)?.signature);
 
   // The flow stays mounted while it runs, task id or not: unmounting it would stop the hire between two signatures.
@@ -1112,6 +1140,7 @@ function ReviewStep({
     <div class="stack">
       {reach}
       {paused && <PausedNotice />}
+      {gated && <InviteNotice />}
       {stale && (
         <Notice title="The build changed after this quote" role="status">
           <p>The quote is for the build as it was. Ask for a new one to sign the build as it is now. {oldSigned ? "Your wallet signed the old one, and the signature was not sent to the desk." : "Nothing was signed with the old one."} Nothing was charged.</p>

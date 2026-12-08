@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createReadStream, renameSync, writeFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { erc20Abi, formatEther, formatUnits, getAddress, isAddressEqual, type Address } from "viem";
+import { erc20Abi, formatEther, formatUnits, getAddress, isAddress, isAddressEqual, type Address } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
@@ -22,6 +22,7 @@ import { taskView, type Sources } from "./hiring.ts";
 import type { Books } from "./ledger.ts";
 import type { Logger } from "./log.ts";
 import type { Holdings } from "./lifecycle.ts";
+import type { Invites } from "./invites.ts";
 import type { Pause } from "./pause.ts";
 import { paymentView, type Till } from "./settlement.ts";
 import { TASK_STATES, type Product, type Store, type TaskRow } from "./store.ts";
@@ -77,6 +78,8 @@ export interface OpsDeps {
   gas?: GasBook;
   /** The operator's pause: no new work while it is on (src/pause.ts). */
   pause?: Pick<Pause, "state" | "pause" | "resume">;
+  /** The invite list (src/invites.ts): who may hire while the desk is invite only, and the codes that add a wallet. */
+  invites?: Invites;
   log: Logger;
 }
 
@@ -98,7 +101,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -304,7 +307,39 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
   app.get("/status", (c) => {
     const state = paused().state();
     const open = alerts?.list();
-    return c.json({ paused: state, takesNewWork: state === null, alerts: open ? { checkedAt: open.checkedAt, open: open.alerts.map((a) => ({ kind: a.kind, key: a.key, since: a.since })) } : null });
+    return c.json({ paused: state, takesNewWork: state === null, inviteOnly: config.inviteOnly === true, invited: invites?.count() ?? 0, alerts: open ? { checkedAt: open.checkedAt, open: open.alerts.map((a) => ({ kind: a.kind, key: a.key, since: a.since })) } : null });
+  });
+
+  // The invite list: wallets an operator adds or takes off, and codes for people whose wallet is not known yet.
+  const list = () => {
+    if (!invites) throw new DeskError(503, "unavailable", "Invites are not available on this desk.");
+    return invites;
+  };
+  const note = z.string().trim().min(1).max(200).nullable().default(null);
+  const addressField = z.string().refine((a) => isAddress(a), "Name the wallet as an address.").transform((a) => getAddress(a));
+  app.get("/invites", (c) => c.json({ inviteOnly: config.inviteOnly === true, invited: list().list(), codes: list().codes() }));
+  app.post("/invites", async (c) => {
+    const { wallet, note: who } = bodyOf(z.strictObject({ wallet: addressField, note }), await body(c));
+    const entry = list().add(wallet, who);
+    log.info("ops: wallet invited", { wallet: entry.wallet });
+    return c.json({ invited: entry }, 201);
+  });
+  app.delete("/invites/:wallet", (c) => {
+    const wallet = c.req.param("wallet");
+    if (!isAddress(wallet)) throw new DeskError(400, "bad_request", "Name the wallet as an address.");
+    const was = list().remove(wallet);
+    if (!was) throw new DeskError(404, "not_found", "That wallet is not on the invite list.");
+    // Work already taken goes on: an uninvited wallet gets no new quote, accept or paid hire, as under the pause.
+    log.info("ops: wallet uninvited", { wallet: was.wallet });
+    return c.json({ uninvited: was });
+  });
+  app.post("/invites/codes", async (c) => {
+    const { uses, expiresIn, note: who } = bodyOf(z.strictObject({ uses: z.number().int().min(1).max(1000).default(1), expiresIn: z.number().int().min(3_600).max(365 * 86_400).default(14 * 86_400), note }), await body(c));
+    const { code, view } = list().code({ uses, expiresAt: Math.floor(Date.now() / 1000) + expiresIn, note: who });
+    // The code is in this answer and nowhere else: the store keeps its hash, and the log names it by that alone.
+    log.info("ops: invite code made", { id: view.id, uses, expiresAt: view.expiresAt });
+    // In the fragment, which a browser never sends: not to the ingress, a link preview or any Referer.
+    return c.json({ code, link: `${config.publicUrl}/hire#invite=${code}`, ...view }, 201);
   });
   app.post("/pause", async (c) => {
     const { reason } = bodyOf(reasonBody, await body(c));
@@ -364,6 +399,14 @@ Commands:
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
   resume                       Take new work again.
+  invite <wallet> [--note <who>]
+                               Put a wallet on the invite list: while SA_INVITE_ONLY is on, it gets quotes and hires.
+  invite --code [--uses 1] [--expires 14d] [--note <who>]
+                               Make an invite code for someone whose wallet you do not have yet. The code and its link
+                               are printed once, here; the desk keeps only its hash. --expires takes hours (h) or days (d).
+  uninvite <wallet>            Take a wallet off the list: it gets no new quote, accept or paid hire. Work it already
+                               has goes on.
+  invites                      Each invited wallet with its note, how it was added and when, and the codes made.
   tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
                                --before takes the next value a page of tasks ends with.
   task <taskId>
@@ -413,9 +456,10 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const flags = new Map<string, string>();
   const args: string[] = [];
   const now = rest.includes("--now");
+  const code = rest.includes("--code");
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i]!;
-    if (arg === "--now") continue;
+    if (arg === "--now" || arg === "--code") continue;
     if (arg.startsWith("--") && rest[i + 1] !== undefined) flags.set(arg.slice(2), rest[++i]!);
     else args.push(arg);
   }
@@ -428,6 +472,17 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     status: () => ["GET", "/v1/ops/status"],
     pause: () => (args.length ? ["POST", "/v1/ops/pause", { reason: args.join(" ") }] : null),
     resume: () => ["POST", "/v1/ops/resume", {}],
+    invite: () => {
+      const note = flags.get("note") ?? null;
+      if (code) {
+        const expires = flags.has("expires") ? /^(\d+)([hd])$/.exec(flags.get("expires")!) : ["", "14", "d"];
+        if (!expires || !/^\d+$/.test(flags.get("uses") ?? "1")) return null;
+        return ["POST", "/v1/ops/invites/codes", { uses: Number(flags.get("uses") ?? "1"), expiresIn: Number(expires[1]) * (expires[2] === "h" ? 3_600 : 86_400), note }];
+      }
+      return args[0] ? ["POST", "/v1/ops/invites", { wallet: args[0], note }] : null;
+    },
+    uninvite: () => (args[0] ? ["DELETE", `/v1/ops/invites/${args[0]}`] : null),
+    invites: () => ["GET", "/v1/ops/invites"],
     tasks: () => ["GET", `/v1/ops/tasks${query(["state", "product", "client", "agent", "limit", "before"])}`],
     task: () => (args[0] ? ["GET", `/v1/ops/tasks/${args[0]}`] : null),
     retry: () => (args[0] ? ["POST", `/v1/ops/tasks/${args[0]}/retry`, {}] : null),
@@ -541,6 +596,13 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     }
     // Whether the desk takes new work comes first, in words, so a pause is never read past.
     if (response.ok && (command === "status" || command === "pause" || command === "resume")) out(pauseLine(answer as { paused: { since: number; reason: string } | null }));
+    if (response.ok && command === "status") out(inviteLine(answer as { inviteOnly?: boolean; invited?: number }));
+    // The code is shown this once: the desk keeps only its hash.
+    if (response.ok && command === "invite" && code) {
+      const made = answer as { code: string; link: string; uses: number; expiresAt: number };
+      out(`Invite code ${made.code}, for ${made.uses} ${made.uses === 1 ? "wallet" : "wallets"} until ${new Date(made.expiresAt * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}. Send this link; it is shown only now:\n${made.link}`);
+      return 0;
+    }
     out(JSON.stringify(answer, null, 2));
     return response.ok ? 0 : 1;
   } catch (error) {
@@ -551,6 +613,9 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
 
 const pauseLine = ({ paused }: { paused: { since: number; reason: string } | null }) =>
   paused ? `PAUSED since ${new Date(paused.since * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}: ${paused.reason}. No new quote, accept or paid hire is taken; work already accepted goes on. ops resume lifts it.` : "Taking new work.";
+
+const inviteLine = ({ inviteOnly, invited = 0 }: { inviteOnly?: boolean; invited?: number }) =>
+  inviteOnly ? `INVITE ONLY: new work is taken from the ${invited} invited ${invited === 1 ? "wallet" : "wallets"} alone.` : `Open to any wallet${invited ? ` (${invited} on the invite list, which applies once SA_INVITE_ONLY is 1)` : ""}.`;
 
 const isRefusal = (answer: unknown): answer is { error: string; detail: string } =>
   typeof answer === "object" && answer !== null && typeof (answer as { error?: unknown }).error === "string" && typeof (answer as { detail?: unknown }).detail === "string";

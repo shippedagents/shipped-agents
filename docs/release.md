@@ -120,7 +120,8 @@ key service.
    The mail secrets and `SA_ALERT_WEBHOOK_SECRET` are passed empty when the desk has no mail or no alert webhook.
    `SA_BLOCKED_PAYEES` and `SA_BLOCKED_WALLETS` are passed every time, empty to block none: if either is not set at
    all, the compose stops and the desk does not start. The first release starts closed, with `SA_PAUSED` set to `1`
-   in its release file ([Write the release compose](#write-the-release-compose)).
+   in its release file, and invite only, with `SA_INVITE_ONLY` set to `1`
+   ([Write the release compose](#write-the-release-compose)).
 
    - `--kms base`: key release is governed by the app's own `DstackApp` on Base, not by Phala's backend.
    - `--image dstack-0.6.5`: the code needs dstack's v1 guest API (0.6.0 or later), and 0.6.5 is the image both
@@ -197,8 +198,9 @@ It prints the path of the compose file it wrote and the file's sha256.
 
 The release file names the release, the image by digest, the desk's domain, the gateway's domain and the settings:
 `SA_PUBLIC_URL`, `SA_CHAIN_ID`, `SA_ENGAGEMENT_REGISTRY`, `SA_REGISTRY_FROM_BLOCK`, `SA_REVENUE_WALLET`,
-`SA_TREASURY`, `SA_OPERATORS` and `SA_DATA_DIR` are required, and so are the four prices, `SA_PRICE_JOB_MIN`,
-`SA_PRICE_JOB_MAX`, `SA_PRICE_RUN` and `SA_PRICE_SEAT`, because a release never runs in development mode. The script writes every setting into the compose as a literal value, adds an `SA_RPC_URL_<chainId>` secret for
+`SA_TREASURY`, `SA_OPERATORS`, `SA_DATA_DIR` and `SA_INVITE_ONLY` are required, and so are the four prices,
+`SA_PRICE_JOB_MIN`, `SA_PRICE_JOB_MAX`, `SA_PRICE_RUN` and `SA_PRICE_SEAT`, because a release never runs in development
+mode. The script writes every setting into the compose as a literal value, adds an `SA_RPC_URL_<chainId>` secret for
 each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), and refuses:
 
 - an image not pinned by digest, in the release file or anywhere in the template;
@@ -214,6 +216,14 @@ each chain the desk knows besides its own (Base, unless `SA_CHAINS` adds more), 
 - `SA_HOST`: a release leaves it out, so the desk listens on every interface and the ingress reaches it;
 - a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII, and any setting the
   compose would read from the environment.
+
+`SA_INVITE_ONLY` says who the release takes new work from: `1`, invited wallets only; `0`, any wallet. A first release
+sets `1`. A client wallet not on the desk's invite list then gets `403 not_invited` at a quote, a job's accept and a
+paid run or seat, and so does a wallet paying for someone else's run or seat. With it the desk can be open, unpaused,
+for an invited client while every other wallet is turned away: invite the client's wallet with `ops invite`, or send a
+code made with `ops invite --code`, before `ops resume`. The list is kept in the store, so a release that keeps
+`SA_INVITE_ONLY=1` keeps it too; a release with `0` takes work from any wallet and leaves the list as it is for later
+([Invite only](operate/operations.md#invite-only)).
 
 Three optional settings decide how a release opens and which jobs it takes:
 

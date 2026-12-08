@@ -49,6 +49,13 @@ export interface Config {
   blocked: Address[] | null;
   /** Wallets the desk takes no work from, as client or reviewer, or null when the setting is absent. Private, as `blocked`. */
   blockedWallets: Address[] | null;
+  /**
+   * Private beta: only invited client wallets get a quote, an accept or a paid hire (src/invites.ts). Null when the
+   * setting is not given, which a desk outside development mode refuses to start with; development desks take it as off.
+   */
+  inviteOnly: boolean | null;
+  /** Where a wallet that is not invited is sent to ask for access, in the refusal and /v1/config. */
+  requestAccessUrl: string;
   idleSeats: number;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
@@ -121,6 +128,9 @@ export interface Limits {
   briefAll: Bucket;
   /** Quotes one client wallet takes up, accepting a job or paying for a run or seat, from anywhere. */
   quoteClient: Bucket;
+  /** Invite codes one network address may try to redeem, and one wallet may (src/invites.ts). */
+  redeemIp: Bucket;
+  redeemWallet: Bucket;
   /** Quotes for one client wallet that one network address may hold open at once. */
   openQuotes: number;
   /**
@@ -137,6 +147,8 @@ export const DEFAULT_LIMITS: Limits = {
   briefIp: { burst: 6, perMinute: 0.2 },
   briefClient: { burst: 6, perMinute: 0.2 },
   briefAll: { burst: 60, perMinute: 1 },
+  redeemIp: { burst: 5, perMinute: 0.2 },
+  redeemWallet: { burst: 3, perMinute: 0.1 },
   openQuotes: 5,
   silences: 2,
 };
@@ -246,11 +258,11 @@ function only(value: Record<string, unknown>, fields: readonly string[], where: 
 
 function limits(value: string | undefined): Limits {
   if (!value) return DEFAULT_LIMITS;
-  const shape = "an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient and briefAll as { burst, perMinute }, openQuotes and silences";
+  const shape = "an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient, briefAll, redeemIp and redeemWallet as { burst, perMinute }, openQuotes and silences";
   const raw = json(value, "SA_LIMITS", shape);
   if (!isObject(raw)) throw new Error(`SA_LIMITS is ${shape}.`);
   only(raw, Object.keys(DEFAULT_LIMITS), "SA_LIMITS");
-  const bucket = (key: "ip" | "quoteIp" | "quoteClient" | "briefIp" | "briefClient" | "briefAll"): Bucket => {
+  const bucket = (key: "ip" | "quoteIp" | "quoteClient" | "briefIp" | "briefClient" | "briefAll" | "redeemIp" | "redeemWallet"): Bucket => {
     const given = raw[key];
     if (given !== undefined && !isObject(given)) throw new Error(`SA_LIMITS.${key} is { burst, perMinute }.`);
     if (given) only(given, ["burst", "perMinute"], `SA_LIMITS.${key}`);
@@ -263,7 +275,7 @@ function limits(value: string | undefined): Limits {
     if (!Number.isInteger(n) || (n as number) < 1) throw new Error(`SA_LIMITS.${key} is a whole number of at least 1.`);
     return n as number;
   };
-  return { ip: bucket("ip"), quoteIp: bucket("quoteIp"), quoteClient: bucket("quoteClient"), briefIp: bucket("briefIp"), briefClient: bucket("briefClient"), briefAll: bucket("briefAll"), openQuotes: count("openQuotes"), silences: count("silences") };
+  return { ip: bucket("ip"), quoteIp: bucket("quoteIp"), quoteClient: bucket("quoteClient"), briefIp: bucket("briefIp"), briefClient: bucket("briefClient"), briefAll: bucket("briefAll"), redeemIp: bucket("redeemIp"), redeemWallet: bucket("redeemWallet"), openQuotes: count("openQuotes"), silences: count("silences") };
 }
 
 function address(env: NodeJS.ProcessEnv, key: string): Address | null {
@@ -337,6 +349,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const fundByGrace = int(env, "SA_FUND_BY_GRACE_SECONDS", 60, 20, 600);
   const blocked = env.SA_BLOCKED_PAYEES ?? env.BLOCKED_PAYEES;
   const blockedWallets = env.SA_BLOCKED_WALLETS;
+  const inviteOnly = env.SA_INVITE_ONLY;
+  if (inviteOnly !== undefined && inviteOnly !== "0" && inviteOnly !== "1") throw new Error("SA_INVITE_ONLY is 1 (only invited wallets hire) or 0.");
+  const requestAccessUrl = env.SA_REQUEST_ACCESS_URL ?? "https://shippedagents.com/access";
+  if (!(URL.canParse(requestAccessUrl) && requestAccessUrl.startsWith("https://"))) throw new Error("SA_REQUEST_ACCESS_URL is the https address where a wallet that is not invited asks for access.");
   const trustedProxies = proxies(env.SA_TRUSTED_PROXIES);
   const proxyProtocol = env.SA_PROXY_PROTOCOL ?? "0";
   if (proxyProtocol !== "0" && proxyProtocol !== "1") throw new Error("SA_PROXY_PROTOCOL is 1 or 0.");
@@ -386,6 +402,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     caps,
     blocked: blocked === undefined ? null : list(blocked),
     blockedWallets: blockedWallets === undefined ? null : list(blockedWallets),
+    inviteOnly: inviteOnly === undefined ? null : inviteOnly === "1",
+    requestAccessUrl,
     // Each idle seat agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
@@ -433,6 +451,8 @@ function bps(env: NodeJS.ProcessEnv, key: string): number {
 /** The only configuration that may be printed or served. Keys, RPC URLs, webhook secrets and the blocked payees never are. */
 export function publicView(config: Config) {
   return {
+    inviteOnly: config.inviteOnly === true,
+    requestAccessUrl: config.requestAccessUrl,
     chainId: config.chainId,
     publicUrl: config.publicUrl,
     runtime: config.dev ? "dev" : "tdx",

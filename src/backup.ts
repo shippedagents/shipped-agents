@@ -13,6 +13,7 @@ import { dropWaitingEvents } from "./alerts.ts";
 import type { Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
+import { expireCodes } from "./invites.ts";
 import { acceptProxied, proxyList } from "./limits.ts";
 import type { Logger } from "./log.ts";
 import { BackupError, backupBlobs, backupFrames, EpochMismatch, isEnd, occupied, RESTORING, restore, settleRestore, shred, type BackupFile, type Sealer } from "./seal.ts";
@@ -252,6 +253,24 @@ function dropRestoredAlerts(dataDir: string, log: Logger) {
   }
 }
 
+/**
+ * Restores a backup into the data directory. The backup cannot say which invite codes were spent after it was taken,
+ * so every code it held expires, as of the backup's own time rather than this machine's clock, which may run ahead,
+ * and all of them when the backup names no time. That happens in the staged store before it is marked complete, so a
+ * restart at any point after boots a store whose codes are already expired.
+ */
+export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dataDir: string, enclave: Pick<Enclave, "sealer" | "sealerAt">, log: Logger) {
+  return restore(source, dataDir, enclave.sealer, enclave.sealerAt, (staging, at) => {
+    if (!existsSync(join(staging, STORE))) return;
+    const db = new DatabaseSync(join(staging, STORE));
+    try {
+      log.info("restore: expired the invite codes the backup held; make new ones for anyone who still needs one", { codes: expireCodes(db, at ?? 0), backupAt: at });
+    } finally {
+      db.close();
+    }
+  });
+}
+
 /** The request body, failing at its end unless it hashes to the digest the operator signed. */
 async function* signedBody(body: ReadableStream<Uint8Array>, digest: string) {
   const hash = createHash("sha256");
@@ -298,7 +317,7 @@ export async function awaitRestore({ config, enclave, reads, log }: { config: Co
     if (busy) throw new DeskError(409, "busy", "A backup is being restored now. Wait for it to finish before sending another.");
     busy = true;
     try {
-      const { at, files } = await restore(signedBody(body, digest), config.dataDir, enclave.sealer, enclave.sealerAt);
+      const { at, files } = await restoreBackup(signedBody(body, digest), config.dataDir, enclave, log);
       log.info("restore: backup restored", { operator, at, files: files.length });
       dropRestoredAlerts(config.dataDir, log);
       done();

@@ -20,6 +20,7 @@ import { keystore, type Keystore } from "./keystore.ts";
 import type { Payer } from "./tools.ts";
 import { books as openBooks, type Books } from "./ledger.ts";
 import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle.ts";
+import { inviteGate, openInvites, type Invites } from "./invites.ts";
 import { openPause, type Pause } from "./pause.ts";
 import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
 import { logger, type Logger } from "./log.ts";
@@ -65,6 +66,7 @@ export interface Parts {
   holdings: Holdings;
   gas: GasBook;
   pause: Pause;
+  invites: Invites;
 }
 
 export interface BootOptions {
@@ -141,12 +143,13 @@ export function settingChecks(config: Pick<Config, "dev" | "blocked" | "blockedW
 }
 
 /** Why a desk outside development mode does not start on these settings, or null when it starts. */
-export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl">): string | null {
+export function startRefusal(config: Pick<Config, "dev" | "blocked" | "blockedWallets" | "operators" | "publicUrl" | "inviteOnly">): string | null {
   if (config.dev) return null;
   if (config.blocked === null) return "SA_BLOCKED_PAYEES is not set. Outside development mode it is required: the payees agents may never pay, comma-separated, or empty to block none.";
   if (config.blockedWallets === null) return "SA_BLOCKED_WALLETS is not set. Outside development mode it is required: the wallets the desk takes no work from, as client or reviewer, comma-separated, or empty to block none.";
   if (!config.operators.length) return "SA_OPERATORS is not set. Outside development mode it is required: the wallets, comma-separated, that sign operator requests such as refunds, backups and wallet rotations.";
   if (!config.publicUrl.startsWith("https://")) return "SA_PUBLIC_URL is not set. Outside development mode it is required: the desk's https address, such as https://desk.shippedagents.com.";
+  if (config.inviteOnly === null) return "SA_INVITE_ONLY is not set. Outside development mode it is required: 1 to take work from invited wallets only, 0 to take it from any wallet.";
   return null;
 }
 
@@ -197,13 +200,16 @@ export async function boot(config: Config, options: BootOptions) {
     pause.pause("SA_PAUSED=1 at start");
     log.warn("desk: paused at start by SA_PAUSED: no new quote, accept or paid hire is taken until ops resume");
   } else if (pause.state()) log.warn("desk: paused since before this start: no new quote, accept or paid hire is taken until ops resume", { since: pause.state()!.since, reason: pause.state()!.reason });
-  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas, pause };
+  const invites = openInvites(store.db);
+  const invited = inviteGate({ on: config.inviteOnly === true, invites, requestAccessUrl: config.requestAccessUrl });
+  if (config.inviteOnly) log.info("desk: invite only: new work is taken from invited wallets alone", { invited: invites.count() });
+  const early = { config, enclave, keys, deskAccount, chains, store, policy, books, pool, till, limits, auth, metrics, logger: log, catalog, vault, seatSkills, staged, usage, holdings, gas, pause, invites };
   const { margin, maxSeconds } = workerSettings();
   // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
   const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, unstaged: (quoteId) => staged.unstaged(quoteId), needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, unstaged: (quoteId) => staged.unstaged(quoteId), needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -337,7 +343,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause },
+    ops: { pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

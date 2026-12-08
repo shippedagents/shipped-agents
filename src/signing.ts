@@ -6,6 +6,24 @@
 /** A desk's public address as its messages name it, without a trailing slash: the desk and its clients both read it so. */
 export const deskName = (url: string) => url.replace(/\/+$/, "");
 export const readMessage = (taskId: string, desk: string, at: number) => `Shipped Agents\nRead task ${taskId}\nDesk ${desk}\nAt ${at}`;
+/**
+ * An invite code as a person may paste it: 26 characters of Crockford's base32 in any case, with or without the dashes
+ * between groups of five. Nothing else gets into a signed message, so a code can never add a line to one.
+ */
+export const isInviteCode = (code: string) => /^[0-9A-TV-Za-tv-z]{5}(?:-?[0-9A-TV-Za-tv-z]{5}){4}-?[0-9A-TV-Za-tv-z]$/.test(code);
+
+/** What a wallet signs to redeem an invite code on a desk: the code, the desk and the time, as every signed request here names them. */
+export function inviteMessage(code: string, desk: string, at: number): string {
+  if (!isInviteCode(code)) throw new Error("That is not an invite code.");
+  return `Shipped Agents\nRedeem invite ${code}\nDesk ${desk}\nAt ${at}`;
+}
+/** How long, in seconds from its signed time, an invited wallet's signature over `briefsMessage` lasts. */
+export const BRIEF_WINDOW = 3_600;
+/**
+ * What an invited wallet signs, once an hour, for full reviews of its draft briefs while a desk is invite only. Its
+ * second line starts unlike any other message here, so it reads as nothing else and nothing else reads as it.
+ */
+export const briefsMessage = (desk: string, at: number) => `Shipped Agents\nReview briefs for one hour\nDesk ${desk}\nAt ${at}`;
 export const seatReadMessage = (agentId: string, desk: string, at: number) => `Shipped Agents\nRead seat ${agentId}\nDesk ${desk}\nAt ${at}`;
 /** A wallet's list of its own hires on one desk, named by its public address: each nonce is taken once. */
 export const hiresMessage = (wallet: string, desk: string, at: number, nonce: string) => `Shipped Agents\nRead the hires of ${wallet}\nDesk ${desk}\nAt ${at}\nNonce ${nonce}`;

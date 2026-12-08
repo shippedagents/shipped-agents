@@ -15,6 +15,7 @@
     "SA_OPERATORS": "<operator wallets, comma-separated>",
     "SA_MODEL": "claude-opus-5-5",
     "SA_EFFORT": "high",
+    "SA_INVITE_ONLY": "1",
     "SA_IDLE_SEATS": "1",
     "SA_PRICE_JOB_MIN": "<smallest job price, USDG>",
     "SA_PRICE_JOB_MAX": "<largest job price, USDG>",

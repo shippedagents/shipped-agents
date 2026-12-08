@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { keccak256, stringToBytes, type Address } from "viem";
+import { keccak256, stringToBytes, verifyMessage, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical } from "@shippedcalls/sdk";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
@@ -8,6 +8,7 @@ import { CheckFailed, createClient, Declined, describeState, DeskRefusal, OverLi
 import { checkAuthorization, sameDesk } from "../src/client/checks.ts";
 import { jobError, watched } from "../src/client/shipped.ts";
 import { engagementTypedData } from "../src/registry.ts";
+import { briefsMessage } from "../src/signing.ts";
 import { fakeDesk, recording, REGISTRY, TILL, type CatalogListing } from "./fake-desk.ts";
 
 const deadline = () => Math.floor(Date.now() / 1000) + 2 * 86_400;
@@ -102,6 +103,35 @@ test("a brief the desk declines is never signed for, and a desk without the chec
   const { task } = await client.hireJob(jobOf(signer.address));
   assert.equal(task.state, "awaiting_funds", "a desk without the check: the hire goes on");
   assert.equal(signer.signed.length, 1);
+});
+
+test("in a private beta a full brief review takes the wallet's signature once an hour, only when asked; a local key's hire signs it without a prompt", async () => {
+  const desk = fakeDesk();
+  const sent: boolean[] = [];
+  const answer = async (r: Request) => {
+    const [wallet, at, signature] = ["x-wallet", "x-wallet-at", "x-wallet-signature"].map((h) => r.headers.get(h));
+    const signed = Boolean(signature) && (await verifyMessage({ address: wallet as Address, message: briefsMessage("https://desk.test", Number(at)), signature: signature as Hex }));
+    sent.push(signed);
+    return Response.json(signed ? { decision: "accepted", code: "taken", reason: "One seat's month of inbox work.", change: null, deliverable: "Answered threads with notes.", by: "model", complete: true, unreviewed: null } : { decision: "accepted", code: "rules_passed", reason: "The brief passes the desk's fixed rules.", change: null, deliverable: null, by: "rules", complete: false, unreviewed: { code: "unsigned", reason: "A full review needs this invited wallet's signature.", retryAfter: null } });
+  };
+  desk.tamper.intercept = (r) => (r.url.endsWith("/v1/briefs/check") ? answer(r) : null);
+  let clock = Math.floor(Date.now() / 1000);
+  const { client, signer } = setup({ now: () => clock }, desk);
+  const draft = { product: "seat" as const, brief: seatOf(signer.address).brief, client: signer.address };
+  assert.equal((await client.checkBrief(draft)).unreviewed?.code, "unsigned");
+  assert.equal(signer.signed.length, 0, "the wallet is not asked unless the caller says so");
+  assert.equal((await client.checkBrief(draft, { sign: true })).by, "model");
+  assert.equal((await client.checkBrief(draft)).by, "model", "the kept signature goes with the next check");
+  assert.equal(signer.signed.length, 1, "one signature");
+  clock += 3_600;
+  assert.equal((await client.checkBrief(draft)).unreviewed?.code, "unsigned", "an hour on, the signature is not sent");
+  assert.equal(signer.signed.length, 1);
+  assert.deepEqual(sent, [false, false, true, true, false]);
+
+  sent.length = 0;
+  const local = setup({}, desk);
+  await local.client.takeSeat(seatOf(local.signer.address), { maxPrice: "5" });
+  assert.deepEqual(sent, [false, true], "the hire's check came back unsigned, so the local key signed and checked again");
 });
 
 test("a desk that names another desk's address gets nothing signed that could be passed on to it", async () => {
