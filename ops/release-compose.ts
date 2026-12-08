@@ -27,7 +27,7 @@ const VALUE = /^[\x20-\x23\x25\x26\x28-\x5b\x5d-\x7e]*$/;
 export const SETTINGS: ReadonlySet<string> = new Set(
   `SA_DATA_DIR SA_HOST SA_PORT SA_PUBLIC_URL SA_CHAIN_ID SA_PCCS_URL SA_WEB_DIR SA_SHUTDOWN_GRACE
    SA_ENGAGEMENT_REGISTRY SA_REGISTRY_FROM_BLOCK SA_REVENUE_WALLET SA_TREASURY SA_PRICE_JOB_MIN SA_PRICE_JOB_MAX SA_PRICE_RUN
-   SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_BOND_DAY SA_REVIEW_WINDOW SA_COUNCIL_READS_STEP_ONE SA_PAUSED SA_IDLE_SEATS
+   SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_BOND_DAY SA_REVIEW_WINDOW SA_COUNCIL_READS_STEP_ONE SA_PAUSED SA_INVITE_ONLY SA_REQUEST_ACCESS_URL SA_IDLE_SEATS
    SA_CAPS SA_CAPS_TOTAL SA_DOLLAR_ASSETS SA_CHAINS SA_PAY_CHAINS SA_RECEIPT_TIMEOUT_MS SA_TX_STUCK_MS
    SA_SEAT_GRACE SA_SEAT_RENEW_WINDOW SA_SEAT_RELEASE_EVERY SA_USAGE_MARKUP_BPS SA_SEAT_MODEL_CAP SA_SEAT_SPEND_CAP
    SA_SEAT_WARN_PERCENT SA_TOPUP_MIN SA_TOPUP_MAX SA_SEAT_SCHEDULES SA_SEAT_RUNS_PER_DAY SA_SEAT_SCHEDULE_GAP
@@ -72,7 +72,7 @@ export function renderCompose(template: string, release: Release): string {
   const config = loadConfig({ ...values, ...fixed });
   if (config.dev) throw new Error("A release cannot run in development mode.");
   if (!config.publicUrl.startsWith("https://")) throw new Error("SA_PUBLIC_URL must be https.");
-  for (const required of ["SA_PUBLIC_URL", "SA_CHAIN_ID", "SA_ENGAGEMENT_REGISTRY", "SA_REGISTRY_FROM_BLOCK", "SA_REVENUE_WALLET", "SA_TREASURY", "SA_OPERATORS", "SA_DATA_DIR"]) {
+  for (const required of ["SA_PUBLIC_URL", "SA_CHAIN_ID", "SA_ENGAGEMENT_REGISTRY", "SA_REGISTRY_FROM_BLOCK", "SA_REVENUE_WALLET", "SA_TREASURY", "SA_OPERATORS", "SA_DATA_DIR", "SA_INVITE_ONLY"]) {
     if (!values[required]) throw new Error(`${required} is required.`);
   }
   // The template mounts the desk's only persistent volume at /data, and routes to and health-checks port 8080.

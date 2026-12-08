@@ -1,7 +1,7 @@
 # Rehearse a whole hire
 
-Run thirty-five scenarios of jobs, runs, seats and wallet rotations on a local fork of Robinhood Chain, with a script in place of the model,
-and see each one checked end to end. The whole rehearsal takes about six minutes.
+Run thirty-seven scenarios of jobs, runs, seats, wallet rotations and an invite-only desk on a local fork of Robinhood
+Chain, with a script in place of the model, and see each one checked end to end. The whole rehearsal takes about six minutes.
 
 ## What the rehearsal does
 
@@ -59,10 +59,11 @@ npm run rehearse:fork
 If you downloaded anvil 1.5.1 into a folder of its own, also set `ANVIL_BIN=~/foundry-1.5.1/anvil`; the first line
 then names that path and ends "(from ANVIL_BIN)". The rehearsal keeps to ports of its own, so it can run while a
 scripted desk holds 8641 and 8642: the fork listens on 8611, the desk on 8612, the crash scenario's second desk on 8613,
-and the rotation on Base its local chain on 8614 and its desk on 8615. `FORK_PORT` moves them all.
+the rotation on Base its local chain on 8614 and its desk on 8615, and the invite-only desk on 8616. `FORK_PORT` moves
+them all.
 
 ```text
-# Group 1 of 15: crash-mid-payment, rotation-on-base
+# Group 1 of 15: crash-mid-payment, rotation-on-base, invite-only
 - anvil 1.5.1-stable at ~/.foundry/versions/stable/anvil (the default while ANVIL_BIN is not set)
 - fork up at block 128051754
 - Engagement Registry deployed on the fork against the live Identity Registry
@@ -70,6 +71,8 @@ and the rotation on Base its local chain on 8614 and its desk on 8615. `FORK_POR
 PASS crash-mid-payment (22 s): killed a desk between agent 26750's signed 0.25 USDG payment (…x909b0a71…) and its receipt; restarted, it settled that payment from the chain once, delivered the run and released its … USDG from the till to revenue
 …
 PASS rotation-on-base (18 s): agent 26751 on a second desk that also pays on Base held … USDG here and … USDC on Base; the rotation first stopped with nothing moved and asked for 0.0004234283009742 ETH on Base, then, once that was sent, moved every unit of both floats and its gas to the new wallet, which the identity, the provider record and fresh evidence now name; the retired key holds no token on either chain
+…
+PASS invite-only (22 s): a desk started invite only refused an uninvited wallet's quote with the private-beta sentence; a one-use code let it in, a wallet not on the list paying its run was refused with nothing charged, and the run it paid itself, once taken off the list, was delivered and its … USDG released to revenue
 …
 PASS run-paid (2 s): paid … USDG over x402 into the till, a retry charged nothing, the engagement opened after settlement, the public report was delivered and the payment released to revenue (…x0e22b29b…)
 …
@@ -144,7 +147,7 @@ PASS seat-renewal-cancelled (2 s): seat 26749's holder paid a … USDG renewal a
 PASS seat-lapsed (2 s): seat 26752 picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its … USDG reached revenue in 1 step
 …
 PASS rotation-while-hired (4 s): agent 26748's rotation was refused while a run was at work, and that run was delivered and paid out; while the rotation then ran, the desk refused a quote asked meanwhile (no agent free) and a quote made before it (expired), with nothing signed or paid; afterwards a quote named the new wallet 0xb901F9A7…, which holds the whole … USDG float, and its run was delivered. Clients … USDG, … USDG and 0 USDG, revenue … USDG
-36 of 36 scenarios passed in 341 s, in 15 of 15 groups, each on a fresh fork.
+37 of 37 scenarios passed in 363 s, in 15 of 15 groups, each on a fresh fork.
 No group ran twice.
 ```
 
@@ -169,6 +172,7 @@ serves old state for as long as the run takes.
 | --- | --- |
 | `crash-mid-payment` | A desk killed after its agent sent a payment, before the receipt, settles that payment from the chain once when restarted, never pays it again, lists it once in the report, delivers the run and releases its payment to revenue. |
 | `rotation-on-base` | A second desk's pool agent holds a float on Robinhood Chain and USDC on Base, and no ETH on Base. A rotation through the operator route stops before anything moves, asks for the ETH to send on Base, and leaves the agent taking work; once that ETH is sent, the rotation moves every unit of both floats and the gas to the new wallet, which the identity, the provider record and fresh evidence then name. The retired key holds no token on either chain, and the ETH it keeps is checked to the wei against the fees it paid. |
+| `invite-only` | A second desk started with `SA_INVITE_ONLY=1`, as a first release is, refuses a quote for a wallet not on its list with `403 not_invited` and the private-beta sentence. A one-use code an operator made, redeemed with the wallet's signature, puts it on the list and never appears in the desk's log. A wallet not on the list paying the invited client's run is refused before the payment settles, and is charged nothing. Taken off the list after paying, the client gets no new quote, and its paid run is delivered and its payment released to revenue. |
 | `run-paid` | A run's x402 payment waits in the till; paying the same quote again returns the same task and charges nothing; the engagement opens after settlement; the public report is delivered and the till releases the payment to revenue. |
 | `run-refunded` | A run that ends without a delivery fails, and the till sends its payment back to the wallet that paid; nothing reaches revenue. |
 | `job-accepted` | The job opens with nothing locked; the client checks it and funds the price by hand, with viem and the SDK's `checkJob` as llms.txt shows; within one pass the agent posts its bond and the job holds the price and the bond; the over-cap payment is refused; the job's evidence is the hash of the report's public envelope, and the reviewer reads the report on a signature; after the accept, what the agent collected, swept and kept matches [the settlement](../concepts/bond-registry.md#outcomes) to the unit, and every entry is on its public ledger. |

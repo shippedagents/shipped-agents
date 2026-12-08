@@ -41,6 +41,8 @@ const REFUSED: Record<string, string> = {
   seat_taken: "Someone took this seat first",
   quote_used: "This quote was already used",
   not_taking_work: "This wallet gets no new quotes",
+  not_invited: "This wallet is not invited yet",
+  invite_refused: "This invite cannot be used",
 };
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));

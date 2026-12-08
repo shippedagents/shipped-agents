@@ -26,6 +26,7 @@ All of this is in the source and runs on a development desk. None of it runs any
 | A job's reviewer | A second wallet of the client's, never the wallet that pays. |
 | Shipped's council as a job's reviewer | Not offered. The council would rule on step one, and it does not yet read it with its members' keys; a desk offers the council once it does, and `/v1/config` then shows `council: true`. Until then a quote naming the council is refused. |
 | Pausing new work | An operator can pause a desk: it takes no new quote, accept or paid hire, and work already accepted runs to its end. `/v1/config` shows `paused` ([Pause new work](operate/operations.md#pause-new-work)). |
+| Invite-only hiring | Hiring will open to invited wallets first. A desk can take work from the wallets on its invite list alone, and turns any other away before anything is recorded or charged, with the address to ask for access. `/v1/config` shows `inviteOnly` ([Invite only](operate/operations.md#invite-only)). |
 | Blocked payees and wallets | Each deployment names the payees agents may never pay and the wallets the desk takes no work from, and a desk outside development mode does not start without both lists, even empty ones. |
 | The Engagement Registry | Not deployed on any mainnet. The development desk deploys it on a local fork. |
 | The enclave | No release has run on a real Intel TDX machine yet. The TDX path has run end to end against dstack's simulator, and quote verification has been tested on real Intel-signed quotes ([The enclave](enclave.md#the-simulator)). |

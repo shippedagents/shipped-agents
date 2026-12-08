@@ -324,9 +324,11 @@ export function settleRestore(dir: string): boolean {
  * Restores a backup into `dir`, which may hold nothing but the development seal key. Every frame is opened and every
  * file written under `dir/.restore` first, so a wrong, tampered or partial archive leaves `dir` as it was; only a whole
  * archive is moved into place. An archive from older key epochs opens with `keyFor`, as in `reseal`, and is re-sealed
- * under the current ones before it is moved.
+ * under the current ones before it is moved. `prepare` gets the staged copy, whole, before it is marked complete, with
+ * the time the backup was taken, or null when its start frame names none: what it changes there is in place however
+ * the restore ends. `at` is that time as well.
  */
-export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dir: string, current: Sealer, keyFor?: (epochs: Epochs) => Promise<Sealer>): Promise<{ at: number; files: string[] }> {
+export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dir: string, current: Sealer, keyFor?: (epochs: Epochs) => Promise<Sealer>, prepare?: (staging: string, at: number | null) => void): Promise<{ at: number | null; files: string[] }> {
   const holding = occupied(dir);
   if (holding.length) throw new Error(`${dir} already holds ${holding.slice(0, 5).join(", ")}; restore into an empty data directory.`);
   const staging = join(dir, RESTORING);
@@ -340,7 +342,7 @@ export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8
     closeSync(fd);
     fd = null;
   };
-  let at = 0;
+  let at: number | null = null;
   const files = new Set<string>();
   try {
     let id = "";
@@ -374,7 +376,7 @@ export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8
       }
       n++;
       if (kind === "start") {
-        at = (JSON.parse(plain.toString("utf8")) as { at: number }).at;
+        at = timeOf(plain);
         continue;
       }
       if (kind === "end") {
@@ -403,6 +405,7 @@ export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8
     }
     if (!ended) throw new BackupError("The archive is cut short: it has no end.");
     if (opener !== current) await reseal(staging, current, keyFor!);
+    prepare?.(staging, at);
     writeAtomic(join(staging, COMPLETE), Buffer.alloc(0));
   } catch (error) {
     if (fd !== null) closeSync(fd);
@@ -413,6 +416,17 @@ export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8
   }
   settleRestore(dir);
   return { at, files: [...files].sort() };
+}
+
+/** The time a backup's start frame names, in unix seconds, or null when it names none that reads as one. */
+function timeOf(start: Buffer): number | null {
+  let at: unknown;
+  try {
+    at = (JSON.parse(start.toString("utf8")) as { at?: unknown }).at;
+  } catch {
+    return null;
+  }
+  return typeof at === "number" && Number.isSafeInteger(at) && at > 0 ? at : null;
 }
 
 /** Flushes a folder's entries, so a file created or renamed in it is still there after a crash. */

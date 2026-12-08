@@ -23,11 +23,12 @@ const OUT = join(import.meta.dirname, "out");
  * The groups, in the order the scenarios are listed. On a slow day a job scenario takes about a minute, as its fork
  * reads each contract's state from the endpoint for the first time, and a group's setup (fork, registry, pool agent)
  * about another; each group holds what fits in four minutes then. Within a group the order of the list still holds:
- * the crash and the rotation on Base, which run a second desk on the chain's own clock, come before any scenario that
- * moves the clock, and the rotation on the working desk comes after everything that reads the pool agent's wallet.
+ * the crash, the rotation on Base and the invite-only desk, which run a second desk on the chain's own clock, come
+ * before any scenario that moves the clock, and the rotation on the working desk comes after everything that reads the
+ * pool agent's wallet.
  */
 export const GROUPS: readonly (readonly string[])[] = [
-  ["crash-mid-payment", "rotation-on-base"],
+  ["crash-mid-payment", "rotation-on-base", "invite-only"],
   ["run-paid", "run-refunded", "job-accepted"],
   ["jobs-at-once", "agents-at-once"],
   ["job-council", "job-rejected-late", "job-council-rejected"],

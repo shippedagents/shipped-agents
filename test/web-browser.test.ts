@@ -2,10 +2,12 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { verifyMessage, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { canonical, hashJson } from "@shippedcalls/sdk";
+import { INVITE_REFUSED, newCode } from "../src/invites.ts";
 import { notebookRoot } from "../src/notes.ts";
-import { seatMessage } from "../src/signing.ts";
+import { briefsMessage, seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, SECOND_WALLET, seatTab, skillFolder, taskId } from "./web-flows.ts";
 import { FIGURE_VERSION } from "../src/figure/version.ts";
 import { until } from "./desk-world.ts";
@@ -1372,6 +1374,144 @@ it("a paused desk says so before the form is filled and at Terms and Review, off
   await heading(page, "Hire an agent for a job");
   await openStep(page, "brief");
   assert.equal(await page.getByLabel("Title", { exact: true }).inputValue(), "Paused market scan", "the build is kept");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+/** An invite-only desk as the page sees it: the desk's own settings and list, with invite only switched on. */
+async function inviteOnly(page: import("playwright-core").Page) {
+  await page.route(`${DESK}/v1/config`, async (route) => {
+    const config = (await (await world.fetcher()(new Request(`${DESK}/v1/config`))).json()) as Record<string, unknown>;
+    await route.fulfill({ json: { ...config, takesWork: true, inviteOnly: true, requestAccessUrl: "https://shippedagents.com/access" } });
+  });
+  await page.route(`${DESK}/v1/invites/check?*`, (route) => route.fulfill({ json: { inviteOnly: true, invited: world.invites.invited(new URL(route.request().url()).searchParams.get("wallet")!) } }));
+}
+
+it("an invite-only desk says so before the form and at Terms and Review, gives an uninvited wallet nothing to sign, keeps the build, and shows an invited wallet none of it", async () => {
+  const wallet = await world.wallet();
+  const { page, problems, context } = await world.open({ wallet });
+  await inviteOnly(page);
+  const said = "Shipped Agents is in private beta";
+  await fillRun(page, { docs: "https://docs.example.com/invite-only" });
+  await page.getByRole("status").filter({ hasText: "Hiring is open to invited wallets. Request access" }).first().waitFor();
+  assert.equal(await page.getByRole("link", { name: "Request access" }).first().getAttribute("href"), "https://shippedagents.com/access");
+  await openStep(page, "terms");
+  await page.locator("#step-terms-body").getByText(said).waitFor();
+  await openStep(page, "review");
+  await page.locator("#step-review-body").getByText(said).waitFor();
+  await page.getByRole("button", { name: "Connect wallet", exact: true }).click();
+  await pickWallet(page);
+  await page.locator("#step-review-body").getByText("This wallet is not on the invite list yet.").waitFor();
+  assert.equal(await page.getByRole("button", { name: /Get a quote/ }).isDisabled(), true, "nothing to sign for a wallet not on the list");
+  await page.reload();
+  await heading(page, "Commission a run");
+  await openStep(page, "brief");
+  assert.equal(await page.getByLabel("Docs address").inputValue(), "https://docs.example.com/invite-only", "the build is kept");
+
+  world.invites.add(wallet.account.address, "browser test");
+  await page.reload();
+  await heading(page, "Commission a run");
+  await openStep(page, "review");
+  await page.getByRole("button", { name: /Get a quote/ }).waitFor();
+  await page.waitForTimeout(300);
+  assert.equal(await page.getByText(said).count(), 0, "an invited wallet sees nothing of it");
+  assert.equal(await page.getByRole("button", { name: /Get a quote/ }).isDisabled(), false);
+  world.invites.remove(wallet.account.address);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("in a private beta an invited wallet's brief gets the fixed rules' answer and one line to sign for a full review; one signature serves the checks after it", async () => {
+  const wallet = await world.wallet();
+  world.invites.add(wallet.account.address, "browser test");
+  const { page, problems, context } = await world.open({ wallet });
+  await inviteOnly(page);
+  // The test desk is not invite only, so its brief check answers as an invite-only one would, from the signature it gets.
+  const sent: boolean[] = [];
+  await page.route(`${DESK}/v1/briefs/check`, async (route) => {
+    const h = route.request().headers();
+    const signed = Boolean(h["x-wallet-signature"]) && (await verifyMessage({ address: h["x-wallet"] as Address, message: briefsMessage(DESK, Number(h["x-wallet-at"])), signature: h["x-wallet-signature"] as Hex }));
+    sent.push(signed);
+    await route.fulfill({ json: signed ? { decision: "accepted", code: "taken", reason: "The run has one goal a reviewer can check.", change: null, deliverable: "Notes on each place a new customer gets stuck.", by: "model", complete: true, unreviewed: null } : { decision: "accepted", code: "rules_passed", reason: "The brief passes the desk's fixed rules.", change: null, deliverable: null, by: "rules", complete: false, unreviewed: { code: "unsigned", reason: "A full review needs this invited wallet's signature.", retryAfter: null } } });
+  });
+  await fillRun(page, { docs: "https://docs.example.com/beta-review" });
+  await page.getByRole("button", { name: "Connect wallet", exact: true }).click();
+  await pickWallet(page);
+  await openStep(page, "brief");
+  await page.getByRole("button", { name: "Check the brief" }).click();
+  const line = "Sign once with your wallet, and for the next hour the desk also tells you whether it takes each brief and what the agent would deliver.";
+  await page.locator(".brief-answer").getByText(line).waitFor();
+  assert.doesNotMatch((await page.locator(".brief-answer").textContent()) ?? "", /signature|X-Wallet|model/i, "no internals");
+  assert.equal(await page.getByRole("button", { name: "Check the brief again" }).count(), 0, "one control, to sign");
+  assert.equal(wallet.calls.filter((c) => c === "personal_sign").length, 0, "nothing signed before the client asks");
+
+  await page.getByRole("button", { name: "Sign for a full review" }).click();
+  await page.getByText("The desk takes this brief.").waitFor({ timeout: 20_000 });
+  await page.getByText("What the agent would deliver: Notes on each place a new customer gets stuck.").waitFor();
+  await page.getByLabel("What a new customer should do").fill("Sign up from the docs, make a first paid call, and list every place a new customer would get stuck.");
+  await page.getByRole("button", { name: "Check the brief" }).click();
+  await until(async () => sent.length === 4, "the second brief to be checked");
+  await page.getByText("The desk takes this brief.").waitFor();
+  assert.equal(wallet.calls.filter((c) => c === "personal_sign").length, 1, "one signature");
+  assert.deepEqual(sent, [false, false, true, true]);
+  world.invites.remove(wallet.account.address);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("an invite link: the code rides in the fragment, leaves the address bar, reaches the desk only in the redemption's body, and the build sheet follows; a code that cannot be used says so", async () => {
+  const wallet = await world.wallet();
+  const { code } = world.invites.code({ uses: 1, expiresAt: Math.floor(Date.now() / 1000) + 3_600, note: "browser test" });
+  const { page, problems, context } = await world.open({ wallet });
+  await inviteOnly(page);
+  const sent: { url: string; referer: string; body: string }[] = [];
+  page.on("request", (request) => sent.push({ url: request.url(), referer: request.headers().referer ?? "", body: request.postData() ?? "" }));
+  await page.goto(`${DESK}/hire#product=run&invite=${code}`);
+  await heading(page, "Commission a run");
+  assert.ok(!page.url().includes("invite"), `the code is taken out of the address: ${page.url()}`);
+  assert.match(new URL(page.url()).hash, /^#product=run(&|$)/, "the rest of the fragment stays");
+  await page.getByRole("heading", { name: "Accept your invite" }).waitFor();
+  await page.getByRole("button", { name: "Connect a wallet", exact: true }).click();
+  await pickWallet(page);
+  await page.getByRole("button", { name: "Sign to accept the invite" }).click();
+  await page.getByText("You're in").waitFor({ timeout: 20_000 });
+  assert.equal(world.invites.invited(wallet.account.address), true);
+  assert.equal(await page.getByText("Shipped Agents is in private beta").count(), 0, "invited, the notice is gone");
+  await page.getByRole("button", { name: "Go to the build sheet" }).click();
+  assert.equal(await page.getByText("You're in").count(), 0);
+  assert.equal(wallet.calls.filter((c) => c === "personal_sign").length, 1, "one signature");
+  const bare = code.replaceAll("-", "");
+  assert.deepEqual(sent.filter((r) => r.url.includes(code) || r.url.includes(bare) || r.referer.includes(code)), [], "no request's address or Referer carries the code");
+  assert.deepEqual(sent.filter((r) => r.body.includes(code)).map((r) => new URL(r.url).pathname), ["/v1/invites/redeem"], "the redemption's body alone does");
+
+  // A code that cannot be used, for a wallet not on the list: the desk's own sentence.
+  const other = await world.wallet();
+  const second = await world.open({ wallet: other });
+  await inviteOnly(second.page);
+  await second.page.goto(`${DESK}/hire#invite=${newCode()}`);
+  await second.page.getByRole("button", { name: "Connect a wallet", exact: true }).click();
+  await pickWallet(second.page);
+  await second.page.getByRole("button", { name: "Sign to accept the invite" }).click();
+  await second.page.getByText("This invite cannot be used").waitFor({ timeout: 20_000 });
+  await second.page.getByText(INVITE_REFUSED).waitFor();
+  assert.equal(world.invites.invited(other.account.address), false);
+  world.invites.remove(wallet.account.address);
+  assert.deepEqual([...problems, ...second.problems], []);
+  await second.context.close();
+  await context.close();
+});
+
+it("an invite link of the old form, with the code in the query, is not honoured: the page says the link is out of date", async () => {
+  const wallet = await world.wallet();
+  const { code } = world.invites.code({ uses: 1, expiresAt: Math.floor(Date.now() / 1000) + 3_600, note: "old link" });
+  const { page, problems, context } = await world.open({ wallet });
+  await inviteOnly(page);
+  await page.goto(`${DESK}/hire?invite=${code}`);
+  await page.getByText("This invite link is out of date").waitFor();
+  await page.getByText("Ask the person who sent it for a new link. Nothing was recorded.").waitFor();
+  assert.ok(!page.url().includes("invite"), page.url());
+  assert.equal(await page.getByRole("button", { name: "Sign to accept the invite" }).count(), 0);
+  assert.equal(world.invites.invited(wallet.account.address), false);
   assert.deepEqual(problems, []);
   await context.close();
 });

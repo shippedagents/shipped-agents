@@ -22,7 +22,7 @@ Prices, caps and addresses the desk works with, and the till x402 payments go to
 
 Answers:
 
-- `200` The public configuration. Fields: `chainId`, `publicUrl`, `runtime`, `engagementRegistry`, `revenueWallet`, `treasury`, `prices`, `workerBondBps`, `minWorkSeconds`, `fundByGrace`, `reviewWindow`, `council`, `caps`, `model`, `paused`, `takesWork`, `work`, `email`, `buy`, `seats`, `till`.
+- `200` The public configuration. Fields: `chainId`, `publicUrl`, `runtime`, `engagementRegistry`, `revenueWallet`, `treasury`, `prices`, `workerBondBps`, `minWorkSeconds`, `fundByGrace`, `reviewWindow`, `council`, `caps`, `model`, `paused`, `inviteOnly`, `requestAccessUrl`, `takesWork`, `work`, `email`, `buy`, `seats`, `till`.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
@@ -89,7 +89,7 @@ Answers:
 
 ### `POST /v1/briefs/check`
 
-Check a brief before asking for a quote: the fixed rules, then the model's review where the desk has a model key. Advice only: nothing is recorded or charged, and the review when the client signs is the one that binds.
+Check a brief before asking for a quote: the fixed rules, then the model's review where the desk has a model key. Advice only: nothing is recorded or charged, and the review when the client signs is the one that binds. While the desk is invite only, the model reviews only for an invited wallet that signed the four lines "Shipped Agents", "Review briefs for one hour", "Desk <publicUrl>" and "At <unix seconds>" (personal_sign) within the hour, sent as X-Wallet, X-Wallet-At and X-Wallet-Signature; any other check gets the fixed rules, with unreviewed.code unsigned or not_invited, and is never refused for it.
 
 Body:
 
@@ -127,6 +127,46 @@ Answers:
 - `400` A field needs changing; detail names it.
 - `413` The body is over the size this route reads.
 - `429` Too many requests. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/invites/redeem`
+
+Redeem an invite code, on a desk in private beta: the wallet signs the four lines "Shipped Agents", "Redeem invite <code>", "Desk <publicUrl>" and "At <unix seconds>" (personal_sign), and the desk puts it on its invite list and spends one of the code's uses. A wallet redeeming the same code again spends nothing more. Every code that cannot be used, unknown, malformed, expired or spent, gets the same 403 invite_refused.
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `code` | string | yes |  |
+| `wallet` | string | yes |  |
+| `at` | integer | yes |  |
+| `signature` | string | yes |  |
+
+Answers:
+
+- `200` The wallet is invited. Fields: `invited`, `wallet`.
+- `400` A field is missing.
+- `401` The signature is not the wallet's, or not within five minutes of the desk's clock.
+- `403` The code cannot be used (invite_refused).
+- `413` The body is over the size this route reads.
+- `429` Too many requests. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/invites/check`
+
+Whether a wallet may hire here: false only while the desk is invite only and the wallet is not on its list. It tells no more than a quote naming the wallet would.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `wallet` | query | string | yes |
+
+Answers:
+
+- `200` Whether the desk is invite only, and whether the wallet may hire. Fields: `inviteOnly`, `invited`.
+- `400` wallet is not an address.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
@@ -2048,6 +2088,94 @@ Signed: **operator**.
 Answers:
 
 - `200` The pause it lifted, or null when the desk was not paused.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/invites`
+
+The invite list: each wallet with its note, how it was added (by an operator, or by a code, named by the code's note) and when; and the codes made, each named by the first 8 hex digits of its hash, with its uses and expiry. No code is ever shown again.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` Whether the desk is invite only, the invited wallets and the codes.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/invites`
+
+Invite a wallet directly, with an optional note on who it is.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `201` The wallet as the list holds it.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `DELETE /v1/ops/invites/{wallet}`
+
+Take a wallet off the invite list: it gets no new quote, accept or paid hire while the desk is invite only. Work it already has goes on.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The entry it removed.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` The wallet is not on the list.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/invites/codes`
+
+Make an invite code for someone whose wallet is not known yet: uses (1), expiresIn seconds (14 days) and a note. The answer holds the code and its link, the only time they are shown; the desk keeps the code's sha256 alone.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `201` The code, its link, and the code's id, uses and expiry.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.

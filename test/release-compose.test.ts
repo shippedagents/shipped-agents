@@ -13,18 +13,18 @@ const root = join(import.meta.dirname, "..");
 const template = readFileSync(join(root, "deploy", "docker-compose.template.yml"), "utf8");
 const fixture = (name: string) => readFileSync(join(import.meta.dirname, "fixtures", "dstack", name), "utf8");
 const recorded = JSON.parse(fixture("release.json")) as Release;
-// The recorded release predates the required prices and operators, so they are added here as a release file now names them.
-const release: Release = { ...recorded, settings: { ...recorded.settings, ...DEV_PRICES, SA_OPERATORS: "0x00000000000000000000000000000000000E1e04" } };
+// The recorded release predates the required prices, operators and invite setting, so they are added here as a release file now names them.
+const release: Release = { ...recorded, settings: { ...recorded.settings, ...DEV_PRICES, SA_OPERATORS: "0x00000000000000000000000000000000000E1e04", SA_INVITE_ONLY: "1" } };
 const edge = /^ {8}- subnet: (\S+)$/m.exec(template)![1]!;
 
 test("the release compose is the one the simulator measured, plus the encrypted settings added since", () => {
   const rendered = renderCompose(template, release);
   // The recorded attestation predates the blocked payees and wallets, the per-chain RPC endpoints, the alert webhook's
-  // secret, the required prices and operators, the ingress without tappd.sock and the PROXY protocol path that carries
+  // secret, the required prices, operators and invite setting, the ingress without tappd.sock and the PROXY protocol path that carries
   // each client's address to the desk. The first four arrive as encrypted variables and the rest is measured; comments
   // aside, the next simulator recording measures all of them and nothing else changes.
   const added =
-    /^ {6}SA_BLOCKED_(?:PAYEES|WALLETS): \$\{SA_BLOCKED_(?:PAYEES|WALLETS)\?[^}]*\}\n|^ {6}SA_ALERT_WEBHOOK_SECRET: \$\{SA_ALERT_WEBHOOK_SECRET\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_OPERATORS: "0x[0-9a-fA-F]{40}"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
+    /^ {6}SA_BLOCKED_(?:PAYEES|WALLETS): \$\{SA_BLOCKED_(?:PAYEES|WALLETS)\?[^}]*\}\n|^ {6}SA_ALERT_WEBHOOK_SECRET: \$\{SA_ALERT_WEBHOOK_SECRET\}\n|^ {6}(SA_RPC_URL_\d+): \$\{\1\}\n|^ {6}SA_PRICE_[A-Z_]+: "\d+"\n|^ {6}SA_OPERATORS: "0x[0-9a-fA-F]{40}"\n|^ {6}SA_INVITE_ONLY: "[01]"\n|^ {6}SA_(?:PROXY_PROTOCOL|TRUSTED_PROXIES): "[^"]*"\n|^ {6}(?:ACCEPT|SEND)_PROXY_PROTOCOL: "true"\n|^ {4}networks:\n {6}- edge\n|^networks:\n(?: .*\n)*/gm;
   const comments = /^ *#.*\n/gm;
   const recorded = (JSON.parse(fixture("app-compose.json")) as { docker_compose_file: string }).docker_compose_file;
   assert.match(rendered, /^ {6}SA_BLOCKED_PAYEES: \$\{SA_BLOCKED_PAYEES\?[^}]+\}$/m, "compose stops when the blocked payees are not set at all");
@@ -47,6 +47,8 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.throws(with_({ settings: { SA_PUBLIC_URL: "http://desk.shippedagents.com" } }), /https/);
   assert.throws(with_({ settings: { SA_TREASURY: "" } }), /SA_TREASURY is required/);
   assert.throws(with_({ settings: { SA_OPERATORS: "" } }), /SA_OPERATORS is required/, "the desk would refuse to start without an operator");
+  assert.throws(with_({ settings: { SA_INVITE_ONLY: "" } }), /SA_INVITE_ONLY is required/, "a release chooses invite only or open");
+  assert.throws(with_({ settings: { SA_INVITE_ONLY: "true" } }), /SA_INVITE_ONLY is 1/);
   assert.throws(with_({ gatewayDomain: "gateway domain" }), /not a domain/);
   assert.doesNotMatch(renderCompose(template, { ...release, settings: { ...release.settings, SA_CARD_SELLER: "" } }), /SA_CARD_SELLER/, "an empty setting is left out");
 });
@@ -147,7 +149,7 @@ test("every setting the desk does not start without is passed by the documented 
     delete without[name];
     return !starts(without);
   });
-  assert.ok(["SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS", "SA_OPERATORS", "SA_PUBLIC_URL", "SA_PRICE_RUN"].every((name) => required.includes(name)), `the desk's own refusals are found: ${required.join(", ")}`);
+  assert.ok(["SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS", "SA_OPERATORS", "SA_PUBLIC_URL", "SA_PRICE_RUN", "SA_INVITE_ONLY"].every((name) => required.includes(name)), `the desk's own refusals are found: ${required.join(", ")}`);
   const page = readFileSync(join(root, "docs", "release.md"), "utf8");
   const first = /```sh\n\s*(phala deploy -c deploy\/releases\/<release>\/docker-compose\.yml -n shipped-agents[\s\S]*?)```/.exec(page)![1]!;
   const passed = new Set([...first.matchAll(/-e ([A-Z0-9_]+)=/g)].map((m) => m[1]!));

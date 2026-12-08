@@ -74,6 +74,17 @@ const PRICE = /^\d+(\.\d{1,6})?$/;
 const PRICE_RULE = 'Give the price in USDG with at most six decimals, such as "10" or "12.5".';
 
 /** Builds the client a command needs. The key is read here, from the environment or a keystore, and never printed. */
+async function invite(argv: string[], ctx: Context): Promise<number> {
+  const { values, positionals } = parse(argv, {});
+  if (values.help) return help(ctx.io, "invite");
+  const [action, code] = positionals;
+  if (action !== "redeem" || !code) throw new Usage(`${CLI} invite redeem <code>`);
+  const client = await clientFor(values, ctx, { needsWallet: true });
+  const { wallet } = await client.redeemInvite(code);
+  ctx.io.out(`You're in: ${wallet} is on this desk's invite list. Ask for a quote: ${CLI} hire --help`);
+  return EXIT.ok;
+}
+
 async function clientFor(values: Values, { io, overrides }: Context, { needsWallet, prompt = true }: { needsWallet: boolean; prompt?: boolean }): Promise<ShippedAgents> {
   const env = io.env;
   const wallet = await loadAccount({ env, keystore: str(values, "keystore"), ask: io.secret });
@@ -915,6 +926,17 @@ Example:
   ${CLI} withdraw`,
     run: withdraw,
   },
+  invite: {
+    summary: "Redeem an invite code for your wallet, on a desk in private beta.",
+    usage: `Usage: ${CLI} invite redeem <code>
+
+Your wallet signs the code, the desk and the time; the desk puts the wallet on its invite list, and it can then ask
+for quotes and hire. The code comes from the link you were sent: the part after #invite=.
+
+Example:
+  ${CLI} invite redeem 0ABCD-EFGHJ-KMNPQ-RSTVW-XYZ01-2`,
+    run: invite,
+  },
   seat: {
     summary: "Run a seat you hold: messages, results, usage, notes, skills, secrets.",
     usage: `Usage: ${CLI} seat <command> <agentId> [arguments]
@@ -1010,7 +1032,7 @@ const EXTERNAL: Record<string, { summary: string; run: (argv: string[]) => Promi
 const OVERVIEW = () => `Usage: ${CLI} <command> [options]
 
 Hire
-${["hire job", "hire run", "hire seat", "status", "list", "report", "accept", "reject", "withdraw"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
+${["hire job", "hire run", "hire seat", "status", "list", "report", "accept", "reject", "withdraw", "invite"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
 
 Run a seat
   ${"seat".padEnd(12)} ${COMMANDS.seat!.summary}

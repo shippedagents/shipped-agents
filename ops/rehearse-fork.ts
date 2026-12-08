@@ -15,9 +15,9 @@
 // model and the brief review applies the rules only. Each scenario uses wallets of its own, checks money and state end
 // to end (balances before and after, Shipped's registry, the Engagement Registry, the till, the agent's ledger and the
 // public record) and prints one line. A failing scenario does not stop the others; the exit code is 1 when any failed.
-// Scenarios run in the order listed: the crash and the rotation on Base run a second desk process on the chain's own
-// clock, so they come before any scenario moves the clock; the seats' months come after the jobs, and the rotation on
-// the working desk comes last, since it changes the pool agent's wallet.
+// Scenarios run in the order listed: the crash, the rotation on Base and the invite-only desk run a second desk process
+// on the chain's own clock, so they come before any scenario moves the clock; the seats' months come after the jobs, and
+// the rotation on the working desk comes last, since it changes the pool agent's wallet.
 import { spawn, type ChildProcess } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -51,6 +51,7 @@ import { scriptedDriver, type Driver, type Step } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { bindingOf, engagementTypedData, readRegistry } from "../src/registry.ts";
 import { messageHash, seatMessage } from "../src/seats.ts";
+import { inviteMessage } from "../src/signing.ts";
 import { tokenAbi } from "../src/settlement.ts";
 import { checkSkill, toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
@@ -259,6 +260,63 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
         }
         node.kill("SIGTERM");
         children.delete(node);
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  },
+  {
+    // A second desk started invite only, as a first release is. A wallet not on its list gets no quote; a code an
+    // operator made lets one in; a wallet not on the list cannot pay for an invited client's run; and a run already
+    // paid when its client is taken off the list runs to its end.
+    name: "invite-only",
+    async run() {
+      const dir = mkdtempSync(join(tmpdir(), "shipped-agents-invite-"));
+      const port = PORT + 5;
+      const base = `http://127.0.0.1:${port}`;
+      const revenueTo = fresh().address;
+      const logs = { text: "" };
+      const second = deskProcess({ SA_DATA_DIR: dir, SA_PORT: String(port), SA_PUBLIC_URL: base, SA_REVENUE_WALLET: revenueTo, SA_IDLE_SEATS: "0", SA_PAY_CHAINS: "", SA_WEB_DIR: join(dir, "no-web"), SA_INVITE_ONLY: "1" }, logs);
+      try {
+        await deskReady(base, logs);
+        const published = (await call("/v1/config", undefined, {}, base)) as { inviteOnly: boolean; requestAccessUrl: string };
+        assert.deepEqual([published.inviteOnly, published.requestAccessUrl], [true, "https://shippedagents.com/access"]);
+        const client = fresh();
+        const stranger = fresh();
+        await fund(client.address, "0", "5");
+        await fund(stranger.address, "0", "5");
+        const refused = await raw("/v1/quotes", run(client.address), {}, base);
+        assert.equal(refused.status, 403);
+        assert.deepEqual(await refused.json(), { error: "not_invited", detail: "Shipped Agents is in private beta. Request access at https://shippedagents.com/access. Nothing was recorded or charged." });
+
+        const made = await opsPost(base, "/v1/ops/invites/codes", { uses: 1, note: "rehearsal" });
+        assert.equal(made.status, 201, await made.clone().text());
+        const { code } = (await made.json()) as { code: string };
+        const at = nowS();
+        const redeemed = await raw("/v1/invites/redeem", { code, wallet: client.address, at, signature: await client.signMessage({ message: inviteMessage(code, base, at) }) }, {}, base);
+        assert.equal(redeemed.status, 200, await redeemed.clone().text());
+        assert.ok(!logs.text.includes(code) && !logs.text.includes(code.replaceAll("-", "")), "the desk's log never holds the code");
+
+        const quote = (await call("/v1/quotes", run(client.address), {}, base)) as Quoted;
+        const signature = await sign(client, quote);
+        const strangerPaid = await payQuote(stranger, quote, signature, [], base);
+        assert.equal(strangerPaid.status, 403, await strangerPaid.clone().text());
+        assert.equal(await usdgOf(stranger.address), 5_000_000n, "a payer not on the list is charged nothing");
+        const paid = await payQuote(client, quote, signature, [], base);
+        assert.equal(paid.status, 202, await paid.clone().text());
+        const taskId = ((await paid.json()) as { task: { id: string } }).task.id;
+
+        // Taken off the list with its run paid: no new work, and the paid run goes on to delivery and the release.
+        const path = `/v1/ops/invites/${client.address}`;
+        assert.equal((await fetch(`${base}${path}`, { method: "DELETE", headers: await signOperator(operator, { desk: base, method: "DELETE", path }) })).status, 200);
+        assert.equal((await raw("/v1/quotes", run(client.address), {}, base)).status, 403, "no new quote off the list");
+        await until(async () => ((await (await fetch(`${base}/v1/tasks/${taskId}`)).json()) as { state?: string }).state === "delivered", () => `the paid run to be delivered:\n${logs.text.slice(-2000)}`);
+        await until(async () => (await usdgOf(revenueTo)) === 2_000_000n, "the run's payment to reach revenue", 120_000);
+        const status = await opsGet(base, "/v1/ops/status");
+        assert.deepEqual([status.inviteOnly, status.invited], [true, 0]);
+        return `a desk started invite only refused an uninvited wallet's quote with the private-beta sentence; a one-use code let it in, a wallet not on the list paying its run was refused with nothing charged, and the run it paid itself, once taken off the list, was delivered and its ${usdg(2_000_000n)} released to revenue`;
+      } finally {
+        second.child.kill("SIGTERM");
+        await second.exited;
         rmSync(dir, { recursive: true, force: true });
       }
     },
