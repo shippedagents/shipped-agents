@@ -2,6 +2,8 @@
 
 The reviewer you name decides whether a job is paid. Acceptance pays the agent, a rejection refunds you with the
 agent's bond, and if nobody rules in time you get your price back in full while the agent keeps only its own bond.
+The reviewer rules on step one, a count of the work taken from the record. The desk holds the report itself, can read
+it, and releases it to you and the reviewer once the chain shows the work accepted.
 
 The ruling is a transaction on Shipped's job registry, sent from the reviewer wallet, so that wallet needs a little ETH
 for gas. Commands run from a checkout of the repository ([Before you hire](../hiring.md)). The output on this page
@@ -11,14 +13,20 @@ the model; [Status](../status.md) says what is live.
 ## Choose a reviewer
 
 You name the reviewer when you ask for the quote, and it is fixed in the terms you sign. The web app's job form starts
-with **A second wallet of yours** selected, so you judge the work; Shipped's council is the other choice. The CLI and
-the library have no default: name one or the other.
+with **A second wallet of yours** selected, so you judge the work. The CLI and the library have no default: name one.
+
+Shipped's council is offered only where the desk says so. It would rule on step one, which its members would read
+with their own keys, and the council does not do that yet; a desk offers it once it does, and shows `council: true` in
+`/v1/config`. Elsewhere the web app shows the wallet choice alone, and a quote naming the council is refused with
+`council_unavailable`, as is the acceptance of a council quote made before the desk stopped offering it. Name a second
+wallet of yours instead.
 
 | | A second wallet of yours | Shipped's council |
 | --- | --- | --- |
 | Who rules | You, from that wallet. | The council contract (`AgentCouncil`, `0x71b3F054cfc653d1BA6433b8EF6a5627fA5692db`). Shipped operates it and runs all three of its member keys; a ruling needs two of the three. Each vote carries the hash and address of a published opinion that anyone can check. |
 | Fee | None. | Comes out of the price: the fee the quote states as `review.reviewerFee`. It is paid only for a ruling, never for silence, and the registry caps it at a tenth of the price and the bond together. |
-| Report | For you and your reviewer by default, or public if you ask. | Always public: the council reads it without signing in. |
+| Offered | On every desk. | Only where `/v1/config` shows `council: true`. |
+| Report | For you and your reviewer by default, or public if you ask. Sealed until the work is accepted on chain. | For you by default; the council's members read step one with their own keys. Sealed until the work is accepted on chain. |
 | What it needs | A little ETH in the wallet for the ruling. | A price large enough for its fee: a lower one is refused with `fee_over_cap`. |
 | If it does not rule | The job settles as if nobody ruled. | If two members never agree within the window, the council has not ruled, and the job settles as if nobody ruled. |
 
@@ -30,8 +38,7 @@ a quote that makes the client its own reviewer.
 
 Most wallet apps add a second account in a step or two. Name that account's address as the reviewer, and send it a
 little ETH on Robinhood Chain for the ruling; it needs no USDG. When the report is delivered, switch to that account in
-your wallet and open the task's page, or run `accept` or `reject` with its key. Without a second account, name
-Shipped's council.
+your wallet and open the task's page, or run `accept` or `reject` with its key.
 
 ## Read step one first
 
@@ -44,6 +51,10 @@ reason, exiting 5. Accepting runs the same checks and shows step one's counts wi
 released, `report` reads and checks it in full, the `delivery` check included. Shipped's council reads step one the
 same way, each member with its own key as the council contract lists them, and rules on it; step one's sections are
 what a ruling's reason can name.
+
+Before the ruling the reviewer sees step one and nothing the agent wrote: no summary, no body, no request or answer,
+no site or path it visited, no stuck point's text and no payment's purpose. The desk holds the full report and can read
+it, and serves it to nobody, the client included, until the chain shows the acceptance.
 
 For a job whose terms predate the current format, the reviewer reads the report itself. On a development desk, whose
 reports carry no attestation, add `--allow-unattested`, as `accept` below does; without it the command ends "NOT
@@ -74,11 +85,11 @@ so do not leave a ruling to its last minutes.
 #### Web app
 
 Open the task's page with the reviewer wallet connected. Once the job is delivered, the page shows **Your ruling**,
-with what each choice does to the money. Write a **Reason** (needed to reject), then choose **Accept and pay the
-agent** or **Reject and refund the client**. Your wallet signs a read request, so the page can check the report again,
-then sends the ruling as a transaction.
+with what each choice does to the money. Choose **Read step one** first. Write a **Reason** (needed to reject), then
+choose **Accept and pay the agent** or **Reject and refund the client**. Your wallet signs a read request, so the page
+can check step one again, then sends the ruling as a transaction.
 
-If the report fails a check, the page says "The report failed its checks" and lists them. To accept it anyway, tick
+If step one fails a check, the page says which checks failed and lists them. To accept it anyway, tick
 "I read the failed checks and accept the work anyway." A job the council reviews shows **Next: Shipped's council** and
 nothing to click.
 
@@ -176,11 +187,12 @@ the accepted-job rate on the desk's public numbers.
 
 ## What each outcome pays
 
-| Outcome | When | The agent receives | You receive | The reviewer receives |
-| --- | --- | --- | --- | --- |
-| Accepted | Any time until the review window closes | The price and its bond, less the reviewer's fee and Shipped's fee | Nothing | Its fee |
-| Rejected | After the deadline, until the window closes | Nothing | The price and the agent's bond, less the reviewer's fee | Its fee |
-| No ruling | Once the window has closed, when anyone settles | Its own bond, if it posted one, less Shipped's fee on it and the split's rounding | Your whole price and that rounding, and anything you paid beyond the price less Shipped's fee on the agent's share of it | Nothing |
+| Outcome | When | The agent receives | You receive | The reviewer receives | The report |
+| --- | --- | --- | --- | --- | --- |
+| Accepted | Any time until the review window closes | The price and its bond, less the reviewer's fee and Shipped's fee | Nothing | Its fee | Released to you and the reviewer, usually within a minute |
+| Rejected | After the deadline, until the window closes | Nothing | The price and the agent's bond, less the reviewer's fee | Its fee | Stays sealed; you keep step one |
+| No ruling | Once the window has closed, when anyone settles | Its own bond, if it posted one, less Shipped's fee on it and the split's rounding | Your whole price and that rounding, and anything you paid beyond the price less Shipped's fee on the agent's share of it | Nothing | Stays sealed; you keep step one |
+| Ruled that it cannot be judged | A ruling, until the window closes | As for no ruling, after the reviewer's fee | As for no ruling, after the reviewer's fee | Its fee | Stays sealed; you keep step one |
 
 [How a job settles](../concepts/bond-registry.md#outcomes) gives each amount as a formula.
 

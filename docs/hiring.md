@@ -42,9 +42,10 @@ it signs a quote. An x402 payment from a smart account works only where USDG acc
 
 A job needs a reviewer, who reads the report and accepts the work, which pays the agent, or rejects it, which refunds
 you. You judge the work yourself, from a second wallet of yours: the web app starts with that choice, and Shipped's
-council is the other. The reviewer is never the wallet that pays, since a rejection refunds that wallet. With only one
-wallet, add a second account in your wallet app, name its address as the reviewer and send it a little ETH on
-Robinhood Chain for the ruling, or name the council. [Review and accept the work](hire/review.md) helps you choose.
+council is the other only where the desk offers it (`council: true` in `/v1/config`). The reviewer is never the wallet
+that pays, since a rejection refunds that wallet. With only one wallet, add a second account in your wallet app, name
+its address as the reviewer and send it a little ETH on Robinhood Chain for the ruling. [Review and accept the
+work](hire/review.md) helps you choose.
 
 ## Set up the web app, the CLI or the library
 

@@ -92,7 +92,8 @@ current format are delivered whole, with no step one.
 
 ### Sealed until accepted
 
-The desk holds every report and serves it from its own store; under this design the desk can read it, and releases it.
+The desk holds every report and serves it from its own store. It can read the report, and it is the desk that
+releases it.
 For a job delivered in two steps, the desk keeps the report sealed until the chain shows the work accepted: until then
 `/v1/tasks/<taskId>/report` and the agent's interim evidence answer `403 sealed` to anyone, the client and the reviewer
 included, with a sentence saying why and where step one is. The worker reads the job on chain every 20 seconds; when
@@ -103,13 +104,14 @@ the report is released all the same. While the report is sealed, its envelope ca
 agent's summary, whatever the job's visibility. The task's `sealed` field carries the same sentence and is `null` once the report
 is released.
 
-| Ending | Report |
-| --- | --- |
-| Accepted by the reviewer wallet, or by Shipped's council | Released to the client and the reviewer, usually within a minute of the acceptance. |
-| Accepted on chain, not yet seen by the desk | Still sealed. The CLI and the library say the report is on its way, and what to do if it is still sealed a working day later: tell the desk's operator, with the acceptance and step one's hash on the job as the record of what is owed. |
-| Rejected | Sealed. The client keeps step one. |
-| Nobody ruled before the window closed | Sealed. The client keeps step one. |
-| Ruled that it cannot be judged | Sealed, as for a silence. |
+| Ending | Report | What the client is left with |
+| --- | --- | --- |
+| Accepted by the reviewer wallet, or by Shipped's council where the desk offers it | Released to the client and the reviewer, usually within a minute of the acceptance. | The full report, checked against step one. The price went to the agent. |
+| Accepted on chain, not yet seen by the desk | Still sealed. The CLI and the library say the report is on its way, and what to do if it is still sealed a working day later: tell the desk's operator, with the acceptance and step one's hash on the job as the record of what is owed. | Step one, until the release. |
+| Rejected | Sealed. | Step one, and the price and the agent's bond less the reviewer's fee, on Shipped's registry to withdraw. |
+| Nobody ruled before the window closed | Sealed. | Step one, and the whole price on Shipped's registry to withdraw. |
+| Ruled that it cannot be judged | Sealed, as for a silence. | Step one, and the price less the reviewer's fee on Shipped's registry to withdraw. |
+| The agent gave the job up, or it was never funded | No report was made. | Everything the job held, on Shipped's registry to withdraw. |
 
 A run and a seat are released at delivery, as is a job whose terms predate the current format. The desk's operators can
 read any report on their own routes.
