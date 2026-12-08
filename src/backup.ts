@@ -255,16 +255,16 @@ function dropRestoredAlerts(dataDir: string, log: Logger) {
 
 /**
  * Restores a backup into the data directory. The backup cannot say which invite codes were spent after it was taken,
- * so every code it held expires, as of the backup's own time rather than this machine's clock, which may run ahead,
- * and all of them when the backup names no time. That happens in the staged store before it is marked complete, so a
- * restart at any point after boots a store whose codes are already expired.
+ * so every code it held expires: at the earliest of its own expiry, the backup's time and now, since either clock may
+ * run ahead of the other, and all of them when the backup names no time. That happens in the staged store before it is
+ * marked complete, so a restart at any point after boots a store whose codes are already expired.
  */
-export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dataDir: string, enclave: Pick<Enclave, "sealer" | "sealerAt">, log: Logger) {
+export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dataDir: string, enclave: Pick<Enclave, "sealer" | "sealerAt">, log: Logger, now: () => number = () => Math.floor(Date.now() / 1000)) {
   return restore(source, dataDir, enclave.sealer, enclave.sealerAt, (staging, at) => {
     if (!existsSync(join(staging, STORE))) return;
     const db = new DatabaseSync(join(staging, STORE));
     try {
-      log.info("restore: expired the invite codes the backup held; make new ones for anyone who still needs one", { codes: expireCodes(db, at ?? 0), backupAt: at });
+      log.info("restore: expired the invite codes the backup held; make new ones for anyone who still needs one", { codes: expireCodes(db, Math.min(at ?? 0, now())), backupAt: at });
     } finally {
       db.close();
     }

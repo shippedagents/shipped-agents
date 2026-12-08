@@ -134,7 +134,7 @@ const collect = async <T>(source: AsyncIterable<T>) => {
 };
 const archiveOf = (files: BackupFile[], key: Sealer, at?: number) => collect(backupFrames(files, key, at));
 
-test("a restore ends the backup's invite codes by the backup's own time in the staged store, all of them when it names no time, so a restart right after the move finds them ended", async () => {
+test("a restore ends the backup's invite codes by the backup's own time or now, whichever is earlier, in the staged store, all of them when it names no time, so a restart right after the move finds them ended", async () => {
   const key = sealer(root(1));
   const enclave = { sealer: key, sealerAt: async () => key };
   const source = temp();
@@ -154,15 +154,19 @@ test("a restore ends the backup's invite codes by the backup's own time in the s
   const lines: { msg: string; codes?: number; backupAt?: number | null }[] = [];
   const log = logger({ write: (line) => void lines.push(JSON.parse(line)) });
 
-  // Cut right after the move, before anything else a restore does: this machine's clock, ahead or not, played no part.
+  // Cut right after the move, before anything else a restore does: a backup older than now ends its codes at its own time.
   const dated = join(temp(), "data");
   assert.equal((await restoreBackup(await archiveOf(filesOf(source), key, 1_700_000_000), dated, enclave, log)).at, 1_700_000_000);
   assert.deepEqual(ends(dated), [["ended before it", 1_699_500_000], ["open past the backup", 1_700_000_000]]);
   const undated = join(temp(), "data");
   assert.equal((await restoreBackup(await archiveOf(filesOf(source), key, Number.NaN), undated, enclave, log)).at, null);
   assert.deepEqual(ends(undated), [["ended before it", 0], ["open past the backup", 0]], "a backup that names no time ends them all");
+  // A backup dated after this machine's now, its clock or the backup's running ahead: the codes end now.
+  const ahead = join(temp(), "data");
+  assert.equal((await restoreBackup(await archiveOf(filesOf(source), key, 1_750_000_000), ahead, enclave, log, () => 1_720_000_000)).at, 1_750_000_000);
+  assert.deepEqual(ends(ahead), [["ended before it", 1_699_500_000], ["open past the backup", 1_720_000_000]], "the earliest of the code's expiry, the backup's time and now");
   const said = "restore: expired the invite codes the backup held; make new ones for anyone who still needs one";
-  assert.deepEqual(lines.map((l) => [l.msg, l.codes, l.backupAt]), [[said, 1, 1_700_000_000], [said, 2, null]]);
+  assert.deepEqual(lines.map((l) => [l.msg, l.codes, l.backupAt]), [[said, 1, 1_700_000_000], [said, 2, null], [said, 1, 1_750_000_000]]);
 });
 
 test("a backup restores into another data directory of the same app, also after a key rotation", async () => {
