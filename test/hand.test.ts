@@ -11,7 +11,7 @@ import { DEEDS, USDG } from "../src/chain.ts";
 import { checkDelivery } from "../src/delivery.ts";
 import type { Line, Step } from "../src/lines.ts";
 import { sealedFor } from "../ops/hand/deliver.ts";
-import { carry, connect, describe, differences, isFork, keyFrom, registryAbi, signerFor, type HandJob } from "../ops/hand/job.ts";
+import { appNumberOf, carry, connect, describe, differences, isFork, jobName, jobUrl, keyFrom, registryAbi, signerFor, type HandJob } from "../ops/hand/job.ts";
 import { BRIEF, openPlan, REVIEW_WINDOW, TITLE } from "../ops/hand/open.ts";
 import { nextOf, type Ending } from "../ops/hand/status.ts";
 
@@ -80,6 +80,16 @@ test("a key file anyone but its owner can read is refused, and a dry run reads n
   assert.throws(() => signerFor({ dryRun: true }), /give our wallet's address with --address/);
   assert.equal(signerFor({ dryRun: false, key: file, job }).account?.address, account.address);
   assert.throws(() => signerFor({ dryRun: false, key: file, job: { worker: WORKER } }), /the job's worker is 0x3333/);
+});
+
+test("every script names a job by the number its page shows first, then the registry's id, with the company's link", () => {
+  // On Robinhood Chain, mainnet or a fork of it (both chain 4663), the page's number is the registry's id less one.
+  assert.equal(appNumberOf("11"), 10);
+  assert.equal(jobName("11"), "Job No. 000010 on the app (registry id 11)");
+  assert.equal(jobUrl("11"), "https://app.shippedagents.com/bonds/10");
+  assert.equal(jobName(123_457n), "Job No. 123456 on the app (registry id 123457)");
+  const say = nextOf("awaiting_funds", { jobId: "11", client: CLIENT, reviewer: REVIEWER, worker: WORKER, price: "1000000000", bond: "100000000", deadline: NOW, reviewWindow: REVIEW_WINDOW, opened: { tx: zeroHash, block: "1" } }, { refundableAt: NOW, owed: 0n, now: NOW - 86_400 }).join("\n");
+  assert.match(say, /to Job No\. 000010 on the app \(registry id 11\)\. Nothing to send but a reminder of its page, https:\/\/app\.shippedagents\.com\/bonds\/10\./);
 });
 
 test("an endpoint counts as a fork only when it is anvil at this machine's own address", () => {

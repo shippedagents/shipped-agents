@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { panelFiles } from "../sweep/panel.ts";
-import { connect, day, deedOf, jobUrl, ourJob, readJob, usdg, type HandJob } from "./job.ts";
+import { connect, day, deedOf, jobName, jobUrl, ourJob, readJob, usdg, type HandJob } from "./job.ts";
 
 /** Where the panel of the folder `out` keeps its own wallet on Base, as the owner finds it. */
 const panelWalletOf = (out: string) => {
@@ -58,7 +58,7 @@ export function nextOf(ending: Ending, job: HandJob, { refundableAt, owed, now }
   const late = now + RUN_SECONDS > job.deadline;
   switch (ending) {
     case "awaiting_funds":
-      return [late ? `The client has not funded ${usdg(job.price)} to job ${job.jobId}, and step one could no longer be ready by ${day(job.deadline)}. Ask the client for a new delivery date; the job, opened for this one, is left unfunded and costs nothing.` : `Waiting for the client to fund ${usdg(job.price)} to job ${job.jobId}. Nothing to send but a reminder of the job id.`];
+      return [late ? `The client has not funded ${usdg(job.price)} to ${jobName(job.jobId)}, and step one could no longer be ready by ${day(job.deadline)}. Ask the client for a new delivery date; the job, opened for this one, is left unfunded and costs nothing.` : `Waiting for the client to fund ${usdg(job.price)} to ${jobName(job.jobId)}. Nothing to send but a reminder of its page, ${jobUrl(job.jobId)}.`];
     case "awaiting_bond":
       return late
         ? [`The client funded too late for step one to be ready by ${day(job.deadline)}. Give the job up: node ops/hand/concede.ts, which returns the client's payment in full at once. Tell the client the run could not be delivered by the date the letter names, and offer a new job with a new date.`]
@@ -92,7 +92,7 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   await ourJob(reads, job);
   const state = await endingOf(reads, job);
   const terminal = ["accepted", "rejected", "invalid", "silence", "conceded"].includes(state.ending);
-  say(`Job ${job.jobId} (${jobUrl(job.jobId)}): ${state.ending.replace("_", " ")}. Price ${usdg(job.price)}, bond ${usdg(job.bond)}, due ${day(job.deadline)}, ruling open until ${day(state.refundableAt)}.`);
+  say(`${jobName(job.jobId)}, ${jobUrl(job.jobId)}: ${state.ending.replace("_", " ")}. Price ${usdg(job.price)}, bond ${usdg(job.bond)}, due ${day(job.deadline)}, ruling open until ${day(state.refundableAt)}.`);
   for (const line of nextOf(state.ending, job, state)) say(`- ${line}`);
   if (terminal) say(`- What this panel's own wallet on Base did not pay stays in it (${panelWalletOf(values.out)}): no script moves it. Move it yourself; the wallet is never used for another client.`);
   return state;

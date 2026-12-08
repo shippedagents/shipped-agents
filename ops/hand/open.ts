@@ -10,7 +10,7 @@ import { parseArgs } from "node:util";
 import { jobTerms, usdgToUnits } from "@shippedcalls/sdk";
 import { getAddress, isAddress, parseTransaction, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { DEEDS } from "../../src/chain.ts";
-import { carry, connect, day, jobFile, jobUrl, onRegistry, readJob, registryAbi, signerFor, usdg, type HandJob } from "./job.ts";
+import { appNumberOf, carry, connect, day, jobFile, jobName, jobUrl, onRegistry, readJob, registryAbi, signerFor, usdg, type HandJob } from "./job.ts";
 
 export const TITLE = "Shipped Agents job";
 /** The brief on chain: public, so it names no product, and says what the job's evidence is. */
@@ -62,7 +62,8 @@ async function finish(reads: PublicClient, out: string, job: HandJob, chain: str
   }
   if (receipt.status !== "success") throw new Error(`The opening ${hash} failed on chain, so no job was opened by it. Clear it with node ops/hand/open.ts --rpc <rpc> --out ${out} --forget-pending, and open the job again.`);
   const { pending: _pending, ...rest } = job;
-  const done: HandJob = { ...rest, jobId: jobIdIn(receipt.logs, hash), opened: { tx: hash, block: receipt.blockNumber.toString() } };
+  const jobId = jobIdIn(receipt.logs, hash);
+  const done: HandJob = { ...rest, jobId, appNumber: appNumberOf(jobId), opened: { tx: hash, block: receipt.blockNumber.toString() } };
   writeFileSync(jobFile(out), `${JSON.stringify(done, null, 2)}\n`);
   return done;
 }
@@ -98,7 +99,7 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   if (kept) {
     const { reads } = await connect(values.rpc, values.chain);
     const job = await finish(reads, values.out, kept, values.chain, wait, say);
-    say(`\nJob ${job.jobId} is open: ${jobUrl(job.jobId)}. Send the client its id.`);
+    say(`\n${jobName(job.jobId)} is open: ${jobUrl(job.jobId)}. Send the client that page.`);
     return job;
   }
   const client = address(values.client, "client");
@@ -127,9 +128,10 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   const pending = (hash: Hash, raw: Hex) => writeFileSync(jobFile(values.out!), `${JSON.stringify({ jobId: "", client, reviewer, worker, price: price.toString(), bond: bond.toString(), deadline, reviewWindow: REVIEW_WINDOW, opened: { tx: hash, block: "" }, pending: { hash, raw } } satisfies HandJob, null, 2)}\n`);
   const [sent] = await carry([plan], { reads, account, dryRun: values["dry-run"], signed: pending, say });
   if (!sent) return null;
-  const job: HandJob = { jobId: jobIdIn(sent.logs, sent.hash), client, reviewer, worker, price: price.toString(), bond: bond.toString(), deadline, reviewWindow: REVIEW_WINDOW, opened: { tx: sent.hash, block: sent.block.toString() } };
+  const jobId = jobIdIn(sent.logs, sent.hash);
+  const job: HandJob = { jobId, appNumber: appNumberOf(jobId), client, reviewer, worker, price: price.toString(), bond: bond.toString(), deadline, reviewWindow: REVIEW_WINDOW, opened: { tx: sent.hash, block: sent.block.toString() } };
   writeFileSync(jobFile(values.out), `${JSON.stringify(job, null, 2)}\n`);
-  say(`\nJob ${job.jobId} is open: ${jobUrl(job.jobId)}. Send the client its id: the client funds ${usdg(price)} to it, and the reviewer is ${reviewer}.`);
+  say(`\n${jobName(job.jobId)} is open: ${jobUrl(job.jobId)}. Send the client that page: the client funds ${usdg(price)} to it, and the reviewer is ${reviewer}.`);
   return job;
 }
 

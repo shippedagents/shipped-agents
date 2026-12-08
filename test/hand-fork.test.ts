@@ -65,6 +65,10 @@ async function opened() {
   const job = (await open(["--key", worker.file, "--rpc", RPC, "--out", out, "--client", client.account.address, "--reviewer", reviewer.account.address, "--price", "100", "--deadline", new Date((now + 7_200) * 1000).toISOString()], (line) => said.push(line)))!;
   // The registry's fee is read from the chain as it stands, never assumed.
   const fee = Number(await reads.readContract({ address: DEEDS, abi: parseAbi(["function feeBps() view returns (uint16)"]), functionName: "feeBps" }));
+  // On a fork, as on mainnet, the page's number is the registry's id less one, and job.json keeps both.
+  const page = Number(job.jobId) - 1;
+  assert.match(said.join("\n"), new RegExp(`Job No\\. ${String(page).padStart(6, "0")} on the app \\(registry id ${job.jobId}\\) is open: https://app\\.shippedagents\\.com/bonds/${page}\\.`));
+  assert.equal(job.appNumber, page);
   assert.match(said.join("\n"), new RegExp(`fee {6}${fee / 100} percent of what the job pays out, the registry's fee as it stands now`));
   const fund = async () => {
     await usdgTo(client.account.address, "100");
@@ -79,7 +83,7 @@ test("the bond waits until the client's funding is 20 blocks deep, and never goe
   const { worker, out, job, fund } = await opened();
   await usdgTo(worker.account.address, "10");
   await fund();
-  await assert.rejects(bond(["--key", worker.file, "--rpc", RPC, "--out", out], quiet), /funding of job \d+ is not 20 blocks deep yet/);
+  await assert.rejects(bond(["--key", worker.file, "--rpc", RPC, "--out", out], quiet), /funding of Job No\. \d{6} on the app \(registry id \d+\) is not 20 blocks deep yet/);
   await anvilTest.mine({ blocks: 20 });
   // Someone else's funding on top of the client's: the job holds more than its price, so no bond goes in.
   const stranger = person();

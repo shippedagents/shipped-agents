@@ -13,7 +13,7 @@ import type { Combined } from "../sweep/combined.ts";
 import { scheduleOf, startsIn } from "../sweep/panel.ts";
 import type { SweepRecord } from "../sweep/record.ts";
 import { sealPanel, stepOneMarkdown } from "../sweep/seal.ts";
-import { carry, connect, day, jobFile, onRegistry, ourJob, readJob, signerFor, usdg, type HandJob } from "./job.ts";
+import { carry, connect, day, jobFile, jobName, onRegistry, ourJob, readJob, signerFor, usdg, type HandJob } from "./job.ts";
 
 /** The panel's sealed report and step one for its job, sealed on the first call and read back on every one after. */
 export function sealedFor(out: string, job: HandJob, agentId: string, deliveredAt?: number): { sealed: string; stepOne: string; stepOneHash: Hash; fresh: boolean } {
@@ -50,16 +50,16 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   const { values } = parseArgs({ args, options: { key: { type: "string" }, rpc: { type: "string" }, chain: { type: "string" }, out: { type: "string" }, "agent-id": { type: "string", default: "" }, "dry-run": { type: "boolean", default: false } } });
   if (!values.rpc || !values.out) throw new Error("--rpc and --out are required: the endpoint, and the panel's folder with job.json.");
   const job = readJob(values.out);
-  if ((job as HandJob & { evidence?: unknown }).evidence) throw new Error(`Job ${job.jobId}'s step one is on chain already. Read what comes next with ops/hand/status.ts.`);
+  if ((job as HandJob & { evidence?: unknown }).evidence) throw new Error(`${jobName(job.jobId)}: step one is on chain already. Read what comes next with ops/hand/status.ts.`);
   const { address, account } = signerFor({ dryRun: values["dry-run"], key: values.key, job });
   const { reads } = await connect(values.rpc, values.chain);
   const { deed } = await ourJob(reads, job);
-  if (deed.status !== 1) throw new Error(`Job ${job.jobId} is no longer open (status ${deed.status}): read it with ops/hand/status.ts.`);
-  if (deed.balance < BigInt(job.price) + BigInt(job.bond)) throw new Error(`Job ${job.jobId} holds ${usdg(deed.balance)}: post the bond before delivering (ops/hand/bond.ts).`);
+  if (deed.status !== 1) throw new Error(`${jobName(job.jobId)} is no longer open (status ${deed.status}): read it with ops/hand/status.ts.`);
+  if (deed.balance < BigInt(job.price) + BigInt(job.bond)) throw new Error(`${jobName(job.jobId)} holds ${usdg(deed.balance)}: post the bond before delivering (ops/hand/bond.ts).`);
   const now = Number((await reads.getBlock({ blockTag: "latest" })).timestamp);
   const { stepOne, stepOneHash, fresh } = sealedFor(values.out, job, values["agent-id"], now);
   const doc = JSON.parse(stepOne) as DeliveryDocument;
-  say(`${fresh ? "Sealed" : "Read back"} the report for job ${job.jobId} in ${join(values.out, "delivery")}: sealed.json, step-one.json and step-one.md. Step one says the report's fingerprint is ${doc.report.hash}, and its own is ${stepOneHash}.`);
+  say(`${fresh ? "Sealed" : "Read back"} the report for ${jobName(job.jobId)} in ${join(values.out, "delivery")}: sealed.json, step-one.json and step-one.md. Step one says the report's fingerprint is ${doc.report.hash}, and its own is ${stepOneHash}.`);
   say(`${doc.outcome.onTime === false ? `Late: the delivery date was ${day(job.deadline)}.` : `On time for ${day(job.deadline)}.`}\n`);
   await carry([onRegistry("Post step one's hash as the job's evidence", address, "postEvidence", [BigInt(job.jobId), DELIVERY_FORMAT, stepOneHash])], { reads, account, dryRun: values["dry-run"], say });
   if (values["dry-run"]) return;
