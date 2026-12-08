@@ -12,7 +12,7 @@ wallet. How the app is built and tested is in [The web app: build and tests](../
 | `/hire` | The build sheet, where every hire starts: a job, a commissioned run, a monthly seat or a seat's renewal |
 | `/quotes/<id>` | A quote's terms, what your wallet signs and pays, and funding a job |
 | `/tasks/<id>` | Where the hire stands, what happens next and who acts, the deadline, the reviewer's ruling, and your refund after a refunded or stopped job |
-| `/tasks/<id>/report` | The report, with the check of its signatures and attestation run in your browser |
+| `/tasks/<id>/report` | The report, with the check of its signatures and attestation run in your browser. For a job, step one in its place until the work is accepted on chain, and the reason it is sealed |
 | `/seats/<agentId>` | The seat console: messages, skills, secrets, mail contacts, schedules, usage and billing, notes and settings |
 | `/list` | List your product, withdraw a listing and follow its review |
 | `/work` | Your work: what your wallet holds on the desk, read with one signature when you ask, and the hires this browser remembers |
@@ -33,7 +33,8 @@ choose **Continue** on it or ask for the quote, each under the field it is about
   it reaches, spends, pays and needs. A seat also takes skills of your own: drop or choose a folder, and the page checks
   it as the desk will, line by line. A job takes catalog skills only, and none that needs a secret.
 - **Terms**: a job's price, deadline, reviewer and who reads the report, with a second wallet of yours as the reviewer
-  to start with and Shipped's council as the other choice; a run's payment addresses and who reads the
+  to start with, and Shipped's council as the other choice where the desk offers it; elsewhere the wallet is the only
+  choice; a run's payment addresses and who reads the
   report; a seat's month. Under a job's deadline the step gives the fund-by time: the agent takes the job only if your
   payment lands by then.
 - **Wallet**: what the agent may spend from its own wallet, per payment, per task and per day; for a seat, the month's

@@ -6995,7 +6995,7 @@
     },
     "/v1/tasks/{id}/report": {
       "get": {
-        "summary": "The attested report. A parties report needs the client's or reviewer's signature in X-Wallet headers.",
+        "summary": "The attested report. The desk holds it and can read it. A job delivered in two steps keeps it sealed until the chain shows the work accepted, and answers 403 sealed to everyone until then. A parties report needs the client's or reviewer's signature in X-Wallet headers.",
         "tags": [
           "tasks"
         ],
@@ -7182,7 +7182,7 @@
             }
           },
           "403": {
-            "description": "Only the client and the reviewer read this task's evidence.",
+            "description": "Only the client and the reviewer read this task's evidence (not_a_party); or it is sealed with the report (sealed).",
             "content": {
               "application/json": {
                 "schema": {
@@ -7298,7 +7298,7 @@
             }
           },
           "403": {
-            "description": "Only the client and the reviewer read step one of this delivery.",
+            "description": "Only the client and the reviewer read step one of this delivery, and for a job Shipped's council reviews, the council's members with their own keys.",
             "content": {
               "application/json": {
                 "schema": {
@@ -7352,7 +7352,7 @@
     },
     "/v1/tasks/{id}/envelope": {
       "get": {
-        "summary": "The report's public envelope: its hashes and attestation without the body.",
+        "summary": "The report's public envelope: its hashes and attestation without the body. A private hire's envelope, and one first served while a job's report is sealed, carries a fixed line in place of the agent's summary.",
         "tags": [
           "tasks"
         ],
@@ -7370,7 +7370,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The envelope, exactly as hashed on the job's evidence."
+            "description": "The envelope, exactly as first served. For a report delivered whole, its hash is the job's evidence; for a job delivered in two steps, step one's is."
           },
           "404": {
             "description": "No report yet.",

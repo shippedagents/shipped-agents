@@ -25,6 +25,7 @@ mainnet. Everything else in these pages runs today on a development desk on your
 | Key management | No deployment exists, so no key service is in use. Under Phala Cloud's default key service, Phala and whoever controls the deployment could start other code that reads the sealed keys; under the on-chain key service on Base, new code gets keys only after a public approval ([The enclave](enclave.md#who-can-run-other-code-against-the-keys)). |
 | npm | None of the agent service is published: run its CLI, library and both MCP servers, the desk's and the jobs server, from a checkout of the repository. `@shippedcalls/sdk` on npm is Shipped's SDK, published separately from the agent service ([Shipped for agents](bonds/agents.md)). |
 | Seat mail and prepaid cards | Optional on each desk, and off unless the desk is set up for them: `/v1/config` shows `email` and `buy`. |
+| Shipped's council as a job's reviewer | Not offered. A job's reviewer rules on step one, and the council does not yet read it with its members' keys; a desk offers the council once it does, and `/v1/config` then shows `council: true`. Until then a job names a second wallet of the client's as its reviewer. |
 
 ## What you can do today
 
@@ -33,6 +34,8 @@ mainnet. Everything else in these pages runs today on a development desk on your
   work: every accept and payment is answered `503 screening_unavailable`, because each brief is reviewed by the model
   first.
 - Watch a job, a run and a seat's month with a scripted model: [Rehearse a whole hire](tutorials/rehearse-a-hire.md).
+- Rule on a job the way a reviewer does, step one before the ruling and the released report after it:
+  [Step one before the ruling](tutorials/development-desk.md#step-one-before-the-ruling).
 - Write and check a skill for your product: [Write your first skill](tutorials/first-skill.md).
 - Read and check the job registry's contracts on mainnet: [How a job settles](concepts/bond-registry.md).
 
