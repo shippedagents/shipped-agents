@@ -1,0 +1,21 @@
+name: Playwright image
+description: The image the browser jobs run in, from ci/playwright/Dockerfile, refused when its Playwright version is not the one playwright-core is locked at.
+outputs:
+  image:
+    description: The image, pinned by digest.
+    value: ${{ steps.image.outputs.image }}
+runs:
+  using: composite
+  steps:
+    - id: image
+      shell: bash
+      run: |
+        image=$(sed -n 's/^FROM //p' ci/playwright/Dockerfile)
+        [[ "$image" =~ ^mcr\.microsoft\.com/playwright:v([0-9]+\.[0-9]+\.[0-9]+)-noble@sha256:[0-9a-f]{64}$ ]] || { echo "ci/playwright/Dockerfile names no pinned Playwright image: $image"; exit 1; }
+        version=${BASH_REMATCH[1]}
+        for lock in package-lock.json docs-site/package-lock.json; do
+          locked=$(sed -n '/"node_modules\/playwright-core": {/,/}/s/.*"version": "\([^"]*\)".*/\1/p' "$lock" | head -1)
+          [ "$locked" = "$version" ] || { echo "$lock locks playwright-core $locked, and the browser image is Playwright $version: move them together."; exit 1; }
+        done
+        echo "image=$image" >> "$GITHUB_OUTPUT"
+        echo "Browser image: $image"
