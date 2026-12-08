@@ -176,9 +176,10 @@ All notable changes to this project are recorded here. The format follows
 - A job quoted under v2 terms is delivered in two steps. At delivery the desk writes step one
   (`shipped-agents/delivery/v1`, at `/v1/tasks/{id}/delivery` under the report's reading rule), all from the record
   and none from the agent's words: an outcome (on time, settled payments summed per asset, and how many paid calls
-  answered with a success), the delivery time and deadline, the endpoints tried, the count of each checklist section
-  (requests, payments, stuck points, endpoints) with each section's keccak256, each payment with its transaction, and
-  the hashes binding the full report. The agent's summary stays in the report. Its hash is the job's evidence. The client's report check
+  answered with a success), the delivery time and deadline, the count of each checklist section (requests, payments,
+  stuck points, endpoints) with each section's keccak256 salted by 32 random bytes the report keeps, how many sites the
+  requests went to, each payment with its transaction, and the hashes binding the full report. It names no site or
+  path the agent visited. The agent's summary stays in the report. Its hash is the job's evidence. The client's report check
   `delivery` recomputes every section from the report and holds it to step one.
 - A job delivered in two steps keeps its report sealed on every route, to the client and the reviewer too, until the
   worker sees the chain show the work accepted: `/v1/tasks/{id}/report` and its interim evidence answer `403 sealed`
@@ -197,6 +198,9 @@ All notable changes to this project are recorded here. The format follows
 - A reviewer on a CLI from before these changes sees a private hire's fixed envelope line flagged by the report's
   `envelope` check, and step one's hash flagged by its `evidence` check, so it refuses to accept: accepting such a job
   needs the current CLI.
+- A client from before these changes flags the fixed line a sealed job's envelope carries in place of the agent's
+  summary, public jobs included, as a failed `envelope` check on the released report; the current client reads it as
+  the fixed line it is.
 
 ### Removed
 

@@ -15,7 +15,7 @@ import { hireWorld, type HireWorld } from "./hire-world.ts";
 
 // Words that sit only in what step one must not show: a request's body, an answer, a stuck point's text, a payment's
 // purpose and the agent's own summary, where an agent puts its best finding.
-const MARKS = { body: "Pangolin31aa", answer: "Tapir77bc", stuck: "Kiwi90de", purpose: "Dugong12ef", summary: "Narwhal44ab", path: "Okapi55ff" };
+const MARKS = { body: "Pangolin31aa", answer: "Tapir77bc", stuck: "Kiwi90de", purpose: "Dugong12ef", summary: "Narwhal44ab", path: "Okapi55ff", site: "wallaby66gh" };
 
 const dir = mkdtempSync(join(tmpdir(), "sa-delivery-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -31,7 +31,7 @@ function reportWith({ salt = null as `0x${string}` | null, paidCalls = true, stu
   tx.add({ type: "tool_result", id: "c1", name: "http_request", ok: true, output: { status: 201, body: MARKS.answer } });
   tx.add({ type: "tool_call", id: "c2", name: "http_request", input: { url: `https://api.example.com/v1/sellers/${MARKS.path}`, purpose: "First call" } });
   tx.add({ type: "tool_result", id: "c2", name: "http_request", ok: false, output: { status: 402 } });
-  tx.add({ type: "server_tool", name: "web_fetch", input: { url: "https://docs.example.com/start" }, output: { text: MARKS.answer } });
+  tx.add({ type: "server_tool", name: "web_fetch", input: { url: `https://${MARKS.site}.example/start` }, output: { text: MARKS.answer } });
   tx.add({ type: "tool_call", id: "c3", name: "notes_write", input: { name: "plan", text: "Pay, then deliver." } });
   if (paidCalls) {
     const paid = { amount: "0.25 USDG", chain: "Robinhood Chain", to: "0x00000000000000000000000000000000000000a1", mark: "commissioned", status: "settled", tx: `0x${"cd".repeat(32)}` };
@@ -49,9 +49,9 @@ function reportWith({ salt = null as `0x${string}` | null, paidCalls = true, stu
 test("step one counts each checklist section from the report, binds each by its hash, and shows nothing the agent wrote", () => {
   const report = reportWith();
   const doc = deliveryOf(report, 1_800_000_200);
-  assert.deepEqual(doc.counts, { requests: 5, payments: 1, stuck: 1, endpoints: 4 }, "four calls and a fetched page; notes are no request");
-  assert.deepEqual(sectionsOf(JSON.parse(report)).endpoints, ["GET https://api.example.com/v1/quote", `GET https://api.example.com/v1/sellers/${MARKS.path}`, "GET https://docs.example.com/start", "POST https://api.example.com/v1/signup"], "the sealed section holds each endpoint once, with no query");
-  assert.deepEqual(doc.origins, [{ origin: "https://api.example.com", endpoints: 3 }, { origin: "https://docs.example.com", endpoints: 1 }], "step one gives each origin and how many endpoints were tried there, no path");
+  assert.deepEqual(doc.counts, { requests: 5, payments: 1, stuck: 1, endpoints: 4, origins: 2 }, "four calls and a fetched page on two sites; notes are no request");
+  assert.deepEqual(sectionsOf(JSON.parse(report)).endpoints, ["GET https://api.example.com/v1/quote", `GET https://api.example.com/v1/sellers/${MARKS.path}`, `GET https://${MARKS.site}.example/start`, "POST https://api.example.com/v1/signup"], "the sealed section holds each endpoint once, with no query");
+  assert.ok(!canonical(doc).includes("api.example.com"), "step one names no site the agent visited: on a brief that asks which vendors there are, they are the answer");
   assert.deepEqual(doc.delivered, { at: 1_800_000_100, deadline: 1_800_000_200 });
   assert.deepEqual(doc.outcome, { onTime: true, settled: [{ chainId: 4663, asset: "0x0000000000000000000000000000000000000001", amount: "1000000", payments: 1 }], paidCalls: { paid: 2, succeeded: 1 } }, "the desk read each paid call's own answer");
   assert.ok(!("result" in doc), "no line by the agent");
@@ -66,13 +66,10 @@ test("step one counts each checklist section from the report, binds each by its 
   assert.deepEqual(deliveryOf(reportWith({ payments: [] }), 1_800_000_200).outcome.settled, [], "nothing settled, nothing summed");
 });
 
-test("step one lists paths only on the client's own site, and the check holds the report to them", () => {
+test("a step one whose count of sites the report does not bear out fails the check", () => {
   const report = reportWith();
-  const doc = deliveryOf(report, 1_800_000_200, (origin) => origin === "https://docs.example.com");
-  assert.deepEqual(doc.origins, [{ origin: "https://api.example.com", endpoints: 3 }, { origin: "https://docs.example.com", endpoints: 1, paths: ["GET /start"] }]);
-  assert.deepEqual(checkDelivery(canonical(doc), report), []);
-  const claimed = { ...doc, origins: [doc.origins[0]!, { ...doc.origins[1]!, paths: ["GET /pricing"] }] };
-  assert.match(checkDelivery(canonical(claimed), report).join(" "), /The report's requests did not go where step one says they went\./);
+  const doc = deliveryOf(report, 1_800_000_200);
+  assert.deepEqual(checkDelivery(canonical({ ...doc, counts: { ...doc.counts, origins: 3 } }), report), ["Step one counts 3 origins, and the report's requests went to 2."]);
 });
 
 test("each section's hash is salted with the report's own salt, so a short section cannot be confirmed by a guess", () => {

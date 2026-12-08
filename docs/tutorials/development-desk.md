@@ -565,8 +565,8 @@ The reviewer then runs accept or reject.
 ```
 
 The job is delivered in two steps. Until the work is accepted on chain the report is sealed, to the client and the
-reviewer too, and the reviewer rules on step one: what came of the work as the desk reads it from the record, where
-the requests went, a count of each checklist section with its hash, each payment with its transaction, and the report's
+reviewer too, and the reviewer rules on step one: what came of the work as the desk reads it from the record, a count
+of each checklist section with its hash and of the sites the requests went to, each payment with its transaction, and the report's
 hashes ([Step one of a job](../hire/reports.md#step-one-of-a-job)). The reviewer reads it with its own wallet:
 
 ```sh
@@ -577,13 +577,10 @@ SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- report 9e7028f1-5c6b-4e89-98b6-e
 Step one of task 9e7028f1-5c6b-4e89-98b6-e91aa81e93dd, what the reviewer rules on
 
 Delivered    2026-11-30 19:27:50Z, by the deadline 2026-12-02 19:25:12Z
-Requests     0, to 0 endpoints
+Requests     0, to 0 endpoints on 0 sites
 Settled      0.25 USDG in 1 payment
 Stuck        1 place
 Report hash  0x5d0b41a7e1c4f0b8a3d2e9c6b7f1a0d4e8c2b6a9f3d7e1c5b9a3f7d1e5c9b3a7
-
-Where the requests went:
-  Nowhere
 
 Payments the agent made:
   settled        0.25 USDG to 0x251ABa89be997CF95d5062822044161BAB6a44BF  earned  0x7867b5f21b5a3e847028b3bd0530f25292f09ed66af76ff395ea121c73fab4e9
