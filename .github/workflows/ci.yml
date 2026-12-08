@@ -19,6 +19,26 @@ env:
   FOUNDRY_SHA256: 37b45855232e57624d90113b049ca54f0c92055bb5c1997fcbdc3076c7b89c10
 
 jobs:
+  # The image the browser jobs run in, read from ci/playwright/Dockerfile, which Dependabot keeps up to date.
+  browser-image:
+    name: Browser image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions
+            ci/playwright
+            package-lock.json
+            docs-site/package-lock.json
+          sparse-checkout-cone-mode: false
+      - id: image
+        uses: ./.github/actions/playwright-image
+
   typecheck:
     name: Typecheck
     runs-on: ubuntu-24.04
@@ -38,7 +58,7 @@ jobs:
   test:
     name: Unit tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -52,8 +72,17 @@ jobs:
           version: ${{ env.FOUNDRY_VERSION }}
           sha256: ${{ env.FOUNDRY_SHA256 }}
       - run: npm ci --ignore-scripts
+      # Chromium alone, kept between runs by playwright-core's version. Its system libraries are on the runner's image
+      # already, with its Chrome, so nothing comes from apt; the doc-command tests need the runner's jq too, which the
+      # browser image lacks, so this job stays on the runner.
+      - name: Keep the Chromium that playwright-core expects
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: chromium-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
       - name: Install the Chromium that playwright-core expects
-        run: npx playwright-core install --with-deps chromium
+        timeout-minutes: 3
+        run: npx playwright-core install chromium
       # The fork tests run in the fork job below. The dstack simulator test needs a 0.6 simulator
       # (DSTACK_SIMULATOR_ENDPOINT), so it skips here with that reason: dstack publishes no simulator binary, and
       # building one compiles dstack's Rust workspace from source, minutes on a cold cache for a test of seconds.
@@ -62,9 +91,13 @@ jobs:
   # The web app's flows in the two engines besides Chromium, which the unit job runs them in.
   browsers:
     name: Web app in ${{ matrix.engine }}
+    needs: browser-image
     runs-on: ubuntu-24.04
-    # WebKit's system packages come from apt, and on a slow mirror that install alone has run past ten minutes.
-    timeout-minutes: 25
+    # Playwright's own image carries each browser and its system packages, so no install waits on an apt mirror.
+    container:
+      image: ${{ needs.browser-image.outputs.image }}
+    # The tests take about five minutes; the image takes one or two to pull.
+    timeout-minutes: 12
     strategy:
       fail-fast: false
       matrix:
@@ -82,11 +115,11 @@ jobs:
           version: ${{ env.FOUNDRY_VERSION }}
           sha256: ${{ env.FOUNDRY_SHA256 }}
       - run: npm ci --ignore-scripts
-      - name: Install the ${{ matrix.engine }} that playwright-core expects
-        run: npx playwright-core install --with-deps ${{ matrix.engine }}
       - run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/web-browser.test.ts test/web-dev-wallet.test.ts test/web-boundary.test.ts test/web-mail.test.ts test/web-phone.test.ts test/web-a11y.test.ts test/web-endings.test.ts
         env:
           WEB_BROWSER: ${{ matrix.engine }}
+          # The container runs as root, and Firefox refuses a home it does not own.
+          HOME: /root
 
   web:
     name: Web build

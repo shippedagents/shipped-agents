@@ -15,7 +15,7 @@
     "axe-core": "4.14.1",
     "cspell": "10.6.0",
     "mermaid": "12.4.0",
-    "playwright-core": "1.65.1"
+    "playwright-core": "1.65.2"
   },
   "description": "The documentation site for Shipped Agents, built from the repository's docs/ folder.",
   "engines": {
