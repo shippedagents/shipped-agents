@@ -1,7 +1,10 @@
 // End-to-end rehearsal on an anvil fork of Robinhood Chain mainnet, against the live ERC-8004 Identity Registry, the
 // live Shipped job registry and live USDG. Nothing is sent to a real network: every sender is a fresh key or impersonated.
 //
-//   node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts [--only <name>,<name>] [--list]
+//   node --disable-warning=ExperimentalWarning ops/rehearse-fork.ts [--only <name>,<name>] [--list] [--out <file>]
+//
+// This runs the scenarios on one fork. `npm run rehearse:fork` runs them in groups, each on a fresh fork
+// (ops/rehearse-groups.ts), since a public endpoint stops serving a fork's block about ten minutes after it is forked.
 //
 // FORK_RPC_URL names the Robinhood Chain mainnet endpoints to fork, comma-separated and never printed; the SDK's public
 // ones when it is not set. ANVIL_BIN names the anvil to start; CI pins 1.5.1, the version tested on a Robinhood Chain
@@ -19,7 +22,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { serve } from "@hono/node-server";
 import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, formatUnits, getAddress, http, keccak256, parseAbi, parseAbiItem, parseEther, parseUnits, stringToBytes, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -53,7 +56,7 @@ import { checkSkill, toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { token3009Abi, token3009Runtime } from "../test/fixtures/token3009.ts";
 import { bytesText, leaks, routePaths } from "./marker-scan.ts";
-import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkStale, forkTrouble, portFree, startFork } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
 
 // The desk's agents pay on the home chain only; the rotation on Base starts a desk of its own that pays there too.
@@ -86,6 +89,11 @@ const deedsAbi = parseAbi([
 const only = (() => {
   const at = process.argv.indexOf("--only");
   return at >= 0 ? new Set((process.argv[at + 1] ?? "").split(",").filter(Boolean)) : null;
+})();
+/** Where the results go: ops/out/rehearse-fork.json unless `--out` names a file, as the group runner does for each group. */
+const outFile = (() => {
+  const at = process.argv.indexOf("--out");
+  return at >= 0 ? process.argv[at + 1]! : join(OUT, "rehearse-fork.json");
 })();
 
 // The scenarios run against the desk and the fork set up below.
@@ -2049,25 +2057,33 @@ async function renew(holder: PrivateKeyAccount, seatId: string, brief = "Answer 
 }
 
 
-const results: { name: string; ok: boolean; seconds: number; line: string }[] = [];
+/** `fork` marks a failure the fork or its RPC caused, which a fresh fork may not meet; ops/rehearse-groups.ts retries those. */
+const results: { name: string; ok: boolean; seconds: number; line: string; fork: boolean }[] = [];
 for (const scenario of scenarios.filter((s) => !only || only.has(s.name))) {
   const at = performance.now();
   let line: string;
   let ok = true;
+  let fork = false;
   try {
     line = await scenario.run();
   } catch (error) {
     ok = false;
-    line = forkTrouble(String(error)) ?? (error as Error).stack ?? String(error);
+    const said = (error as Error).stack ?? String(error);
+    // A stale fork also fails scenarios in other ways (a balance read as nothing, a seat agent never ready), so a
+    // failure on a fork that has gone stale by then counts as the fork's, with what the scenario met kept after it.
+    const trouble = forkTrouble(String(error)) ?? forkTrouble(said);
+    const stale = trouble ? null : await forkStale(PORT);
+    fork = trouble !== null || stale !== null;
+    line = trouble ?? (stale ? `${forkTrouble(stale)} The scenario met: ${String(error).split("\n")[0]}` : said);
   }
-  results.push({ name: scenario.name, ok, seconds: Math.round((performance.now() - at) / 1000), line });
+  results.push({ name: scenario.name, ok, seconds: Math.round((performance.now() - at) / 1000), line, fork });
   console.log(`${ok ? "PASS" : "FAIL"} ${scenario.name} (${results.at(-1)!.seconds} s): ${line}`);
 }
 
 Date.now = real;
 const seconds = Math.round((performance.now() - started) / 1000);
-mkdirSync(OUT, { recursive: true });
-writeFileSync(join(OUT, "rehearse-fork.json"), JSON.stringify({ at: new Date().toISOString(), registry, agentId: agent.id.toString(), seconds, results }, null, 2));
+mkdirSync(dirname(outFile), { recursive: true });
+writeFileSync(outFile, JSON.stringify({ at: new Date().toISOString(), registry, agentId: agent.id.toString(), seconds, results }, null, 2));
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length} of ${results.length} scenarios passed in ${seconds} s${failed.length ? `; failed: ${failed.map((r) => r.name).join(", ")}` : ""}`);
 server.close();
