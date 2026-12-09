@@ -7,7 +7,7 @@ import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/
 import { USDG } from "../src/chain.ts";
 import { BASE, chainRegistry, domainOf, USDC_BASE } from "../src/chains.ts";
 import { ledger, LedgerError } from "../src/ledger.ts";
-import { firstLog, REORG_SECONDS, resolve, strictSigner } from "../src/payments.ts";
+import { firstLog, passHeads, REORG_SECONDS, resolve, strictSigner } from "../src/payments.ts";
 import { policyOf, type AssetRule } from "../src/policy.ts";
 import type { ActiveSkill } from "../src/tools.ts";
 import { baseOffer, cleanup, context, dataSkill, mockSeller, offer, output, seller, settleOnChain, tempDir, USDC_RULE, USDG_RULE } from "./tool-world.ts";
@@ -134,20 +134,14 @@ test("a seller that changes payTo after the 402 gets one signature, to the payee
   assert.equal(paidOf(claimed)?.status, "sent", "a settlement claimed on another network is checked on the payment's own chain");
 });
 
-test("an authorization the chain shows used is settled in the transaction that used it, and stays open until that is found", async () => {
+test("an authorization used at a block no reorganisation will change is settled in the transaction that used it, read in spans the endpoint takes", async () => {
   const shop = mockSeller([offer({ amount: "1000000" })], null);
   const { call, book, ctx } = context({}, { seller: shop });
   await call("http_request", ask);
   const entry = book.payments()[0]!;
   const tx = `0x${"9a".repeat(32)}` as Hash;
   settleOnChain(4663, tx, shop.seen[0]!);
-
   const getLogs = ctx.reads.getLogs;
-  ctx.reads.getLogs = (async () => []) as never;
-  const unfound = await resolve(ctx.reads, book, entry, ctx.account.address);
-  assert.deepEqual([unfound.status, book.status(entry.seq).status], ["used", "used"], "used, with no transaction found: counted, and never settled without one");
-  assert.match(unfound.detail, /used the signed authorization.*not found yet/);
-
   const spans: bigint[] = [];
   ctx.reads.getLogs = (async (args: { fromBlock: bigint; toBlock: bigint }) => {
     spans.push(args.toBlock - args.fromBlock + 1n);
@@ -155,43 +149,34 @@ test("an authorization the chain shows used is settled in the transaction that u
     return getLogs(args as never);
   }) as never;
   const found = await resolve(ctx.reads, book, entry, ctx.account.address);
-  assert.deepEqual([found.status, found.tx, book.status(entry.seq).tx], ["settled", tx, tx], "an endpoint that limits log ranges is read in smaller ones");
+  assert.deepEqual([found.status, found.tx, book.status(entry.seq).tx], ["settled", tx, tx]);
   assert.ok(spans.some((n) => n > 8n) && spans.at(-1)! <= 8n);
 });
 
-test("a used authorization whose transaction is not found is recorded as used, and settles once the transaction is found", async () => {
+test("a use at a block no reorganisation will change with no transaction found is final as used, and is not read again", async () => {
   const shop = mockSeller([offer({ amount: "1000000" })], null);
   const { call, book, ctx } = context({}, { seller: shop });
   await call("http_request", ask);
   const entry = book.payments()[0]!;
-  const tx = `0x${"9b".repeat(32)}` as Hash;
-  settleOnChain(4663, tx, shop.seen[0]!);
-  const getLogs = ctx.reads.getLogs;
+  settleOnChain(4663, `0x${"9b".repeat(32)}` as Hash, shop.seen[0]!);
   ctx.reads.getLogs = (async () => {
     throw new Error("method eth_getLogs is not available on this endpoint");
   }) as never;
-  const readAt: unknown[] = [];
-  const readContract = ctx.reads.readContract;
-  ctx.reads.readContract = (async (args: { blockNumber?: bigint }) => {
-    readAt.push(args.blockNumber);
-    return readContract(args as never);
-  }) as never;
   const outcome = await resolve(ctx.reads, book, entry, ctx.account.address);
-  assert.deepEqual([outcome.status, book.status(entry.seq).status], ["used", "used"], "the money moved: neither open as unused nor settled without its transaction");
-  assert.deepEqual(readAt, [16n], "used is read at the latest block, by its number");
-  assert.equal(book.payments()[0]!.status, "used");
-  ctx.reads.getLogs = getLogs;
-  const later = await resolve(ctx.reads, book, book.payments()[0]!, ctx.account.address);
-  assert.deepEqual([later.status, book.status(entry.seq).tx], ["settled", tx]);
+  assert.deepEqual([outcome.status, book.status(entry.seq).status, book.payments()[0]!.status], ["used", "used", "used"]);
+  ctx.reads.readContract = (async () => {
+    throw new Error("read again");
+  }) as never;
+  assert.equal((await resolve(ctx.reads, book, book.payments()[0]!, ctx.account.address)).status, "used");
 });
 
 /**
  * A chain as resolve reads it, by hand: block 10,000 is the latest, at `latest`, and every block before it is
  * `blockTime` seconds older than the next; the node's safe block is the one at `safe` (or the latest itself with
  * `safeAtLatest`, or none with `safeTag: false`). `used` says, for a block, whether the authorization is used there.
- * No receipts and no logs; `broken` is a node whose state reads fail.
+ * No receipts; the logs show `use`, if given; `broken` is a node whose state reads fail.
  */
-function chainAt({ latest, safe, used = () => false, blockTime = 0.2, safeTag = true, safeAtLatest = false, broken = false }: { latest: number; safe: number; used?: (block: bigint) => boolean; blockTime?: number; safeTag?: boolean; safeAtLatest?: boolean; broken?: boolean }) {
+function chainAt({ latest, safe, used = () => false, blockTime = 0.2, safeTag = true, safeAtLatest = false, broken = false, use = null }: { latest: number; safe: number; used?: (block: bigint) => boolean; blockTime?: number; safeTag?: boolean; safeAtLatest?: boolean; broken?: boolean; use?: { tx: Hash; block: bigint } | null }) {
   const blocks: unknown[] = [];
   const states: bigint[] = [];
   // A block carries the whole second it was made in, so blocks under a second apart share one.
@@ -215,7 +200,7 @@ function chainAt({ latest, safe, used = () => false, blockTime = 0.2, safeTag = 
     getTransactionReceipt: async () => {
       throw new TransactionReceiptNotFoundError({ hash: `0x${"00".repeat(32)}` });
     },
-    getLogs: async () => [],
+    getLogs: async (args: { fromBlock: bigint; toBlock: bigint }) => (use && args.fromBlock <= use.block && use.block <= args.toBlock ? [{ transactionHash: use.tx, blockNumber: use.block }] : []),
   };
   return { reads: reads as unknown as PublicClient, blocks, states };
 }
@@ -269,28 +254,42 @@ test("where a node serves no safe block, or names the latest as safe, the first 
     assert.equal(behind.blocks.at(-1), expected, `${blockTime} s blocks: found by time, not by a count of blocks`);
     const past = chainAt({ latest: validBefore + 901, safe: validBefore, safeAtLatest: true, blockTime });
     assert.equal((await resolve(past.reads, book, entry, agent)).status, "failed", `${blockTime} s blocks: a safe block at the latest is not taken`);
-    assert.deepEqual(past.states, [10_000n, expected], "its state read at the latest block, then at the one found by time");
+    assert.deepEqual(past.states, [expected, 10_000n], "its state read at the block found by time, then at the latest");
   }
 });
 
-test("a use a reorganisation undoes opens the payment again, and only a use at a safe block past the expiry is for good", async () => {
+test("a use only the latest block shows stays sent, kept with its transaction; a reorganisation undoes it; only the safe block makes it final", async () => {
   const { book, entry, agent, validBefore } = await signedPayment();
-  // The latest block shows it used; the safe block is not yet past the expiry.
-  assert.equal((await resolve(chainAt({ latest: validBefore - 60, safe: validBefore - 90, used: () => true }).reads, book, entry, agent)).status, "used");
-  assert.equal(book.status(entry.seq).status, "used");
-  // A reorganisation drops the seller's transaction: the latest block shows it unused again.
-  assert.equal((await resolve(chainAt({ latest: validBefore - 30, safe: validBefore - 60 }).reads, book, entry, agent)).status, "sent");
-  assert.equal(book.status(entry.seq).status, "sent", "no longer counted as collected");
-  // The expiry passes with the nonce unused at a safe block: it fails.
-  assert.equal((await resolve(chainAt({ latest: validBefore + 600, safe: validBefore + 1 }).reads, book, entry, agent)).status, "failed");
+  const tx = `0x${"5e".repeat(32)}` as Hash;
+  // The latest block shows the use, in a transaction at block 9,999; the safe block, at 9,550, does not.
+  const seen = await resolve(chainAt({ latest: validBefore - 60, safe: validBefore - 150, used: (n) => n >= 9_999n, use: { tx, block: 9_999n } }).reads, book, entry, agent);
+  assert.deepEqual([seen.status, book.status(entry.seq).status, book.status(entry.seq).tx, book.payments()[0]!.status], ["sent", "sent", tx, "sent"], "not settled, and nothing built from the ledger calls it collected");
+  // A reorganisation drops the seller's transaction: unused at the latest block and the safe one.
+  assert.equal((await resolve(chainAt({ latest: validBefore - 30, safe: validBefore - 120 }).reads, book, entry, agent)).status, "sent");
+  assert.equal((book.status(entry.seq).sent as { used?: string }).used, undefined, "no longer seen used");
+  // The use comes back, and a safe block at or above its transaction's block makes it final: settled in it.
+  const final = await resolve(chainAt({ latest: validBefore - 10, safe: validBefore - 20, used: (n) => n >= 9_900n, use: { tx, block: 9_900n } }).reads, book, entry, agent);
+  assert.deepEqual([final.status, book.status(entry.seq).tx], ["settled", tx]);
+});
 
-  const other = await signedPayment();
-  const chain = chainAt({ latest: other.validBefore + 600, safe: other.validBefore + 1, used: () => true });
-  assert.equal((await resolve(chain.reads, other.book, other.entry, other.agent)).status, "used");
-  assert.deepEqual(chain.states, [10_000n, 10_000n - 2_995n], "read at the latest block, then at the safe one");
-  const after = chainAt({ latest: other.validBefore + 900, safe: other.validBefore + 300, used: () => false });
-  assert.equal((await resolve(after.reads, other.book, other.entry, other.agent)).status, "used", "a use at a safe block past the expiry is final");
-  assert.deepEqual([after.blocks, after.states], [[], []], "and is not read again");
+test("a use at the safe block is final at once, however long the authorization would have stayed valid", async () => {
+  const { book, entry, agent, validBefore } = await signedPayment();
+  const outcome = await resolve(chainAt({ latest: validBefore - 500, safe: validBefore - 600, used: () => true }).reads, book, entry, agent);
+  assert.deepEqual([outcome.status, book.status(entry.seq).status], ["used", "used"], "the safe block is ten minutes before the expiry");
+});
+
+test("one pass reads each chain's latest and safe blocks once for every payment, and a payment's search start is kept", async () => {
+  const first = await signedPayment();
+  const second = await signedPayment();
+  const chain = chainAt({ latest: first.validBefore - 60, safe: first.validBefore - 150, used: (n) => n >= 9_999n });
+  const heads = passHeads();
+  await resolve(chain.reads, first.book, first.entry, first.agent, { heads });
+  await resolve(chain.reads, second.book, second.entry, second.agent, { heads });
+  assert.deepEqual([chain.blocks.filter((b) => b === "latest").length, chain.blocks.filter((b) => b === "safe").length], [1, 1]);
+  assert.equal(typeof (first.book.status(first.entry.seq).sent as { from?: number }).from, "number", "the block the search starts at is kept with the payment");
+  const next = chainAt({ latest: first.validBefore - 50, safe: first.validBefore - 140, used: (n) => n >= 9_999n });
+  await resolve(next.reads, first.book, first.entry, first.agent);
+  assert.deepEqual(next.blocks, ["latest", "safe"], "the next pass finds no block by time again");
 });
 
 test("a busy log endpoint is waited out, longer each time, without narrowing the span", async () => {

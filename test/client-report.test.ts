@@ -221,8 +221,8 @@ test("a payment still open when the report was made is said as it stood: collect
   const report = { deliverable: { payments: [payment("used"), payment("sent"), payment("pending"), payment("settled")], engagementId: null, jobId: null, agentId: "1" } } as unknown as Report;
   const { warnings } = await chainChecks("", "", report, "public", { reads: {} as never, chainId: 4663, registry: "0x0000000000000000000000000000000000000000" });
   assert.deepEqual(warnings, [
-    "A payment of 1000 to 0x00000000000000000000000000000000000000b1 was collected: the chain showed its authorization used, and its transaction was not found yet when the report was made.",
-    "A payment of 1000 to 0x00000000000000000000000000000000000000b1 was signed and handed to the seller, not yet used when the report was made.",
+    "A payment of 1000 to 0x00000000000000000000000000000000000000b1 was collected: the chain showed its authorization used, and no transaction that used it was found when the report was made.",
+    "A payment of 1000 to 0x00000000000000000000000000000000000000b1 was signed and handed to the seller, and not shown used when the report was made.",
     "A payment of 1000 to 0x00000000000000000000000000000000000000b1 was authorized and not yet signed when the report was made.",
   ]);
 });

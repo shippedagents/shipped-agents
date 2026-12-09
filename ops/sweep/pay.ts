@@ -259,28 +259,30 @@ const SETTLE_SPAN = 6_000n;
 export const EXPIRY_MARGIN = 120;
 
 /**
- * What became of each signed payment, from Base itself. Its authorization's state, read at the chain's latest block,
- * decides. Used: the payment is settled, with the transaction that used it when a search of the logs finds it. Unused:
- * it stays signed until this clock is past its expiry by the margin and a block no reorganisation will change is past
- * it too, and from there on it can never be used. A log search the endpoint refuses decides nothing.
+ * What became of each signed payment, from Base itself, read at a block no reorganisation will change (read once for
+ * the pass). Used there: the payment is settled, with the transaction that used it when a search of the logs up to that
+ * block finds it. Unused there: it stays signed until this clock is past its expiry by the margin and that block is past
+ * it too, and from there on it can never be used. A use only the latest block shows stays signed, and counts. A log
+ * search the endpoint refuses decides nothing.
  */
 export async function settle(ledger: PayLedger, reads: Pick<PublicClient, "getLogs" | "readContract" | "getBlock">, payer: Address, now = Math.floor(Date.now() / 1000)): Promise<Paid[]> {
-  const head = await reads.getBlock({ blockTag: "latest" });
-  for (const entry of ledger.entries().filter((e) => e.status === "signed")) {
-    const spent = await reads.readContract({ address: USDC_BASE, abi: AUTHORIZATION_STATE, functionName: "authorizationState", args: [payer, entry.nonce], blockNumber: head.number });
+  const open = ledger.entries().filter((e) => e.status === "signed");
+  if (!open.length) return ledger.entries();
+  const safe = await safeBlock(reads, await reads.getBlock({ blockTag: "latest" }));
+  for (const entry of open) {
+    const spent = await reads.readContract({ address: USDC_BASE, abi: AUTHORIZATION_STATE, functionName: "authorizationState", args: [payer, entry.nonce], blockNumber: safe.number });
     if (spent) {
-      const tx = await usedIn(reads, payer, entry, head.number).catch(() => null);
+      const tx = await usedIn(reads, payer, entry, safe.number).catch(() => null);
       ledger.update(entry.nonce, tx ? { status: "settled", tx } : { status: "settled" });
       continue;
     }
-    if (now <= entry.validBefore + EXPIRY_MARGIN || head.timestamp < BigInt(entry.validBefore)) continue;
-    if ((await safeBlock(reads, head)).timestamp < BigInt(entry.validBefore)) continue;
+    if (now <= entry.validBefore + EXPIRY_MARGIN || safe.timestamp < BigInt(entry.validBefore)) continue;
     ledger.update(entry.nonce, { status: "unused" });
   }
   return ledger.entries();
 }
 
-/** The transaction that used a payment's authorization, in the blocks after the run began, read in spans the endpoint takes. */
+/** The transaction that used a payment's authorization, from the block before it was signed up to `head`, read in spans the endpoint takes. */
 async function usedIn(reads: Pick<PublicClient, "getLogs">, payer: Address, entry: Paid, head: bigint): Promise<Hash | null> {
   // The block was read before the payment was signed, so its transaction can only come after it.
   const from = BigInt(entry.block) + 1n;

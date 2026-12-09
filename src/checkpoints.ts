@@ -79,8 +79,9 @@ function publicBody(agentId: string, entry: Entry, key: Uint8Array): Body {
       scope: mac(key, `scope:${agentId}:${entry.scope}`),
     };
   }
-  // An authorization the chain shows used, its transaction not found yet: the money moved. Earlier entries carry no field.
-  if (entry.type === "sent") return { ...base, type: "sent", ref: entry.ref, tx: (entry as { tx?: Hash }).tx ?? null, ...((entry as { used?: unknown }).used ? { used: true as const } : {}) };
+  // An authorization used at a block no reorganisation will change, its transaction not found: the money moved for good.
+  // A use only the latest block shows can still be undone, so it is not published. Earlier entries carry no field.
+  if (entry.type === "sent") return { ...base, type: "sent", ref: entry.ref, tx: (entry as { tx?: Hash }).tx ?? null, ...((entry as { used?: unknown }).used === "final" ? { used: true as const } : {}) };
   if (entry.type === "settled") return { ...base, type: "settled", ref: entry.ref, tx: entry.tx };
   return { ...base, type: "failed", ref: entry.ref, reason: commitment(key, `reason:${agentId}:${entry.seq}`, entry.reason) };
 }
@@ -281,7 +282,7 @@ export interface SkillChain {
 /** For a record kept with no skill chain, as a desk's numbers page keeps one: every head is the empty chain's. */
 const NO_SKILLS: SkillChain = { head: () => EMPTY_SKILLS, export: () => "" };
 
-/** `used`: the chain shows the authorization used, so the money moved, and its transaction is not found yet. */
+/** `used`: a block no reorganisation will change shows the authorization used, so the money moved, and no transaction that used it is found. */
 export type PaymentStatus = "pending" | "sent" | "used" | "settled" | "failed";
 
 export interface RecordPayment {

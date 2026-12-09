@@ -158,15 +158,17 @@ Every step of every payment is appended to the agent's ledger, and each entry ha
   transfer the node refused and does not have, a transfer whose nonce another transaction from the wallet took, a
   payment that was never signed or never sent, or an authorization that expired unused. A failed payment stops
   counting.
-- An x402 payment's outcome is read from its authorization's state on the token. Used at the chain's latest block, it
-  settles in the transaction that used it, which is looked for first in the transaction the seller named and then in
-  the chain's logs. Until one is found it is `used`: the money moved, it keeps counting, the agent's public ledger and
-  its page show it so (as paid), and it is read again on every pass, since a reorganisation can still drop the
-  seller's transaction and open it again. Its outcome is final once a block no reorganisation will change is at or
-  past the authorization's expiry: the node's `safe` block, or, where the node serves none or names one at or past the
-  latest, the first block 15 minutes before the latest's time. The state at that block decides: used stays used for
-  good, unused fails. So neither a node behind the chain nor the desk's own clock can fail a payment the seller
-  collected.
+- An x402 payment's outcome is read from its authorization's state on the token, and only a block no reorganisation
+  will change makes it final: the node's `safe` block, or, where the node serves none or names one at or past the
+  latest, the first block 15 minutes before the latest's time. Used there, the payment is final at once, however long
+  the authorization would have stayed valid: it settles in the transaction that used it (found first in the transaction
+  the seller named, then in the chain's logs, at or below that block), or, with none found, it is `used` for good, the
+  money having moved. Unused there, it fails only once that block is at or past the authorization's expiry. A use
+  only the latest block shows is seen, not final: the payment stays `sent` (on the ledger, in a report and on the
+  public pages), keeps counting, keeps the transaction found for it, and is read again on the next pass, since a
+  reorganisation can still undo it. Each pass reads every chain's latest and safe blocks once for all its open payments,
+  and a payment keeps the block its transaction search starts at. So neither a node behind the chain nor the desk's
+  own clock can fail a payment the seller collected.
 - A transfer whose broadcast gets no clear answer (a timeout, a dropped connection) stays `sent` and keeps counting
   against every cap. It settles once the chain shows one of its versions mined, and fails once another transaction
   from the wallet has taken its nonce. The tool tells the model the outcome is unknown (`outcome_unknown`), so it does
