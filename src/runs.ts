@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { keccak256, stringToBytes, type Hash } from "viem";
+import { canonical } from "@shippedcalls/sdk";
 import type { BetaMessageParam, BetaToolUnion } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { TurnUsage } from "./prices.ts";
 import type { Sealer } from "./seal.ts";
@@ -21,6 +22,9 @@ create index if not exists run_usage_agent on run_usage(agent_id, at);
 create table if not exists interim_evidence (
   task_id text not null, n integer not null, call text not null, document text not null, hash text not null,
   uri text not null, tx text, at integer not null, primary key (task_id, n)
+);
+create table if not exists report_readings (
+  task_id text not null, delivery text not null, reading blob not null, at integer not null, primary key (task_id, delivery)
 );
 `;
 
@@ -67,8 +71,11 @@ export interface FrozenRequest {
 
 const now = () => Math.floor(Date.now() / 1000);
 
+/** What a reading of a delivery is stored under: the delivery as the agent called deliver with it. */
+export const deliveryHash = (delivery: unknown): Hash => keccak256(stringToBytes(canonical(delivery)));
+
 /**
- * Checkpoints, deliveries and interim evidence for runs. The conversation holds the client's brief and everything the
+ * Checkpoints, deliveries, interim evidence and report readings for runs. The conversation holds the client's brief and everything the
  * agent read, so it is sealed with the enclave's key; the label binds each blob to its task and column.
  */
 /** Whether a task's run recorded a delivery, read without opening it: the desk's operator commands need no sealer. */
@@ -144,6 +151,21 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
     evidenceDocument: (taskId: string, n: number) => (db.prepare("select document from interim_evidence where task_id = ? and n = ?").get(taskId, n) as { document: string } | undefined)?.document ?? null,
     clear: (taskId: string) => set(taskId, "state", null),
     /**
+     * The reading stored for a delivery, so a restart reuses it rather than reading the same report again: an attempt
+     * whose reading was stored is never taken as unread.
+     */
+    reading<T>(taskId: string, delivery: Hash): T | null {
+      const r = db.prepare("select reading from report_readings where task_id = ? and delivery = ?").get(taskId, delivery) as { reading: Uint8Array } | undefined;
+      return r ? (JSON.parse(sealer.open(r.reading, `run:${taskId}:reading:${delivery}`).toString("utf8")) as T) : null;
+    },
+    /** Stores a reading of a delivery. The first stored is kept: false when one already was. */
+    storeReading(taskId: string, delivery: Hash, reading: unknown, at = now()): boolean {
+      const sealed = sealer.seal(Buffer.from(JSON.stringify(reading)), `run:${taskId}:reading:${delivery}`);
+      return Number(db.prepare("insert into report_readings (task_id, delivery, reading, at) values (?, ?, ?, ?) on conflict do nothing").run(taskId, delivery, sealed, at).changes) === 1;
+    },
+    /** How many of this task's deliveries were read: a report gets at most MAX_READINGS. */
+    readings: (taskId: string) => Number((db.prepare("select count(*) as n from report_readings where task_id = ?").get(taskId) as { n: number }).n),
+    /**
      * Deletes these tasks' sealed checkpoints and deliveries with the rest of their run rows, for a seat release.
      * Without a row the worker never takes the task up again, so nothing is remembered for it afterwards.
      */
@@ -151,15 +173,17 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
       for (const id of taskIds) {
         db.prepare("delete from runs where task_id = ?").run(id);
         db.prepare("delete from interim_evidence where task_id = ?").run(id);
+        db.prepare("delete from report_readings where task_id = ?").run(id);
       }
     },
-    /** How many of these tasks still have a run row or interim evidence. */
+    /** How many of these tasks still have a run row, interim evidence or a stored reading. */
     remembered(taskIds: readonly string[]): number {
       if (taskIds.length === 0) return 0;
       const marks = taskIds.map(() => "?").join(",");
       const runsLeft = (db.prepare(`select count(*) as n from runs where task_id in (${marks})`).get(...taskIds) as { n: number }).n;
       const interimLeft = (db.prepare(`select count(*) as n from interim_evidence where task_id in (${marks})`).get(...taskIds) as { n: number }).n;
-      return Number(runsLeft) + Number(interimLeft);
+      const readingsLeft = (db.prepare(`select count(*) as n from report_readings where task_id in (${marks})`).get(...taskIds) as { n: number }).n;
+      return Number(runsLeft) + Number(interimLeft) + Number(readingsLeft);
     },
   };
 }

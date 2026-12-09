@@ -22,6 +22,7 @@ import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
 import { memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
+import { checksReserve, wrapUpAt } from "./checkclock.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
@@ -267,7 +268,7 @@ export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unm
   return `${stopped} Nothing was delivered.`;
 }
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, reportReadings = 0, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
   const now = clock;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -676,7 +677,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A job's acceptance checks run after its work and before its deadline, so the work ends early enough for all of them.
     const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax) : 0;
     const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin - checks : Infinity);
-    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: Math.floor(startedAt + (cutoff - startedAt) * 0.8), deadline };
+    // A report its checks can send back needs the time to be rewritten and read again, so the wrap-up comes that much earlier.
+    const reserve = reportChecked(task, terms) ? checksReserve({ readings: reportReadings, rewrite: true }) : 0;
+    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline };
   }
 
   async function work(task: TaskRow, agent: Agent) {
@@ -704,6 +707,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /** A hire worked in a workroom: a run or job whose terms ask for one. Never a seat. */
   const roomyOf = (task: TaskRow, terms = termsOf(task)) => terms.workroom === true && task.product !== "seat";
+  /**
+   * A commissioned run's report goes to the product's team, so what it states is checked against its record first. A
+   * scripted desk's report is the script's, canned and labelled so: there is no model's reading to check. A workroom
+   * hire's is not checked either: its own commands are in the record, and a command can print any claim it likes, so the
+   * record could back anything. Its report claims nothing about a check; what it says of the record is the record's
+   * sentence.
+   */
+  const reportChecked = (task: TaskRow, terms: Terms) => terms.product === "run" && checkReports && !roomyOf(task, terms);
 
   /**
    * A job's acceptance checks as its stored private part names them, read only when that part hashes to the `private`
@@ -934,12 +945,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(cards && !roomy ? { cards } : {}),
         scrub: cardScrubOf(task),
         ...(payer ? { payer } : {}),
-        // A commissioned run's report goes to the product's team, so what it states is checked against its record first.
-        // A scripted desk's report is the script's, canned and labelled so: there is no model's reading to check. A
-        // workroom hire's is not checked either: its own commands are in the record, and a command can print any claim
-        // it likes, so the record could back anything. Its report claims nothing about a check; what it says of the
-        // record is the record's sentence.
-        ...(terms.product === "run" && checkReports && !roomy ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())) } : {}),
+        ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())) } : {}),
       }),
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
       ...(roomy

@@ -19,7 +19,7 @@ export interface RunLimits {
   startedAt: number;
   /** When the run is stopped, delivered or not. */
   cutoff: number;
-  /** When the model is told to wrap up: 80% of the way from the start to the cutoff. */
+  /** When the model is told to wrap up: 80% of the way from the start to the cutoff, earlier by any checks' reserve. */
   wrapUpAt: number;
   deadline: number | null;
 }

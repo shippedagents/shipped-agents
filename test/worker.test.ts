@@ -14,7 +14,7 @@ import { chainOf, DEEDS, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
-import { loopDriver, type Driver, type MessagesApi, type Run } from "../src/model.ts";
+import { loopDriver, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
 import { openStore, type Store, type TaskRow } from "../src/store.ts";
@@ -182,7 +182,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -205,6 +205,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     seatAllowance: extra.seatAllowance ?? (() => 0n),
     gas: extra.gas,
     ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
+    ...(extra.reportReadings === undefined ? {} : { reportReadings: extra.reportReadings }),
   });
   return { worker, logs };
 }
@@ -1605,6 +1606,21 @@ test("no delivery fails the task, and a job is conceded once", async () => {
   assert.match(failed[0]!, /stopped without delivering/);
   const last = readFileSync(join(w.dir, "transcripts", `${job}.jsonl`), "utf8").trim().split("\n").at(-1)!;
   assert.match(last, /"type":"end".*"stop":"failed"|"stop":"failed".*"type":"end"/);
+});
+
+test("a commissioned run whose report is checked is told to wrap up earlier, by the time its checks take", async () => {
+  const wrapUp = async (product: "run" | "job", extra: { checkReports?: boolean; reportReadings?: number } = {}) => {
+    const w = await world();
+    agentIn(w, "1");
+    taskIn(w, "1", product === "job" ? { product, jobId: "8", deadline: Math.floor(Date.now() / 1000) + 86_400 } : { product });
+    let limits: RunLimits | undefined;
+    await workerIn(w, { run: async (run) => ((limits = run.limits), { text: "", stop: "aborted", refusal: null }) }, extra).worker.tick();
+    return limits!.wrapUpAt - Math.floor(limits!.startedAt + (limits!.cutoff - limits!.startedAt) * 0.8);
+  };
+  assert.equal(await wrapUp("run"), -120, "one rewrite turn");
+  assert.equal(await wrapUp("run", { reportReadings: 2 }), -420, "and two readings at their limit");
+  assert.equal(await wrapUp("run", { checkReports: false }), 0, "a report nothing checks keeps the usual wrap-up");
+  assert.equal(await wrapUp("job", { reportReadings: 2 }), 0, "a job's report goes to its reviewer, unchecked");
 });
 
 test("a job whose cutoff has passed is given up without calling the model", async () => {

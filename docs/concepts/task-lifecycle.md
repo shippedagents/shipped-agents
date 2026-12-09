@@ -100,8 +100,10 @@ nothing. A job that this work could keep from
 starting by its fund-by time is refused with `503 agent_unavailable`, which names the latest start and the earliest
 deadline the agent could take, and nothing is recorded.
 
-At 80% of the time to its cutoff, or of any part of its budget, the agent is told to wrap up. When the budget runs out,
-or two minutes before the cutoff, it is told to deliver what it has, and only a delivery is accepted from then on. A run
+At 80% of the time to its cutoff, or of any part of its budget, the agent is told to wrap up. A commissioned run whose
+report is checked before it is taken is told that much earlier as the checks need: two minutes for one rewrite of a
+report sent back, and two and a half minutes for each reading the desk makes of it, so a rewritten report can still
+be checked before the cutoff. When the budget runs out, or two minutes before the cutoff, it is told to deliver what it has, and only a delivery is accepted from then on. A run
 that ends without one fails with the reason, such as "The run used its model budget and did not deliver when asked to."
 A model response whose token counts are not whole numbers of zero or more cannot be metered: the run stops there, with
 "The run stopped because the model service reported usage the desk could not measure.", and the turn is charged a bound
