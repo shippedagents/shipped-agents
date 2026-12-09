@@ -42,6 +42,10 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.throws(with_({ settings: { SA_BLOCKED_PAYEES: "0x00000000000000000000000000000000000000ee" } }), /SA_BLOCKED_PAYEES is a secret/);
   assert.throws(with_({ settings: { SA_RPC_URL_8453: "https://base.example" } }), /SA_RPC_URL_8453 is a secret/);
   assert.throws(with_({ settings: { SA_DEV: "1" } }), /SA_DEV/);
+  // A release never runs workrooms, so it names none of the shell's settings, not even to turn it off.
+  for (const [name, value] of [["SA_SHELL", "1"], ["SA_SHELL", "0"], ["SA_SHELL_COMMANDS", "50"], ["SA_SHELL_MAX_SECONDS", "600"]] as const) {
+    assert.throws(with_({ settings: { [name]: value } }), new RegExp(`^Error: ${name} has no place in a release: a release never runs workrooms\\.$`));
+  }
   assert.throws(with_({ settings: { SA_TREASURY: "${SA_TREASURY}" } }), /a dollar sign/);
   assert.throws(with_({ settings: { SA_REVENUE_WALLET: "0x1234" } }), /not an address/);
   assert.throws(with_({ settings: { SA_PUBLIC_URL: "http://desk.shippedagents.com" } }), /https/);
@@ -116,7 +120,7 @@ test("the desk takes each client's address from the PROXY protocol header of the
   }
 });
 
-test("the release settings are every name the desk reads but SA_DEV and the secrets", () => {
+test("the release settings are every name the desk reads but SA_DEV, the shell's and the secrets", () => {
   const read = new Set<string>();
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -127,7 +131,8 @@ test("the release settings are every name the desk reads but SA_DEV and the secr
   };
   walk(join(root, "src"));
   // The operator CLI signs with SA_OPERATOR_KEY; the desk never reads it.
-  const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !isSecretSetting(name)).sort();
+  // The shell's settings run development desks alone, and a release refuses them.
+  const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !name.startsWith("SA_SHELL") && !isSecretSetting(name)).sort();
   assert.deepEqual(desk, [...SETTINGS].sort());
 });
 

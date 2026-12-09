@@ -126,6 +126,14 @@ dollars.
 | `SA_TASK_MAX_OUTPUT_TOKENS` | Desk, measured | `200000` | The most output tokens one task may use. | `src/model.ts` |
 | `SA_METER` | Desk, measured | `0` | 1 shows the model a meter after each round of tool results: one line with its turns, context, tokens, cost and minutes, from the desk's own metering. | `src/model.ts` |
 
+### Workroom
+
+| Setting | Kind | Default | What it does | Read in |
+| --- | --- | --- | --- | --- |
+| `SA_SHELL` | Development only | `0` | 1 lets run and job hires ask for a workroom: a shell with no network, after whose first command every tool that reaches outside the desk is closed for the rest of the run. Development desks only: boot refuses it outside development mode, where /var/run/dstack.sock exists, or without a workroom launcher, and a release refuses every SA_SHELL setting. | `src/workroom/launcher.ts`, `ops/release-compose.ts` |
+| `SA_SHELL_COMMANDS` | Development only | `200` | The most commands one run may send to its workroom. | `src/workroom/launcher.ts` |
+| `SA_SHELL_MAX_SECONDS` | Development only | `7200` | The longest a workroom lives, in seconds, within its run's cutoff. | `src/workroom/launcher.ts` |
+
 ### Work
 
 | Setting | Kind | Default | What it does | Read in |

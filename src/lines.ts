@@ -20,7 +20,11 @@ export type Step =
   /** Why the run stopped. `aborted` is a pause: the run resumes from its checkpoint. */
   | { type: "end"; stop: string; detail: string }
   /** Named `deliverable` because `hash` already holds the line's own hash. */
-  | { type: "deliver"; deliverable: Hash };
+  | { type: "deliver"; deliverable: Hash }
+  /** A workroom opened for the run: its instance id and the limits it was opened with. */
+  | { type: "workroom"; instance: string; limits: Record<string, number> }
+  /** How the run's workroom ended, and whether it was destroyed (null when a restart lost it and boot removes it). */
+  | { type: "workroom_closed"; instance: string; why: string; destroyed: boolean | null; tries: number };
 
 export type Line = Step & { seq: number; at: number; prev: Hash; hash: Hash };
 

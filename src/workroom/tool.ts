@@ -1,0 +1,145 @@
+import { z } from "zod";
+import { createHash } from "node:crypto";
+import { shown } from "../hostile.ts";
+import type { Step } from "../lines.ts";
+import { ToolError, type ToolSpec } from "../tools.ts";
+import type { Closed, ShellSettings, Workrooms } from "./launcher.ts";
+import { KEPT, WorkroomLost, WorkroomRefused, type Captured, type Exited, type Workroom } from "./protocol.ts";
+
+/**
+ * The tools a run keeps once it has used its workroom. Every other tool, and every tool a skill adds whatever its
+ * name, answers `outbound_closed` from then on, so a new tool is closed until it is added here.
+ */
+export const OPEN_WHEN_SEALED: readonly string[] = ["shell", "deliver", "notes_list", "notes_read", "notes_write", "time_left", "wallet_status", "job_status"];
+
+/** The runtime's other tools, each closed once a run is sealed. A test fails on any tool in neither list. */
+export const CLOSED_WHEN_SEALED: readonly string[] = ["http_request", "pay_transfer", "buy_card", "card_status", "job_evidence", "shipped_record", "skill_read", "email_send", "email_reply", "email_threads", "email_read"];
+
+export const OUTBOUND_CLOSED = "This run has used its workroom, so every tool that reaches outside the desk is closed for the rest of it. Work with shell and your notes, then deliver.";
+
+/** Why a task fails when its workroom never started, or was lost with the files in it. The client reads these. */
+export const NEVER_STARTED = "The workroom for this work could not be started, so the agent could not do the work.";
+export const LOST = "The workroom failed during the work and its files could not be recovered, so the agent could not finish. The commands that ran are in the record.";
+
+const closed = () => Promise.reject(new ToolError("outbound_closed", OUTBOUND_CLOSED));
+
+/** Which list a runtime tool is on. A name on neither is closed once sealed, and the tests refuse it. */
+export const classify = (name: string): "open" | "closed" | null => (OPEN_WHEN_SEALED.includes(name) ? "open" : CLOSED_WHEN_SEALED.includes(name) ? "closed" : null);
+
+/**
+ * A tool as a run that may open a workroom has it. A runtime tool on the open list acts as before; `job_status`
+ * answers for the task's own job alone, since the id the model picks reaches the chain endpoint; anything else, and
+ * every skill's tool, refuses once the run is sealed.
+ */
+export function sealing(spec: ToolSpec, { sealed, jobId, skill }: { sealed: () => boolean; jobId: string | null; skill: boolean }): ToolSpec {
+  if (skill || classify(spec.name) !== "open") return { ...spec, run: (input, call) => (sealed() ? closed() : spec.run(input, call)) };
+  if (spec.name !== "job_status") return spec;
+  return {
+    ...spec,
+    run: (input, call) => {
+      const asked = (input as { jobId?: string }).jobId;
+      return sealed() && asked !== undefined && asked !== jobId ? closed() : spec.run(input, call);
+    },
+  };
+}
+
+export interface ShellContext {
+  task: string;
+  settings: ShellSettings;
+  rooms: Workrooms;
+  /** The run's seal and its workroom's instance id, kept with the run so a restart keeps them. */
+  state: { sealed: () => boolean; seal: () => void; bound: () => string | null; bind: (instance: string) => void };
+  /** Commands this run has sent, its current call included, across restarts. */
+  sent: () => number;
+  record: (step: Step) => void;
+  /** When the workroom's life ends, in unix seconds: the run's cutoff, or sooner. */
+  until: () => number;
+  /** Ends the run: its workroom never started or was lost, and the task fails with `why`. */
+  lose: (why: string) => void;
+  now?: () => number;
+}
+
+const LIMITS = (settings: ShellSettings) => ({ commands: settings.commands, outputBytes: 64 << 20, keptBytes: KEPT, timeoutSeconds: 600 });
+
+const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+/** A stream as the record keeps it: the desk's own count and hash of every byte, and the kept ends, raw. */
+const kept = (c: Captured) => ({ bytes: c.bytes, sha256: c.sha256, cut: c.cut, head: c.head.toString("base64"), headSha256: sha(c.head), tail: c.tail.toString("base64"), tailSha256: sha(c.tail) });
+
+/** A stream as the model reads it: the kept ends escaped, and where the middle was left out. */
+export function streamText(c: { bytes: number; cut: boolean; head: Buffer; tail: Buffer }): string {
+  if (!c.cut) return shown(c.head);
+  return `${shown(c.head)}\n[${(c.bytes - c.head.length - c.tail.length).toLocaleString("en")} bytes left out here, of ${c.bytes.toLocaleString("en")} in all]\n${shown(c.tail)}`;
+}
+
+type Recorded = ReturnType<typeof recordOf>;
+
+const recordOf = (r: Exited) => ({ exit: r.exit, signal: r.signal, timedOut: r.timedOut, killedFor: r.killedFor, ms: r.ms, stdout: kept(r.stdout), stderr: kept(r.stderr) });
+
+/** What the model reads of a recorded result: the same bytes the record keeps, escaped. */
+export function viewOf(output: unknown): unknown {
+  const r = output as Recorded;
+  if (!r || typeof r !== "object" || !("stdout" in r)) return output;
+  const text = (s: Recorded["stdout"]) => ({ bytes: s.bytes, text: streamText({ bytes: s.bytes, cut: s.cut, head: Buffer.from(s.head, "base64"), tail: Buffer.from(s.tail, "base64") }) });
+  return { exit: r.exit, signal: r.signal, timedOut: r.timedOut, killedFor: r.killedFor, seconds: r.ms / 1000, stdout: text(r.stdout), stderr: text(r.stderr) };
+}
+
+export function shellTool(ctx: ShellContext): ToolSpec {
+  const now = ctx.now ?? (() => Math.floor(Date.now() / 1000));
+  const { task, rooms, state } = ctx;
+
+  /** Records how the workroom ended, then either says its time is over or ends the run. */
+  function ended(closed: Closed): never {
+    ctx.record({ type: "workroom_closed", ...closed });
+    if (closed.why === "deadline") throw new ToolError("workroom_ended", "The workroom's time is over, and its files went with it. Deliver what you have.");
+    ctx.lose(LOST);
+    throw new ToolError("workroom_lost", "The workroom stopped answering, and its files are gone. The run ends here.");
+  }
+
+  async function workroom(): Promise<Workroom> {
+    const bound = state.bound();
+    if (bound) {
+      const room = rooms.live(task, bound);
+      if (room) return room;
+      ended((await rooms.close(task, "instance")) ?? { instance: bound, why: "instance", destroyed: null, tries: 0 });
+    }
+    const limits = LIMITS(ctx.settings);
+    try {
+      const room = await rooms.open(task, { until: ctx.until(), bind: state.bind, limits });
+      ctx.record({ type: "workroom", instance: room.instance, limits });
+      return room;
+    } catch (error) {
+      const instance = state.bound();
+      if (instance) ctx.record({ type: "workroom_closed", ...((await rooms.close(task, "lost")) ?? { instance, why: "lost", destroyed: null, tries: 0 }) });
+      ctx.lose(NEVER_STARTED);
+      throw new ToolError("workroom_unavailable", `The workroom could not be started (${(error as Error).message.slice(0, 160)}). The run ends here.`);
+    }
+  }
+
+  return {
+    name: "shell",
+    description:
+      "Run one command with bash -c in /work, inside this task's workroom: a machine with no network, where the client's files are in /in, read-only. Each call starts fresh in /work, which keeps its files between calls, and nothing a command starts outlives it. Output over 32 KiB on a stream shows its first and last 16 KiB, with the byte count. Your first command closes every tool that reaches outside the desk for the rest of the run.",
+    input: z.object({
+      command: z.string().min(1).max(16_000).describe("The command, as bash -c runs it"),
+      timeout_s: z.number().int().min(1).max(600).default(120).describe("Seconds before the command is killed, 1 to 600"),
+    }),
+    view: viewOf,
+    run: async (input) => {
+      const { command, timeout_s } = input as { command: string; timeout_s: number };
+      // Sealed before anything reaches the workroom, and kept, so no restart reopens the outbound tools.
+      if (!state.sealed()) state.seal();
+      if (ctx.sent() > ctx.settings.commands) throw new ToolError("commands_used", `The ${ctx.settings.commands} commands of this run are used. Deliver with what you have.`);
+      const left = ctx.until() - now();
+      if (left <= 0) throw new ToolError("workroom_ended", "The workroom's time is over. Deliver what you have.");
+      const room = await workroom();
+      try {
+        return recordOf(await room.exec(command, Math.min(timeout_s, left) * 1_000));
+      } catch (error) {
+        if (error instanceof WorkroomRefused) throw new ToolError("workroom_busy", "The workroom refused the command for now. Try again.");
+        if (!(error instanceof WorkroomLost)) throw error;
+        return ended((await rooms.close(task, "lost")) ?? { instance: room.instance, why: "lost", destroyed: null, tries: 0 });
+      }
+    },
+  } as ToolSpec;
+}

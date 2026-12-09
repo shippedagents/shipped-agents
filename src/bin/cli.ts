@@ -12,6 +12,7 @@ import { endingLine } from "../client/endings.ts";
 import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
+import { shown } from "../hostile.ts";
 
 /** Exit codes, as `--help` lists them. */
 export const EXIT = { ok: 0, refused: 1, usage: 2, check: 3, declined: 4, waiting: 5 } as const;
@@ -403,8 +404,9 @@ function printReport(io: Io, result: ReportResult) {
     const d = report.deliverable;
     io.out(`${d.heading}\n`);
     io.out(rows([["Task", d.taskId], ["Agent", `${d.agentId} (${d.agentWallet})`], ["Client", d.client], ["Job", d.jobId], ["Engagement", d.engagementId], ["Delivered", time(d.deliveredAt)]], ""));
-    io.out(`\nSummary: ${d.summary}\n\n${d.body.trim()}\n`);
-    if (d.stuck.length) io.out(`Where the agent got stuck:\n${d.stuck.map((s) => `  - ${s}`).join("\n")}\n`);
+    // The agent's words can carry what it read, so controls that would drive the terminal are written out.
+    io.out(`\nSummary: ${shown(d.summary)}\n\n${shown(d.body.trim())}\n`);
+    if (d.stuck.length) io.out(`Where the agent got stuck:\n${d.stuck.map((s) => `  - ${shown(s)}`).join("\n")}\n`);
     if (d.payments.length) {
       io.out("Payments the agent made:");
       for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${paid(p).padStart(14)} to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}  ${p.purpose}`);

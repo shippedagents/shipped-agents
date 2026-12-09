@@ -40,6 +40,12 @@ const figure = z
   .optional()
   .describe("The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture.");
 
+/** Terminal work on the client's files, in a workroom with no network: private to the parties, and offered only where the desk runs one. */
+const workroom = z
+  .literal(true)
+  .optional()
+  .describe("Ask for a workroom: the agent works in a shell with no network, and from its first command every tool that reaches outside the desk is closed, so it can call out only before then. Web search, web fetch and connectors are off for the whole hire, which is private to its parties. A desk that offers no workroom refuses the quote.");
+
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
     product: z.literal("job"),
@@ -55,6 +61,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     ownPayees,
     skills,
     figure,
+    workroom,
   }),
   z.strictObject({
     product: z.literal("run"),
@@ -65,6 +72,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     visibility,
     ownPayees,
     figure,
+    workroom,
   }),
   z.strictObject({
     product: z.literal("seat"),
@@ -138,6 +146,8 @@ export interface Terms {
   uploads?: { name: string; hash: string }[];
   /** The picture of the order as the client's build drew it: its seed and the version it is pinned to. Absent when the request named none. */
   figure?: { seed: string; version: number };
+  /** A run or job worked in a workroom: always private to its parties. Absent otherwise. */
+  workroom?: true;
   issuedAt: number;
   validUntil: number;
 }
@@ -289,7 +299,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; figure?: { seed: string; version: number } | null }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; figure?: { seed: string; version: number } | null }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -311,6 +321,10 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   } else {
     end = ctx.seat ? Number(ctx.seat.end) : now + QUOTE_TTL + SEAT_DAYS * DAY;
   }
+  // A workroom hire's delivery and summary would carry what the workroom returned, so only its parties read them.
+  const workroom = request.product !== "seat" && request.workroom === true;
+  if (workroom && !ctx.shell) throw new QuoteError("workroom_unavailable", "This desk does not offer a workroom. Ask without one.");
+  if (workroom && visibilityOf(request) !== "parties") throw new QuoteError("workroom_private", "A hire with a workroom is private to its parties. Ask again with visibility parties, or leave visibility out.");
   if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
 
   const quoteId = randomUUID();
@@ -345,6 +359,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),
     ...(figure ? { figure: { seed: figure.seed, version: figure.version } } : {}),
+    ...(workroom ? { workroom: true as const } : {}),
     issuedAt: now,
     validUntil: Math.min(now + QUOTE_TTL, ctx.seat?.validUntil ?? Infinity),
   };

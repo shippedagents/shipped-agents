@@ -30,6 +30,11 @@ after(async () => {
   world?.stop();
 });
 
+/** What an agent may pass on from what it read, and how every page shows it. */
+const HOSTILE = "ok \u001b[2J\u001b]0;owned\u0007 \u202eevil\u202c \u2066iso\u2069 nul\u0000 \ud800 end";
+const HOSTILE_SHOWN = "ok \\u{001B}[2J\\u{001B}]0;owned\\u{0007} \\u{202E}evil\\u{202C} \\u{2066}iso\\u{2069} nul\\u{0000} \\u{D800} end";
+const RAW_CONTROLS = /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/;
+
 /** With WEB_FAIL_SHOTS set to a folder, a failing flow leaves a screenshot of every open page there. */
 const it = (name: string, run: () => Promise<void>) =>
   test(name, { skip: browser ? false : MISSING, timeout: 120_000 }, async () => {
@@ -352,7 +357,7 @@ it("a run paid over x402 to a report verified in the page", async () => {
   const own = privateKeyToAccount(generatePrivateKey()).address;
   const earned = await world.pay(shop, 1_000_000n);
   const commissioned = { ...(await world.pay(own, 500_000n)), mark: "commissioned" };
-  await world.deliver(id, { payments: [earned, commissioned], body: "# Result\n\nSigned up and paid. See <https://docs.example.com> and **step 3**.\n\n<script>alert(1)</script>\n\n![chart](https://evil.example/x.png)" });
+  await world.deliver(id, { payments: [earned, commissioned], body: `# Result\n\nSigned up and paid. See <https://docs.example.com> and **step 3**.\n\n<script>alert(1)</script>\n\n![chart](https://evil.example/x.png)\n\n${HOSTILE}`, summary: `Signed up and paid. ${HOSTILE}` });
   await page.getByRole("link", { name: "Read the report" }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Sign and read the report" }).click();
   await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
@@ -362,6 +367,10 @@ it("a run paid over x402 to a report verified in the page", async () => {
   assert.equal(await page.locator(".prose script").count(), 0, "markup in a report is shown as text");
   assert.match(await page.locator(".prose").textContent() ?? "", /<script>alert\(1\)<\/script>/);
   assert.equal(await page.locator(".prose img").count(), 0, "a remote image is never loaded by itself");
+  // Terminal controls, direction marks and broken text the agent passed on are shown written out, never acted on.
+  assert.ok((await page.locator(".prose").textContent() ?? "").includes(HOSTILE_SHOWN));
+  assert.equal(await page.locator(".deliverable-head .summary").textContent(), `Signed up and paid. ${HOSTILE_SHOWN}`);
+  assert.doesNotMatch(await page.locator("main").textContent() ?? "", RAW_CONTROLS);
   assert.equal(await page.getByRole("link", { name: "Open the image from evil.example" }).getAttribute("rel"), "noopener noreferrer nofollow ugc");
   assert.deepEqual(await page.locator(".mark-chip").allTextContents(), ["Earned", "Commissioned"]);
   const legend = await page.locator(".legend").first().textContent();
@@ -400,10 +409,21 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   assert.equal(await page.getByRole("link", { name: "Top up", exact: true }).count(), 1, "the notice follows the desk's code, whatever its wording");
   await page.unroute(messages);
   const notice = "The seat is waiting for funds from the desk: a payment of 0.85 USDG could not be made, because its wallet holds 0.15 USDG. Nothing was paid, and nothing was charged to you.";
-  world.store.tasks.update(world.store.tasks.page({ parents: [id], limit: 1 })[0]!.id, { notice });
+  const messageId = world.store.tasks.page({ parents: [id], limit: 1 })[0]!.id;
+  world.store.tasks.update(messageId, { notice });
   await page.reload();
   await reopenConsole(page);
   await page.locator(".thread [role=status]").getByText(notice).waitFor({ timeout: 20_000 });
+  // The seat's reply shows what its agent passed on written out, as the report page does.
+  world.store.tasks.update(messageId, { deliverable: JSON.stringify({ summary: `Drafted. ${HOSTILE}`, body: `# Replies\n\n${HOSTILE}`, stuck: [HOSTILE], payments: [] }) });
+  await page.reload();
+  await reopenConsole(page);
+  const reply = page.locator(".thread .msg-reply").first();
+  await reply.waitFor({ timeout: 20_000 });
+  assert.equal(await reply.locator(".summary").textContent(), `Drafted. ${HOSTILE_SHOWN}`);
+  assert.ok((await reply.locator(".prose").textContent() ?? "").includes(HOSTILE_SHOWN));
+  assert.equal(await reply.locator("li").first().textContent(), HOSTILE_SHOWN);
+  assert.doesNotMatch(await page.locator("main").textContent() ?? "", RAW_CONTROLS);
 
   await page.getByRole("link", { name: "Skills" }).click();
   const { dir } = skillFolder(client.account.address, "price-notes");

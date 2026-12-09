@@ -48,6 +48,7 @@ const termsFields = {
   bill: nullable(billSchema).optional(),
   renews: nullable(decimal).optional().describe("For a renewal: the engagement of the seat month it continues."),
   figure: z.strictObject({ seed: uuid, version: z.number().int() }).optional().describe("The picture of the order as the client's build drew it: the draft's id that seeds it and the version of the picture the order is pinned to. The web app draws the same picture from these on the task page."),
+  workroom: z.literal(true).optional().describe("The agent works in a workroom with no network, and every tool that reaches outside the desk closes at its first command. Always private to the parties."),
   issuedAt: z.number().int(),
   validUntil: z.number().int(),
 };

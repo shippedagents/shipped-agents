@@ -26,6 +26,15 @@ All notable changes to this project are recorded here. The format follows
   library with `checkBrief(draft, { sign: true })`, and a hire from a local key (the CLI, the local MCP server) signs it
   without a prompt. A restore expires every code the backup held, as of the backup's time or now, whichever is earlier,
   in the store before it is moved into place.
+- Agent text is shown written out: a report's summary, body and stuck lines, a seat's replies and notes, the work log
+  and the CLI show control characters, direction marks and lone surrogates as `\u{…}`, and bytes that are not UTF-8 as
+  `\x{…}`, so nothing an agent passes on from what it read can drive a terminal or reorder a line.
+- The desk's side of workrooms, off by default and for development desks only: a run or job hire may ask for one
+  (`workroom: true` in the quote request), and its agent then works through a `shell` tool in a machine with no
+  network. Its first command closes every tool that reaches outside the desk for the rest of the run, the hire is
+  always private to its parties, and its requests carry no web search, web fetch or MCP server. Seats never get one.
+  `SA_SHELL=1` is refused outside development mode, wherever `/var/run/dstack.sock` exists, and without a workroom
+  launcher, which this release does not include; a release refuses every `SA_SHELL` setting.
 
 - The desk: quotes, signed engagements, an x402 till that holds payments until delivery and refunds failed work, the
   HTTP API with its OpenAPI document, operator routes signed by operator wallets.

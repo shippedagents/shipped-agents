@@ -304,11 +304,19 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   assert.equal(await waiting.run(["status", taskId, "--wait", "--timeout", "1"]), EXIT.waiting);
   assert.match(waiting.text(), /still working/);
 
-  const { report } = await h.deliver(taskId);
+  // What the agent wrote can carry what it read: terminal controls, direction marks and broken text.
+  const hostile = "ok \u001b[2J\u001b]0;owned\u0007 \u202eevil\u202c \u2066iso\u2069 nul\u0000 \ud800 end";
+  const { report } = await h.deliver(taskId, { summary: `Done. ${hostile}`, body: `# Result\n\nThe work, in full.\n\n${hostile}` });
   const read = terminal(null);
   assert.equal(await read.run(["report", taskId, "--json", "--allow-unattested"]), EXIT.ok, read.text());
   const parsed = JSON.parse(read.out.join("\n")) as { verdict: { ok: boolean; failures: string[] } };
   assert.equal(parsed.verdict.ok, true);
+  const shownReport = terminal(null);
+  assert.equal(await shownReport.run(["report", taskId, "--allow-unattested"]), EXIT.ok, shownReport.text());
+  const escaped = "ok \\u{001B}[2J\\u{001B}]0;owned\\u{0007} \\u{202E}evil\\u{202C} \\u{2066}iso\\u{2069} nul\\u{0000} \\u{D800} end";
+  assert.ok(shownReport.text().includes(`Summary: Done. ${escaped}`), shownReport.text());
+  assert.ok(shownReport.text().includes(`The work, in full.\n\n${escaped}`));
+  assert.doesNotMatch(shownReport.text(), /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/, "the terminal is sent no control");
 
   h.store.tasks.update(taskId, { report: report.replace("The work, in full.", "Other work.") });
   const tampered = terminal(null);

@@ -1,6 +1,7 @@
 import { createContext, Fragment } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { ShippedAgents } from "../../src/client.ts";
+import { shown } from "../../src/hostile.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
 import { bytes, date, dateTime, percent, plural, relative, span, usdg } from "../format.ts";
@@ -518,9 +519,9 @@ function MessageItem({ message: m }: { message: Message }) {
       )}
       {m.result ? (
         <div class="msg-reply">
-          <p class="summary">{m.result.summary}</p>
+          <p class="summary">{shown(m.result.summary)}</p>
           <div style={full || !long ? undefined : { maxHeight: "320px", overflow: "hidden" }}>
-            <Markdown source={m.result.body} />
+            <Markdown source={shown(m.result.body)} />
           </div>
           {long && (
             <div>
@@ -534,7 +535,7 @@ function MessageItem({ message: m }: { message: Message }) {
               <h3 style={{ fontSize: "15px" }}>Where it got stuck</h3>
               <ul style={{ paddingLeft: "1.2em" }}>
                 {m.result.stuck.map((s) => (
-                  <li key={s}>{s}</li>
+                  <li key={s}>{shown(s)}</li>
                 ))}
               </ul>
             </div>
@@ -551,7 +552,7 @@ function MessageItem({ message: m }: { message: Message }) {
       ) : m.error ? (
         <div class="msg-reply">
           <p>
-            <strong style={{ fontWeight: 500 }}>It stopped.</strong> {m.error}
+            <strong style={{ fontWeight: 500 }}>It stopped.</strong> {shown(m.error)}
           </p>
         </div>
       ) : live ? (
@@ -861,7 +862,7 @@ function Note({ name, size }: { name: string; size: number }) {
       <summary>
         {name} · {bytes(size)}
       </summary>
-      <div class="disclosure-body">{error !== null ? <ProblemNotice error={error} onRetry={load} /> : text === null ? <Loading what="Reading the note" /> : <Markdown source={text} />}</div>
+      <div class="disclosure-body">{error !== null ? <ProblemNotice error={error} onRetry={load} /> : text === null ? <Loading what="Reading the note" /> : <Markdown source={shown(text)} />}</div>
     </details>
   );
 }

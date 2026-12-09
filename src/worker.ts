@@ -31,6 +31,8 @@ import { outcomeOf, type Outcome, type Store, type TaskRow } from "./store.ts";
 import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable } from "./envelope.ts";
+import { shellSettings, type ShellSettings, type Workrooms } from "./workroom/launcher.ts";
+import { LOST, NEVER_STARTED, sealing, shellTool } from "./workroom/tool.ts";
 
 export interface SkillSet {
   /** The text the system prompt carries for these skills, uploaded ones fenced off as the client's instructions. */
@@ -181,7 +183,7 @@ export const FUNDING_PER_PASS = 4;
  * tokens are read from it per request, and every value in it is scrubbed from transcripts, checkpoints and
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled">; payer?: Payer; checkReports?: boolean }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, workrooms: rooms = null, shell = shellSettings(config.env) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled">; payer?: Payer; checkReports?: boolean; workrooms?: Workrooms | null; shell?: ShellSettings }) {
   const now = () => Math.floor(Date.now() / 1000);
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -575,7 +577,20 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (outcome === "aborted") return;
       if (!runs.delivery(task.id)) return fail(task, agent, outcome);
     }
+    // Before the report is built, so the record of how the workroom ended is in the transcript it seals.
+    await closeWorkroom(task, "delivered");
     await finish(store.tasks.get(task.id)!, agent);
+  }
+
+  /** Closes the task's workroom once its work has ended, and records how, once. */
+  async function closeWorkroom(task: TaskRow, why: "delivered" | "failed") {
+    const instance = runs.workroom(task.id);
+    if (!instance) return;
+    const tx = transcriptOf(task);
+    const recorded = tx.lines().some((l) => l.type === "workroom_closed" && l.instance === instance);
+    const closed = (await rooms?.close(task.id, why)) ?? null;
+    if (recorded) return;
+    tx.add({ type: "workroom_closed", ...(closed ?? { instance, why, destroyed: null, tries: 0 }) });
   }
 
   /** Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery. */
@@ -593,6 +608,17 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     const limits = limitsOf(task, terms, saved);
     if (now() >= limits.cutoff) return "The task's time ran out before the work could start.";
+    // A workroom hire: never a seat, and only where the desk runs workrooms. Its workroom lives to the run's cutoff,
+    // or its own limit if that comes first; a run whose workroom this process does not hold has lost its files.
+    const roomy = terms.workroom === true && task.product !== "seat";
+    if (roomy && !(shell.on && rooms)) return NEVER_STARTED;
+    const until = Math.min(limits.cutoff, limits.startedAt + shell.maxSeconds);
+    const bound = roomy ? runs.workroom(task.id) : null;
+    if (bound && !rooms!.live(task.id, bound) && now() < until) {
+      if (!tx.lines().some((l) => l.type === "workroom_closed" && l.instance === bound)) tx.add({ type: "workroom_closed", ...((await rooms!.close(task.id, "instance")) ?? { instance: bound, why: "instance", destroyed: null, tries: 0 }) });
+      return LOST;
+    }
+    let lostWhy: string | null = null;
     let state = saved;
     const seat = task.product === "seat" ? agent.row.agent_id : null;
     // A seat's run may spend only what is left of the month's allowance; the ledger counts every payment from here on.
@@ -646,6 +672,23 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(terms.product === "run" && checkReports ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())) } : {}),
       }),
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
+      ...(roomy
+        ? [
+            shellTool({
+              task: task.id,
+              settings: shell,
+              rooms: rooms!,
+              state: { sealed: () => runs.sealed(task.id), seal: () => runs.seal(task.id), bound: () => runs.workroom(task.id), bind: (instance) => runs.bindWorkroom(task.id, instance) },
+              sent: () => tx.lines().filter((l) => l.type === "tool_call" && l.name === "shell").length,
+              record: (step) => void tx.add(step),
+              until: () => until,
+              lose: (why) => {
+                lostWhy ??= why;
+                halt.abort();
+              },
+            }),
+          ]
+        : []),
     ];
     // A skill's tool replaces a runtime tool of the same name: the API refuses a request that names a tool twice.
     for (const extra of set.tools ?? []) {
@@ -653,6 +696,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (at >= 0) tools.splice(at, 1);
       tools.push(extra);
     }
+    // Once a workroom hire's run has used its workroom, every tool that reaches outside the desk closes, a skill's
+    // whatever its name. Other hires' tools are left as they are.
+    const fromSkill = new Set(set.tools ?? []);
+    const sealed = () => runs.sealed(task.id);
+    if (roomy) tools.splice(0, tools.length, ...tools.map((spec) => sealing(spec, { sealed, jobId: task.job_id, skill: fromSkill.has(spec) })));
     // An operator can fail the task while it runs: from then on no tool runs, and the run stops before its next turn.
     const halt = new AbortController();
     const stopped = () => {
@@ -684,8 +732,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       transcript: tx,
       // A commissioned run reads the product only through http_request, so its record holds what each page said and
       // every claim in its report can be checked; the model's own web search and fetch keep only the address.
-      research: terms.product !== "run",
-      mcp: set.mcp?.length ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined,
+      // A workroom hire has no server-side tool from its first request: the API runs those, so they could not be
+      // closed when the run is sealed, and taking them out mid-run would drop the cache.
+      research: terms.product !== "run" && !roomy,
+      mcp: set.mcp?.length && !roomy ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined,
       redact,
       checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, next) },
       limits,
@@ -697,6 +747,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       },
       delivered: () => runs.delivery(task.id) !== null,
     });
+    if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
     if (outcome.refusal) return `The model declined the brief (${outcome.refusal}).`;
     const reasons: Record<string, string> = {
@@ -826,6 +877,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /** A job the agent cannot finish is conceded at once: the client gets everything the job holds. */
   async function fail(task: TaskRow, agent: Agent, reason: string) {
+    await closeWorkroom(task, "failed").catch((error: Error) => log(`task ${task.id}: workroom: ${error.message.slice(0, 200)}`, "warn"));
     // A seat's secrets are read to scrub the reason. Unreadable, they must not keep the task from failing and its client
     // from the refund, and a reason that could not be scrubbed is not kept.
     let secrets: ReturnType<typeof scrubberOf> = null;
@@ -1138,6 +1190,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       timer = null;
       shutdown.abort();
       await Promise.allSettled([...inflight.values()]);
+      await rooms?.closeAll("stopped");
     },
     idle: () => Promise.allSettled([...inflight.values()]).then(() => {}),
     work: (task: TaskRow) => launch(task, "work", work) ?? Promise.resolve(),
