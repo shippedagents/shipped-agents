@@ -61,9 +61,10 @@ test("index.html runs no inline code and loads only its own hashed files, each p
 /**
  * The first load: the app's script and its stylesheet as a browser takes them, raw and with brotli. A change that grows
  * them past these numbers fails the build; anything that can wait loads later, as the turning figure does once the page
- * is idle and the workroom's parts do once a page shows one (docs/web.md).
+ * is idle, the workroom's parts do once a page shows one, and the skill checker does once a page checks a skill
+ * (docs/web.md).
  */
-const FIRST_LOAD = { raw: 1_103_872, brotli: 269_312 };
+const FIRST_LOAD = { raw: 1_085_440, brotli: 263_168 };
 
 test("the first load stays within its budget, carries English alone of zod's error messages, and holds nothing of the figure or three.js", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;
@@ -104,8 +105,24 @@ test("the workroom's parts are a module of their own that imports nothing, which
   assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /workroom/, "the page does not ask for it");
 });
 
-test("the figure and workroom modules call nothing the page's policy refuses", () => {
-  for (const name of [/^figure3d\.[A-Z0-9]+\.js$/, /^workroom\.[A-Z0-9]+\.js$/]) {
+test("the skill checker is a module of its own that imports nothing, which the app knows by name and hash and the page does not ask for", () => {
+  const checker = first.files.find((f) => /^checker\.[A-Z0-9]+\.js$/.test(f.path))!;
+  assert.ok(checker, "the checker module is a file of its own");
+  const text = readFileSync(join(first.out, checker.path), "utf8");
+  const app = readFileSync(join(first.out, first.entry.js), "utf8");
+  for (const words of ["runs no code from skills", "ignores the front matter field"]) {
+    assert.ok(text.includes(words), `${words} is in the checker module`);
+    assert.ok(!app.includes(words), `${words} is not in the first load`);
+  }
+  // It takes zod, the shims and the manifest's parser from the app as it loads, so it carries no copy of them.
+  assert.doesNotMatch(text, /\bimport\s*[({"'*]|\bfrom\s*["']/, "it imports nothing");
+  assert.ok(text.includes('Symbol.for("shipped-agents.skill-checker-host")'), "it reads the app's modules where the app puts them");
+  assert.ok(app.includes(`/web/${checker.path}`) && app.includes(`sha384-${createHash("sha384").update(readFileSync(join(first.out, checker.path))).digest("base64")}`), "the app knows the module by name and hash");
+  assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /checker/, "the page does not ask for it");
+});
+
+test("the figure, workroom and checker modules call nothing the page's policy refuses", () => {
+  for (const name of [/^figure3d\.[A-Z0-9]+\.js$/, /^workroom\.[A-Z0-9]+\.js$/, /^checker\.[A-Z0-9]+\.js$/]) {
     const file = first.files.find((f) => name.test(f.path))!;
     const text = readFileSync(join(first.out, file.path), "utf8");
     for (const call of ["eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "importScripts", "new Worker", "createObjectURL", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon"]) assert.ok(!text.includes(call), `${file.path}: ${call}`);

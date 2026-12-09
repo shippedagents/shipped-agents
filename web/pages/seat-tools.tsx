@@ -70,7 +70,7 @@ export function FolderPick({ id, onPicked, disabled }: { id: string; onPicked: (
     setReading(true);
     setError(null);
     try {
-      onPicked(checkPicked(await readPicked(pickedOf(input.files))));
+      onPicked(await checkPicked(await readPicked(pickedOf(input.files))));
     } catch (e) {
       setError(e);
     } finally {

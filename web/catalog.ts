@@ -3,10 +3,11 @@
 // and the conflicts a loadout can cause. Pure, so the page and the tests read the same answers.
 
 import { getAddress, type Address, type Hex } from "viem";
-import { checkSkill, type Bundle, type Entry } from "../src/skills/check.ts";
+import type { Bundle, Entry } from "../src/skills/check.ts";
 import type { Manifest } from "../src/skills/manifest.ts";
 import { markOf, type Mark } from "../src/marks.ts";
 import type { Listing } from "./types.ts";
+import { checker } from "./checker.ts";
 import { listOf } from "./verdict.ts";
 
 export interface Bundled {
@@ -22,10 +23,10 @@ export interface Bundled {
 const bytesOf = (base64: string) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
 
 /** Reads a served bundle with the desk's own checker: the manifest, the page and the hash of exactly these files. */
-export function readBundle(bundle: Bundle): Bundled {
+export async function readBundle(bundle: Bundle): Promise<Bundled> {
   // The checker takes the bytes as the browser holds them, as it does for a folder chosen in the page.
   const entries: Entry[] = bundle.files.map((f) => ({ path: f.path, kind: "file", executable: false, bytes: bytesOf(f.content) as unknown as Entry["bytes"] }));
-  const checked = checkSkill(entries);
+  const checked = (await checker()).checkSkill(entries);
   return { manifest: checked.manifest, page: checked.body, hash: checked.hash, files: bundle.files.length };
 }
 

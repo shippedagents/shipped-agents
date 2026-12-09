@@ -158,9 +158,65 @@ async function workroomModule() {
   return moduleOf(result.outputFiles);
 }
 
+const CHECKER = "src/skills/check.ts";
+const CHECKER_HOST = "web/checker-host.ts";
+/** The checker's own files: everything else it imports, the app holds already. */
+const CHECKER_OWN = [CHECKER, "src/skills/yaml.ts", "src/skills/rules.ts"];
+/** What the app takes from the checker (`web/checker.ts`). */
+const CHECKER_EXPORTS = ["checkSkill", "MAX_FILE", "MAX_FILES"] as const;
+
+/**
+ * The skill checker (`src/skills/check.ts`), as a module of its own that the app fetches the first time a page checks a
+ * skill, by name and sha384 as the figure is. It carries only its own files: every other import it makes is answered
+ * from `web/checker-host.ts`, which the app puts where the module reads it before importing it (`web/checker.ts`). The
+ * checker builds schemas from those imports as it loads, so they are read when it is evaluated rather than bound after,
+ * as the workroom's are. Any other import stops the build.
+ */
+async function checkerModule() {
+  const names = Object.values((await build({ absWorkingDir: ROOT, entryPoints: [CHECKER_HOST], bundle: false, write: false, metafile: true, outdir: "dist", format: "esm", logLevel: "silent" })).metafile.outputs)[0]!.exports;
+  const shared = new Set(["node:crypto", "node:fs", "node:path", "zod", "@shippedcalls/sdk", ...["src/skills/manifest.ts", "src/skills/template.ts"].map((f) => resolve(ROOT, f))]);
+  const own = new Set(CHECKER_OWN.map((f) => resolve(ROOT, f)));
+  const fromHost: Plugin = {
+    name: "checker-host",
+    setup(b) {
+      b.onResolve({ filter: /^checker$/ }, (args) => (args.kind === "entry-point" ? { path: "entry", namespace: "checker" } : undefined));
+      b.onResolve({ filter: /.*/ }, (args) => {
+        if (args.namespace === "checker") return args.path === "host" ? { path: "host", namespace: "checker" } : undefined;
+        const local = args.path.startsWith(".") ? resolve(args.resolveDir, args.path) : args.path;
+        if (own.has(local)) return undefined;
+        if (shared.has(local)) return { path: "host", namespace: "checker" };
+        return { errors: [{ text: `${relative(ROOT, args.importer)} imports ${args.path}. The skill checker takes what it uses from the app: export it from ${CHECKER_HOST}.` }] };
+      });
+      // Only what the app calls, so the rest of the checker's exports (its rule table, the bundle's schema) stay out.
+      b.onLoad({ filter: /^entry$/, namespace: "checker" }, () => ({ contents: `export { ${CHECKER_EXPORTS.join(", ")} } from "./${CHECKER}";\n`, resolveDir: ROOT, loader: "js" }));
+      b.onLoad({ filter: /^host$/, namespace: "checker" }, () => ({ contents: `export const { ${names.join(", ")} } = globalThis[Symbol.for("shipped-agents.skill-checker-host")];\n`, loader: "js" }));
+    },
+  };
+  const result = await build({
+    absWorkingDir: ROOT,
+    entryPoints: { checker: "checker" },
+    bundle: true,
+    write: false,
+    outdir: "dist",
+    entryNames: "[name].[hash]",
+    format: "esm",
+    platform: "browser",
+    target: TARGET,
+    minify: true,
+    treeShaking: true,
+    sourcemap: false,
+    legalComments: "eof",
+    charset: "utf8",
+    plugins: [fromHost],
+    logLevel: "warning",
+  });
+  return moduleOf(result.outputFiles);
+}
+
 export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?: string; jobs?: string } = {}): Promise<Built> {
   const figure = await figureModule();
   const workroom = await workroomModule();
+  const checker = await checkerModule();
   const result = await build({
     absWorkingDir: ROOT,
     entryPoints: { app: "web/main.tsx", styles: "web/styles.css" },
@@ -181,7 +237,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     charset: "utf8",
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }), WORKROOM: JSON.stringify({ src: `/web/${workroom.name}`, integrity: workroom.integrity }) },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }), WORKROOM: JSON.stringify({ src: `/web/${workroom.name}`, integrity: workroom.integrity }), SKILL_CHECKER: JSON.stringify({ src: `/web/${checker.name}`, integrity: checker.integrity }) },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: jobs ? [englishOnly, unusedZod, swapJobs(jobs)] : [englishOnly, unusedZod],
     logLevel: "warning",
@@ -191,6 +247,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
   for (const file of result.outputFiles) files.set(relative(join(ROOT, "dist"), file.path).split("\\").join("/"), file.contents);
   files.set(figure.name, figure.bytes);
   files.set(workroom.name, workroom.bytes);
+  files.set(checker.name, checker.bytes);
   const js = [...files.keys()].find((p) => /^app\.[A-Z0-9]+\.js$/.test(p))!;
   const css = [...files.keys()].find((p) => /^styles\.[A-Z0-9]+\.css$/.test(p))!;
   // The app's icon: the mark in ink and gold on a black tile, so it reads on a light tab and a dark one.
@@ -259,7 +316,7 @@ export async function audit() {
     metafile: true,
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null", WORKROOM: "null" },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null", WORKROOM: "null", SKILL_CHECKER: "null" },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: [englishOnly, unusedZod],
     logLevel: "silent",

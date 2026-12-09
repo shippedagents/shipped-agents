@@ -7,8 +7,8 @@ import { conflictsOf, matches, noFilters, publishers, reachOf, readBundle, shown
 import { emptyBuild, linkOf, problemsOf, withLink } from "../web/console.ts";
 import type { Listing } from "../web/types.ts";
 
-const prices = readBundle(toBundle(readDir("examples/price-history")));
-const crm = readBundle(toBundle(readDir("examples/crm-lookup")));
+const prices = await readBundle(toBundle(readDir("examples/price-history")));
+const crm = await readBundle(toBundle(readDir("examples/crm-lookup")));
 const shopOwner = getAddress("0x8ba1f109551bD432803012645Ac136ddd64DBA72");
 const other = privateKeyToAccount(generatePrivateKey()).address;
 

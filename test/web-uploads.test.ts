@@ -92,7 +92,7 @@ test("uploads: the template is the two files skills init writes, and it passes t
     { path: "acme-orders/SKILL.md", text: skillMd("acme-orders") },
     { path: "acme-orders/shipped.json", text: manifestJsonc("acme-orders") },
   ];
-  const report = checkPicked(await readPicked(files.map((f) => ({ path: f.path, size: f.text.length, read: async () => new TextEncoder().encode(f.text) }))));
+  const report = await checkPicked(await readPicked(files.map((f) => ({ path: f.path, size: f.text.length, read: async () => new TextEncoder().encode(f.text) }))));
   assert.equal(report.checked.ok, true, JSON.stringify(report.checked.problems));
   assert.equal(report.checked.name, "acme-orders");
 });
@@ -105,7 +105,7 @@ test("uploads: a failure that can pass on stays waiting, one the desk decided do
 test("uploads: the hash the page says the wallet signs is the one the client signs, over the files as sent", async () => {
   const { dir } = skillFolder(privateKeyToAccount(generatePrivateKey()).address, "price-notes");
   const bundle = toBundle(readDir(dir));
-  const read = readBundle(bundle);
+  const read = await readBundle(bundle);
   assert.equal(read.hash, checkSkill(readDir(dir)).hash, "the page recomputes the checked hash from the files it keeps");
   assert.notEqual(contentHash.bundle(bundle), read.hash, "the signature is over the bundle as sent, not the skill hash");
 });
