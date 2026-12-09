@@ -5,7 +5,8 @@ import { z } from "zod";
 import type { Config } from "./config.ts";
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
-import { usageOf } from "./prices.ts";
+import type { Note } from "./log.ts";
+import { past, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
 import type { ToolSpec } from "./tools.ts";
 import type { Transcript } from "./transcript.ts";
@@ -53,8 +54,10 @@ export interface Run {
   limits?: RunLimits;
   /** Aborting stops the run at the next safe point: a model call is cut, a tool call is let finish. */
   signal?: AbortSignal;
-  /** Called with every model response, for usage metering. */
-  onTurn?: (turn: number, message: BetaMessage) => void;
+  /** Called with every model response and what it is charged, for usage metering. */
+  onTurn?: (turn: number, message: BetaMessage, used: TurnUsage) => void;
+  /** The run's lines for the operator's log, such as a model the price table does not list. */
+  log?: Note;
   /** Called after every checkpoint, so the tools' view of the budget stays current. */
   onState?: (state: RunState) => void;
   delivered?: () => boolean;
@@ -64,11 +67,12 @@ export interface Run {
 /**
  * How a run ended. `delivered`: the model called deliver. `end_turn`: it stopped without delivering. `budget`: it ran
  * out of turns or tokens and did not deliver when asked. `deadline`: the cutoff came first. `aborted`: the runtime is
- * shutting down; the run resumes from its checkpoint. `refusal`: the model declined.
+ * shutting down; the run resumes from its checkpoint. `refusal`: the model declined. `unmetered`: a response's usage
+ * could not be metered; its turn is charged the most it could have used.
  */
 export interface Outcome {
   text: string;
-  stop: "delivered" | "end_turn" | "budget" | "deadline" | "aborted" | "refusal";
+  stop: "delivered" | "end_turn" | "budget" | "deadline" | "aborted" | "refusal" | "unmetered";
   refusal: string | null;
 }
 
@@ -155,6 +159,9 @@ function bounded(text: string): string {
   return `${head}\n[The runtime cut ${(text.length - head.length - end.length).toLocaleString("en")} characters out of this result here: the model reads at most ${RESULT_MAX.toLocaleString("en")} characters of one result. Ask for less at a time, such as a page or fewer fields.]\n${end}`;
 }
 
+/** The most server tool requests named `kind` one request allows, from its tools' max_uses. */
+const uses = (params: MessageCreateParamsBase, kind: string) => (params.tools ?? []).reduce((n, tool) => n + ("name" in tool && tool.name === kind && "max_uses" in tool ? (tool.max_uses ?? 0) : 0), 0);
+
 const ENDINGS: Record<Outcome["stop"], string> = {
   delivered: "The agent delivered the result.",
   end_turn: "The model stopped without delivering, after it was asked to deliver.",
@@ -162,6 +169,7 @@ const ENDINGS: Record<Outcome["stop"], string> = {
   deadline: "The run reached its cutoff before a delivery.",
   aborted: "The runtime stopped. The run resumes from its checkpoint.",
   refusal: "The model declined to continue.",
+  unmetered: "A model response gave a token count that is not a whole number of zero or more, so the run stopped. That turn is charged the most it could have used.",
 };
 
 let calls = 0;
@@ -348,7 +356,17 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       }
 
       state.turns++;
-      const used = usageOf(message, settings.model);
+      let used: TurnUsage;
+      let unmetered: Unmetered | null = null;
+      try {
+        used = usageOf(message, settings.model, run.log);
+      } catch (error) {
+        if (!(error instanceof Unmetered)) throw error;
+        // Charged before the run stops, high rather than low: for each iteration, the request's size in bytes or the
+        // compaction trigger, whichever is larger, and all of max_tokens, with every server tool use the request allows.
+        unmetered = error;
+        used = worstUsage(message, settings.model, { input: Math.max(settings.compactAt, Buffer.byteLength(JSON.stringify(params))), output: params.max_tokens, searches: uses(params, "web_search"), fetches: uses(params, "web_fetch") });
+      }
       state.input += used.input + used.cacheRead + used.write5m + used.write1h;
       state.output += used.output;
       state.cacheRead = (state.cacheRead ?? 0) + used.cacheRead;
@@ -359,8 +377,12 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       state.messages.push({ role: "assistant", content: content as BetaMessageParam["content"] } as BetaMessageParam);
       state.truncated = message.stop_reason === "max_tokens";
       save();
-      run.onTurn?.(state.turns, message);
+      run.onTurn?.(state.turns, message, used);
       logBlocks(message, content);
+      if (unmetered) {
+        run.log?.(unmetered.message, "error");
+        return { text: "", stop: "unmetered", refusal: null };
+      }
 
       const text = content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();
       if (message.stop_reason === "refusal") return { text, stop: "refusal", refusal: message.stop_details?.category ?? "unspecified" };
@@ -388,15 +410,15 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     function budgetNotices(at: number) {
       const l = limits!;
       if (final()) return;
-      if (state.turns >= l.turns || state.input >= l.inputTokens || state.output >= l.outputTokens) {
-        const which = state.turns >= l.turns ? `its ${plural(l.turns, "model turn")}` : state.input >= l.inputTokens ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
+      if (past(state.turns, l.turns, true) || past(state.input, l.inputTokens, true) || past(state.output, l.outputTokens, true)) {
+        const which = past(state.turns, l.turns, true) ? `its ${plural(l.turns, "model turn")}` : past(state.input, l.inputTokens, true) ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
         goFinal(`This task has used ${which}.`);
       } else if (l.cutoff - at <= 120) {
         goFinal("This task is about to reach its cutoff.");
       } else if (at >= l.wrapUpAt) {
         const minutes = Math.max(1, Math.round((l.cutoff - at) / 60));
         notify("wrap_up", `Most of the time for this task is gone: about ${minutes} minutes are left before the run is cut off at ${new Date(l.cutoff * 1000).toISOString()}${l.deadline ? ` (the client's deadline is ${new Date(l.deadline * 1000).toISOString()})` : ""}. Wrap up: finish the step you are on, then call deliver. Whatever is not delivered by the cutoff is lost.`);
-      } else if (state.input >= l.inputTokens * 0.8 || state.output >= l.outputTokens * 0.8 || state.turns >= l.turns * 0.8) {
+      } else if (past(state.input, l.inputTokens * 0.8, true) || past(state.output, l.outputTokens * 0.8, true) || past(state.turns, l.turns * 0.8, true)) {
         notify("budget_80", "Four fifths of this task's model budget is used. Plan to deliver within the next few turns; time_left shows what remains.");
       }
     }

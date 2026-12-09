@@ -10,7 +10,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { loopDriver, METER_NOTE, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { verifyLines } from "../src/lines.ts";
-import { usageOf } from "../src/prices.ts";
+import { past, Unmetered, usageOf, type TurnUsage } from "../src/prices.ts";
 import type { RunState } from "../src/runs.ts";
 import { redactor } from "../src/secrets.ts";
 import type { Connector } from "../src/skills/connectors.ts";
@@ -367,6 +367,96 @@ test("usage is priced per model and per iteration, cache reads at their own rate
   assert.equal(priced.webSearches, 2);
   const fallback = message({ content: [], usage: { input_tokens: 2_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: [{ type: "message", model: "claude-opus-5-5", input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null }, { type: "fallback_message", model: "claude-opus-4-8", input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null }] } as never });
   assert.equal(usageOf(fallback, "claude-opus-5-5").costNanos, (4 + 5) * 1e9);
+});
+
+// The usage of Anthropic's documented compaction example: its iterations give input and output tokens alone.
+const COMPACTED = { input_tokens: 23_000, output_tokens: 1_000, iterations: [{ type: "compaction", input_tokens: 180_000, output_tokens: 3_500 }, { type: "message", input_tokens: 23_000, output_tokens: 1_000 }] };
+
+test("a count a response leaves out is 0, as in an iteration that gives its input and output tokens alone", () => {
+  const used = usageOf(message({ content: [], usage: COMPACTED } as never), "claude-opus-5-5");
+  assert.deepEqual([used.input, used.output, used.cacheRead, used.write5m, used.write1h, used.webSearches, used.webFetches], [203_000, 4_500, 0, 0, 0, 0, 0], "every iteration counts, the compaction's too");
+  assert.equal(used.costNanos, (203_000 * 4 + 4_500 * 20) * 1000);
+});
+
+test("a run whose turns compact counts their tokens against its ceiling, and is told to deliver once it reaches it", async () => {
+  const note = (id: string) => ({ content: [use(id, "notes_write", { name: id, text: "y" })], stop_reason: "tool_use", usage: COMPACTED }) as unknown as Reply;
+  const run = setup([note("a"), note("b"), { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { limits: limits({ inputTokens: 300_000 }), now: () => 2_000 });
+  assert.equal((await run.go()).stop, "delivered");
+  assert.equal(run.checkpoint.peek()!.input, 2 * 203_000 + 100);
+  assert.deepEqual(systemTexts(run.requests[1]!), [], "203,000 of 300,000 after one turn");
+  assert.ok(systemTexts(run.requests[2]!).some((s) => s.startsWith("This task has used its 300,000 input tokens.")), "406,000 after two");
+});
+
+test("a model the price table does not list is charged its highest price for each kind of token, and named once in the log", () => {
+  const logged: string[] = [];
+  const note = (line: string, level = "info") => void logged.push(`${level} ${line}`);
+  const all = { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 2_000_000, cache_creation: { ephemeral_5m_input_tokens: 1_000_000, ephemeral_1h_input_tokens: 1_000_000 }, server_tool_use: null, iterations: null };
+  const unlisted = message({ content: [], model: "claude-unlisted-1", usage: all } as never);
+  assert.equal(usageOf(unlisted, "claude-opus-5-5", note).costNanos, (8 + 40 + 0.5 + 10 + 16) * 1e9, "Fable's input, output and cache writes, Opus 5's cache read");
+  assert.equal(usageOf(unlisted, "claude-opus-5-5", note).costNanos, (8 + 40 + 0.5 + 10 + 16) * 1e9);
+  // A fallback the table does not list, beside the model the run asked for.
+  const iteration = (type: string, model: string) => ({ type, model, input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null });
+  const fallback = message({ content: [], usage: { ...usage(), iterations: [iteration("message", "claude-opus-5-5"), iteration("fallback_message", "claude-unlisted-2")] } } as never);
+  assert.equal(usageOf(fallback, "claude-opus-5-5", note).costNanos, (4 + 8) * 1e9);
+  assert.deepEqual(logged, [
+    "warn prices: claude-unlisted-1 is not in the price table, so its use is charged at the table's highest price for each kind of token",
+    "warn prices: claude-unlisted-2 is not in the price table, so its use is charged at the table's highest price for each kind of token",
+  ]);
+});
+
+test("a count that is not a whole number of zero or more is refused, and nothing of the response is counted", () => {
+  const bad: [string, Record<string, unknown>, RegExp][] = [
+    ["a fraction", { cache_read_input_tokens: 2.5 }, /usage\.cache_read_input_tokens as 2\.5, which is not a whole number of zero or more/],
+    ["a negative count", { output_tokens: -1 }, /usage\.output_tokens as -1,/],
+    ["a string", { input_tokens: "100" }, /usage\.input_tokens as "100",/],
+    ["an overflow", { input_tokens: Number.POSITIVE_INFINITY }, /usage\.input_tokens as Infinity,/],
+    ["a search count", { server_tool_use: { web_search_requests: 0.5, web_fetch_requests: 0 } }, /usage\.server_tool_use\.web_search_requests as 0\.5,/],
+    ["an iteration's cache write", { iterations: [{ type: "message", input_tokens: 1, output_tokens: 1, cache_creation: { ephemeral_5m_input_tokens: -3, ephemeral_1h_input_tokens: 0 } }] }, /usage\.iterations\[0\]\.cache_creation\.ephemeral_5m_input_tokens as -3,/],
+  ];
+  for (const [name, change, said] of bad) {
+    assert.throws(() => usageOf(message({ content: [], usage: { ...usage(), ...change } } as never), "claude-opus-5-5"), (error: Error) => error instanceof Unmetered && said.test(error.message), name);
+  }
+  assert.throws(() => usageOf(message({ content: [], usage: usage(Number.MAX_SAFE_INTEGER, 0) } as never), "claude-opus-5-5"), /adds up to .* for costNanos, more than can be counted exactly/);
+});
+
+test("past: only two finite numbers are within a limit, so a count or a limit that is not one is past it", () => {
+  assert.deepEqual([past(99, 100, true), past(100, 100, true), past(100, 100), past(101, 100)], [false, true, false, true]);
+  for (const [used, limit] of [[Number.NaN, 100], [100, Number.NaN], [Number.POSITIVE_INFINITY, 100], [0, Number.POSITIVE_INFINITY], [Number.NaN + 5, 1e12]]) {
+    assert.equal(past(used!, limit!), true, `${used} against ${limit}`);
+    assert.equal(past(used!, limit!, true), true, `${used} against ${limit}, reaching`);
+  }
+});
+
+test("a run whose count is not a number reads as past its ceiling, and is told to deliver", async () => {
+  const checkpoint = memory();
+  const first = setup([{ content: [use("a", "notes_write", { name: "plan", text: "x" })], stop_reason: "tool_use" }, () => Promise.reject(new Anthropic.InternalServerError(500, undefined, "overloaded", new Headers()))], { checkpoint, limits: limits(), now: () => 2_000 });
+  await assert.rejects(first.go(), Anthropic.APIError);
+  checkpoint.save({ ...checkpoint.peek()!, input: Number.NaN });
+  const second = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint, limits: limits(), now: () => 2_000 });
+  assert.equal((await second.go()).stop, "delivered");
+  assert.ok(systemTexts(second.requests[0]!).some((s) => s.startsWith("This task has used its 1,000,000 input tokens.")));
+});
+
+test("a response whose usage cannot be metered stops the run, its turn charged the most it could use", async () => {
+  const charged: TurnUsage[] = [];
+  const logged: string[] = [];
+  const run = setup([
+    { content: [use("a", "notes_write", { name: "plan", text: "x" })], stop_reason: "tool_use", usage: { ...usage(), cache_read_input_tokens: 2.5 } as never },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ], { limits: limits(), research: true, now: () => 2_000 });
+  const outcome = await run.go({ onTurn: (_turn, _message, used) => void charged.push(used), log: (line, level) => void logged.push(`${level} ${line}`) });
+  assert.equal(outcome.stop, "unmetered");
+  assert.equal(run.requests.length, 1, "no further request");
+  // The whole request or the compaction trigger, whichever is larger, at Fable's cache-write price for an hour; the
+  // whole of max_tokens at its output price; and every web search and fetch the request allows.
+  const input = Math.max(150_000, Buffer.byteLength(JSON.stringify(run.requests[0])));
+  assert.deepEqual(charged, [{ model: "claude-opus-5-5", input, output: 64_000, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 20, webFetches: 20, costNanos: (input * 16 + 64_000 * 40) * 1000 }]);
+  assert.deepEqual([run.checkpoint.peek()!.input, run.checkpoint.peek()!.output, run.checkpoint.peek()!.costNanos], [input, 64_000, (input * 16 + 64_000 * 40) * 1000], "the run's totals hold the charge");
+  assert.deepEqual(logged, ["error The model's response gives usage.cache_read_input_tokens as 2.5, which is not a whole number of zero or more, so its use cannot be metered."]);
+  assert.deepEqual(run.ran, [], "the turn's tool calls are not run");
+  const end = run.tx.lines().at(-1) as { type: string; stop: string; detail: string };
+  assert.deepEqual([end.type, end.stop], ["end", "unmetered"]);
+  assert.match(end.detail, /so the run stopped\. That turn is charged the most it could have used\.$/);
 });
 
 test("usage of every turn is reported for metering", async () => {

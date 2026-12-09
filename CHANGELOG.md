@@ -165,6 +165,11 @@ All notable changes to this project are recorded here. The format follows
   A job whose agent delivered and whose report could not be sent is tried again until its deadline, with the operator
   alerted (`delivery_stuck`) from the first miss, and only then given up, with a notice that says the work was finished
   and its report did not go out. An operator's `ops fail` leaves the amount to the same reading.
+- Model use is metered from whole token counts only. A count a response leaves out, such as the cache fields of a
+  compaction iteration, is 0; any other count that is not a whole number of zero or more ends the run, and that turn
+  is charged the most it could have used. A model the price table does not list is charged the table's highest price
+  for each kind of token, and the desk's log names it once. A run's token limits and the sweep's and the panel's
+  budgets treat a count that is not a finite number as past them.
 - A job opens with nothing locked. The client funds the price by the fund-by time in the terms, and the agent posts
   its bond once it can start the work. If nobody rules, the client gets its whole price back and the agent its bond,
   less Shipped's fee on it. A job nobody funds holds nothing.

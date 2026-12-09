@@ -1440,6 +1440,23 @@ test("a restart between turns resumes the conversation, and the usage of every t
   assert.equal(worker.usageForAgent("1", 0).turns, 2);
 });
 
+test("a turn whose usage cannot be metered fails the run with that reason, metered at the most the turn could use", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  const odd = stub([{ ...use("toolu_note", "notes_write", { name: "plan", text: "step one" }), usage: { input_tokens: 1_000, output_tokens: -200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }]);
+  const { worker } = workerIn(w, odd.driver);
+  await worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "failed");
+  assert.match(task.error!, /A model response gave a token count that is not a whole number of zero or more, so the run stopped\. That turn is charged the most it could have used\./);
+  assert.equal(odd.requests.length, 1, "no turn after it");
+  const input = Math.max(150_000, Buffer.byteLength(JSON.stringify(odd.requests[0])));
+  const output = odd.requests[0]!.max_tokens;
+  const usage = worker.usageFor(id);
+  assert.deepEqual([usage.turns, usage.input, usage.cacheRead, usage.output, usage.costNanos], [1, input, 0, output, (input * 16 + output * 40) * 1000]);
+});
+
 test("a restart in the middle of a payment tells the model what the chain says, and never pays again", async () => {
   const w = await world();
   agentIn(w, "1");

@@ -9,7 +9,7 @@ import { formatUnits, type Hash } from "viem";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import type { Line } from "../../src/lines.ts";
-import { usageOf } from "../../src/prices.ts";
+import { Unmetered, usageOf, worstUsage } from "../../src/prices.ts";
 import { exchangesOf, type Exchange } from "../../src/exchanges.ts";
 import { checkReport, evidenceOf, type Evidence } from "../../src/reportcheck.ts";
 import { BASE, chainName, chainRegistry, USDC_BASE } from "../../src/chains.ts";
@@ -482,8 +482,18 @@ export async function disagreementsOf({ api, model, results, starts, spend }: { 
   const messages: MessageCreateParamsNonStreaming["messages"] = [{ role: "user", content: promptOf(results, starts) }];
   let dropped: { item: Disagreement; why: string }[] = [];
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const message = await api.create({ model, max_tokens: 16_000, system: SYSTEM, messages, thinking: { type: "adaptive" }, output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA } } } as MessageCreateParamsNonStreaming, { timeout: 300_000, maxRetries: 1 });
-    if (message.usage) spend(usageOf(message, model).costNanos);
+    const params = { model, max_tokens: 16_000, system: SYSTEM, messages, thinking: { type: "adaptive" }, output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA } } } as MessageCreateParamsNonStreaming;
+    const message = await api.create(params, { timeout: 300_000, maxRetries: 1 });
+    if (message.usage) {
+      try {
+        spend(usageOf(message, model).costNanos);
+      } catch (error) {
+        if (!(error instanceof Unmetered)) throw error;
+        // Counted at the most the call could cost before the panel stops: its size in bytes as input, all of max_tokens out.
+        spend(worstUsage(message, model, { input: Buffer.byteLength(JSON.stringify(params)), output: params.max_tokens }).costNanos);
+        throw error;
+      }
+    }
     const text = message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
     const parsed = (() => {
       try {

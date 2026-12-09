@@ -15,7 +15,8 @@ import { verifyLines, type Line, type Step } from "../src/lines.ts";
 import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, endpointOf, evidenceFor, resultOf, unbacked, type Disagreement, type ModelApi, type Served, type StartRun } from "../ops/sweep/combined.ts";
 import { capsOf, CEILINGS, keepAttempt, leftOf, makeKey, modelsFor, panelBrief, panelFiles, panelMain, plantedSchedule, scheduleOf, startDeskCaps, START_CAPS, startKey, startsIn, startWorstNanos, worstLeft } from "../ops/sweep/panel.ts";
 import { payingAccount, payLedger, termsSeen, type Paid } from "../ops/sweep/pay.ts";
-import { worstCaseNanos } from "../ops/sweep.ts";
+import { readSpend, worstCaseNanos } from "../ops/sweep.ts";
+import { Unmetered } from "../src/prices.ts";
 import { baseOffer, cleanup, context, dataSkill, mockSeller, output, seller, USDC_RULE, USDG_RULE } from "./tool-world.ts";
 import { sealPanel, stepOneMarkdown } from "../ops/sweep/seal.ts";
 
@@ -333,6 +334,40 @@ test("the model's disagreements are sent back once with what does not hold, and 
   assert.match(asked[0]!, /\[page https:\/\/fir\.example\.com\/docs\/api\]/);
   assert.match(asked[1]!, /These do not hold/);
   assert.equal(spent, 2 * (1_000 * 4 + 100 * 20) * 1000);
+});
+
+test("a combined call whose usage cannot be metered is counted at the most it could cost, and the panel stops there", async () => {
+  const runs = starts();
+  const results = runs.map((s) => resultOf(s, schedule.endpoints, CAPS));
+  const sent: unknown[] = [];
+  const api: ModelApi = {
+    create: async (params) => {
+      sent.push(params);
+      return { content: [{ type: "text", text: JSON.stringify({ disagreements: [] }) }], usage: { input_tokens: 1_000, output_tokens: 100, cache_read_input_tokens: -1, cache_creation_input_tokens: 0 }, model: "claude-opus-5-5", stop_reason: "end_turn" } as never;
+    },
+  };
+  let spent = 0;
+  await assert.rejects(disagreementsOf({ api, model: "claude-opus-5-5", results, starts: runs, spend: (n) => (spent += n) }), (e: Error) => e instanceof Unmetered && /usage\.cache_read_input_tokens as -1,/.test(e.message));
+  assert.equal(sent.length, 1, "no call after it");
+  // The call's size in bytes at Fable's cache-write price for an hour, and the whole of its 16,000 max_tokens at its output price.
+  const input = Buffer.byteLength(JSON.stringify(sent[0]));
+  assert.equal(spent, (input * 16 + 16_000 * 40) * 1000);
+});
+
+test("the model use kept across runs is refused unless its total is a whole number of nanodollars, so no budget stop reads a non-number", () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-spend-"));
+  try {
+    const file = join(dir, "spend.json");
+    assert.deepEqual(readSpend(file, 15), { budgetUsd: 15, totalNanos: 0, runs: [] }, "none yet");
+    writeFileSync(file, JSON.stringify({ budgetUsd: 15, totalNanos: 7_260_000_000, runs: [] }));
+    assert.equal(readSpend(file, 15).totalNanos, 7_260_000_000);
+    for (const total of [null, "7260000000", 1.5, -1, undefined]) {
+      writeFileSync(file, JSON.stringify({ budgetUsd: 15, totalNanos: total, runs: [] }));
+      assert.throws(() => readSpend(file, 15), (e: Error) => e.message === `${file} gives the model use so far as ${JSON.stringify(total)}, not a whole number of nanodollars, so no budget can be held to it.`, String(total));
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("step one is built from the sealed report with the desk's own deliveryOf, and checks against it as a desk-made delivery does", () => {

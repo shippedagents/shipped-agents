@@ -21,7 +21,6 @@ import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
-import { usageOf } from "./prices.ts";
 import { memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
@@ -1013,7 +1012,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, next) },
       limits,
       signal: AbortSignal.any([shutdown.signal, halt.signal]),
-      onTurn: (turn, message) => usage.record(task.id, agent.row.agent_id, turn, usageOf(message, config.model.name)),
+      onTurn: (turn, _message, used) => usage.record(task.id, agent.row.agent_id, turn, used),
+      log: (line, level) => log(`task ${task.id}: ${line}`, level),
       onState: (next) => {
         state = next;
         stopped();
@@ -1028,6 +1028,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       budget: "The run used its model budget and did not deliver when asked to.",
       end_turn: "The model stopped without delivering.",
       delivered: "The run ended without a delivery.",
+      unmetered: "A model response gave a token count that is not a whole number of zero or more, so the run stopped. That turn is charged the most it could have used.",
     };
     return reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
   }
