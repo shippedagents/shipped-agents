@@ -21,6 +21,8 @@ import { createDesk, type Pool, type Screening } from "../src/desk.ts";
 import type { Advise } from "../src/briefs.ts";
 import { createScreen } from "../src/screen.ts";
 import { stagedSkills } from "../src/skills/staged.ts";
+import { workroomFiles } from "../src/workroom/files.ts";
+import { shellSettings } from "../src/workroom/launcher.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { keystore } from "../src/keystore.ts";
 import { books as openBooks } from "../src/ledger.ts";
@@ -166,7 +168,11 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const pause = openPause(store.db);
   const invites = openInvites(store.db);
   const invited = inviteGate({ on: config.inviteOnly === true, invites, requestAccessUrl: config.requestAccessUrl });
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), pause, invited });
+  // A desk that offers workrooms keeps their files in a folder of their own, outside the data folder.
+  const shell = shellSettings(config.env);
+  const shellDir = shell.on ? (shell.dir ?? mkdtempSync(join(tmpdir(), "sa-shell-"))) : null;
+  const files = shellDir ? workroomFiles({ settings: { ...shell, dir: shellDir }, sealer: enclave.sealer, store }) : null;
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const woken: Parameters<typeof seats.wake>[] = [];
@@ -192,6 +198,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const alerts = attention({ config, store, till, mail, pool: { failing: () => [], rotations: () => [] }, funding: async () => [], paused: () => pause.state(), log });
   const registry = metrics();
   const app = createApi({
+    files,
     config,
     chains,
     store,
@@ -262,6 +269,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const opsHeaders = (method: string, path: string, body = "", signer: LocalAccount = operator) => signOperator(signer, { desk: config.publicUrl, method, path, body });
 
   return {
+    files,
     pause,
     invites,
     w,
@@ -317,6 +325,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
       store.close();
       w.stop();
       rmSync(dataDir, { recursive: true, force: true });
+      if (shellDir && !shell.dir) rmSync(shellDir, { recursive: true, force: true });
     },
   };
 }

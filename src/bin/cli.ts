@@ -1,7 +1,8 @@
 #!/usr/bin/env -S node --disable-warning=ExperimentalWarning
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { basename, join } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
 import { formatUnits, getAddress, isAddress, zeroAddress, type Address } from "viem";
 import { USDG } from "../chain.ts";
@@ -13,6 +14,9 @@ import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
 import { shown } from "../hostile.ts";
+import type { WorkroomPart } from "../envelope.ts";
+import type { CheckResult } from "../lines.ts";
+import { sizeText } from "../workroom/wording.ts";
 
 /** Exit codes, as `--help` lists them. */
 export const EXIT = { ok: 0, refused: 1, usage: 2, check: 3, declined: 4, waiting: 5 } as const;
@@ -261,6 +265,10 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
 
 const HIRE_FLAGS = {
   brief: { type: "string" },
+  workroom: { type: "boolean" },
+  input: { type: "string", multiple: true },
+  check: { type: "string", multiple: true },
+  "check-seconds": { type: "string" },
   visibility: { type: "string" },
   payee: { type: "string", multiple: true },
   max: { type: "string" },
@@ -268,12 +276,47 @@ const HIRE_FLAGS = {
   wait: { type: "boolean" },
 } as const satisfies ParseArgsConfig["options"];
 
+/** A workroom hire's files, read from disk: what the quote lists of each, and the bytes sent once the hire is signed. */
+function inputFiles(paths: string[]) {
+  const listed: { name: string; size: number; sha256: string }[] = [];
+  const bytes: Record<string, Uint8Array> = {};
+  for (const path of paths) {
+    const name = basename(path);
+    if (bytes[name]) throw new Usage(`Two files are named ${name}. Each file the workroom gets needs a name of its own.`);
+    let body: Buffer;
+    try {
+      body = readFileSync(path);
+    } catch (error) {
+      throw new Usage(`--input ${path}: ${(error as NodeJS.ErrnoException).code === "ENOENT" ? "no such file" : (error as Error).message}.`);
+    }
+    bytes[name] = body;
+    listed.push({ name, size: body.length, sha256: createHash("sha256").update(body).digest("hex") });
+  }
+  return { listed, bytes };
+}
+
+/** A job's acceptance checks, from --check and --check-seconds. */
+function checksOf(values: Values) {
+  const commands = list(values, "check");
+  const given = values["check-seconds"];
+  const seconds = given === undefined ? 300 : Number(given);
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 600) throw new Usage("--check-seconds is a whole number of seconds, from 1 to 600.");
+  if (given !== undefined && !commands.length) throw new Usage("--check-seconds goes with --check.");
+  return commands.map((command) => ({ command, timeoutSeconds: seconds }));
+}
+
 async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
   const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" } });
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
   const prior = resumed(io, values.resume);
+  const files = inputFiles(list(values, "input"));
+  const checks = checksOf(values);
+  if (product === "seat" && (values.workroom || files.listed.length || checks.length)) throw new Usage("A seat has no workroom: --workroom, --input and --check go with hire job or hire run.");
+  if (product === "run" && checks.length) throw new Usage("Acceptance checks are for jobs, whose reviewer weighs them before ruling. A run has no reviewer.");
+  if (!prior && !values.workroom && (files.listed.length || checks.length)) throw new Usage(`${files.listed.length ? "--input" : "--check"} goes with --workroom.`);
+  const room = values.workroom ? { workroom: true as const, ...(files.listed.length ? { inputs: files.listed } : {}) } : {};
   const attended = io.interactive && values.yes !== true;
   if (product !== "job" && !values.max && !attended) throw new Usage(values.yes ? "With --yes, pass --max: the most you allow this command to pay, in USDG." : "There is no terminal to confirm the price in. Pass --yes and --max: the most you allow this command to pay, in USDG.");
   const client = await clientFor(values, ctx, { needsWallet: true });
@@ -310,6 +353,8 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       deadline: values.deadline ? deadlineOf(values.deadline) : await need(io, undefined, "--deadline", "Due when? 3d for three days from now, or a date such as 2026-12-03: ", (a) => parseWhen(a)),
       reviewer: await need(io, values.reviewer, "--reviewer", "Who accepts the work? The address of a second wallet of yours, or council where the desk offers Shipped's council: ", (a) => (a === "council" ? a : address(a, "--reviewer"))),
       ...(list(values, "skill").length ? { skills: list(values, "skill") } : {}),
+      ...room,
+      ...(checks.length ? { checks } : {}),
     } as QuoteInput;
   } else if (product === "run") {
     request = {
@@ -320,6 +365,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
         return a;
       }),
       brief: await need(io, values.brief, "--brief", "What should the agent try, and what do you want to learn? ", brief),
+      ...room,
     };
   } else {
     request = {
@@ -330,6 +376,8 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       ...(values.renew ? { agentId: values.renew } : {}),
     };
   }
+  const unsent = (request.product === "seat" ? [] : (request.inputs ?? [])).filter((f) => !files.bytes[f.name]).map((f) => f.name);
+  if (unsent.length) throw new Usage(`This hire brings ${unsent.join(", ")}: pass ${unsent.length === 1 ? "it" : "each"} again with --input <path>.`);
   if (request.product === "job" && request.reviewer !== "council" && getAddress(request.reviewer) === me) throw new Usage("The reviewer must be a wallet other than the client, or council: Shipped refunds the client on a rejection.");
 
   // In a terminal the confirm step shows the quoted price, and that price is the ceiling the payment is held to.
@@ -341,13 +389,13 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   }
   const result =
     request.product === "job"
-      ? await client.hireJob(request, { resume: start, onProgress }).catch((error: unknown) => {
+      ? await client.hireJob(request, { resume: start, onProgress, files: files.bytes }).catch((error: unknown) => {
           // The signature is saved with the quote, so the way back is the same command with the quote's id.
           if (error instanceof DeskRefusal && error.code === "insufficient_usdg" && quoteId) throw new DeskRefusal(error.status, error.code, `${error.message} To accept again: ${CLI} hire job --resume ${quoteId} --yes`, error.retryAfter, error.facts);
           throw error;
         })
       : request.product === "run"
-        ? await client.commissionRun(request, { resume: start, onProgress, maxPrice })
+        ? await client.commissionRun(request, { resume: start, onProgress, maxPrice, files: files.bytes })
         : await client.takeSeat(request, { resume: start, onProgress, maxPrice });
   let task = result.task;
   if (values.wait) task = await client.waitFor(task.id, { ...(product === "seat" ? { until: (t: TaskView) => t.state !== "paying" && t.state !== "opening" } : {}), onProgress: (p) => p.step === "state" && io.err(p.detail) });
@@ -412,12 +460,29 @@ function printReport(io: Io, result: ReportResult) {
       for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${paid(p).padStart(14)} to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}  ${p.purpose}`);
       io.out("");
     }
+    if (d.workroom) printWorkroom(io, d.workroom, task.id);
   }
   io.out("Checks");
   for (const c of verdict.checks) io.out(`  ${c.ok ? "ok  " : "FAIL"}  ${c.name.padEnd(12)} ${c.detail}`);
   for (const c of verdict.notChecked) io.out(`  --    ${c.name.padEnd(12)} Not checked: ${c.detail}`);
   for (const w of verdict.warnings) io.out(`Warning: ${w}`);
   io.out(`\n${verdictLine(task.id, verdict)}`);
+}
+
+/** How a check ended, as the CLI prints it. */
+const CHECK_WORDS: Record<CheckResult, string> = { passed: "passed", failed: "failed", stopped: "stopped (its workroom stopped while it ran)", not_run: "not run" };
+
+export function printWorkroom(io: Pick<Io, "out">, w: WorkroomPart, taskId: string) {
+  io.out(`Workroom\n  ${w.record}\n  ${w.reported}`);
+  if (w.files) io.out(`  Files: ${w.files.entries} ${w.files.entries === 1 ? "entry" : "entries"}, ${sizeText(w.files.size)}, sha256 ${w.files.sha256}. Save them with ${CLI} report ${taskId} --files <file.tar>.`);
+  else if (!w.filesNote) io.out("  Files: none delivered.");
+  if (w.filesNote) io.out(`  ${w.filesNote}`);
+  if (w.checks) {
+    io.out(`\nAcceptance checks\n  ${w.checks.evidence}`);
+    for (const r of w.checks.results) io.out(`  ${String(r.position).padStart(2)}  ${CHECK_WORDS[r.result]}`);
+    if (w.checks.note) io.out(`  ${w.checks.note}`);
+  }
+  io.out("");
 }
 
 /** "VERIFIED" only when every check ran and passed. A failure allowed by --allow-unattested is named, never counted as a pass. */
@@ -447,6 +512,11 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
       io.out("\nPayments the agent made:");
       for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${paid(p).padStart(14)} to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}`);
     }
+    if (d.workroom) {
+      const w = d.workroom;
+      io.out(`\nWorkroom: ${w.commands} ${w.commands === 1 ? "command" : "commands"} in ${w.workrooms} ${w.workrooms === 1 ? "workroom" : "workrooms"}; files ${w.archive ? `delivered (salted hash ${w.archive})` : "none delivered"}.`);
+      for (const c of w.checks) io.out(`  Check ${c.position}: ${CHECK_WORDS[c.result]}  command ${c.command}${c.output ? `  output ${c.output}` : ""}`);
+    }
     io.out("");
   }
   io.out("Checks");
@@ -457,7 +527,7 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
 
 async function report(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { out: { type: "string" }, "allow-unattested": { type: "boolean" } });
+  const { values, positionals } = parse(argv, { out: { type: "string" }, files: { type: "string" }, "allow-unattested": { type: "boolean" } });
   if (values.help || positionals.length !== 1) return help(io, "report", values.help ? EXIT.ok : EXIT.usage);
   const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
   const taskId = positionals[0]!;
@@ -480,6 +550,12 @@ async function report(argv: string[], ctx: Context): Promise<number> {
     return EXIT.waiting;
   }
   if (values.out) writeFileSync(values.out, result.raw);
+  if (values.files) {
+    if (!result.verdict.ok) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}), so the files it names were not saved.`);
+    const got = await client.deliveredFiles(taskId, { allowUnattested: values["allow-unattested"] === true });
+    writeFileSync(values.files, got.tar);
+    io.err(`Saved the delivered files, ${got.entries} ${got.entries === 1 ? "entry" : "entries"} as one tar matching the report's sha256, to ${values.files}.`);
+  }
   if (values.json) json(io, { verdict: result.verdict, report: result.report, envelope: result.envelope, task: result.task });
   else if (values.out) io.out(`Saved the report, byte for byte as served, to ${values.out}. Verdict: ${verdictLine(result.task.id, result.verdict).split(":")[0]}.`);
   else printReport(io, result);
@@ -778,6 +854,7 @@ const COMMANDS: Record<string, Command> = {
   "hire job": {
     summary: "Hire an agent for a job paid through Shipped.",
     usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]...
+         [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
@@ -798,7 +875,17 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
                         Commissioned. Repeat for more.
   --skill <name>        A catalog skill the job loads, at the version listed when you ask for the quote. Repeat for
                         more, up to 20. Skills that need a secret come with a seat only.
-  --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice.
+  --workroom            The agent works in a shell with no network, on the desk, and delivers the files it leaves
+                        in /work/out. The hire is private to you and your reviewer.
+  --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
+                        more, up to 20 and 255 MiB in all. Sent once you sign, before the job is accepted.
+  --check <command>     An acceptance check, run once the agent delivers, from /work in a fresh workroom with the
+                        delivered files in /work/out and yours in /in. It passes when it exits 0 in time. The checks
+                        share /work, so name paths in full. Repeat for more, up to 5. The results are evidence for
+                        your reviewer, whose ruling decides the payment.
+  --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
+  --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
+                        each file the hire brings.
   --wait                Follow the task until it is delivered or ends.
 
 Example:
@@ -808,7 +895,7 @@ Example:
   },
   "hire run": {
     summary: "Commission a run of your product from its public docs.",
-    usage: `Usage: ${CLI} hire run --docs <https url> --brief <text> [--max <ceiling>]
+    usage: `Usage: ${CLI} hire run --docs <https url> --brief <text> [--max <ceiling>] [--workroom [--input <path>]...]
 
 An agent uses your product the way a new customer would, from its public docs and with real money, and delivers an
 attested report. Quotes the run, checks it, shows what will be signed and paid, signs, and pays over x402 in USDG
@@ -823,7 +910,12 @@ fails. Missing flags are asked for in a terminal.
                         public: anyone with the link reads them.
   --payee <0x..>        An address your product is paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
-  --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice.
+  --workroom            The agent works in a shell with no network, on the desk, and delivers the files it leaves
+                        in /work/out. The run is private to you.
+  --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
+                        more, up to 20 and 255 MiB in all. Sent once you sign, before you pay.
+  --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice. Pass --input again for each file the
+                        hire brings.
   --wait                Follow the task until the report is delivered.
 
 Example:
@@ -867,7 +959,7 @@ Example:
   },
   report: {
     summary: "Read a task's report and verify it.",
-    usage: `Usage: ${CLI} report <taskId> [--out <file>] [--allow-unattested]
+    usage: `Usage: ${CLI} report <taskId> [--out <file>] [--files <file.tar>] [--allow-unattested]
 
 Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
@@ -876,6 +968,8 @@ failure is one --allow-unattested allows.
 
   --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
                         with the verdict in place of the report.
+  --files <file.tar>    For a workroom hire: save the files the agent delivered, as the one tar the report names,
+                        once its size and sha256 match the report's.
   --allow-unattested    Let a report from a development runtime pass, with a warning.
 
 Example:

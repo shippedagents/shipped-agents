@@ -74,7 +74,7 @@ test("restore: a stored build is held to what the page can show", () => {
   const raw = { product: "job", brief: "x".repeat(50_000), job: { title: 3, amount: "10", deadline: 9_000_000_000_000, reviewer: "wallet", reviewerWallet: "0x".padEnd(500, "1"), visibility: "everyone" }, run: { docsUrl: {}, payees: 5, visibility: "parties" }, skills: ["ok-skill", "Bad Id", 7, "ok-skill", ...Array.from({ length: 200 }, (_, i) => `s-${i}`)], uploads: [{ name: "x", hash: "nope", manifest: {} }], seat: { taskId: "not-a-task", agentId: "12" }, quoteId: "<script>", confirmed: ["brief", "nope"] };
   const b = restoreBuild(raw, NOW);
   assert.equal(b.brief.length, 20_000);
-  assert.deepEqual(b.job, { title: "", amount: "10", deadline: null, reviewer: "wallet", reviewerWallet: "0x".padEnd(64, "1"), visibility: "parties" });
+  assert.deepEqual(b.job, { title: "", amount: "10", deadline: null, reviewer: "wallet", reviewerWallet: "0x".padEnd(64, "1"), visibility: "parties", checks: [] });
   assert.deepEqual(b.run, { docsUrl: "", payees: "", visibility: "parties" });
   assert.equal(b.skills.length, 100);
   assert.equal(b.skills[0], "ok-skill");

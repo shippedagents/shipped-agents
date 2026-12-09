@@ -107,19 +107,22 @@ export interface DeskDeps {
   run?: { maxSeconds: number; margin: number };
   /** The client's own skills a seat quote names whose files the desk has not been sent. */
   unstaged?: (quoteId: string) => string[];
+  /** Why a workroom quote cannot be accepted or paid yet: files its terms name that the desk has not received. */
+  inputsUnsent?: (quoteId: string, route: "accept" | "pay") => string | null;
   /** The operator's pause (src/pause.ts): while it is on, no new quote, accept or paid hire is taken. */
   pause?: Pick<Pause, "refuse">;
   /** Invite only (src/invites.ts): refuses a wallet not on the list while SA_INVITE_ONLY is on. */
   invited?: (wallet: string) => void;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], pause = { refuse: () => {} }, invited = () => {} }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {} }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
   const termsOf = (task: TaskRow) => termsOfRow(store.quotes.get(baseOf(task).quote_id)!);
   const busy = new Set<string>();
-  const shell = shellSettings(config.env).on;
+  const shellSet = shellSettings(config.env);
+  const shell = shellSet.on;
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
 
   /** The paid month a seat agent works in now, if a client holds it. */
@@ -247,7 +250,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
     const own = seat ? seatFigure(agent.row.agent_id) : null;
     try {
-      const q = buildQuote(request, { config, provider, shell, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, ...(own ? { figure: own } : {}) });
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, ...(own ? { figure: own } : {}) });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
@@ -292,6 +295,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!renewal(row)) invited(message.client);
     admit(message.client);
     stillOffered(termsOfRow(row));
+    // A workroom hire starts with every file its terms name, so none is accepted or paid for with some missing.
+    const unsent = inputsUnsent(quoteId, route);
+    if (unsent) throw new DeskError(409, "inputs_missing", unsent);
     return { row, message, prior: null };
   }
 

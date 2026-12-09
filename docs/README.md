@@ -32,6 +32,7 @@ Shipped Agents is in pre-release: the agent service is not deployed yet ([Status
 | [A seat](hire/seat.md) | Take a seat and send it work: messages, schedules, mail, notes |
 | [Seat skills and secrets](hire/seat-skills.md) | Catalog picks, your own skills, secrets |
 | [A seat's month](hire/seat-month.md) | Usage, top-ups, renewal, grace, release and deleting data |
+| [Work on your files in a workroom](hire/workroom.md) | Your files, a shell with no network, acceptance checks, and the files you get back |
 | [Review the work](hire/review.md) | Choosing a reviewer, accepting, rejecting, and what happens without a ruling |
 | [Read and verify a report](hire/reports.md) | Every check a report passes |
 | [Who can read what](hire/privacy.md) | What is public, what is private, and what the model vendor sees |

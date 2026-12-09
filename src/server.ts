@@ -41,6 +41,9 @@ import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
 import { openStore, type Store } from "./store.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SkillSource, type Worker } from "./worker.ts";
+import { workroomFiles } from "./workroom/files.ts";
+import { INPUT_BYTES_MAX, uploadSeconds } from "./workroom/wording.ts";
+import type { Server as HttpServer } from "node:http";
 import { DSTACK_SOCKET, shellRefusal, shellSettings, workrooms, type Launcher } from "./workroom/launcher.ts";
 import { facilitatorFor } from "./x402.ts";
 
@@ -168,7 +171,7 @@ export async function boot(config: Config, options: BootOptions) {
   const refused = startRefusal(config);
   if (refused) throw new Error(refused);
   const shell = shellSettings(config.env);
-  const shellRefused = shellRefusal({ settings: shell, dev: config.dev, cvm: existsSync(options.dstackSocket ?? DSTACK_SOCKET), launcher: Boolean(options.launcher) });
+  const shellRefused = shellRefusal({ settings: shell, dev: config.dev, cvm: existsSync(options.dstackSocket ?? DSTACK_SOCKET), launcher: Boolean(options.launcher), dataDir: config.dataDir, margin: workerSettings(config.env).margin });
   if (shellRefused) throw new Error(shellRefused);
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
   if (!config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
@@ -223,7 +226,9 @@ export async function boot(config: Config, options: BootOptions) {
   const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, unstaged: (quoteId) => staged.unstaged(quoteId), needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited });
+  // Workroom hires' files live outside the data folder (SA_SHELL_DIR): the clients' inputs and the delivered archives.
+  const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -263,7 +268,7 @@ export async function boot(config: Config, options: BootOptions) {
     return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
   };
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
-  const worker = createWorker({ workrooms: rooms, shell, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted" });
+  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted" });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });
@@ -337,9 +342,10 @@ export async function boot(config: Config, options: BootOptions) {
 
   // A development harness sets this when the chain under the desk fails it, so a client following a hire hears why.
   const chainState = { notice: null as string | null };
-  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work, chainState };
+  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null };
   const views = options.views(booted);
   const app = createApi({
+    files,
     config,
     chains,
     store,
@@ -443,6 +449,10 @@ export function run(booted: Booted, { background = [] as { stop: () => unknown }
   const { config, log, lifecycle } = booted;
   background = [...background, booted.backups.start()];
   const server: ServerType = createAdaptorServer({ fetch: booted.app.fetch });
+  // Node cuts the receipt of every request at five minutes. A desk that takes workroom files raises that, for every
+  // request, to the largest file's own time (a minute and a second a MiB) and 30 seconds more; the upload route holds
+  // each file to its own time. Any other request's body is small, but a slow sender can take that long to send it.
+  if (booted.takesFiles) (server as HttpServer).requestTimeout = Math.max((server as HttpServer).requestTimeout, (uploadSeconds(INPUT_BYTES_MAX) + 30) * 1000);
   if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
   server.listen(config.port, config.host);
   const running = loops(booted);

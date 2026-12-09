@@ -3,6 +3,7 @@ import { canonical, DEEDS } from "@shippedcalls/sdk";
 import { checkDelivery } from "../delivery.ts";
 import { PRIVATE_SUMMARY, SEALED_SUMMARY, type Deliverable, type Envelope } from "../envelope.ts";
 import { verifyLines, type Line } from "../lines.ts";
+import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
 import { readRegistry } from "../registry.ts";
 import type { TaskView } from "../shapes.ts";
 
@@ -138,6 +139,24 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
           ? "The deliverable names a transcript head other than the one before its delivery."
           : `The transcript's ${report.transcript.length} lines chain from the brief to the delivery.`,
   );
+
+  if (d.workroom) {
+    const w = d.workroom;
+    const archive = report.transcript.findLast((l) => l.type === "archive");
+    const ran = report.transcript.findLast((l) => l.type === "checks");
+    const files = archive?.type === "archive" && archive.sha256 !== null ? { size: archive.size, sha256: archive.sha256, entries: archive.entries, skipped: archive.skipped } : null;
+    const results = ran?.type === "checks" ? ran.results.map((r) => ({ position: r.position, result: r.result })) : null;
+    // Both ways: every check result the deliverable gives is the record's, and every check the record ran is in the
+    // deliverable. Without a record of them, the deliverable may say only that none was run.
+    const checksMatch = results ? w.checks !== undefined && canonical(w.checks.results) === canonical(results) : w.checks === undefined || w.checks.results.every((r) => r.result === "not_run");
+    const off = [
+      (w.record !== RECORD || w.reported !== REPORTED) && "the record's sentences",
+      canonical(w.files) !== canonical(files) && "the delivered files",
+      !checksMatch && "the acceptance checks",
+      w.checks !== undefined && w.checks.evidence !== EVIDENCE && "the sentence on what the checks decide",
+    ].filter(Boolean);
+    add("workroom", off.length === 0, off.length ? `The deliverable's workroom section differs from the record in ${off.join(", ")}.` : "The deliverable's files, check results and sentences are the ones the record and the terms give.");
+  }
 
   const data = attestedData(report.deliverableHash, head.hash);
   add("attestation", report.attestation.reportData === data, report.attestation.reportData === data ? "The attestation's report data covers this deliverable and this transcript." : "The attestation's report data covers another deliverable or transcript.");

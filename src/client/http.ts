@@ -15,16 +15,24 @@ export interface HttpOptions {
 
 export interface Call {
   body?: unknown;
+  /** Raw bytes to send in place of a JSON body. */
+  bytes?: Uint8Array<ArrayBuffer> | Blob;
   headers?: Record<string, string>;
   /** Statuses answered as they are instead of thrown. */
   accept?: readonly number[];
   signal?: AbortSignal;
+  /** How long this request may take, in place of the client's timeout: a large upload takes longer. */
+  timeout?: number;
+  /** Keep a successful answer's body as bytes, such as a file, instead of reading it as text. */
+  raw?: true;
 }
 
 export interface Answer {
   status: number;
   headers: Headers;
   text: string;
+  /** The body of a successful answer to a call made with `raw`. */
+  bytes?: Uint8Array<ArrayBuffer>;
 }
 
 export const sleep = (ms: number, signal?: AbortSignal) =>
@@ -92,22 +100,25 @@ export function http(options: HttpOptions) {
     for (let attempt = 1; attempt <= attempts; attempt++) {
       const headers: Record<string, string> = { accept: "application/json", ...call.headers };
       if (call.body !== undefined) headers["content-type"] = "application/json";
-      const signal = call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(options.timeout)]) : AbortSignal.timeout(options.timeout);
+      if (call.bytes !== undefined) headers["content-type"] = "application/octet-stream";
+      const timeout = call.timeout ?? options.timeout;
+      const signal = call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
       let response: Response;
       try {
-        response = await options.fetch(`${base}${path}`, { method, headers, body: call.body === undefined ? undefined : JSON.stringify(call.body), signal });
+        response = await options.fetch(`${base}${path}`, { method, headers, body: call.bytes ?? (call.body === undefined ? undefined : JSON.stringify(call.body)), signal });
       } catch (error) {
         if (call.signal?.aborted) throw call.signal.reason;
         const timedOut = (error as Error).name === "TimeoutError";
         const net = netCode(error);
         // A name that does not resolve, or a port nothing listens on, is an address to fix, not a connection to wait for.
         const wrong = net === "ENOTFOUND" || net === "ECONNREFUSED";
-        const why = timedOut ? `did not answer within ${options.timeout / 1000} seconds` : net === "ENOTFOUND" ? `could not be reached: no host is named ${new URL(base).hostname}` : net === "ECONNREFUSED" ? `could not be reached: nothing answers at ${new URL(base).host}` : "could not be reached";
+        const why = timedOut ? `did not answer within ${timeout / 1000} seconds` : net === "ENOTFOUND" ? `could not be reached: no host is named ${new URL(base).hostname}` : net === "ECONNREFUSED" ? `could not be reached: nothing answers at ${new URL(base).host}` : "could not be reached";
         last = Object.assign(new Unreachable("unreachable", `The desk at ${base} ${why}. ${wrong ? "Check the desk's address." : "Try again; a repeated request is safe."}`, { cause: error }), { desk: base, why });
         if (wrong) break;
         if (attempt < attempts) await pause(path, attempt, null, timedOut ? "no answer" : "unreachable", call.signal);
         continue;
       }
+      if (call.raw && response.ok) return { status: response.status, headers: response.headers, text: "", bytes: new Uint8Array(await response.arrayBuffer()) };
       const text = await response.text();
       if (response.ok || call.accept?.includes(response.status)) return { status: response.status, headers: response.headers, text };
       const error = refusal(response.status, text, response.headers, base);

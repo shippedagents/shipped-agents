@@ -61,9 +61,9 @@ test("index.html runs no inline code and loads only its own hashed files, each p
 /**
  * The first load: the app's script and its stylesheet as a browser takes them, raw and with brotli. A change that grows
  * them past these numbers fails the build; anything that can wait loads later, as the turning figure does once the page
- * is idle (docs/web.md).
+ * is idle and the workroom's parts do once a page shows one (docs/web.md).
  */
-const FIRST_LOAD = { raw: 1_081_344, brotli: 263_168 };
+const FIRST_LOAD = { raw: 1_103_872, brotli: 269_312 };
 
 test("the first load stays within its budget, carries English alone of zod's error messages, and holds nothing of the figure or three.js", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;
@@ -85,10 +85,31 @@ test("the first load stays within its budget, carries English alone of zod's err
   assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /figure3d/, "the page does not ask for it");
 });
 
-test("the figure module calls nothing the page's policy refuses", () => {
-  const figure = first.files.find((f) => /^figure3d\.[A-Z0-9]+\.js$/.test(f.path))!;
-  const text = readFileSync(join(first.out, figure.path), "utf8");
-  for (const call of ["eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "importScripts", "new Worker", "createObjectURL", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon"]) assert.ok(!text.includes(call), call);
+test("the workroom's parts are a module of their own that imports nothing, which the app knows by name and hash and the page does not ask for", () => {
+  const room = first.files.find((f) => /^workroom\.[A-Z0-9]+\.js$/.test(f.path))!;
+  assert.ok(room, "the workroom module is a file of its own");
+  const text = readFileSync(join(first.out, room.path), "utf8");
+  const app = readFileSync(join(first.out, first.entry.js), "utf8");
+  for (const words of ["Add an acceptance check", "Choose the files", "Download the files", "Commands the agent ran", "The workroom stopped while this check ran."]) {
+    assert.ok(text.includes(words), `${words} is in the workroom module`);
+    assert.ok(!app.includes(words), `${words} is not in the first load`);
+  }
+  assert.ok(app.includes("Have the agent work in a workroom"), "the choice itself stays in the app");
+  // It takes preact, the app's context and its helpers from the app when it loads, so it carries no copy of them.
+  assert.doesNotMatch(text, /\bimport\s*[({"'*]|\bfrom\s*["']/, "it imports nothing");
+  assert.match(app, /\.__[kH]\b/);
+  assert.doesNotMatch(text, /\.__[kH]\b/, "it holds no preact of its own");
+  assert.match(text, /\bbindHost\b/);
+  assert.ok(app.includes(`/web/${room.path}`) && app.includes(`sha384-${createHash("sha384").update(readFileSync(join(first.out, room.path))).digest("base64")}`), "the app knows the module by name and hash");
+  assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /workroom/, "the page does not ask for it");
+});
+
+test("the figure and workroom modules call nothing the page's policy refuses", () => {
+  for (const name of [/^figure3d\.[A-Z0-9]+\.js$/, /^workroom\.[A-Z0-9]+\.js$/]) {
+    const file = first.files.find((f) => name.test(f.path))!;
+    const text = readFileSync(join(first.out, file.path), "utf8");
+    for (const call of ["eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "importScripts", "new Worker", "createObjectURL", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon"]) assert.ok(!text.includes(call), `${file.path}: ${call}`);
+  }
 });
 
 test("the policy forbids inline script, eval and every foreign origin but the RPC endpoints", () => {

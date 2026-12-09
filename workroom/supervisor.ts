@@ -17,8 +17,9 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, rmSync, unlinkSync, writeSync, type Stats } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, unlinkSync, writeSync, type Stats } from "node:fs";
 import { Socket } from "node:net";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export const PROTOCOL = 1;
@@ -43,8 +44,10 @@ const EXIT = { ok: 0, size: 3, malformed: 4, busy: 5 } as const;
  * with CAP_SYS_RESOURCE, so the kernel keeps 1000 as the least the program and every child of it may set, and the
  * out-of-memory killer takes a job process before the supervisor; the capability goes with the uid change, and
  * no-new-privileges keeps it gone. At most 128 processes for the uid; no supplementary groups; working directory
- * /work; and the four variables of the job's environment, with PYTHONSAFEPATH for acceptance checks. `role` is `job`,
- * `check` or `step` (the archive and unpack children, which leave /work/.tmp to the job).
+ * /work; and the four variables of the job's environment. `role` is `job`, `check` or `step` (the archive and unpack
+ * children, which leave /work/.tmp to the job). A check shares /work with the checks before it, and nothing else they
+ * could leave behind: its HOME is the image's empty, read-only /home/check, Python reads no user site, and its TMPDIR
+ * is a folder made for it alone.
  */
 const BECOME = `
 import os, resource, sys
@@ -56,14 +59,15 @@ os.setgroups([])
 os.setresgid(uid, uid, uid)
 os.setresuid(uid, uid, uid)
 os.chdir("/work")
-if role != "step":
+env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/work", "TMPDIR": "/work/.tmp", "LANG": "C.UTF-8"}
+if role == "job":
     try:
         os.mkdir("/work/.tmp", 0o700)
     except OSError:
         pass
-env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/work", "TMPDIR": "/work/.tmp", "LANG": "C.UTF-8"}
 if role == "check":
-    env["PYTHONSAFEPATH"] = "1"
+    import tempfile
+    env.update({"HOME": "/home/check", "TMPDIR": tempfile.mkdtemp(prefix=".tmp-", dir="/work"), "PYTHONSAFEPATH": "1", "PYTHONNOUSERSITE": "1"})
 os.execve(argv[0], argv, env)
 `;
 
@@ -237,9 +241,15 @@ async function serve(options: Options) {
   }
   const answer = (body: Record<string, unknown>) => write(frame("J", Buffer.from(JSON.stringify({ ...body, instance }), "utf8")));
 
-  /** The job's environment on a plain machine, where it runs as this user. */
+  /** The job's environment on a plain machine, where it runs as this user; a check's as in a workroom, as near as this user can make it. */
   function plainEnv() {
-    const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: options.work, TMPDIR: `${options.work}/.tmp`, LANG: "C.UTF-8", ...(options.kind === "acceptance" ? { PYTHONSAFEPATH: "1" } : {}) };
+    if (options.kind === "acceptance") {
+      const home = join(options.work, ".home");
+      mkdirSync(home, { recursive: true });
+      chmodSync(home, 0o555);
+      return { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: home, TMPDIR: mkdtempSync(join(options.work, ".tmp-")), LANG: "C.UTF-8", PYTHONSAFEPATH: "1", PYTHONNOUSERSITE: "1" };
+    }
+    const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: options.work, TMPDIR: `${options.work}/.tmp`, LANG: "C.UTF-8" };
     mkdirSync(env.TMPDIR, { recursive: true, mode: 0o700 });
     return env;
   }
@@ -366,7 +376,7 @@ async function serve(options: Options) {
   async function put(id: number, body: Record<string, unknown>) {
     const { name, size, sha256 } = body;
     if (typeof name !== "string" || !Number.isInteger(size) || (size as number) < 0 || typeof sha256 !== "string") throw new Fault("a put without its name, size or hash");
-    let refused: "name" | "hash" | "size" | null = (INPUT_NAME.test(name) && !name.includes("..")) || CHECK_NAME.test(name) ? null : "name";
+    let refused: "name" | "hash" | "size" | null = (INPUT_NAME.test(name) && !name.includes("..") && name !== "checks") || CHECK_NAME.test(name) ? null : "name";
     if (!refused && (size as number) > INPUTS_MAX) refused = "size";
     const path = `${options.input}/${name}`;
     const hash = createHash("sha256");

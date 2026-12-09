@@ -36,10 +36,12 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
 COPY supervisor.ts /opt/workroom/supervisor.ts
 
 # The supervisor runs as root without CAP_DAC_OVERRIDE, so its folder needs its x bit like anyone's: modes are set here
-# rather than by COPY --chmod, which gives the folders it makes the file's mode. Last, no file keeps a setuid or setgid
+# rather than by COPY --chmod, which gives the folders it makes the file's mode. /home/check is the acceptance checks'
+# HOME: empty, and root's, so no check leaves anything there for the next. Last, no file keeps a setuid or setgid
 # bit, so no program in the image runs as anyone but its caller.
 RUN chmod 0755 /opt/workroom \
  && chmod 0644 /opt/workroom/supervisor.ts \
+ && mkdir -m 0555 /home/check \
  && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "/opt/workroom/supervisor.ts"]

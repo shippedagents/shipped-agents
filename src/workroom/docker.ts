@@ -161,6 +161,9 @@ export function dockerLauncher({ image, slots, uidBase, desk, docker = "docker",
   }
 
   const launcher = {
+    /** How many more workrooms could start now: slots not taken by a live workroom or one not yet destroyed. */
+    free: () => slots - taken.size,
+
     /**
      * The image's id, read from this machine; throws when the image is not here. The desk never pulls it, so boot
      * calls this first and refuses the shell without it.

@@ -115,7 +115,7 @@ jobs:
           version: ${{ env.FOUNDRY_VERSION }}
           sha256: ${{ env.FOUNDRY_SHA256 }}
       - run: npm ci --ignore-scripts
-      - run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/web-browser.test.ts test/web-dev-wallet.test.ts test/web-boundary.test.ts test/web-mail.test.ts test/web-phone.test.ts test/web-a11y.test.ts test/web-endings.test.ts
+      - run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/web-browser.test.ts test/web-dev-wallet.test.ts test/web-boundary.test.ts test/web-mail.test.ts test/web-phone.test.ts test/web-a11y.test.ts test/web-endings.test.ts test/web-workroom.test.ts
         env:
           WEB_BROWSER: ${{ matrix.engine }}
           # The container runs as root, and Firefox refuses a home it does not own.

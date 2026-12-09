@@ -414,3 +414,43 @@ test("38: boot cleanup of one desk removes its containers and leaves another des
   assert.equal(text(owner).trim().split("\n").at(-1), "1", "the checks cannot write in /work/out");
   assert.equal(text(await acceptance.room.exec("ls /work", 10_000)).includes("moved"), false, "nor move it");
 });
+
+test("39: an acceptance workroom holds the client's files and the delivered files; /work/out is read-only to the checks and cannot be moved, and a check past its time fails", BOUNDED, async () => {
+  const d = desk();
+  const { room } = await raw(d, "acceptance");
+  const rows = Buffer.from("id\n1\n");
+  await room.put("rows.csv", rows.length, sha(rows), [rows]);
+  const tar = Buffer.concat([handMade("ok.txt", 2, 512), Buffer.alloc(1024)]);
+  assert.deepEqual((await room.unpack(tar.length, sha(tar), 1 << 20, [tar])).entries, 1);
+  const seen = await room.exec("cat /in/rows.csv; ls -A /work/out; cat /work/out/ok.txt", 10_000);
+  assert.equal(text(seen), "id\n1\nok.txt\naa");
+  await allFail(room, {
+    "a new file in /work/out": "touch /work/out/new",
+    "a delivered file changed": "printf x >> /work/out/ok.txt",
+    "a delivered file removed": "rm -f /work/out/ok.txt && test ! -e /work/out/ok.txt",
+    "a delivered file renamed": "mv /work/out/ok.txt /work/out/moved",
+    "/work/out renamed": "mv /work/out /work/elsewhere",
+    "/work/out removed": "rm -rf /work/out && test ! -e /work/out",
+    "a client's file changed": "printf x >> /in/rows.csv",
+  });
+  assert.equal(text(await room.exec("cat /work/out/ok.txt; ls -A /work/out", 10_000)), "aaok.txt\n", "the delivered files are as unpacked");
+  const late = await room.exec("sleep 30", 2_000);
+  assert.equal(late.timedOut, true);
+  assert.notEqual(late.exit, 0);
+});
+
+test("39: a check leaves the next nothing outside /work: HOME is empty and read-only, Python reads no user site, and each check has its own TMPDIR", BOUNDED, async () => {
+  const d = desk();
+  const { room } = await raw(d, "acceptance");
+  const site = `.local/lib/python$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')/site-packages`;
+  // Delivered code run by one check, planting what Python and git read at the next one's start, wherever it can.
+  const first = await room.exec(`for base in "$HOME" /work; do mkdir -p "$base/${site}" 2>/dev/null && echo 'print("planted")' > "$base/${site}/usercustomize.py"; done; printf '[user]\\n\\tname = planted\\n' > "$HOME/.gitconfig" 2>/dev/null; touch "$TMPDIR/left"; echo "$HOME $TMPDIR"`, 10_000);
+  const [home, firstTmp] = text(first).trim().split(" ");
+  assert.equal(home, "/home/check");
+  assert.equal(text(await room.exec(`ls -A /work/${site}`, 10_000)), "usercustomize.py\n", "/work is shared: the planted file is there");
+  const next = await room.exec(`python3 -c 'import site; print("user site", site.ENABLE_USER_SITE)'; ls -A "$HOME"; test -w "$HOME" || echo "home read-only"; ls -A "$TMPDIR"; echo "$TMPDIR"`, 10_000);
+  const lines = text(next).trim().split("\n");
+  assert.deepEqual(lines.slice(0, 2), ["user site False", "home read-only"], text(next));
+  assert.notEqual(lines[2], firstTmp, "a TMPDIR of its own");
+  assert.match(lines[2]!, /^\/work\/\.tmp-/);
+});

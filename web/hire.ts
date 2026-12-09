@@ -6,6 +6,7 @@ import { councilFloor, type DeskConfig, type QuoteInput } from "../src/client/ch
 import type { Hire } from "../src/client.ts";
 import { usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
+import type { CheckForm } from "./workroom.ts";
 
 export type Visibility = "public" | "parties";
 
@@ -19,6 +20,8 @@ export interface JobForm {
   reviewer: "wallet" | "council";
   reviewerWallet: string;
   visibility: Visibility;
+  /** Acceptance checks, for a job worked in a workroom. */
+  checks: CheckForm[];
 }
 
 export interface RunForm {
@@ -38,7 +41,7 @@ export type Errors = Partial<Record<string, string>>;
 
 export const LIMITS = { title: [3, 96], brief: [20, 1500], payees: 20, skills: 20 } as const;
 
-export const emptyJob = (): JobForm => ({ title: "", brief: "", amount: "", deadline: null, reviewer: "wallet", reviewerWallet: "", visibility: "parties" });
+export const emptyJob = (): JobForm => ({ title: "", brief: "", amount: "", deadline: null, reviewer: "wallet", reviewerWallet: "", visibility: "parties", checks: [] });
 export const emptyRun = (): RunForm => ({ docsUrl: "", brief: "", visibility: "parties", payees: "" });
 export const emptySeat = (): SeatForm => ({ brief: "", skills: [] });
 
@@ -192,8 +195,11 @@ export function fieldOf(product: Product, code: string | null, detail: string): 
   if (code === "unknown_skills") return "skills";
   if (code === "bad_payees") return product === "run" ? "payees" : null;
   if (code === "declined") return "brief";
-  const lead = detail.split(":")[0]?.trim();
-  return lead && ["title", "brief", "amount", "deadline", "reviewer", "docsUrl", "skills"].includes(lead) ? (lead === "reviewer" ? "reviewerWallet" : lead) : null;
+  if (code === "workroom_unavailable" || code === "workroom_private" || code === "workroom_needed") return "workroom";
+  if (code === "checks_job_only") return "checks";
+  // A refused field reads "inputs.0.name: …": the list it is in names the field.
+  const lead = detail.split(":")[0]?.trim().split(".")[0];
+  return lead && ["title", "brief", "amount", "deadline", "reviewer", "docsUrl", "skills", "inputs", "checks"].includes(lead) ? (lead === "reviewer" ? "reviewerWallet" : lead) : null;
 }
 
 /** What a browser keeps of a hire: the client's own saved progress, nothing secret. */

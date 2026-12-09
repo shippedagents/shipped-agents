@@ -5,7 +5,7 @@ import { endingLine } from "../../src/client/endings.ts";
 import { shown, type Shown, type Terms } from "../types.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
-import { dateTime, short, span, usdg } from "../format.ts";
+import { dateTime, plural, short, span, usdg } from "../format.ts";
 import { href } from "../routes.ts";
 import { dueLine, moneyIn, phaseOf, viewerOf } from "../task.ts";
 import { seedOf, wholePose } from "../figure.ts";
@@ -166,6 +166,11 @@ export function TaskPage({ taskId }: { taskId: string }) {
     fields.push({ k: "Payment", v: tx ? <a href={tx} target="_blank" rel="noopener">{PAYMENT[task.payment.state] ?? task.payment.state}</a> : (PAYMENT[task.payment.state] ?? task.payment.state), wide: true });
   }
   fields.push({ k: "Report", v: task.visibility === "public" ? "Public" : "For the parties" });
+  if (terms?.workroom) {
+    const files = terms.inputs?.length ?? 0;
+    const checks = terms.checks?.length ?? 0;
+    fields.push({ k: "Workroom", v: [files ? `${plural(files, "file")} from you` : "No files from you", ...(task.product === "job" ? [checks ? plural(checks, "acceptance check") : "no acceptance checks"] : [])].join(", "), wide: true });
+  }
   // The catalog skills the agent loads for this job or seat, each at the version and hash its terms name.
   if (terms?.catalog?.length) {
     fields.push({

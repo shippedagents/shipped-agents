@@ -17,6 +17,7 @@ import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
 import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
+import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
@@ -62,7 +63,7 @@ export interface Hire {
 }
 
 export interface Progress {
-  step: "quoted" | "checked" | "signed" | "accepted" | "opening" | "funding" | "funded" | "paying" | "paid" | "state" | "retry";
+  step: "quoted" | "checked" | "signed" | "uploading" | "accepted" | "opening" | "funding" | "funded" | "paying" | "paid" | "state" | "retry";
   detail: string;
   hire?: Hire;
   task?: TaskView;
@@ -152,6 +153,8 @@ export interface DeliveryResult {
   raw: string;
   task: TaskView;
 }
+
+const sha256Hex = async (bytes: Uint8Array<ArrayBuffer>) => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)), (b) => b.toString(16).padStart(2, "0")).join("");
 
 export interface ReportResult {
   /** Every check, failures by name, and what could not be checked. A report that fails a check is never `ok`. */
@@ -400,6 +403,44 @@ export function createClient(options: ClientOptions = {}) {
     resume?: Hire;
     onProgress?: (p: Progress) => void;
     signal?: AbortSignal;
+    /** A workroom hire's files, by the names the request lists them under: sent once the engagement is signed. */
+    files?: Record<string, Uint8Array | Blob>;
+  }
+
+  /**
+   * Which of a workroom quote's files the desk holds, asked with the signature made over the quote: a hire picked up
+   * again needs only the rest.
+   */
+  async function heldInputs(quoteId: string, signature: Hex, signal?: AbortSignal): Promise<{ name: string; size: number; sha256: string; received: boolean }[]> {
+    const answer = await api.get<{ inputs: { name: string; size: number; sha256: string; received: boolean }[] }>(`/v1/quotes/${id(quoteId, "quote")}/inputs`, { headers: { [SIGNATURE_HEADER]: signature }, ...(signal ? { signal } : {}) });
+    return answer.inputs;
+  }
+
+  /**
+   * Sends the workroom quote's files the desk does not hold yet, each checked first against the size and sha256 its
+   * terms list, so nothing is sent unless every one of them matches. Each upload carries the signature made over the
+   * quote, the one accept or pay sends. A file the desk holds already is not needed, so a resumed hire sends nothing
+   * twice.
+   */
+  async function uploadInputs(view: QuoteView, files: Record<string, Uint8Array | Blob>, { signature, signal, onProgress, hire }: { signature: Hex; signal?: AbortSignal; onProgress?: (p: Progress) => void; hire?: Hire }) {
+    const listed = wordsOf(view).inputs;
+    const extra = Object.keys(files).filter((name) => !listed.some((f) => f.name === name));
+    if (extra.length) throw new CheckFailed("files", `The quote lists no file named ${extra.join(", ")}. Nothing was sent.`);
+    const held = new Set((await heldInputs(view.quoteId, signature, signal)).filter((f) => f.received).map((f) => f.name));
+    const missing = listed.filter((f) => !held.has(f.name));
+    const bodies: Uint8Array<ArrayBuffer>[] = [];
+    for (const file of missing) {
+      const given = files[file.name];
+      if (given === undefined) throw new CheckFailed("files", `The quote lists ${file.name}, the desk does not hold it yet, and no file was given for it. Nothing was sent.`);
+      const body = new Uint8Array(given instanceof Uint8Array ? given : await given.arrayBuffer());
+      if (body.byteLength !== file.size || (await sha256Hex(body)) !== file.sha256) throw new CheckFailed("files", `${file.name} is not the file the quote lists: its size or sha256 differs. Nothing was sent.`);
+      bodies.push(body);
+    }
+    for (const [n, file] of missing.entries()) {
+      onProgress?.({ step: "uploading", detail: `Sending ${file.name} (${n + 1} of ${missing.length}).`, hire });
+      // The desk allows a file a minute and a second a MiB; this waits a little longer, so its answer comes first.
+      await api.send("PUT", `/v1/quotes/${id(view.quoteId, "quote")}/inputs/${encodeURIComponent(file.name)}`, { bytes: bodies[n]!, headers: { [SIGNATURE_HEADER]: signature }, signal, timeout: (uploadSeconds(file.size) + 30) * 1000 });
+    }
   }
 
   /**
@@ -407,7 +448,7 @@ export function createClient(options: ClientOptions = {}) {
    * agent to open the Shipped job, checks the job on chain against the terms with the Shipped SDK, and funds it. Pass
    * the Hire from a progress event as `resume` to continue after a crash; nothing is signed or funded twice.
    */
-  async function hireJob(request: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
+  async function hireJob(request: Extract<QuoteInput, { product: "job" }>, { resume, onProgress, signal, files = {} }: HireOptions = {}): Promise<{ hire: Hire; task: TaskView }> {
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
@@ -420,6 +461,7 @@ export function createClient(options: ClientOptions = {}) {
         await confirmed(hireStep(view, f, null));
       }
       const signature = await sign(hire, s, typedData, onProgress);
+      if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signature, signal, onProgress, hire });
       const accepted = await api.post<AcceptedView>(`/v1/quotes/${view.quoteId}/accept`, { signature }, { signal });
       hire.taskId = accepted.task.id;
       onProgress?.({ step: "accepted", detail: `The engagement is recorded. Task ${accepted.task.id}.`, hire, task: accepted.task });
@@ -533,7 +575,7 @@ export function createClient(options: ClientOptions = {}) {
   /** Takes a monthly seat: check the brief, quote, check the quote, sign, and pay over x402 into the desk's till. */
   const takeSeat = (request: Extract<QuoteInput, { product: "seat" }>, opts: PayOptions = {}) => paid(request, opts);
 
-  async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
+  async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay, files = {} }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
     const view = hire.quote;
@@ -549,6 +591,7 @@ export function createClient(options: ClientOptions = {}) {
       await confirmed(hireStep(view, f, till));
     }
     const signature = await sign(hire, s, typedData, onProgress);
+    if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signature, signal, onProgress, hire });
     await beforePay?.(hire);
     const answer = await x402(`/v1/quotes/${view.quoteId}/pay`, { signature }, { amount: price, ceiling, what, s, f, till, signal, onPaying: (detail) => onProgress?.({ step: "paying", detail, hire }), onPaid: (detail) => onProgress?.({ step: "paid", detail, hire }) });
     const task = api.parse<{ task: TaskView }>(answer, "pay").task;
@@ -709,6 +752,23 @@ export function createClient(options: ClientOptions = {}) {
       }
     };
     return { task, raw, envelopeRaw, deliveryRaw, report: parse(raw), envelope: parse(envelopeRaw) };
+  }
+
+  /**
+   * The files a workroom hire delivered, as the one tar its report names: the report is read and verified first, and
+   * the tar is refused unless its size and sha256 are the ones the report gives.
+   */
+  async function deliveredFiles(taskId: string, { allowUnattested = false, headers }: { allowUnattested?: boolean; headers?: Record<string, string> } = {}): Promise<{ tar: Uint8Array; size: number; sha256: string; entries: number; verdict: Verdict }> {
+    const task = await getTask(taskId);
+    const proof = headers ?? (task.visibility === "parties" && task.report && !task.sealed ? await readHeaders(taskId) : undefined);
+    const result = await report(taskId, { allowUnattested, headers: proof });
+    if (!result.verdict.ok) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}), so the files it names were not fetched. Read it with report.`);
+    const named = result.report?.deliverable.workroom?.files;
+    if (!named) throw new ShippedError("no_files", `Task ${taskId} delivered no files.`);
+    const answer = await api.send("GET", `/v1/tasks/${taskId}/files`, { headers: proof, raw: true, timeout: 60_000 + named.size / 1000 });
+    const tar = answer.bytes ?? new Uint8Array();
+    if (tar.byteLength !== named.size || (await sha256Hex(tar)) !== named.sha256) throw new CheckFailed("files", `The files the desk sent are not the ones task ${taskId}'s report names: their size or sha256 differs.`);
+    return { tar, size: named.size, sha256: named.sha256, entries: named.entries, verdict: result.verdict };
   }
 
   /**
@@ -1185,6 +1245,8 @@ export function createClient(options: ClientOptions = {}) {
     checkBrief,
     hires,
     stageSkill,
+    uploadInputs,
+    heldInputs,
     quote,
     hireJob,
     commissionRun,
@@ -1195,6 +1257,7 @@ export function createClient(options: ClientOptions = {}) {
     /** Step one of a job delivered in two steps, checked against the chain: what its reviewer rules on. */
     delivery,
     readRaw,
+    deliveredFiles,
     redeemInvite,
     /** Accepts a delivered job as its reviewer wallet. Refuses a report that fails verification unless `force`. */
     accept: (taskId: string, reason = "", opts: { force?: boolean; allowUnattested?: boolean } = {}) => rule("accept", taskId, reason, opts),

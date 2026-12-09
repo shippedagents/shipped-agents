@@ -33,6 +33,7 @@ export const SECTIONS = [
       { source: "docs/hire/seat.md", slug: "hire/seat", kind: "How-to", label: "A seat" },
       { source: "docs/hire/seat-skills.md", slug: "hire/seat-skills", kind: "How-to", label: "Seat skills and secrets" },
       { source: "docs/hire/seat-month.md", slug: "hire/seat-month", kind: "How-to", label: "A seat's month" },
+      { source: "docs/hire/workroom.md", slug: "hire/workroom", kind: "How-to", label: "Work on your files" },
       { source: "docs/hire/review.md", slug: "hire/review", kind: "How-to", label: "Review the work" },
       { source: "docs/hire/reports.md", slug: "hire/reports", kind: "How-to", label: "Read and verify a report" },
       { source: "docs/hire/privacy.md", slug: "hire/privacy", kind: "Explanation", label: "Who can read what" },

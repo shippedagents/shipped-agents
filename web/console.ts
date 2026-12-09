@@ -10,6 +10,7 @@ import { dateTime, plural, usdg } from "./format.ts";
 import type { Product } from "./routes.ts";
 import { uploadConflicts, type Staged } from "./uploads.ts";
 import { FIGURE_VERSION, FIGURE_VERSIONS, isSeed } from "../src/figure/version.ts";
+import { checksOf, checksProblem, inputsProblem, restoreChecks, restoreInputs, type InputFile } from "./workroom.ts";
 
 export type StepKey = "engagement" | "brief" | "skills" | "terms" | "wallet" | "review";
 
@@ -34,6 +35,12 @@ export interface Build {
   versions: Record<string, Chosen>;
   /** The seat a renewal is for. */
   renew: string | null;
+  /**
+   * A job or run worked in a workroom, and the files the client brings to it by name, size and sha256. Kept when
+   * another engagement is chosen; a seat takes neither.
+   */
+  workroom: boolean;
+  inputs: InputFile[];
   /** Skills of the client's own for a seat, checked in the page; they upload once the seat is active. */
   uploads: Staged[];
   /** The seat this build became, once signed, while its uploads go up. */
@@ -59,7 +66,7 @@ export interface DraftFigure {
 export const emptyBuild = (): Build => {
   const { brief: _job, ...job } = emptyJob();
   const { brief: _run, ...run } = emptyRun();
-  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, renew: null, check: null, quoteId: null, confirmed: [], figure: null };
+  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, renew: null, workroom: false, inputs: [], check: null, quoteId: null, confirmed: [], figure: null };
 };
 
 /** A new draft id: a version 4 UUID from the browser's random source, which every page has, secure or not. */
@@ -181,6 +188,7 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
       reviewer: job.reviewer === "council" ? "council" : "wallet",
       reviewerWallet: text(job.reviewerWallet, 64),
       visibility: job.visibility === "public" ? "public" : "parties",
+      checks: restoreChecks(job.checks),
     },
     run: { docsUrl: text(run.docsUrl, 2_048), payees: text(run.payees, 2_000), visibility: run.visibility === "public" ? "public" : "parties" },
     skills: Array.isArray(r.skills) ? [...new Set(r.skills.filter((s): s is string => typeof s === "string" && s.length <= 64 && SKILL_ID.test(s)))].slice(0, 100) : [],
@@ -195,6 +203,8 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
       : [],
     seat: r.seat && typeof r.seat.taskId === "string" && UUID.test(r.seat.taskId) && typeof r.seat.agentId === "string" && /^\d{1,20}$/.test(r.seat.agentId) ? { taskId: r.seat.taskId, agentId: r.seat.agentId } : null,
     renew: typeof r.renew === "string" && /^\d{1,20}$/.test(r.renew) ? r.renew : null,
+    workroom: r.workroom === true,
+    inputs: restoreInputs(r.inputs),
     check: restoreCheck(r.check),
     quoteId: typeof r.quoteId === "string" && UUID.test(r.quoteId) ? r.quoteId : null,
     confirmed: Array.isArray(r.confirmed) ? r.confirmed.filter((k): k is StepKey => STEPS.some((s) => s.key === k)) : [],
@@ -206,7 +216,7 @@ export const jobForm = (b: Build): JobForm => ({ ...b.job, brief: b.brief });
 export const runForm = (b: Build): RunForm => ({ ...b.run, brief: b.brief });
 
 export interface Context {
-  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps">;
+  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps" | "workroom">;
   client: Address | null;
   now: number;
   /** The catalog's product ids once read: a chosen skill no longer listed stops the quote, as the desk would. */
@@ -224,7 +234,7 @@ export interface Context {
 /** Which fields belong to which step, so a check's error lands where the client can fix it. */
 const FIELDS: Record<StepKey, string[]> = {
   engagement: ["product"],
-  brief: ["title", "brief", "docsUrl"],
+  brief: ["title", "brief", "docsUrl", "workroom", "inputs", "checks"],
   skills: ["skills"],
   terms: ["amount", "deadline", "reviewerWallet", "payees"],
   wallet: [],
@@ -267,12 +277,37 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
   const advice = Object.keys(own).length ? null : adviceOf(build);
   return {
     engagement,
-    brief: advice?.decision === "declined" ? { brief: declineText(advice) } : own,
+    brief: { ...(advice?.decision === "declined" ? { brief: declineText(advice) } : own), ...roomProblems(build, config) },
     skills,
     terms: pick(all, FIELDS.terms),
     wallet: {},
     review: {},
   };
+}
+
+/** What stops a workroom from going into the quote: a desk that offers none, the files, or a job's checks. */
+function roomProblems(build: Build, config: Pick<DeskConfig, "workroom">): Errors {
+  if (!roomy(build)) return {};
+  const errors: Errors = {};
+  if (config.workroom !== true) errors.workroom = "This desk does not offer workrooms. Turn the workroom off to ask for a quote.";
+  const files = inputsProblem(build.inputs);
+  if (files) errors.inputs = files;
+  const checks = build.product === "job" ? checksProblem(build.job.checks) : null;
+  if (checks) errors.checks = checks;
+  return errors;
+}
+
+/** True when the build asks for a workroom: a job or a run with the workroom turned on. */
+export const roomy = (build: Pick<Build, "product" | "workroom">) => build.workroom && (build.product === "job" || build.product === "run");
+
+/**
+ * What a workroom adds to the request: the workroom itself, the files and a job's checks, and the visibility the desk
+ * requires of it, which is the parties only.
+ */
+function roomOf(build: Build): Partial<Extract<QuoteInput, { product: "job" }>> {
+  if (!roomy(build)) return {};
+  const checks = build.product === "job" ? build.job.checks : [];
+  return { visibility: "parties", workroom: true, ...(build.inputs.length ? { inputs: build.inputs.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}), ...(checks.length ? { checks: checksOf(checks) } : {}) };
 }
 
 /** Why a job cannot take skills that ask for secrets, said at the Skills step and the same as the desk's refusal. */
@@ -407,8 +442,8 @@ export function progressLine(before: Progress, after: Progress, open: StepKey | 
 /** The request the build becomes for `client`. Only called once every step is ready. */
 export function requestOf(build: Build, client: Address): QuoteInput {
   const figure = build.figure ? { figure: { seed: build.figure.id, version: build.figure.version } } : {};
-  if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills), ...figure };
-  if (build.product === "run") return { ...runRequest(runForm(build), client), ...figure };
+  if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills), ...roomOf(build), ...figure };
+  if (build.product === "run") return { ...runRequest(runForm(build), client), ...(roomOf(build) as Partial<Extract<QuoteInput, { product: "run" }>>), ...figure };
   return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...figure };
 }
 
@@ -421,12 +456,14 @@ export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build 
   const seeded = request.figure ? { id: request.figure.seed, version: request.figure.version } : null;
   base = { ...base, figure: draftFigureOf(seeded) ?? base.figure };
   const text = (v: unknown) => (typeof v === "string" ? v : "");
+  const room = { workroom: r.workroom === true, inputs: restoreInputs(r.inputs) };
   if (request.product === "job") {
     const council = r.reviewer === "council";
-    return { ...base, product: "job", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" ? "public" : "parties" }, quoteId: null };
+    const checks = ((r.checks as { command: string; timeoutSeconds: number }[] | undefined) ?? []).map((c) => ({ command: c.command, seconds: String(c.timeoutSeconds) }));
+    return { ...base, ...room, product: "job", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" ? "public" : "parties", checks }, quoteId: null };
   }
   if (request.product === "run") {
-    return { ...base, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "public" ? "public" : "parties", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };
+    return { ...base, ...room, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "public" ? "public" : "parties", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };
   }
   return { ...base, product: "seat", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), renew: typeof r.agentId === "string" ? r.agentId : null, quoteId: null };
 }
@@ -571,7 +608,7 @@ export function withLink(build: Build, { product, skills, job, run, figure }: Li
 /** True once the client has put anything in the build, so a link may no longer change it without asking. */
 export function hasContent(b: Build): boolean {
   const empty = emptyBuild();
-  return b.product !== null || b.brief.trim() !== "" || b.skills.length > 0 || b.uploads.length > 0 || b.quoteId !== null || b.seat !== null || JSON.stringify(b.job) !== JSON.stringify(empty.job) || JSON.stringify(b.run) !== JSON.stringify(empty.run);
+  return b.product !== null || b.brief.trim() !== "" || b.skills.length > 0 || b.uploads.length > 0 || b.workroom || b.inputs.length > 0 || b.quoteId !== null || b.seat !== null || JSON.stringify(b.job) !== JSON.stringify(empty.job) || JSON.stringify(b.run) !== JSON.stringify(empty.run);
 }
 
 export interface Change {

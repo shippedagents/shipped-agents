@@ -215,7 +215,7 @@ interface Failure {
   reach: "http" | "mcp" | "agent";
 }
 
-const STATUS: Record<number, string> = { 400: "Bad request", 401: "Unauthorized", 402: "Payment required", 403: "Forbidden", 404: "Not found", 409: "Conflict", 410: "Gone", 413: "Too large", 422: "Unprocessable", 429: "Too many requests", 500: "Server error", 502: "Upstream failure", 503: "Unavailable" };
+const STATUS: Record<number, string> = { 400: "Bad request", 401: "Unauthorized", 402: "Payment required", 403: "Forbidden", 404: "Not found", 408: "Too slow", 409: "Conflict", 410: "Gone", 413: "Too large", 422: "Unprocessable", 429: "Too many requests", 500: "Server error", 502: "Upstream failure", 503: "Unavailable" };
 
 /** The routes each file's refusals come from. A file that throws and is not listed stops the generator. */
 const ROUTES: Record<string, string> = {
@@ -241,6 +241,7 @@ const ROUTES: Record<string, string> = {
   "src/skills/staged.ts": "`POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status`",
   "src/skills/signed.ts": "Signed seat skill, secret and catalog actions",
   "src/usage.ts": "`/v1/seats/{agentId}/topups`",
+  "src/workroom/files.ts": "`PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs`",
   "Shipped's SDK, job terms": "`POST /v1/quotes`",
 };
 
@@ -262,6 +263,8 @@ const API_ROUTES: Record<string, string | null> = {
   not_empty: "`POST /v1/ops/restore` on a running desk",
   not_found: "Any route",
   no_inbox: "`POST /v1/inbound/email`",
+  no_workrooms: "`/v1/quotes/{quoteId}/inputs` on a desk that offers no workroom",
+  no_files: "`GET /v1/tasks/{taskId}/files`",
   not_opened: "`POST /v1/quotes/{quoteId}/pay`",
   not_a_party: "`GET /v1/terms/{hash}/private`",
   payment_required: null,

@@ -5,7 +5,7 @@ import type { Hire } from "../../src/client.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, changedOf, chosenAt, pinnedElsewhere, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, changedOf, chosenAt, pinnedElsewhere, roomy, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
@@ -26,6 +26,7 @@ import { shown, type Listing, type Terms } from "../types.ts";
 import type { HireResult } from "./hire-flow.tsx";
 import { HireFlowBody, PausedNotice, termsFields, useHireFlow, type Phase } from "./hire-flow.tsx";
 import { InviteNotice, RedeemInvite, useInviteGate } from "../invite.tsx";
+import { WorkroomFields } from "./workroom.tsx";
 
 /** Session and local storage, or a store that keeps nothing when the browser refuses them. */
 function storage(which: "sessionStorage" | "localStorage"): Store {
@@ -506,9 +507,10 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 }
 
 function briefSummary(b: Build) {
-  if (b.product === "job" && b.job.title.trim()) return `“${excerpt(b.job.title)}”`;
-  if (b.product === "run" && hostOf(b.run.docsUrl)) return b.brief.trim() ? `${hostOf(b.run.docsUrl)} · “${excerpt(b.brief, 40)}”` : hostOf(b.run.docsUrl);
-  return b.brief.trim() ? `“${excerpt(b.brief)}”` : "Not written yet";
+  const room = roomy(b) ? ` · workroom${b.inputs.length ? `, ${plural(b.inputs.length, "file")}` : ""}${b.product === "job" && b.job.checks.length ? `, ${plural(b.job.checks.length, "check")}` : ""}` : "";
+  if (b.product === "job" && b.job.title.trim()) return `“${excerpt(b.job.title)}”${room}`;
+  if (b.product === "run" && hostOf(b.run.docsUrl)) return (b.brief.trim() ? `${hostOf(b.run.docsUrl)} · “${excerpt(b.brief, 40)}”` : hostOf(b.run.docsUrl)) + room;
+  return b.brief.trim() ? `“${excerpt(b.brief)}”${room}` : "Not written yet";
 }
 
 function skillsSummary(b: Build) {
@@ -529,9 +531,9 @@ function termsSummary(b: Build, now: number) {
   }
   if (b.product === "run") {
     const n = b.run.payees.split(/[\s,]+/).filter(Boolean).length;
-    return `${n ? plural(n, "payment address", "payment addresses") : "No payment addresses"} · report ${b.run.visibility === "public" ? "public" : "only you"}`;
+    return `${n ? plural(n, "payment address", "payment addresses") : "No payment addresses"} · report ${b.run.visibility === "public" && !roomy(b) ? "public" : "not published"}`;
   }
-  if (b.product === "seat") return b.renew ? "The next month" : "One month · report only you";
+  if (b.product === "seat") return b.renew ? "The next month" : "One month · report not published";
   return "Set by the engagement";
 }
 
@@ -831,6 +833,7 @@ function BriefStep({ build, update, locked, err, answer }: StepProps & { answer:
         <textarea {...described("c-brief", { hint: true, error: err("brief") })} value={build.brief} rows={p === "job" ? 7 : 6} onInput={(e) => update({ brief: e.currentTarget.value })} placeholder={p === "run" ? "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." : p === "seat" ? "Each week, find new x402 sellers on Base and keep notes on what each one charges." : "Find the five largest x402 sellers on Base and list each with its price, what it sells and a source."} />
       </Field>
       {p !== null && answer}
+      <WorkroomFields build={build} update={update} err={err} />
     </fieldset>
   );
 }
@@ -944,6 +947,7 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
       </div>
     );
   }
+  const room = roomy(build);
   if (build.product === "run") {
     const run = build.run;
     const set = (patch: Partial<Build["run"]>) => update({ run: { ...run, ...patch } });
@@ -958,16 +962,17 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
           <legend>Who can read the brief and the report</legend>
           <div class="choices" data-cols="2">
             <label class="choice">
-              <input type="radio" name="c-run-visibility" checked={run.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
+              <input type="radio" name="c-run-visibility" checked={room || run.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
               <strong>Only you</strong>
               <span class="muted">You read the docs address, the brief and the report with your wallet, and the desk holds them; the public record shows only amounts, dates and hashes.</span>
             </label>
             <label class="choice">
-              <input type="radio" name="c-run-visibility" checked={run.visibility === "public"} onChange={() => set({ visibility: "public" })} />
+              <input type="radio" name="c-run-visibility" checked={!room && run.visibility === "public"} disabled={room} onChange={() => set({ visibility: "public" })} />
               <strong>Anyone with its link</strong>
               <span class="muted">Anyone with the link reads the docs address, the brief and the report, which opens with who commissioned it.</span>
             </label>
           </div>
+          {room && <p class="field-hint">With a workroom, the brief and the report are never published. To publish them, turn the workroom off under Brief.</p>}
         </fieldset>
       </fieldset>
     );
@@ -1034,16 +1039,17 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
         <legend>Who can read the title, brief and report</legend>
         <div class="choices" data-cols="2">
           <label class="choice">
-            <input type="radio" name="c-job-visibility" checked={job.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
+            <input type="radio" name="c-job-visibility" checked={room || job.visibility === "parties"} onChange={() => set({ visibility: "parties" })} />
             <strong>{job.reviewer === "council" ? "You and the council" : "You and your reviewer"}</strong>
             <span class="muted">{job.reviewer === "council" ? "You read them with your wallet, the council's members read step one with their keys, and the desk holds them; the public record and the job on chain show only amounts, dates and hashes." : "Each of you reads them with your wallet, and the desk holds them; the public record and the job on chain show only amounts, dates and hashes."}</span>
           </label>
           <label class="choice">
-            <input type="radio" name="c-job-visibility" checked={job.visibility === "public"} onChange={() => set({ visibility: "public" })} />
+            <input type="radio" name="c-job-visibility" checked={!room && job.visibility === "public"} disabled={room} onChange={() => set({ visibility: "public" })} />
             <strong>Anyone with its link</strong>
             <span class="muted">Anyone with the link reads the title, the brief and the report.</span>
           </label>
         </div>
+        {room && <p class="field-hint">With a workroom, the title, the brief and the report are never published. To publish them, turn the workroom off under Brief.</p>}
       </fieldset>
     </fieldset>
   );

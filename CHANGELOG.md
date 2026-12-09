@@ -45,6 +45,33 @@ All notable changes to this project are recorded here. The format follows
   other desk's. The record's `workroom` line names the slot and the image as found. A file in the delivered folder
   that its owner cannot read is left out of the archive and counted with the links and pipes. The launcher needs the
   Docker socket, which is root on its machine: the operations guide says what that means for where a desk runs.
+- A workroom hire's files and a job's acceptance checks. A quote lists the client's files by name, size and SHA-256
+  (up to 20 and 255 MiB), and a job its checks (up to 5, each a command and up to 600 seconds), all in the private
+  terms; a run that names checks is refused with `checks_job_only`. The client uploads each file with
+  `PUT /v1/quotes/{quoteId}/inputs/{name}` and its signature over the quote in `x-engagement-signature`, checked
+  before any of the file is read (every request without it gets the same 404), and the file is checked as it arrives,
+  within a minute and a second a MiB, and kept only when it matches; `GET /v1/quotes/{quoteId}/inputs` lists what the
+  desk holds, so a hire picked up again sends only the rest; accepting or paying is
+  refused with `inputs_missing` until every file is in, and a wallet holds at most 256 MiB on quotes it has not
+  accepted. The agent reads the files in `/in` and, on a job, the checks in `/in/checks`; its prompt names the files
+  by name and size alone. What it leaves in `/work/out` is delivered as one deterministic tar, sealed frame by frame
+  as it arrives, named in the report by size and SHA-256, and read by the parties at `GET /v1/tasks/{taskId}/files`;
+  it is deleted with the report, and the client's files when the work ends. Once a job is delivered the desk runs its
+  checks in a fresh workroom on the delivered files and records each as passed, failed, stopped (its workroom stopped
+  while it ran) or not run; each check has an empty read-only HOME, its own TMPDIR and no Python user site, and shares
+  only `/work` with the checks before it. A job's checks take their time off the run's cutoff and push its fund-by time
+  earlier, a deadline too close for them is refused, checks that cannot start before the deadline's reserve are not
+  run, and boot refuses a deadline margin with no room for them; the report and
+  step one show the results, step one by salted hashes alone, and the terms and report say the checks are evidence and
+  the reviewer's ruling decides the payment. Every workroom report carries the record's sentence and the line that
+  exit codes, signals and timings are the workroom's own report. A workroom hire takes a free slot and room for its
+  delivery before its workroom opens, and waits in the queue for both. `SA_SHELL_DIR` (required, outside
+  `SA_DATA_DIR`) holds the files, within `SA_SHELL_ARCHIVE_QUOTA` and `SA_SHELL_INPUT_QUOTA`; `SA_SHELL_ARCHIVE_MAX`
+  caps one delivery. `/v1/config` shows `workroom`. The CLI takes `--workroom`, `--input`, `--check` and
+  `--check-seconds` on `hire job` and `hire run` and `--files` on `report`; the library `files` on a hire,
+  `uploadInputs` and `deliveredFiles`; the web app picks files and writes checks on the hire form and downloads the
+  delivered files from the report page. A report's `workroom` check confirms the deliverable's files and check
+  results are the ones its work log records.
 
 - The desk: quotes, signed engagements, an x402 till that holds payments until delivery and refunds failed work, the
   HTTP API with its OpenAPI document, operator routes signed by operator wallets.

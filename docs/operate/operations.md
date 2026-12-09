@@ -1409,6 +1409,35 @@ refuses every `SA_SHELL` setting.
   (`workroom-desk.id`). Boot removes the desk's own leftover containers and no other desk's.
 - **A workroom that cannot be destroyed** raises `workroom_not_destroyed` (see [Alerts](#alerts)); its slot takes no
   new workroom until it is gone.
+- **Files live outside the data folder**, in `SA_SHELL_DIR`, which boot requires with the shell on and refuses inside
+  `SA_DATA_DIR`: they never go into a backup. It holds two folders, each file in it sealed in frames of at most 1 MiB:
+  - `inputs/`, the files clients upload with their quotes, within `SA_SHELL_INPUT_QUOTA` MiB. An upload carries the
+    client's signature over the quote, checked before any of it is read, and is checked against the size and sha256 the
+    quote lists as it arrives, and kept only when both match. A client wallet holds at most 256 MiB on quotes it has
+    not accepted, and the quotes asked from one network address (an IPv4 address, or an IPv6 /64) at most 512 MiB,
+    so fresh wallets from one caller cannot fill the room. An invite-only desk quotes invited wallets alone, so only
+    they can send files at all. A file has a minute, and a second a MiB, to arrive. On a desk that takes files, Node's
+    request timeout is raised from five minutes to cover the largest, for every request: a slow sender of any other
+    request can hold its connection that long too. A quote's files are deleted when it lapses unaccepted, or when its
+    hire's work ends, after a job's acceptance checks.
+  - `archives/`, the files each hire delivers from `/work/out`, one tar per task, within `SA_SHELL_ARCHIVE_QUOTA` MiB.
+    A delivery is deleted with its report.
+- **Room for a delivery is taken before the work starts.** A workroom hire takes a free slot and room for
+  `SA_SHELL_ARCHIVE_MAX` MiB before its workroom opens, and holds both until its work ends. While either is short it
+  waits in the queue; one still waiting at its run's cutoff ends as any run that starts too late. Boot refuses an
+  archive quota that cannot hold one delivery. The input pool and the archive pool are measured on disk, so a file
+  left in either by hand counts against its quota until the next sweep, which runs every minute.
+- **Acceptance checks** of a job run once its agent delivers, in a fresh workroom of the acceptance kind: the client's
+  files and the delivered files, unpacked as the slot's unpack uid and read-only to the checks. Each check gets an
+  empty read-only HOME, a TMPDIR of its own and no Python user site; `/work` is shared, in order. They end five minutes
+  before the job's deadline at the latest, so the report and its evidence go out in time. The run's cutoff comes that
+  much earlier for a job with checks: the sum of their timeouts, a minute to open their workroom and a second a MiB
+  for the client's files and `SA_SHELL_ARCHIVE_MAX`. Checks that cannot open, fill and unpack their workroom in the
+  time left are recorded as not run, as is one with no time left or cut short by the deadline; a check whose workroom
+  stops under it is recorded as stopped. With the shell on, boot refuses an `SA_DEADLINE_MARGIN_SECONDS` of 871 seconds
+  or less with the largest files and deliveries (the floor follows `SA_SHELL_ARCHIVE_MAX`). Since the cutoff already
+  leaves the checks their time, the margin keeps 300 seconds for the report and evidence, and covers what still runs
+  after the cutoff: a model turn in flight, and packing the delivered files, up to 30 seconds and a second a MiB.
 
 ## Logs
 

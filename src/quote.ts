@@ -2,7 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { getAddress, keccak256, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
-import { PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
+import { checksSchema, inputsSchema, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
+import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
 import { caip10, USDG } from "./chain.ts";
 import { priceFloor, usdgText } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
@@ -17,6 +18,8 @@ const MAX_LEAD = 14 * DAY;
 export const SEAT_DAYS = 30;
 /** The least time a job quote leaves to accept it, open the job and fund it before its agent stops taking it. */
 const FUND_WINDOW = 600;
+/** The most one delivery's files may take on any desk: what a quote assumes when it is not told the desk's own limit. */
+const ARCHIVE_MAX = 256 * 1024 * 1024;
 
 export const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "Expected an address: 0x and 40 hex characters.").transform((v) => getAddress(v));
 
@@ -45,6 +48,14 @@ const workroom = z
   .literal(true)
   .optional()
   .describe("Ask for a workroom: the agent works in a shell with no network, and from its first command every tool that reaches outside the desk is closed, so it can call out only before then. Web search, web fetch and connectors are off for the whole hire, which is private to its parties. A desk that offers no workroom refuses the quote.");
+/** The client's files for the workroom: listed in the private terms, uploaded before the accept. */
+const inputs = inputsSchema
+  .optional()
+  .describe("Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.");
+/** A job's acceptance checks: run by the desk on the delivered files, evidence for the reviewer. */
+const checks = checksSchema
+  .optional()
+  .describe("A job's acceptance checks, at most 5, each a command and the seconds it may run (at most 600). Once the agent delivers, the desk runs each in a fresh workroom, from /work, with the delivered files read-only in /work/out and your files in /in; a check passes when it exits 0 in time. The checks share /work, so name paths in full. The checks are evidence for the reviewer, and the reviewer's ruling decides the payment. Kept in the private terms; the agent can read them only once its workroom is in use. Only on a job with workroom: true.");
 
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
@@ -62,6 +73,8 @@ export const quoteRequest = z.discriminatedUnion("product", [
     skills,
     figure,
     workroom,
+    inputs,
+    checks,
   }),
   z.strictObject({
     product: z.literal("run"),
@@ -73,6 +86,9 @@ export const quoteRequest = z.discriminatedUnion("product", [
     ownPayees,
     figure,
     workroom,
+    inputs,
+    // Named here only to be refused with the reason: a run has no reviewer to weigh them.
+    checks,
   }),
   z.strictObject({
     product: z.literal("seat"),
@@ -148,12 +164,29 @@ export interface Terms {
   figure?: { seed: string; version: number };
   /** A run or job worked in a workroom: always private to its parties. Absent otherwise. */
   workroom?: true;
+  /** A workroom hire's files, from the private part. Absent when it brings none. */
+  inputs?: InputFile[];
+  /** A workroom job's acceptance checks, from the private part. Absent when it names none. */
+  checks?: Check[];
   issuedAt: number;
   validUntil: number;
 }
 
+/** A file the client brings to a workroom: its name in /in, its size in bytes and its sha256. */
+export interface InputFile {
+  name: string;
+  size: number;
+  sha256: string;
+}
+
+/** An acceptance check: a command the desk runs on the delivered files, and the seconds it may take. */
+export interface Check {
+  command: string;
+  timeoutSeconds: number;
+}
+
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
@@ -167,8 +200,12 @@ export interface PrivateTerms {
   brief: string;
   docsUrl: string | null;
   uploads: { name: string; hash: string }[];
+  /** A workroom hire's files. Absent when it brings none, so earlier parts hash as they did. */
+  inputs?: InputFile[];
+  /** A workroom job's acceptance checks, with `evidence` beside them. Absent when it names none. */
+  checks?: Check[];
+  evidence?: typeof EVIDENCE;
 }
-
 
 /** The hash v2 terms carry of their private part. */
 export const privateHash = (part: PrivateTerms): Hash => keccak256(stringToBytes(canonical(part)));
@@ -182,9 +219,9 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const served = JSON.parse(row.terms) as Terms;
   if (!row.private) return served;
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
-  if (!parsed.success || !privateFits(served.product, parsed.data)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
+  if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}) };
 }
 
 /**
@@ -299,7 +336,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; figure?: { seed: string; version: number } | null }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -307,9 +344,15 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   const bill: Bill | null = request.product === "seat" ? (ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }) : null;
   let deadline: number | null = null;
   let end: number;
+  // A job's acceptance checks run after its work and before its deadline, so they push the time to fund it earlier.
+  const checksTime = request.product === "job" && request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), ctx.archiveMax ?? ARCHIVE_MAX) : 0;
   if (request.product === "job") {
     if (request.deadline < now + MIN_JOB_LEAD || request.deadline > now + MAX_LEAD) throw new QuoteError("bad_deadline", "A job is due between one hour and fourteen days from now.");
-    if (request.deadline - config.minWorkSeconds < now + FUND_WINDOW) throw new QuoteError("bad_deadline", `A job is due at least ${Math.ceil((config.minWorkSeconds + FUND_WINDOW) / 60)} minutes from now, so it can be funded in time for the agent to take it.`);
+    if (request.deadline - config.minWorkSeconds - checksTime < now + FUND_WINDOW) {
+      const lead = Math.ceil((config.minWorkSeconds + checksTime + FUND_WINDOW) / 60);
+      if (checksTime) throw new QuoteError("bad_deadline", `A job with these acceptance checks is due at least ${lead} minutes from now. The checks may take up to ${Math.ceil(checksTime / 60)} minutes after the agent's work and before the deadline, and the job has to be funded in time for the agent to work before them.`);
+      throw new QuoteError("bad_deadline", `A job is due at least ${lead} minutes from now, so it can be funded in time for the agent to take it.`);
+    }
     // A job is delivered in two steps, and its reviewer rules on step one, which a reviewer reads with a signed request.
     // Shipped's council does not sign one yet: it would rule on nothing, and the agent would lose its bond.
     if (request.reviewer === "council" && !config.councilReadsStepOne) throw new QuoteError("council_unavailable", COUNCIL_UNAVAILABLE);
@@ -325,6 +368,10 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   const workroom = request.product !== "seat" && request.workroom === true;
   if (workroom && !ctx.shell) throw new QuoteError("workroom_unavailable", "This desk does not offer a workroom. Ask without one.");
   if (workroom && visibilityOf(request) !== "parties") throw new QuoteError("workroom_private", "A hire with a workroom is private to its parties. Ask again with visibility parties, or leave visibility out.");
+  const files = request.product !== "seat" && request.inputs?.length ? request.inputs : null;
+  const tests = request.product !== "seat" && request.checks?.length ? request.checks : null;
+  if (tests && request.product === "run") throw new QuoteError("checks_job_only", "Acceptance checks are for jobs, whose reviewer weighs them before ruling. A run has no reviewer. Ask without checks, or hire a job.");
+  if ((files || tests) && !workroom) throw new QuoteError("workroom_needed", `${files ? "Files" : "Acceptance checks"} go with a workroom. Ask again with workroom: true.`);
   if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
 
   const quoteId = randomUUID();
@@ -337,6 +384,8 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     brief: request.brief,
     docsUrl: request.product === "run" ? request.docsUrl : null,
     uploads,
+    ...(files ? { inputs: files.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}),
+    ...(tests ? { checks: tests.map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })), evidence: EVIDENCE } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,
@@ -354,7 +403,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
-    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds } : null,
+    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds - checksTime } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),

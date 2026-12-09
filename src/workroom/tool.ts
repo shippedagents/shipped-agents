@@ -5,6 +5,9 @@ import type { Step } from "../lines.ts";
 import { ToolError, type Call, type ToolSpec } from "../tools.ts";
 import type { Closed, ShellSettings, Workrooms } from "./launcher.ts";
 import { KEPT, WorkroomLost, WorkroomRefused, type Captured, type Exited, type Workroom } from "./protocol.ts";
+import { LOST, NEVER_STARTED } from "./wording.ts";
+
+export { LOST, NEVER_STARTED };
 
 /**
  * The tools a run keeps once it has used its workroom. Every other tool, and every tool a skill adds whatever its
@@ -16,10 +19,6 @@ export const OPEN_WHEN_SEALED: readonly string[] = ["shell", "deliver", "notes_l
 export const CLOSED_WHEN_SEALED: readonly string[] = ["http_request", "pay_transfer", "buy_card", "card_status", "job_evidence", "shipped_record", "skill_read", "email_send", "email_reply", "email_threads", "email_read"];
 
 export const OUTBOUND_CLOSED = "This run has used its workroom, so every tool that reaches outside the desk is closed for the rest of it. Work with shell and your notes, then deliver.";
-
-/** Why a task fails when its workroom never started, or was lost with the files in it. The client reads these. */
-export const NEVER_STARTED = "The workroom for this work could not be started, so the agent could not do the work.";
-export const LOST = "The workroom failed during the work and its files could not be recovered, so the agent could not finish. The commands that ran are in the record.";
 
 const closed = () => Promise.reject(new ToolError("outbound_closed", OUTBOUND_CLOSED));
 
@@ -60,10 +59,12 @@ export interface ShellContext {
   until: () => number;
   /** Ends the run: its workroom never started or was lost, and the task fails with `why`. */
   lose: (why: string) => void;
+  /** The client's files, each by name, size and sha256, and what puts them and the checks into a new workroom. */
+  inputs?: { listed: { name: string; size: number; sha256: string }[]; fill: (room: Workroom) => Promise<void> };
   now?: () => number;
 }
 
-const LIMITS = (settings: ShellSettings) => ({ commands: settings.commands, outputBytes: 64 << 20, keptBytes: KEPT, timeoutSeconds: 600 });
+export const LIMITS = (settings: ShellSettings) => ({ commands: settings.commands, outputBytes: 64 << 20, keptBytes: KEPT, timeoutSeconds: 600 });
 
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
@@ -106,7 +107,7 @@ const endsFor = (r: Base) => ENDS.find((ends) => JSON.stringify(view(r, ends)).l
 type Recorded = ReturnType<typeof recordOf>;
 
 /** A result as the record keeps it, with how much of each end the model is shown, so anyone holding it can rebuild that text. */
-function recordOf(r: Exited) {
+export function recordOf(r: Exited) {
   const base: Base = { exit: r.exit, signal: r.signal, timedOut: r.timedOut, killedFor: r.killedFor, ms: r.ms, stdout: kept(r.stdout), stderr: kept(r.stderr) };
   return { ...base, ends: endsFor(base) };
 }
@@ -140,7 +141,10 @@ export function shellTool(ctx: ShellContext): ToolSpec {
     const limits = LIMITS(ctx.settings);
     try {
       const room = await rooms.open(task, { until: ctx.until(), bind: state.bind, limits });
-      ctx.record({ type: "workroom", instance: room.instance, ...rooms.about(task), limits });
+      const listed = ctx.inputs?.listed ?? [];
+      ctx.record({ type: "workroom", instance: room.instance, ...rooms.about(task), limits, ...(listed.length ? { inputs: listed } : {}) });
+      // The client's files and a job's checks go in only now, once the run is sealed.
+      await ctx.inputs?.fill(room);
       return room;
     } catch (error) {
       const instance = state.bound();
@@ -153,7 +157,7 @@ export function shellTool(ctx: ShellContext): ToolSpec {
   return {
     name: "shell",
     description:
-      "Run one command with bash -c in /work, inside this task's workroom: a machine with no network, where the client's files are in /in, read-only. Each call starts fresh in /work, which keeps its files between calls, and nothing a command starts outlives it. Output over 32 KiB on a stream shows its first and last 16 KiB with the byte count, and less of each end (stated as ends) when control bytes, written out escaped, would make the result too long. Your first command closes every tool that reaches outside the desk for the rest of the run.",
+      "Run one command with bash -c in /work, inside this task's workroom: a machine with no network, where the client's files are in /in, read-only. On a job, /in/checks holds the client's acceptance checks: once you deliver, the desk runs each on the files you left in /work/out, in a fresh workroom. Files in /work/out when you deliver are archived and delivered with your report. Each call starts fresh in /work, which keeps its files between calls, and nothing a command starts outlives it. Output over 32 KiB on a stream shows its first and last 16 KiB with the byte count, and less of each end (stated as ends) when control bytes, written out escaped, would make the result too long. Your first command closes every tool that reaches outside the desk for the rest of the run.",
     input: z.object({
       command: z.string().min(1).max(16_000).describe("The command, as bash -c runs it"),
       timeout_s: z.number().int().min(1).max(600).default(120).describe("Seconds before the command is killed, 1 to 600"),

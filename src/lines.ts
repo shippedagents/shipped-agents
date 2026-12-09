@@ -21,14 +21,58 @@ export type Step =
   | { type: "end"; stop: string; detail: string }
   /** Named `deliverable` because `hash` already holds the line's own hash. */
   | { type: "deliver"; deliverable: Hash }
-  /** A workroom opened for the run: its instance id and the limits it was opened with. */
-  /** A workroom opened: its instance, and where the launcher says, its slot and the image's id as it found it. */
-  | { type: "workroom"; instance: string; slot?: number; image?: string; limits: Record<string, number> }
+  /**
+   * A workroom opened: its instance, and where the launcher says, its slot and the image's id as it found it; the
+   * client's files it holds, each by name, size and sha256; and `checks` for the one that runs a job's acceptance checks.
+   */
+  | { type: "workroom"; instance: string; slot?: number; image?: string; limits: Record<string, number>; inputs?: { name: string; size: number; sha256: string }[]; role?: "checks" }
+  /**
+   * The files the agent left in /work/out when it delivered, as the desk received and stored them: the archive's size,
+   * its sha256 as the desk computed it, and its entries and the entries left out. Over the limit, its size alone.
+   */
+  | { type: "archive"; instance: string; size: number; sha256: string | null; entries: number; skipped: number; overLimit?: true }
+  /**
+   * A job's acceptance checks, run on the delivered files in a fresh workroom, under the terms whose hash they were read
+   * with: each by its place in the terms, with its command and how it ended (`pass` null when it did not run), and why
+   * any did not.
+   */
+  | { type: "checks"; termsHash: string; instance: string | null; results: CheckRecord[]; why?: string }
   /**
    * How the run's workroom ended, and whether the first try destroyed it: null when it did not and the tries went on
    * after the work ended, or when a restart lost it and boot removes it.
    */
   | { type: "workroom_closed"; instance: string; why: string; destroyed: true | null; tries: number };
+
+/** A stream of a command's output as the record keeps it: every byte counted and hashed by the desk, and its ends, raw. */
+export interface KeptStream {
+  bytes: number;
+  sha256: string;
+  cut: boolean;
+  head: string;
+  headSha256: string;
+  tail: string;
+  tailSha256: string;
+}
+
+/**
+ * How an acceptance check ended. It passed when it exited 0 in its time and was not killed, and failed otherwise; it
+ * stopped when its workroom stopped while it ran; it was not run when it never started.
+ */
+export type CheckResult = "passed" | "failed" | "stopped" | "not_run";
+
+/** One acceptance check in the record. */
+export interface CheckRecord {
+  position: number;
+  command: string;
+  result: CheckResult;
+  exit?: number | null;
+  signal?: string | null;
+  timedOut?: boolean;
+  killedFor?: string | null;
+  ms?: number;
+  stdout?: KeptStream;
+  stderr?: KeptStream;
+}
 
 export type Line = Step & { seq: number; at: number; prev: Hash; hash: Hash };
 

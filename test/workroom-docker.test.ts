@@ -216,7 +216,7 @@ const silent = logger({ write: () => {} });
 
 test("boot with the shell on: the image must be on the machine, and an earlier run's workrooms of this desk are removed", async () => {
   const data = join(dir, "boot");
-  const config = (env: Record<string, string>) => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: data, ...env });
+  const config = (env: Record<string, string>) => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: data, SA_SHELL_DIR: join(dir, "boot-files"), ...env });
   const docker = fakeDocker(`case "$1" in image) echo ${IMAGE} ;; ps) echo left ;; esac`);
   assert.deepEqual(await workroomLauncher(config({}), { log: silent, docker: docker.path }), {}, "the shell off, no launcher");
   assert.deepEqual(docker.calls(), []);
