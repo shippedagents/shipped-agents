@@ -20,16 +20,26 @@ export interface KnownCard {
 }
 
 /**
- * The most characters, of anything but digits, between two groups of a card number's digits: enough for a form that
- * splits the number across inputs with their attributes (about 110 apart), and the whole number is still required.
+ * The most characters between two groups of a card number's digits, of anything but digits, counting only text outside
+ * HTML tags: a form's inputs, however many attributes they carry, are as close as the text between them.
  */
 export const GROUP_GAP = 128;
-/** The most groups of digits aside (in a field's name or a tag's attribute) between two groups of the number. */
+/**
+ * The most other runs of digits between two groups of the number: digits in a field's name (`part2`, `n_3`), or a JSON
+ * value whose field is not the card's (`"len1": 4`). Digits inside a tag, outside its `value`, never count.
+ */
 export const ASIDE_MAX = 4;
-/** How far before and after the card's number its expiry, code and billing values are taken as the card's. */
+/** How far before and after the card's number its expiry and billing values are taken as the card's. */
 export const NEAR = 512;
 /** How far after a label that names it a code, an expiry or a billing value is taken as the card's. */
 export const LABEL_REACH = { code: 40, expiry: 40, billing: 160 } as const;
+/**
+ * A code, or an expiry written as digits alone (1227), is the card's beside the number or the expiry when at most this
+ * many characters, none a letter or a digit, stand between them, tags aside.
+ */
+export const ADJACENT = 4;
+/** A billing value shorter than this (CA, US) is taken only right after a label for its own field. */
+export const BILLING_MIN = 4;
 
 /** A text and, for each of its characters, the span of the original it was read from. */
 interface Mapped {
@@ -142,10 +152,11 @@ const EXPIRY_LABEL = label(
     ...["scadenza", "data di scadenza", "mese di scadenza", "anno di scadenza", "valida fino", "scade"],
     ...["validade", "data de validade", "vencimento", "data de vencimento", "valido ate", "expira"],
     ...["vervaldatum", "verloopdatum", "geldig tot", "vervalt", "verloopt"],
-    ...["card", "carte", "karte", "kreditkarte", "tarjeta", "carta", "cartao", "kaart", "creditcard"],
   ],
   true,
 );
+// A month or a year on its own field, which makes a pair beside the number an expiry.
+const MONTH_YEAR_LABEL = label(["month", "year", "mm", "yy", "yyyy", "monat", "jahr", "mois", "annee", "mes", "ano", "mese", "anno", "maand", "jaar"], true);
 const CODE_LABEL = label(
   [
     ...["cvv", "cvv2", "cvc", "cvc2", "cvn", "cid", "csc", "cvd", "cav2", "security code", "sec code", "card code", "verification code", "verification value", "verification number", "card verification", "card security code"],
@@ -158,6 +169,18 @@ const CODE_LABEL = label(
   ],
   true,
 );
+// Labels for each billing field; a label may run into the word before it (billingCountry, billing_state).
+const FIELD_LABELS: Record<string, RegExp> = Object.fromEntries(
+  Object.entries({
+    name: ["name", "holder", "cardholder", "nombre", "nom", "titular", "titulaire", "titolare", "naam", "karteninhaber", "nome", "inhaber"],
+    line: ["address", "addr", "line", "street", "strasse", "adresse", "direccion", "indirizzo", "endereco", "adres", "straat", "rue", "calle", "via", "rua"],
+    city: ["city", "town", "locality", "ort", "stadt", "ville", "ciudad", "citta", "cidade", "plaats", "stad", "localite", "localidad"],
+    state: ["state", "province", "region", "county", "bundesland", "provincia", "estado", "regione", "provincie", "departement"],
+    zip: ["zip", "zipcode", "postal", "postcode", "postal code", "plz", "postleitzahl", "code postal", "cp", "codigo postal", "cap", "cep"],
+    country: ["country", "land", "pays", "pais", "paese", "nation", "country code"],
+  }).map(([field, list]) => [field, new RegExp(String.raw`(?:${words(list)})(?:[\s"':=_\-]|<[^<>]{0,80}>){0,6}$`)]),
+);
+const fieldOf = (key: string) => (/zip|post/.test(key) ? "zip" : /country/.test(key) ? "country" : /state|province|region/.test(key) ? "state" : /city|town/.test(key) ? "city" : /line|address|street/.test(key) ? "line" : /name/.test(key) ? "name" : null);
 // A billing label may run into the word after it (billingAddress, billing_city).
 const BILLING_LABEL = label(
   [
@@ -193,44 +216,77 @@ interface Hit {
   field: string;
 }
 
-/** A run of digits, and whether it may stand between two groups of the number: part of a word, or inside a tag. */
+/**
+ * A run of digits the number may be made of. `aside` may also stand between two of its groups: digits in a word (a
+ * field's name) or a JSON value whose field is not the card's. `field` is the stem of the JSON field the run is the
+ * whole value of (`part` for `"part2": "1111"`); the groups of one number all come from fields alike. `at` and `till`
+ * count only text outside tags.
+ */
 interface Group {
   start: number;
   end: number;
   digits: string;
   aside: boolean;
+  field: string | null;
+  at: number;
+  till: number;
 }
 
-/** The text's runs of digits. Digits in a field's name (n2, cc_3) or a tag's attribute (maxlength="4") are aside. */
+const TAG = /<[!/]?[a-z][^<>]{0,2000}>/g;
+const VALUE_ATTRIBUTE = /(?<![a-z_-])value\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/g;
+const KEYED = /"([^"\\]{1,80})"\s*:\s*"?$/;
+const CARD_FIELD = /card|pan|num|cc|digit|part|karte|carte|tarjeta|carta|cartao|kaart|nummer|numero/;
+
+/** The text's runs of digits. Digits inside a tag are left out, but for those of a `value` attribute. */
 function groupsOf(text: string): Group[] {
-  const tags = [...text.matchAll(/<[a-z][^<>]{0,400}>/g)].map((t) => ({ start: t.index, end: t.index + t[0].length }));
+  const inTag = new Uint8Array(text.length);
+  const values: { start: number; end: number }[] = [];
+  for (const tag of text.matchAll(TAG)) {
+    inTag.fill(1, tag.index, tag.index + tag[0].length);
+    for (const v of tag[0].matchAll(VALUE_ATTRIBUTE)) values.push({ start: tag.index + v.index, end: tag.index + v.index + v[0].length });
+  }
+  const outside = new Int32Array(text.length + 1);
+  for (let i = 0; i < text.length; i++) outside[i + 1] = outside[i]! + (inTag[i] ? 0 : 1);
   const groups: Group[] = [];
-  let tag = 0;
+  let value = 0;
   for (const g of text.matchAll(/[0-9]+/g)) {
-    const end = g.index + g[0].length;
-    while (tag < tags.length && tags[tag]!.end <= g.index) tag++;
-    const inTag = tag < tags.length && tags[tag]!.start < g.index;
-    const word = /[a-z_]/.test(text[g.index - 1] ?? "") || /[a-z_]/.test(text[end] ?? "");
-    groups.push({ start: g.index, end, digits: g[0], aside: word || (inTag && !/value\s*=\s*["']?$/.test(text.slice(Math.max(0, g.index - 12), g.index))) });
+    const start = g.index;
+    const end = start + g[0].length;
+    if (inTag[start]) {
+      while (value < values.length && values[value]!.end <= start) value++;
+      if (!(value < values.length && values[value]!.start < start)) continue;
+    }
+    const word = /[a-z_]/.test(text[start - 1] ?? "") || /[a-z_]/.test(text[end] ?? "");
+    const key = KEYED.exec(text.slice(Math.max(0, start - 90), start))?.[1];
+    const whole = key !== undefined && /^"?\s*(?:[,}\]]|$)/.test(text.slice(end, end + 4));
+    const field = whole ? key.replace(/[0-9]+/g, "") : null;
+    groups.push({ start, end, digits: g[0], aside: word || (field !== null && !CARD_FIELD.test(field)), field, at: outside[start]!, till: outside[end]! });
   }
   return groups;
 }
 
-/** Where `number` is: its digits in order, in whole groups, each within GROUP_GAP of the last, past ASIDE_MAX groups aside. */
+/** Whether two JSON fields may hold parts of one number: named alike (part1, part2), or both named for a card. */
+const alike = (a: string | null, b: string | null) => a === null || b === null || a === b || (CARD_FIELD.test(a) && CARD_FIELD.test(b));
+
+/**
+ * Where `number` is: its digits in order, in whole groups, each within GROUP_GAP of the last with at most ASIDE_MAX
+ * runs aside between, and those taken from JSON fields all from fields alike.
+ */
 function numbersIn(groups: readonly Group[], number: string): Hit[] {
-  // Where the number ends from each group and digit reached, once: groups aside could otherwise be tried in every
+  // Where the number ends from each group, digit reached and stem, once: runs aside could otherwise be tried in every
   // combination before a near miss fails.
-  const ends = new Map<number, number | null>();
-  const extend = (last: number, at: number): number | null => {
+  const ends = new Map<string, number | null>();
+  const extend = (last: number, at: number, field: string | null): number | null => {
     if (at === number.length) return last;
-    const key = last * (number.length + 1) + at;
+    const key = `${last}:${at}:${field ?? ""}`;
     const known = ends.get(key);
     if (known !== undefined) return known;
     let end: number | null = null;
-    for (let j = last + 1; j < groups.length && j - last <= ASIDE_MAX + 1 && groups[j]!.start - groups[last]!.end <= GROUP_GAP; j++) {
+    let aside = 0;
+    for (let j = last + 1; j < groups.length && groups[j]!.at - groups[last]!.till <= GROUP_GAP; j++) {
       const g = groups[j]!;
-      if (number.startsWith(g.digits, at)) end = extend(j, at + g.digits.length);
-      if (end !== null || !g.aside) break;
+      if (number.startsWith(g.digits, at) && alike(field, g.field)) end = extend(j, at + g.digits.length, field ?? g.field);
+      if (end !== null || !g.aside || ++aside > ASIDE_MAX) break;
     }
     ends.set(key, end);
     return end;
@@ -238,7 +294,7 @@ function numbersIn(groups: readonly Group[], number: string): Hit[] {
   const out: Hit[] = [];
   for (let i = 0; i < groups.length; i++) {
     if (!number.startsWith(groups[i]!.digits)) continue;
-    const last = extend(i, groups[i]!.digits.length);
+    const last = extend(i, groups[i]!.digits.length, groups[i]!.field);
     if (last === null) continue;
     out.push({ start: groups[i]!.start, end: groups[last]!.end, field: "number" });
     i = last;
@@ -256,6 +312,13 @@ function labelled(text: string, at: number, labels: RegExp, reach: number, digit
   return digits || !window.slice(end).split(/<[^<>]*>/).some((part) => /[0-9]/.test(part));
 }
 
+/** Whether `a` and `b` (a before b) are adjacent: ADJACENT characters at most between them, none a letter or digit. */
+function adjacent(text: string, a: { end: number }, b: { start: number }): boolean {
+  if (b.start < a.end || b.start - a.end > 200) return false;
+  const between = text.slice(a.end, b.start).split(/<[^<>]*>/);
+  return between.every((part) => !/[a-z0-9]/.test(part)) && between.reduce((n, part) => n + part.length, 0) <= ADJACENT;
+}
+
 /** One card's details as found in a read text, its patterns made once. */
 function finder({ id, secret }: KnownCard) {
   const month = String(Number(secret.expMonth));
@@ -265,24 +328,31 @@ function finder({ id, secret }: KnownCard) {
   const year = `(?:${yyyy}|${yyyy.slice(-2)})`;
   const names = (MONTHS[Number(month) - 1] ?? []).join("|");
   const g = (source: string) => new RegExp(source, "g");
-  const expiry: [RegExp, string][] = [
-    // 12/27, 12/2027, 12-27, 12.27 and 2027-12, but not as part of a longer date (12/27/2026).
-    [g(String.raw`(?<![0-9])(?<![0-9]\s?[/.\-]\s?)${anyMonth}\s{0,2}[/.\-]\s{0,2}${year}(?![0-9])(?!\s?[/.\-]\s?[0-9])`), "expiry"],
-    [g(String.raw`(?<![0-9])(?<![0-9]\s?[/.\-]\s?)${yyyy}\s{0,2}[/.\-]\s{0,2}${anyMonth}(?![0-9])(?!\s?[/.\-]\s?[0-9])`), "expiry"],
-    [g(String.raw`(?<![0-9])${mm}\s?${year}(?![0-9])`), "expiry"],
-    // December 2027, dez. 2027, diciembre de 2027, Dec '27; not the day and month of 5 Dec 2027.
-    ...(names ? [[g(String.raw`(?<![a-z])(?<!(?:^|[^0-9])[0-9]{1,2}(?:st|nd|rd|th|er|\.)?\s{1,2}(?:de\s+)?)(?:${names})\.?(?:(?:\s+(?:de|del)\s+|[\s,/\-]{1,3})${yyyy}|\s?['/\-]\s?${yyyy.slice(-2)})(?![0-9])`), "expiry"] as [RegExp, string]] : []),
+  const notDate = String.raw`(?<![0-9])(?<![0-9]\s?[/.\-]\s?)`;
+  const notDateAfter = String.raw`(?![0-9])(?!\s?[/.\-]\s?[0-9])`;
+  // 12/27, 12/2027, 12-27 and 2027-12, but not as part of a longer date (12/27/2026), and December 2027, dez. 2027,
+  // diciembre de 2027, Dec '27, but not the day and month of 5 Dec 2027: near the number or after an expiry label.
+  const written: RegExp[] = [
+    g(String.raw`${notDate}${anyMonth}\s{0,2}[/\-]\s{0,2}${year}${notDateAfter}`),
+    g(String.raw`${notDate}${yyyy}\s{0,2}[/\-]\s{0,2}${anyMonth}${notDateAfter}`),
+    ...(names ? [g(String.raw`(?<![a-z])(?<!(?:^|[^0-9])[0-9]{1,2}(?:st|nd|rd|th|er|\.)?\s{1,2}(?:de\s+)?)(?:${names})\.?(?:(?:\s+(?:de|del)\s+|[\s,/\-]{1,3})${yyyy}|\s?['/\-]\s?${yyyy.slice(-2)})(?![0-9])`)] : []),
   ];
+  // 12.27 and 2027.12, as often a price or a version: after an expiry label only.
+  const dotted: RegExp[] = [g(String.raw`${notDate}${anyMonth}\s?\.\s?${year}${notDateAfter}`), g(String.raw`${notDate}${yyyy}\s?\.\s?${anyMonth}${notDateAfter}`)];
+  // 1227 and 12 27: after an expiry label, or right beside the number.
+  const compact = g(String.raw`(?<![0-9])${mm}\s?${year}(?![0-9])`);
   // A month and a year apart, as in "exp_month": 12, "exp_year": 2027, in either order.
   const apart: [RegExp, string][] = [
     [g(String.raw`(?<![0-9])${anyMonth}(?![0-9])(?=[^0-9]{1,64}${year}(?![0-9]))|(?<=(?<![0-9])${year}(?![0-9])[^0-9]{1,64})${anyMonth}(?![0-9])`), "exp_month"],
     [g(String.raw`(?<=(?<![0-9])${anyMonth}(?![0-9])[^0-9]{1,64})${year}(?![0-9])|(?<![0-9])${year}(?![0-9])(?=[^0-9]{1,64}${anyMonth}(?![0-9]))`), "exp_year"],
   ];
   const code = secret.cvv ? g(String.raw`(?<![0-9])${escaped(secret.cvv)}(?![0-9])`) : null;
-  const billing: [RegExp, string][] = Object.entries(secret.billing ?? {}).flatMap(([key, value]) => {
+  const billing = Object.entries(secret.billing ?? {}).flatMap(([key, value]) => {
     const parts = [...value.trim()].map(fold).join("").split(/[\s,]+/).filter(Boolean);
-    if (parts.join("").length < 2) return [];
-    return [[g(String.raw`(?<![a-z0-9])${parts.map(escaped).join(String.raw`[\s,]+`)}(?![a-z0-9])`), `billing_${key.replace(/_(?=\d)/, "")}`] as [RegExp, string]];
+    const short = parts.join("").length < BILLING_MIN;
+    const own = FIELD_LABELS[fieldOf(key.toLowerCase()) ?? ""];
+    if (parts.length === 0 || (short && !own)) return [];
+    return [{ pattern: g(String.raw`(?<![a-z0-9])${parts.map(escaped).join(String.raw`[\s,]+`)}(?![a-z0-9])`), field: `billing_${key.replace(/_(?=\d)/, "")}`, own: short ? own! : null }];
   });
   const all = (text: string, pattern: RegExp, field: string): Hit[] => {
     pattern.lastIndex = 0;
@@ -293,18 +363,29 @@ function finder({ id, secret }: KnownCard) {
   return {
     id,
     numbers: (groups: readonly Group[]) => numbersIn(groups, secret.number),
-    /** The expiry, code and billing values in `text` that are the card's: near one of `anchors`, or labelled. */
-    context(text: string, anchors: readonly { start: number; end: number }[]): Hit[] {
+    /**
+     * The expiry, code and billing values in `text` that are the card's. `anchors` are where its number is (or a
+     * marker left for it, or an encoded run that holds it); `near` marks one that stands for the whole text.
+     */
+    context(text: string, anchors: readonly { start: number; end: number; near?: boolean }[]): Hit[] {
       const near = (h: Hit) => anchors.some((n) => h.start < n.end + NEAR && h.end > n.start - NEAR);
-      const out: Hit[] = [];
-      const isExpiry = (h: Hit) => near(h) || labelled(text, h.start, EXPIRY_LABEL, LABEL_REACH.expiry);
-      for (const [pattern, field] of expiry) out.push(...all(text, pattern, field).filter(isExpiry));
+      const besides = (h: Hit, to: readonly { start: number; end: number; near?: boolean }[]) => to.some((n) => !n.near && (adjacent(text, n, h) || adjacent(text, h, n)));
+      const labelledExpiry = (h: Hit) => labelled(text, h.start, EXPIRY_LABEL, LABEL_REACH.expiry);
+      const expiries = [
+        ...written.flatMap((pattern) => all(text, pattern, "expiry").filter((h) => near(h) || labelledExpiry(h))),
+        ...dotted.flatMap((pattern) => all(text, pattern, "expiry").filter(labelledExpiry)),
+        ...all(text, compact, "expiry").filter((h) => labelledExpiry(h) || besides(h, anchors)),
+      ];
       // Of a month and a year apart, one taken for the card's takes the other with it.
       const halves = apart.flatMap(([pattern, field]) => all(text, pattern, field));
-      const taken = halves.filter(isExpiry);
-      out.push(...halves.filter((h) => taken.includes(h) || taken.some((t) => t.field !== h.field && Math.abs(t.start - h.start) <= 80)));
-      if (code) out.push(...all(text, code, "cvv").filter((h) => near(h) || labelled(text, h.start, CODE_LABEL, LABEL_REACH.code)));
-      for (const [pattern, field] of billing) out.push(...all(text, pattern, field).filter((h) => near(h) || labelled(text, h.start, BILLING_LABEL, LABEL_REACH.billing, true)));
+      const taken = halves.filter((h) => labelledExpiry(h) || (near(h) && labelled(text, h.start, MONTH_YEAR_LABEL, LABEL_REACH.expiry)));
+      expiries.push(...halves.filter((h) => taken.includes(h) || taken.some((t) => t.field !== h.field && Math.abs(t.start - h.start) <= 80)));
+      const out = [...expiries];
+      if (code) out.push(...all(text, code, "cvv").filter((h) => labelled(text, h.start, CODE_LABEL, LABEL_REACH.code) || besides(h, [...anchors, ...expiries])));
+      for (const { pattern, field, own } of billing) {
+        const theirs = (h: Hit) => near(h) || labelled(text, h.start, BILLING_LABEL, LABEL_REACH.billing, true);
+        out.push(...all(text, pattern, field).filter((h) => theirs(h) && (!own || own.test(text.slice(Math.max(0, h.start - 200), h.start)))));
+      }
       return out;
     },
   };
@@ -372,8 +453,8 @@ function spansOf(text: string, cards: readonly Finder[], depth = 0, near: Readon
   const r = read(text);
   const groups = groupsOf(r.folded.text);
   const back = (m: Mapped, start: number, end: number) => ({ start: m.from[start]!, end: m.to[end - 1]! });
-  const whole = { start: -NEAR, end: r.folded.text.length + NEAR };
-  const anchors = new Map(cards.map((card) => [card.id, [...card.numbers(groups), ...r.marked.filter((m) => m.id === card.id), ...(near.has(card.id) ? [whole] : [])] as { start: number; end: number; field?: string }[]]));
+  const whole = { start: -NEAR, end: r.folded.text.length + NEAR, near: true };
+  const anchors = new Map(cards.map((card) => [card.id, [...card.numbers(groups), ...r.marked.filter((m) => m.id === card.id), ...(near.has(card.id) ? [whole] : [])] as { start: number; end: number; field?: string; near?: boolean }[]]));
   const spans: Span[] = [];
   for (const card of cards) for (const h of anchors.get(card.id)!) if (h.field) spans.push({ ...back(r.folded, h.start, h.end), marker: `[card:${card.id}:number]` });
   if (depth < 2) {

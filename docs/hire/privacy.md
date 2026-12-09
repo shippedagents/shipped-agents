@@ -116,16 +116,24 @@ When a merchant sends a card's details back, at checkout or in any later answer,
 marker that names the card and the field, such as `[card:card_…:number]`. It does so before the agent reads the answer
 and before the answer reaches the work log, the delivery or the report, for every card the agent holds for you:
 
-- **The number** is removed wherever it appears in a result. It is found by its digits in order, in groups with at
-  most 128 characters between them. Those characters may be anything but digits, apart from up to four runs of digits
-  that are part of a field's name or a tag's attribute (`n2`, `maxlength="4"`), so a number split across form fields
-  or JSON fields is found too. It is found as plain text, URL-encoded once or twice, JSON- or HTML-escaped, in other digit
-  forms such as full-width digits, with invisible characters between its digits, and inside base64 or hex that decodes
-  to text.
-- **The expiry, the security code and each billing value** (name, address lines, city, state, postcode, country) are
-  removed only in the card's context: within 512 characters of the number, or right after a label that names them,
-  such as "CVV", "expiry", "billing address" or "cardholder", in English, German, French, Spanish, Italian, Portuguese
-  or Dutch. A city, a country, a date or a three-digit number on its own is left as it is.
+- **The number** is removed wherever it appears in a result. It is found by its digits in order, in whole groups, with
+  at most 128 characters of text between two groups. HTML tags count for nothing there, nor the digits inside them
+  other than a `value`, so the inputs of a form that splits the number are read in order. Up to four other runs of
+  digits may also stand between two groups: in a field's name (`part2`), or in a JSON field that is not the card's
+  (`"len1": 4`). Parts held in JSON fields come from fields named alike (`part1`, `part2`) or named for a card. The
+  number is found as plain text, URL-encoded once or twice, JSON- or HTML-escaped, in other digit forms such as
+  full-width digits, with invisible characters between its digits, and inside base64 or hex that decodes to text.
+- **The expiry** is removed within 512 characters of the number, or right after an expiry label such as "exp",
+  "expiry" or "valid thru". Written with a dot (12.27), it is removed only after such a label; written as digits
+  alone (1227), only after one or right beside the number.
+- **The security code** is removed only right after a code label such as "CVV", "CVC" or "security code", or right
+  beside the number or the expiry: at most four characters between them, none a letter or a digit, tags aside.
+- **Each billing value** (name, address lines, city, state, postcode, country) is removed within 512 characters of the
+  number, or after a billing label such as "billing address" or "cardholder". A value shorter than four characters,
+  such as a state or country code, also needs its own field's label right before it (`"country": "US"`).
+
+Labels are read in English, German, French, Spanish, Italian, Portuguese and Dutch, month names included. A city, a
+country, a date, a price or a three-digit number on its own is left as it is.
 
 An answer that was valid JSON is still valid JSON after the markers go in. This applies to work done from the first
 release after version 0.1.0 (a desk states its version in its agent card). Work logs and reports written before then

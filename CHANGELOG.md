@@ -294,12 +294,13 @@ All notable changes to this project are recorded here. The format follows
 
 - A card's number that a merchant sends back is removed from everything a task records or shows, for every card the
   agent holds for the client, whichever call used it: answers, redirects, errors, unpaid 402s, what the model reads,
-  the work log, the delivery and the report. It is found by its digits in order with at most 128 characters between
-  groups, across the fields of a whole result, URL-encoded once or twice, JSON- or HTML-escaped, in other digit forms,
-  with invisible characters between digits, and in base64 or hex that decodes to text. The expiry, the security code
-  and each billing value are removed only within 512 characters of the number or right after a label naming them, in
-  English, German, French, Spanish, Italian, Portuguese or Dutch; a city or a date on its own stays. A scrubbed JSON
-  answer still parses. Before, only the number and a labelled code of a card used in that same call were removed.
+  the work log, the delivery and the report. It is found by its digits in order, across a form's inputs and the
+  fields of a whole result (128 characters of text at most between groups, tags not counted), URL-encoded once or
+  twice, JSON- or HTML-escaped, in other digit forms, with invisible characters between digits, and in base64 or hex
+  that decodes to text. The expiry and billing values go within 512 characters of the number or after a label naming
+  them, in English, German, French, Spanish, Italian, Portuguese or Dutch; the security code only after its label or
+  right beside the number or expiry. A dotted date needs an expiry label, and a state or country code its own field's
+  label; a city, a date or a price on its own stays. A scrubbed JSON answer still parses. Before, only the number and a labelled code of a card used in that same call were removed.
 - A hire with a workroom is offered no card tools from its first request, as it is offered no server-side tools, and
   the card scrub never rewrites its record, which keeps command output beside its hash.
 - A desk started with settings of its own (`loadConfig(env)`, as the tests and the sweep start one) now runs by those

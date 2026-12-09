@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ASIDE_MAX, cardScrubber, GROUP_GAP, LABEL_REACH, NEAR, type KnownCard } from "../src/card-scrub.ts";
+import { ADJACENT, ASIDE_MAX, cardScrubber, GROUP_GAP, LABEL_REACH, NEAR, type KnownCard } from "../src/card-scrub.ts";
 
 // Ids with no digit in them, so a leak check can read every digit left in the text as the card's.
 const card: KnownCard = {
@@ -54,7 +54,7 @@ const CASES: [string, string, (left: string) => boolean][] = [
   ...['{"exp_month":"12","exp_year":"2027"}', '{"exp_year":2027,"exp_month":12}', "exp_month=12&exp_year=2027", '<input name="cc-exp-month" value="12"><input name="cc-exp-year" value="2027">'].map(
     (text) => ["expiry fields", text, (left: string) => /12|27/.test(left)] as [string, string, (left: string) => boolean],
   ),
-  ...["cvv: 737", "CVC=737", "cvv2 737", '"security_code":"737"', "Security Code 737", "card verification value: 737", "CID 737", '<label>CVV</label>\n  <input type="text" maxlength="4" name="cvc" value="737">', "4111 1111 1111 1111 12/27 737", "737 for 4111111111111111"].map(
+  ...["cvv: 737", "CVC=737", "cvv2 737", '"security_code":"737"', "Security Code 737", "card verification value: 737", "CID 737", '<label>CVV</label>\n  <input type="text" maxlength="4" name="cvc" value="737">', "4111 1111 1111 1111 12/27 737", "4111 1111 1111 1111 / 737"].map(
     (text) => ["code", text, (left: string) => /737|4111/.test(left)] as [string, string, (left: string) => boolean],
   ),
   ["code, four digits", "CID: 4410", (left) => left.includes("4410")],
@@ -81,15 +81,24 @@ test("each detail of a card, in each of its spellings, each encoding and its con
   assert.deepEqual(missed, []);
 });
 
+const PARTS = ["4111", "1111", "1111", "1111"];
+/** One input of a form that splits the number in four, as a shop's checkout writes it. */
+const ccPart = (n: number, value: string) => `<input type="tel" class="form-control cc-part" id="cc-num-${n}" name="card_number_part_${n}" inputmode="numeric" pattern="[0-9]*" maxlength="4" autocomplete="cc-number" value="${value}">`;
+
 test("a number split across fields is found over the whole result: an object's fields, an array, form inputs, quotes and letters between its groups", () => {
   const split: [string, unknown, string | unknown][] = [
     ["an object's fields", { n1: "4111", n2: "1111", n3: "1111", n4: "1111" }, { n1: M("number") }],
     ["an array of strings", ["4111", "1111", "1111", "1111"], [M("number")]],
     ["an array of numbers", [4111, 1111, 1111, 1111], [M("number")]],
-    ["fields of a nested object", { card: { pan: { a: "4111", b: "1111" }, rest: { c: "1111", d: "1111" } }, ok: true }, { card: { pan: { a: M("number") } }, ok: true }],
+    ["fields of a nested object", { card: { pan: { p1: "4111", p2: "1111" }, rest: { p3: "1111", p4: "1111" } }, ok: true }, { card: { pan: { p1: M("number") } }, ok: true }],
     ["HTML inputs", '<input value="4111"><input value="1111"><input value="1111"><input value="1111">', `<input value="${M("number")}">`],
     ["HTML inputs with numbered names and lengths", '<input name="cc1" maxlength="4" value="4111"><input name="cc2" maxlength="4" value="1111"><input name="cc3" maxlength="4" value="1111"><input name="cc4" maxlength="4" value="1111">', `<input name="cc1" maxlength="4" value="${M("number")}">`],
     ["a form's inputs with all their attributes", [1, 2, 3, 4].map((n) => `<input type="tel" inputmode="numeric" name="cardnumber${n}" id="cc-${n}" maxlength="4" autocomplete="cc-number" value="${n === 1 ? 4111 : 1111}">`).join(""), `<input type="tel" inputmode="numeric" name="cardnumber1" id="cc-1" maxlength="4" autocomplete="cc-number" value="${M("number")}">`],
+    ["a form's split inputs as shops write them", PARTS.map((v, i) => ccPart(i + 1, v)).join("\n  "), ccPart(1, M("number"))],
+    ["a form's state, a length beside each part", { part1: "4111", len1: 4, part2: "1111", len2: 4, part3: "1111", len3: 4, part4: "1111", len4: 4 }, { part1: M("number"), len4: 4 }],
+    ["the same, its parts in an array of objects", PARTS.map((part) => ({ part, len: 4 })), [{ part: M("number"), len: 4 }]],
+    ["parts as values with their lengths", { parts: PARTS.map((value) => ({ value, maxLength: 4, valid: true })) }, { parts: [{ value: M("number"), maxLength: 4, valid: true }] }],
+    ["fields named for a card", { cardNumberFirst: "4111", cardNumberSecond: "1111", cardNumberThird: "1111", cardNumberFourth: "1111" }, { cardNumberFirst: M("number") }],
     ["quotes", '4111"1111"1111"1111', M("number")],
     ["letters", "4111x1111y1111z1111", M("number")],
     ["a JSON string of the object", JSON.stringify({ n1: "4111", n2: "1111", n3: "1111", n4: "1111" }), JSON.stringify({ n1: M("number") })],
@@ -151,7 +160,32 @@ test("expiry, code and billing values go in the card's context: near its number,
   assert.equal(accented("Billing: José Müller, ZÜRICH"), "Billing: [card:card_aaaaaaaaaaaaaaaa:billing_name], [card:card_aaaaaaaaaaaaaaaa:billing_city]");
   assert.equal(accented("Flights from Zürich, booked by José Müller."), "Flights from Zürich, booked by José Müller.", "without a label, left");
   // A marker an earlier scrub left stands where the number was.
-  assert.equal(scrub(`Paid with ${M("number")}, expiring 12/27, code 737`), `Paid with ${M("number")}, expiring ${M("expiry")}, code ${M("cvv")}`);
+  assert.equal(scrub(`Paid with ${M("number")}, expiring 12/27, cvv 737`), `Paid with ${M("number")}, expiring ${M("expiry")}, cvv ${M("cvv")}`);
+  assert.equal(scrub(`${M("number")} 12/27 737`), `${M("number")} ${M("expiry")} ${M("cvv")}`);
+});
+
+test(`near the number, a code needs its label or to sit beside the number or expiry (${ADJACENT} characters, no letter or digit), a dotted date an expiry label, and a short billing value its own field's label`, () => {
+  for (const text of ["4111 1111 1111 1111 737", "4111111111111111|12/27|737", '["4111111111111111","12/27","737"]', "<td>4111 1111 1111 1111</td><td>12/27</td><td>737</td>", "4111111111111111 1227 737"]) {
+    const out = scrub(text);
+    assert.ok(out.includes(M("cvv")) && !out.includes("737"), `${text}: ${out}`);
+  }
+  assert.equal(scrub("Card 4111 1111 1111 1111 charged $737 today"), `Card ${M("number")} charged $737 today`);
+  assert.equal(scrub("4111111111111111, 12/27. Total: 737 USD"), `${M("number")}, ${M("expiry")}. Total: 737 USD`);
+  assert.equal(scrub("Gift card $12.27"), "Gift card $12.27");
+  assert.equal(scrub("Gift card 4111111111111111, balance $12.27"), `Gift card ${M("number")}, balance $12.27`);
+  assert.equal(scrub("Card: 12/27"), "Card: 12/27", "card is no expiry label");
+  assert.equal(scrub("Expiry: 12.27"), `Expiry: ${M("expiry")}`);
+  assert.equal(scrub("4111111111111111 1227"), `${M("number")} ${M("expiry")}`);
+  assert.equal(scrub("4111111111111111, qty 1227"), `${M("number")}, qty 1227`);
+  assert.equal(scrub(JSON.stringify({ number: "4111111111111111", month: 12, year: 2027 })), JSON.stringify({ number: M("number"), month: M("exp_month"), year: M("exp_year") }));
+  assert.equal(scrub(JSON.stringify({ number: "4111111111111111", items: 12, total: 2027 })), JSON.stringify({ number: M("number"), items: 12, total: 2027 }));
+  const short = cardScrubber([{ id: "card_aaaaaaaaaaaaaaaa", secret: { ...card.secret, billing: { name: "Jane Q Doe", state: "CA", country: "US" } } }]) as (value: unknown) => string;
+  const A = (field: string) => `[card:card_aaaaaaaaaaaaaaaa:${field}]`;
+  assert.equal(short("Card 4111 1111 1111 1111 declined. Contact us, or call our CA office."), `Card ${A("number")} declined. Contact us, or call our CA office.`);
+  assert.equal(short("Billing questions? Contact us, or call our CA office."), "Billing questions? Contact us, or call our CA office.");
+  assert.equal(short(JSON.stringify({ number: "4111111111111111", billing: { state: "CA", country: "US" } })), JSON.stringify({ number: A("number"), billing: { state: A("billing_state"), country: A("billing_country") } }));
+  assert.equal(short("Billing country: US"), `Billing country: ${A("billing_country")}`);
+  assert.equal(short("Shipping country: US"), "Shipping country: US", "its field's label alone, with nothing of the card's, is not enough");
 });
 
 test("a city, a state, a country, a name, a date or a code on its own is left, wherever it is", () => {
@@ -193,6 +227,8 @@ test("ordinary numbers, ids, amounts, near misses and the last four digits are l
     "Covinas, Covinaville and Jane Q Doerr",
     `sha256 ${"a".repeat(64)}`,
     Array(16).fill("4").join(" v1 v2 v3 v4 v5 "),
+    JSON.stringify({ cents: 4111, qty: 1111, id: 1111, units: 1111 }),
+    JSON.stringify([{ amount: 4111, count: 1 }, ...Array.from({ length: 12 }, () => ({ count: 1, size: 9 }))]),
   ];
   for (const text of kept) assert.equal(scrub(text), text, text);
 });
@@ -204,9 +240,12 @@ test(`at most ${GROUP_GAP} characters and ${ASIDE_MAX} groups of digits aside be
   const apart = (n: number) => `4111${"-".repeat(n)}1111 1111 1111`;
   assert.equal(scrub(apart(GROUP_GAP)), M("number"));
   assert.equal(scrub(apart(GROUP_GAP + 1)), apart(GROUP_GAP + 1));
-  const tagged = (n: number) => `4111<span class="${"x".repeat(n - 22)}"></span>1111 1111 1111`;
-  assert.equal(scrub(tagged(GROUP_GAP)), M("number"), "tags count as characters");
-  assert.equal(scrub(tagged(GROUP_GAP + 1)), tagged(GROUP_GAP + 1));
+  // Tags count for nothing, nor the digits inside them but for a value; text between tags counts.
+  assert.equal(scrub(`4111<span class="${"x".repeat(1_000)}" data-n="7"></span>\n<b id="p2">1111</b> 1111 1111`), M("number"));
+  const text = (n: number) => `4111<b>${"-".repeat(n)}</b>1111 1111 1111`;
+  assert.equal(scrub(text(GROUP_GAP)), M("number"));
+  assert.equal(scrub(text(GROUP_GAP + 1)), text(GROUP_GAP + 1));
+  assert.equal(scrub('<input value="4111"><input value="7"><input value="1111 1111 1111">'), '<input value="4111"><input value="7"><input value="1111 1111 1111">', "a value between breaks it");
 });
 
 test("scrubbed JSON still parses: a detail in a number's place becomes a quoted marker, and a number across values takes the smallest value around it", () => {
