@@ -168,7 +168,7 @@ function kindOf(s: Setting): string {
   if (s.name.startsWith("SHIPPED_AGENTS_") || s.name === "SA_OPERATOR_KEY") return s.secret ? "Client, secret" : "Client";
   if (!s.name.startsWith("SA_") && s.name !== "BLOCKED_PAYEES") return s.secret ? "Tooling, secret" : "Tooling";
   if (s.name === "SA_FORK_TEST") return "Tooling";
-  if (s.name === "SA_DEV") return "Development only";
+  if (s.name === "SA_DEV" || s.name.startsWith("SA_SHELL")) return "Development only";
   if (isSecretSetting(s.name)) return "Desk, secret";
   return "Desk, measured";
 }

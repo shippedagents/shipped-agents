@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { formatEther, isAddress, zeroAddress } from "viem";
 import { USDG } from "@shippedcalls/sdk";
 import { Sealed, type DeliveryResult, type ReportResult, type TaskView } from "../../src/client.ts";
+import { shown } from "../../src/hostile.ts";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
@@ -132,7 +133,7 @@ export function VerdictPanel({ result }: { result: ReportResult }) {
         <Disclosure summary="The work log">
           <p class="field-hint">Every line the agent wrote while it worked, in order, each chained to the one before by its hash.</p>
           {open || (result.report?.transcript.length ?? 0) < 60 ? (
-            <Raw label="The work log">{(result.report?.transcript ?? []).map((l) => JSON.stringify(l)).join("\n")}</Raw>
+            <Raw label="The work log">{(result.report?.transcript ?? []).map((l) => shown(JSON.stringify(l))).join("\n")}</Raw>
           ) : (
             <Button size="sm" onClick={() => setOpen(true)}>
               Show all {result.report?.transcript.length} lines
@@ -140,7 +141,7 @@ export function VerdictPanel({ result }: { result: ReportResult }) {
           )}
         </Disclosure>
         <Disclosure summary="The public envelope">
-          <Raw label="The public envelope">{pretty(result.envelopeRaw)}</Raw>
+          <Raw label="The public envelope">{shown(pretty(result.envelopeRaw))}</Raw>
         </Disclosure>
       </div>
     </section>
@@ -389,7 +390,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
                   </p>
                 )}
                 <h1 tabIndex={-1}>{d.heading}</h1>
-                <p class="summary">{d.summary}</p>
+                <p class="summary">{shown(d.summary)}</p>
                 <p class="muted" style={{ fontSize: "14px" }}>
                   Delivered {dateTime(d.deliveredAt)} by <a href={href.agent(d.agentId)}>agent {d.agentId}</a>
                   {d.jobId ? ` on Shipped job ${d.jobId}` : ""}.
@@ -401,13 +402,13 @@ export function ReportPage({ taskId }: { taskId: string }) {
                   <a href="#verdict-head">See the checks</a>
                 </p>
               </header>
-              <Markdown source={d.body} />
+              <Markdown source={shown(d.body)} />
               <section class="section" aria-labelledby="stuck">
                 <h2 id="stuck">Where the agent got stuck</h2>
                 {d.stuck.length ? (
                   <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
                     {d.stuck.map((line) => (
-                      <li key={line}>{line}</li>
+                      <li key={line}>{shown(line)}</li>
                     ))}
                   </ul>
                 ) : (

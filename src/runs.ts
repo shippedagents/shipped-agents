@@ -73,9 +73,12 @@ const now = () => Math.floor(Date.now() / 1000);
  */
 export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publicUrl: string }) {
   db.exec(SCHEMA);
+  // A run that has used a workroom is sealed for good, and names the one workroom it may use.
+  const have = new Set((db.prepare("pragma table_info(runs)").all() as { name: string }[]).map((c) => c.name));
+  for (const [name, type] of [["sealed_at", "integer"], ["workroom", "text"]] as const) if (!have.has(name)) db.exec(`alter table runs add column ${name} ${type}`);
   const seal = (taskId: string, column: string, value: unknown) => sealer.seal(Buffer.from(JSON.stringify(value)), `run:${taskId}:${column}`);
   const open = <T>(taskId: string, column: string, blob: Uint8Array | null): T | null => (blob ? (JSON.parse(sealer.open(blob, `run:${taskId}:${column}`).toString("utf8")) as T) : null);
-  const row = (taskId: string) => db.prepare("select * from runs where task_id = ?").get(taskId) as { state: Uint8Array | null; delivery: Uint8Array | null; delivered_at: number | null; attempts: number; evidence_tx: string | null; hooked: number } | undefined;
+  const row = (taskId: string) => db.prepare("select * from runs where task_id = ?").get(taskId) as { state: Uint8Array | null; delivery: Uint8Array | null; delivered_at: number | null; attempts: number; evidence_tx: string | null; hooked: number; sealed_at: number | null; workroom: string | null } | undefined;
   const ensure = (taskId: string) => db.prepare("insert into runs (task_id, updated_at) values (?, ?) on conflict (task_id) do nothing").run(taskId, now());
   const set = (taskId: string, column: string, value: string | number | Uint8Array | null) => {
     ensure(taskId);
@@ -105,6 +108,16 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
     },
     evidencePosted: (taskId: string) => row(taskId)?.evidence_tx ?? null,
     postedEvidence: (taskId: string, tx: Hash) => set(taskId, "evidence_tx", tx),
+    /** Whether the run has asked for a workroom: from then on every tool that reaches outside the desk is closed. */
+    sealed: (taskId: string) => (row(taskId)?.sealed_at ?? null) !== null,
+    seal: (taskId: string) => set(taskId, "sealed_at", now()),
+    /** The instance id of the run's workroom, kept before its first request: a resumed run may use that one alone. */
+    workroom: (taskId: string) => row(taskId)?.workroom ?? null,
+    bindWorkroom(taskId: string, instance: string) {
+      const bound = row(taskId)?.workroom;
+      if (bound && bound !== instance) throw new Error(`Task ${taskId} already has the workroom ${bound}.`);
+      set(taskId, "workroom", instance);
+    },
     hooked: (taskId: string) => (row(taskId)?.hooked ?? 0) === 1,
     markHooked: (taskId: string) => set(taskId, "hooked", 1),
     interim(taskId: string): Interim {

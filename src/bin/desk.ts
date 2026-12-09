@@ -43,13 +43,16 @@ export interface DeskOptions {
   net?: BootOptions["net"];
   /** A development desk's payer on one chain, as the sweep's paid runs hand it the wallet they pay from. */
   payer?: BootOptions["payer"];
+  /** Starts workrooms for hires that ask for one, on a development desk with SA_SHELL=1. */
+  launcher?: BootOptions["launcher"];
+  dstackSocket?: BootOptions["dstackSocket"];
 }
 
 /**
  * The desk as it is deployed: `boot` plus the public record, the numbers, MCP, A2A and the web app, all mounted.
  * Nothing runs in the background until `start`, whose jobs `run` stops on shutdown.
  */
-export async function openDesk(config: Config, { webDir = "web/dist", logger, scripted, net, payer }: DeskOptions = {}) {
+export async function openDesk(config: Config, { webDir = "web/dist", logger, scripted, net, payer, launcher, dstackSocket }: DeskOptions = {}) {
   let index: ReturnType<typeof indexer> | null = null;
   let site: ReturnType<typeof pages> | null = null;
   let record: PublicRecord | null = null;
@@ -61,6 +64,8 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
     logger,
     ...(net ? { net } : {}),
     ...(payer ? { payer } : {}),
+    ...(launcher ? { launcher } : {}),
+    ...(dstackSocket ? { dstackSocket } : {}),
     ...(scripted ? { ...scripted, scripted: true } : {}),
     views: ({ config, chains, store, books, deskAccount, catalog, seatSkills, enclave, alerts, logger: log }) => {
       const registry = indexer({ db: store.db, reads: chains.reads, registry: config.engagementRegistry!, fromBlock: config.registryFromBlock });

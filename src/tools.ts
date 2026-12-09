@@ -136,6 +136,8 @@ export interface ToolSpec {
    * reports what the ledger, the chain or the notebook show; it never runs the call again.
    */
   recover?: (input: never, call: Call) => Promise<unknown>;
+  /** What the model reads of a result the transcript keeps whole, such as a command's raw output; the result itself by default. */
+  view?: (output: unknown) => unknown;
 }
 
 /** A refusal or failure the model can act on: `code` says what kind, the message says what to do next. */

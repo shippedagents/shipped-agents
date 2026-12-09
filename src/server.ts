@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createAdaptorServer, type ServerType } from "@hono/node-server";
 import { getAddress, type Address, type LocalAccount, type PublicClient, type Transport } from "viem";
@@ -40,6 +41,7 @@ import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
 import { openStore, type Store } from "./store.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SkillSource, type Worker } from "./worker.ts";
+import { DSTACK_SOCKET, shellRefusal, shellSettings, workrooms, type Launcher } from "./workroom/launcher.ts";
 import { facilitatorFor } from "./x402.ts";
 
 export interface Parts {
@@ -96,6 +98,10 @@ export interface BootOptions {
    * pages say the work is canned. Refused outside development mode.
    */
   scripted?: boolean;
+  /** Starts the workrooms of hires that ask for one. Without it, SA_SHELL=1 is refused. */
+  launcher?: Launcher;
+  /** Where a dstack CVM serves its socket; a desk that finds it refuses SA_SHELL=1. Tests point it elsewhere. */
+  dstackSocket?: string;
 }
 
 export type Probe = () => Promise<{ ok: boolean; detail: string }>;
@@ -161,6 +167,9 @@ export async function boot(config: Config, options: BootOptions) {
   const work: Work = options.scripted ? "scripted" : "model";
   const refused = startRefusal(config);
   if (refused) throw new Error(refused);
+  const shell = shellSettings(config.env);
+  const shellRefused = shellRefusal({ settings: shell, dev: config.dev, cvm: existsSync(options.dstackSocket ?? DSTACK_SOCKET), launcher: Boolean(options.launcher) });
+  if (shellRefused) throw new Error(shellRefused);
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
   if (!config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
   if (!config.dev && !config.trustedProxies.length) log.warn("no trusted proxy is set (SA_TRUSTED_PROXIES): behind the ingress every client has the ingress's address");
@@ -253,7 +262,8 @@ export async function boot(config: Config, options: BootOptions) {
     const period = h ? holdings.covering(h, Math.floor(Date.now() / 1000)) : null;
     return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
   };
-  const worker = createWorker({ config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted" });
+  const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
+  const worker = createWorker({ workrooms: rooms, shell, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted" });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });
@@ -279,7 +289,7 @@ export async function boot(config: Config, options: BootOptions) {
   /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet. */
   const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : [])];
   const backups = backupSchedule({ dataDir: config.dataDir, dir: config.backups.dir, every: config.backups.every, sealer: enclave.sealer, log });
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), paused: () => pause.state(), log });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], paused: () => pause.state(), log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {

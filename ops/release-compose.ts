@@ -65,6 +65,8 @@ export function renderCompose(template: string, release: Release): string {
     if (name in fixed) throw new Error(`${name} is set by the template, for the ingress it puts in front of the desk.`);
     if (isSecretSetting(name)) throw new Error(`${name} is a secret: pass it as an encrypted variable, never in the release file.`);
     if (name === "SA_DEV") throw new Error("SA_DEV has no place in a release.");
+    // A workroom never runs beside the desk in its CVM, so a release names none of the shell's settings, off included.
+    if (name.startsWith("SA_SHELL")) throw new Error(`${name} has no place in a release: a release never runs workrooms.`);
     if (!SETTINGS.has(name)) throw new Error(`${name} is not a setting the desk reads.`);
     if (!VALUE.test(value)) throw new Error(`${name} has a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII.`);
   }

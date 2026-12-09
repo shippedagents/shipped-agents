@@ -1,0 +1,224 @@
+import { connect, WorkroomLost, type Stream, type Workroom } from "./protocol.ts";
+
+/** One workroom a launcher started: its instance id, its stream, and how to destroy it from outside. */
+export interface Opened extends Stream {
+  instance: string;
+  /** Kills and removes the workroom, whatever its supervisor is doing. Throws when it could not; gives up once `signal` aborts. */
+  destroy: (signal?: AbortSignal) => Promise<void>;
+}
+
+/** Starts workrooms. The launcher, not the supervisor, owns a workroom's life. */
+export interface Launcher {
+  /** Gives up once `signal` aborts; a workroom it starts all the same is destroyed by the caller. */
+  open: (task: string, signal?: AbortSignal) => Promise<Opened>;
+}
+
+/**
+ * Env: `SA_SHELL` (0) offers the shell tool to run and job hires that ask for a workroom; `SA_SHELL_COMMANDS` (200)
+ * is the most commands one run may send; `SA_SHELL_MAX_SECONDS` (7200) the longest a workroom lives, within its run's
+ * cutoff.
+ */
+export function shellSettings(env: NodeJS.ProcessEnv = process.env) {
+  const value = env.SA_SHELL ?? "0";
+  if (value !== "0" && value !== "1") throw new Error("SA_SHELL is 1 or 0.");
+  const int = (key: string, fallback: number, min: number, max: number) => {
+    const n = Number(env[key] ?? fallback);
+    if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${key} is a whole number from ${min} to ${max}.`);
+    return n;
+  };
+  return { on: value === "1", commands: int("SA_SHELL_COMMANDS", 200, 1, 1_000), maxSeconds: int("SA_SHELL_MAX_SECONDS", 7_200, 60, 7_200) };
+}
+
+export type ShellSettings = ReturnType<typeof shellSettings>;
+
+/** Where the desk's containers would share a kernel with it: a dstack CVM serves this socket. */
+export const DSTACK_SOCKET = "/var/run/dstack.sock";
+
+/**
+ * Why a desk may not offer the shell, or null when it may: never outside development mode, never where the desk runs
+ * in a CVM, whatever development mode says, and never without a launcher.
+ */
+export function shellRefusal({ settings, dev, cvm, launcher }: { settings: ShellSettings; dev: boolean; cvm: boolean; launcher: boolean }): string | null {
+  if (!settings.on) return null;
+  if (cvm) return `SA_SHELL=1 is refused where ${DSTACK_SOCKET} exists: a workroom never runs beside the desk in its CVM.`;
+  if (!dev) return "SA_SHELL=1 runs only in development mode (SA_DEV=1).";
+  if (!launcher) return "SA_SHELL=1 needs a workroom launcher, and this desk has none.";
+  return null;
+}
+
+/** How a workroom's life ended, as its `workroom_closed` line records it. */
+export interface Closed {
+  instance: string;
+  why: "delivered" | "deadline" | "lost" | "instance" | "stopped" | "failed";
+  /**
+   * True when the first try destroyed it. Null when it did not, and the tries go on in the background while the work
+   * moves on, or when this process never held the workroom: a restart lost it, and boot cleanup removes it.
+   */
+  destroyed: true | null;
+  tries: number;
+}
+
+interface Live {
+  room: Workroom;
+  opened: Opened;
+  deadline: NodeJS.Timeout;
+}
+
+export interface WorkroomsOptions {
+  /**
+   * Waits before each retry of a destroy that failed. After the last the operator is alerted, and the tries go on at
+   * the last wait for the life of the process.
+   */
+  retries?: readonly number[];
+  /** How long the launcher may take to start a workroom. */
+  openMs?: number;
+  /** How long one try to destroy a workroom may take. */
+  destroyMs?: number;
+  log?: (text: string, level?: "info" | "warn" | "error") => void;
+  now?: () => number;
+}
+
+/** One try of `work`, failed once `ms` pass; `work` is told to give up then. */
+async function within<T>(ms: number, what: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort();
+      reject(new Error(`${what} took more than ${ms / 1000} s`));
+    }, ms);
+  });
+  try {
+    return await Promise.race([work(controller.signal), late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** A wait that does not keep the process alive: retries in the background end with it. */
+const idle = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms).unref());
+
+/**
+ * The live workrooms, one per task, for the life of the desk process. A task's retry in this process finds its
+ * workroom here; a restart finds none, and the run's stored instance then names a workroom that is lost. A workroom
+ * that ends on its own (a fault, its deadline) is destroyed at once and kept as ended until the desk asks. No call
+ * waits on the launcher past its time limits, so a hung container runtime never holds up a delivery, a failure or a
+ * shutdown.
+ */
+export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000], openMs = 30_000, destroyMs = 20_000, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: WorkroomsOptions = {}) {
+  const live = new Map<string, Live>();
+  const gone = new Map<string, Promise<Closed>>();
+  /** Workrooms the waits ran out on, for the operator, until a later try destroys them. */
+  const stranded = new Map<string, { task: string; since: number; error: string }>();
+  const attempt = (opened: Opened) => within(destroyMs, "destroying the workroom", (signal) => opened.destroy(signal));
+
+  /** The first try, awaited within its limit. When it fails, the rest go on in the background and the answer is null. */
+  async function destroy(task: string, opened: Opened): Promise<Pick<Closed, "destroyed" | "tries">> {
+    try {
+      await attempt(opened);
+      return { destroyed: true, tries: 1 };
+    } catch (error) {
+      void keepTrying(task, opened, error as Error);
+      return { destroyed: null, tries: 1 };
+    }
+  }
+
+  async function keepTrying(task: string, opened: Opened, error: Error) {
+    for (let tries = 1; ; tries++) {
+      if (tries === retries.length + 1) {
+        stranded.set(opened.instance, { task, since: now(), error: error.message.slice(0, 160) });
+        log(`workroom ${opened.instance}: not destroyed after ${tries} tries; trying on in the background`, "error");
+      }
+      await idle(retries[tries - 1] ?? retries.at(-1) ?? 30_000);
+      try {
+        await attempt(opened);
+        if (stranded.delete(opened.instance)) log(`workroom ${opened.instance}: destroyed after ${tries + 1} tries`, "info");
+        return;
+      } catch (next) {
+        error = next as Error;
+      }
+    }
+  }
+
+  /** Takes the task's workroom out of the live ones and destroys it, closing it first when it still answers. */
+  function retire(task: string, entry: Live, why: Closed["why"]): Promise<Closed> {
+    live.delete(task);
+    clearTimeout(entry.deadline);
+    return (async () => {
+      if (!entry.room.lost) await entry.room.close().catch(() => {});
+      return { instance: entry.opened.instance, why, ...(await destroy(task, entry.opened)) };
+    })();
+  }
+
+  /** The launcher's workroom within `openMs`. One that starts after that is destroyed, since nothing will use it. */
+  async function start(task: string): Promise<Opened> {
+    const controller = new AbortController();
+    const starting = launcher.open(task, controller.signal);
+    let timer: NodeJS.Timeout | undefined;
+    const opened = await Promise.race([starting, new Promise<null>((resolve) => (timer = setTimeout(resolve, openMs, null)))]).finally(() => clearTimeout(timer));
+    if (opened) return opened;
+    controller.abort();
+    void starting.then((late) => destroy(task, late), () => {});
+    throw new WorkroomLost(`the workroom did not start within ${openMs / 1000} s`);
+  }
+
+  return {
+    /** The task's workroom, when one is live with this instance id. */
+    live(task: string, instance: string): Workroom | null {
+      const entry = live.get(task);
+      return entry && entry.opened.instance === instance && !entry.room.lost ? entry.room : null;
+    },
+    /**
+     * Opens the task's workroom. `bind` keeps the instance id before the first request is sent, so a crash after it
+     * cannot leave a workroom the run does not know of. It lives until `close`, a fault, or `until` (unix seconds).
+     */
+    async open(task: string, { until, bind, limits }: { until: number; bind: (instance: string) => void; limits: Record<string, number> }): Promise<Workroom> {
+      if (live.has(task)) throw new Error(`Task ${task} already has a workroom.`);
+      gone.delete(task);
+      const opened = await start(task);
+      bind(opened.instance);
+      let entry!: Live;
+      const room = connect(opened, opened.instance, {
+        onLost: (lost) => {
+          log(`workroom ${opened.instance} of task ${task} lost: ${lost.message}`, "warn");
+          if (live.get(task) === entry) gone.set(task, retire(task, entry, "lost"));
+        },
+      });
+      const deadline = setTimeout(() => {
+        if (live.get(task) === entry) gone.set(task, retire(task, entry, "deadline"));
+      }, Math.max(0, until * 1000 - Date.now()));
+      deadline.unref();
+      entry = { room, opened, deadline };
+      live.set(task, entry);
+      try {
+        await room.hello(limits);
+      } catch (error) {
+        // Kept as ended, so the run records how this workroom went when it asks.
+        if (live.get(task) === entry) gone.set(task, retire(task, entry, "lost"));
+        await gone.get(task);
+        throw error instanceof WorkroomLost ? error : new WorkroomLost(`the workroom did not answer its hello: ${(error as Error).message.slice(0, 160)}`);
+      }
+      return room;
+    },
+    /**
+     * Closes and destroys the task's workroom, and says how it ended: `why` for a live one, or how it ended on its own
+     * (`lost`, `deadline`) for one that already had. Null when this process holds none for the task.
+     */
+    async close(task: string, why: Closed["why"]): Promise<Closed | null> {
+      const entry = live.get(task);
+      if (entry) return retire(task, entry, why);
+      const ended = gone.get(task);
+      gone.delete(task);
+      return ended ?? null;
+    },
+    async closeAll(why: Closed["why"] = "stopped") {
+      await Promise.all([...live.entries()].map(([task, entry]) => retire(task, entry, why)));
+    },
+    size: () => live.size,
+    /** The operator's alerts: each workroom the retries' waits ran out on, until a later try destroys it. */
+    alerts: () =>
+      [...stranded].map(([instance, s]) => ({ kind: "workroom_not_destroyed" as const, key: `workroom:${instance}`, detail: `The workroom ${instance} of task ${s.task} could not be destroyed (${s.error}). The desk keeps trying; remove it by hand if this stays.`, since: s.since })),
+  };
+}
+
+export type Workrooms = ReturnType<typeof workrooms>;
