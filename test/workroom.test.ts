@@ -31,7 +31,7 @@ import { boot } from "../src/server.ts";
 import { openStore, type TaskRow } from "../src/store.ts";
 import type { ToolSpec } from "../src/tools.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
-import { createWorker, workerSettings, type SkillSet } from "../src/worker.ts";
+import { CONCEDING, createWorker, workerSettings, type SkillSet } from "../src/worker.ts";
 import { workroomFiles, type WorkroomFiles } from "../src/workroom/files.ts";
 import { CHECKS_RESERVE, EVIDENCE, stoppedWhile } from "../src/workroom/wording.ts";
 import { shellSettings, workrooms, type Launcher, type WorkroomsOptions } from "../src/workroom/launcher.ts";
@@ -491,10 +491,7 @@ test("a retry after a model error finds the live workroom by its instance, sends
 test("after a restart, a run whose workroom this desk does not hold fails by the existing rules and gets no new one", BOUNDED, async () => {
   for (const product of ["run", "job"] as const) {
     const w = await world();
-    const conceded: string[] = [];
-    // The registry is read before a concede is sent: an open job holding its price and the agent's bond.
-    const job = { state: "in_progress", escrow: "11000000", amount: "10000000", workerBond: "1000000", reviewerFee: "0", deadline: Math.floor(Date.now() / 1000) + 86_400, refundableAt: Math.floor(Date.now() / 1000) + 90_000 };
-    agentIn(w, "1", { get: async () => job, concede: async (jobId: string, reason: string) => void conceded.push(`${jobId}: ${reason}`) });
+    agentIn(w, "1");
     const id = taskIn(w, "1", { product, jobId: product === "job" ? "77" : null });
     w.runs.seal(id);
     w.runs.bindWorkroom(id, "c".repeat(32));
@@ -503,8 +500,8 @@ test("after a restart, a run whose workroom this desk does not hold fails by the
     const task = w.store.tasks.get(id)!;
     assert.deepEqual([task.state, task.error], ["failed", LOST]);
     assert.equal(launcher.opened.length, 0);
-    assert.deepEqual(conceded, product === "job" ? [`77: ${LOST.slice(0, 200)}`] : [], "a job is conceded; a failed run is refunded by the till");
-    if (product === "job") assert.equal(task.outcome, "conceded");
+    // A job is given up, which test/worker.test.ts follows on the registry to the end; a failed run is refunded by the till.
+    assert.equal(task.notice, product === "job" ? CONCEDING : null);
     const closed = linesOf(w, id).filter((l) => l.type === "workroom_closed");
     assert.deepEqual(closed.map((l) => [l.why, l.destroyed]), [["instance", null]]);
   }

@@ -23,7 +23,7 @@ import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
-import { conceded, workerSettings } from "./worker.ts";
+import { SENT, workerSettings } from "./worker.ts";
 import { shellSettings } from "./workroom/launcher.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -907,22 +907,19 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       await failOpening(task, reason);
       return store.tasks.get(taskId)!;
     }
-    // The task fails only once the concede has landed, so the client is told the amount the registry credited.
-    let given: string | null = null;
+    // The task fails only once the concede is sent; the worker tells the client the amount once its block is final.
     if (task.job_id) {
       const agent = pool.get(task.agent_id)!;
-      const job = await agent.shipped.jobs.get(task.job_id);
       await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason.slice(0, 200))).catch((error: Error) => {
         throw new DeskError(502, "concede_failed", `The job could not be conceded: ${scrub(error.message).slice(0, 200)}`);
       });
-      given = conceded(BigInt(job.escrow), BigInt(job.amount), BigInt(job.workerBond));
     }
     if (task.product === "seat" && !task.parent) {
       // The seat's months end now and the till refunds what was not used; the data stays through grace, then is wiped.
       await holdings.end(task.agent_id, { reason, grace: true });
       return store.tasks.get(taskId)!;
     }
-    store.tasks.move(taskId, task.state, "failed", { error: reason, ...(given ? { outcome: "conceded" as const, notice: given } : {}) });
+    store.tasks.move(taskId, task.state, "failed", { error: reason, ...(task.job_id ? { notice: SENT, attempts: 0, next_at: 0 } : {}) });
     await failed(store.tasks.get(taskId)!, reason);
     await endEngagement(store.tasks.get(taskId)!);
     return store.tasks.get(taskId)!;

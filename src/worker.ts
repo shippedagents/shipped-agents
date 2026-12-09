@@ -16,7 +16,7 @@ import type { Product } from "./marks.ts";
 import { modelSettings, type Driver, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
-import { blockAt, CLOCK_MARGIN, passHeads, resolve, usedSearches } from "./payments.ts";
+import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
 import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
@@ -130,10 +130,24 @@ export const CONCEDE_TRIES = 3;
 const OPEN = new Set(["awaiting_funds", "awaiting_bond", "in_progress", "in_review", "refundable"]);
 
 /** What the client of a failed job is told while the desk gives the job up. */
-export const CONCEDING = "The agent could not finish the job, so the desk is giving it up on Shipped's job registry, which then credits everything the job holds, your whole payment included, to your wallet there for you to withdraw. The amount shows here once it has landed.";
-
+export const CONCEDING = "The agent could not finish the job, so the desk is giving it up on Shipped's job registry, which then credits everything the job holds, your whole payment included, to your wallet there for you to withdraw. The amount shows here once it is final.";
+/** What the client is told once the concede is in a block that a reorganisation could still take back. */
+export const SENT = "The agent could not finish the job and has given it up on Shipped's job registry, which returns everything the job holds to your wallet there. The return shows here as final, with its amount, within a few minutes.";
+const SETTLING = "The job settled on Shipped's job registry before the desk could give it up. What it credited you shows here once it is final.";
+const SETTLED_OTHER = "The job settled on Shipped's job registry before the desk could give it up, and the registry credited your share to your wallet there; withdraw it from there.";
 /** What the client of a failed job is told when its reviewer ruled before the concede landed. */
 const RULED = "The job's reviewer ruled on it before the desk could give it up, so Shipped's job registry settles it by that ruling and credits your share to your wallet there.";
+/** The registry's ruling for a job its agent conceded. */
+const CONCEDED_RULING = 5;
+
+/**
+ * What the client of a job is told while its agent's work is done and its report and evidence have not gone out: the
+ * desk keeps trying until the deadline, and what happens if it cannot.
+ */
+const FINISHING = "The agent finished the work, and the desk has not got its report and evidence out yet.";
+export function finishing(deadline: number): string {
+  return `${FINISHING} It keeps trying until the job's deadline, ${formatTime(deadline)}; if it cannot by then, it gives the job up, and Shipped's job registry returns everything the job holds to you.`;
+}
 
 /** What the client is told once the concede has landed: the amount the registry credited, and what it is made of. */
 export function conceded(held: bigint, price: bigint, bond: bigint): string {
@@ -144,11 +158,13 @@ export function conceded(held: bigint, price: bigint, bond: bigint): string {
 
 /**
  * What the client is told when the concede has still not landed by the job's deadline: the desk keeps trying, and the
- * registry's own routes, who can take them, when, and what each credits the client.
+ * other ways the money comes back, who can take them, when, what each returns, and where: the job's page on Shipped.
  */
-export function overdue({ held, deadline, refundableAt, reviewerFee, defaultBps }: { held: bigint; deadline: number; refundableAt: number; reviewerFee: bigint; defaultBps: number }): string {
+export function overdue({ held, deadline, refundableAt, reviewerFee, defaultBps, page }: { held: bigint; deadline: number; refundableAt: number; reviewerFee: bigint; defaultBps: number; page: string | null }): string {
   const atDefault = held - (held * BigInt(defaultBps)) / 10_000n;
-  return `The agent could not finish the job, and the desk's attempts to give it up on Shipped's job registry had not landed by the job's deadline, ${formatTime(deadline)}. The desk keeps trying; once one lands, the registry credits you ${usdg(held)}, everything the job holds. Until ${formatTime(refundableAt)} the job's reviewer can reject it, which credits you ${usdg(held - reviewerFee)}; after that anyone can call settleDefault on the registry, which credits you ${usdg(atDefault)}.`;
+  const settle = defaultBps > 0 ? "Settle the job" : "Refund the client";
+  const where = page ? ` Both are buttons on the job's page on Shipped, ${page}: Reject, for the reviewer's wallet, and ${settle}, for any wallet.` : "";
+  return `The agent could not finish the job, and giving it up on Shipped's job registry had not gone through by the job's deadline, ${formatTime(deadline)}. The desk keeps trying; when it goes through, the registry returns ${usdg(held)} to you, everything the job holds. Until ${formatTime(refundableAt)}, the job's reviewer can also reject it, which returns ${usdg(held - reviewerFee)} to you; after that, anyone can settle it at its default split, which returns ${usdg(atDefault)} to you.${where}`;
 }
 
 type Deed = { ruling: number; remainderBps: number; feeBps: number; overturned: boolean; ruledBy: Address; balance: bigint; terms: { verifier: Address; backupVerifier: Address; verifierFee: bigint } };
@@ -1023,7 +1039,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // cannot be confirmed by guessing a short section before the report is released.
     const salt = twoStep(termsOf(task)) ? { salt: toHex(randomBytes(32)) } : {};
     const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...attestation, reportData: attested }, ...salt });
-    if (!store.tasks.move(task.id, "working", "delivered", { report })) return;
+    if (!store.tasks.move(task.id, "working", "delivered", { report, ...(task.notice?.startsWith(FINISHING) ? { notice: null } : {}) })) return;
     log(`task ${task.id}: delivered`);
     await afterDelivery(store.tasks.get(task.id)!, agent);
   }
@@ -1157,42 +1173,61 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /**
    * Gives a failed job up on Shipped's registry, which credits the client everything the job holds, and tells the client
-   * what is true at each point. A concede that does not land is tried again by every pass, a restart included, after a
-   * wait that doubles from 30 seconds to 15 minutes, until the registry shows the job conceded or settled another way;
-   * the operator is told after CONCEDE_TRIES. Nothing is sent once the registry shows the job no longer open, or for a
-   * task whose run recorded a delivery.
+   * what is true at each point. Each try reads the registry at the safe block first: a job settled there is recorded from
+   * the chain, with what it held as it settled, and leaves the list; until then nothing is said to be credited. A concede
+   * is sent only while the latest block shows the job open and no transaction from the agent is pending, so one is in
+   * flight at a time. A try that misses is made again on a later pass, a restart included, after a wait that doubles
+   * from 30 seconds to 15 minutes; the operator is told after CONCEDE_TRIES.
    */
   async function concede(task: TaskRow, agent: Agent) {
-    if (task.state !== "failed" || task.outcome || runs.delivery(task.id)) return;
+    if (task.state !== "failed" || task.outcome) return;
+    const id = BigInt(task.job_id!);
+    let open: Deed & { status: number; terms: { defaultRemainderBps: number } };
     let job: Awaited<ReturnType<Agent["shipped"]["jobs"]["get"]>>;
     try {
-      job = await agent.shipped.jobs.get(task.job_id!);
+      const latest = await chains.reads.getBlock({ blockTag: "latest" });
+      // A job opened after the safe block is not there yet, and the registry reverts for it.
+      const final = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [id], blockNumber: (await safeBlock(chains.reads, latest)).number }).catch((error: Error) => {
+        if (error instanceof BaseError && error.walk((e) => e instanceof ContractFunctionRevertedError)) return null;
+        throw error;
+      });
+      if (final?.status === SETTLED) return void settledFor(task, final);
+      [open, job] = await Promise.all([chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [id], blockNumber: latest.number }), agent.shipped.jobs.get(task.job_id!)]);
     } catch (error) {
-      return missed(task, `the job could not be read: ${(error as Error).message.slice(0, 160)}`);
+      return missed(task, `the registry could not be read: ${(error as Error).message.slice(0, 160)}`);
     }
-    const held = BigInt(job.escrow);
-    if (!OPEN.has(job.state)) {
-      if (job.state === "ruled") return void store.tasks.update(task.id, { notice: RULED });
-      // Settled: by this desk's concede, one whose receipt was lost included, or by a ruling or the default split.
-      const deed = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id!)] });
-      const outcome = outcomeOf(deed);
-      store.tasks.update(task.id, { outcome, notice: outcome === "conceded" ? conceded(held, BigInt(job.amount), BigInt(job.workerBond)) : "The job settled on Shipped's job registry before the desk could give it up, and the registry credited your share to your wallet there; withdraw it from there." });
-      return;
+    // Settled or ruled at the latest block and not yet at the safe one: said once the safe block shows it.
+    if (open.status === SETTLED) return void store.tasks.update(task.id, { notice: open.ruling === CONCEDED_RULING ? SENT : SETTLING, next_at: now() + 30 });
+    if (!OPEN.has(job.state)) return void store.tasks.update(task.id, { notice: RULED, next_at: now() + 30 });
+    let inFlight: boolean;
+    try {
+      const [mined, pending] = await Promise.all([chains.reads.getTransactionCount({ address: agent.account.address, blockTag: "latest" }), chains.reads.getTransactionCount({ address: agent.account.address, blockTag: "pending" })]);
+      inFlight = pending > mined;
+    } catch (error) {
+      return missed(task, `the agent's pending transactions could not be read: ${(error as Error).message.slice(0, 160)}`, { job, open });
     }
+    if (inFlight) return missed(task, "a transaction from the agent is still pending, so no other is sent", { job, open });
     try {
       await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, (task.error ?? "The agent could not finish the job.").slice(0, 200)));
     } catch (error) {
-      return missed(task, (error as Error).message.slice(0, 200), job);
+      return missed(task, (error as Error).message.slice(0, 200), { job, open });
     }
-    store.tasks.update(task.id, { outcome: "conceded", notice: conceded(held, BigInt(job.amount), BigInt(job.workerBond)), attempts: 0, next_at: 0 });
-    log(`task ${task.id}: job ${task.job_id} given up; ${usdg(held)} credited to the client`);
+    store.tasks.update(task.id, { notice: SENT, attempts: 0, next_at: now() + 30 });
+    log(`task ${task.id}: job ${task.job_id} given up; the registry credits the client once the block is final`);
   }
 
-  /** A concede that did not land: counted, tried again later, and once the job's deadline has passed, the client told so. */
-  function missed(task: TaskRow, why: string, job?: { escrow: string; deadline: number; refundableAt: number; reviewerFee: string }) {
-    const tries = task.attempts + 1;
+  /** A failed job the safe block shows settled: its outcome, and what the client was credited, from the chain. */
+  function settledFor(task: TaskRow, final: Deed & { status: number }) {
+    const outcome = outcomeOf(final);
     const terms = termsOf(task);
-    const notice = job && now() > job.deadline ? overdue({ held: BigInt(job.escrow), deadline: job.deadline, refundableAt: job.refundableAt, reviewerFee: BigInt(job.reviewerFee), defaultBps: terms.review?.silenceSplitBps ?? 0 }) : task.notice;
+    store.tasks.update(task.id, { outcome, notice: outcome === "conceded" ? conceded(final.balance, BigInt(terms.price.amount), BigInt(terms.review?.workerBond ?? "0")) : SETTLED_OTHER, attempts: 0, next_at: 0 });
+    if (outcome === "conceded") log(`task ${task.id}: job ${task.job_id} given up; ${usdg(final.balance)} credited to the client`);
+  }
+
+  /** A try that missed: counted, made again later, and once the job's deadline has passed, the client told so. */
+  function missed(task: TaskRow, why: string, read?: { job: { deadline: number; refundableAt: number; url: string | null }; open: Deed & { terms: { defaultRemainderBps: number } } }) {
+    const tries = task.attempts + 1;
+    const notice = read && now() > read.job.deadline ? overdue({ held: read.open.balance, deadline: read.job.deadline, refundableAt: read.job.refundableAt, reviewerFee: read.open.terms.verifierFee, defaultBps: read.open.terms.defaultRemainderBps, page: read.job.url }) : task.notice;
     store.tasks.update(task.id, { attempts: tries, next_at: now() + Math.min(30 * 2 ** (tries - 1), 900), notice });
     log(`task ${task.id}: job ${task.job_id} not given up yet (try ${tries}): ${why}`, tries >= CONCEDE_TRIES ? "error" : "warn");
   }
@@ -1420,7 +1455,16 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         log(`task ${task.id}: ${message}`, "warn");
         if (kind !== "work") return backoff(task, 1);
         const tries = runs.attempt(task.id);
-        if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${plural(tries, "time")}: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
+        // A job whose agent delivered is the desk's to finish: its report and evidence are tried again until the job's
+        // deadline, and only once that has passed is the job given up and the client's money returned.
+        const deadline = task.job_id && runs.delivery(task.id) && store.tasks.get(task.id)!.state === "working" ? (termsOf(task).deadline ?? null) : null;
+        if (deadline !== null && now() < deadline) {
+          store.tasks.update(task.id, { notice: finishing(deadline) });
+          log(`task ${task.id}: job ${task.job_id} delivered, and its report and evidence are not out yet (try ${tries}): ${message}`, "error");
+          backoff(task, tries);
+        } else if (deadline !== null) {
+          await fail(store.tasks.get(task.id)!, agent, `The agent finished the work, but its report and evidence could not be sent before the job's deadline: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
+        } else if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${plural(tries, "time")}: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
         else backoff(task, tries);
       } finally {
         inflight.delete(task.id);
@@ -1476,7 +1520,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     // A failed job whose concede has not landed yet, a restart ago included.
     for (const task of store.tasks.unconceded()) {
-      if (task.next_at > now() || runs.delivery(task.id) || !pollDue(task, eager)) continue;
+      if (task.next_at > now() || !pollDue(task, eager)) continue;
       const step = launch(task, "after", concede);
       if (step) started.push(step);
     }
@@ -1542,8 +1586,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
      * What the operator is told about jobs: agents short of the ETH for a job's next step, clients an agent still owes a
      * payback after a default split, and clients it paid back in the last day for a job settled before its bond.
      */
-    jobAlerts(at = now()): { kind: "job_made_good" | "funding" | "concede_failing"; key: string; detail: string; since: number }[] {
-      const shown: { kind: "job_made_good" | "funding" | "concede_failing"; key: string; detail: string; since: number }[] = [...starved].map(([agentId, s]) => ({ kind: "funding", key: `funding:job-gas:${s.address}`, detail: `Agent ${agentId} holds too little ETH to ${s.what}: send at least ${formatUnits(s.need, 18)} ETH to ${s.address}.`, since: s.since }));
+    jobAlerts(at = now()): { kind: "job_made_good" | "funding" | "concede_failing" | "delivery_stuck"; key: string; detail: string; since: number }[] {
+      const shown: { kind: "job_made_good" | "funding" | "concede_failing" | "delivery_stuck"; key: string; detail: string; since: number }[] = [...starved].map(([agentId, s]) => ({ kind: "funding", key: `funding:job-gas:${s.address}`, detail: `Agent ${agentId} holds too little ETH to ${s.what}: send at least ${formatUnits(s.need, 18)} ETH to ${s.address}.`, since: s.since }));
+      // Marked by the notice its first miss after the delivery sets, so a try that failed before the agent delivered
+      // raises nothing.
+      for (const task of store.tasks.inState("working").filter((t) => t.job_id && t.notice?.startsWith(FINISHING))) {
+        const deadline = termsOf(task).deadline ?? 0;
+        shown.push({ kind: "delivery_stuck", key: `delivery:${task.id}`, detail: `Task ${task.id}'s agent delivered job ${task.job_id}, but its report and evidence have not gone out. The desk keeps trying until the job's deadline, ${formatTime(deadline)}, and then gives the job up; the log says why each try missed ("task ${task.id}: job ${task.job_id} delivered, and its report and evidence are not out yet").`, since: runs.delivery(task.id)?.at ?? now() });
+      }
       for (const task of store.tasks.unconceded().filter((t) => t.attempts >= CONCEDE_TRIES)) {
         const since = store.tasks.events(task.id).find((e) => e.to_state === "failed")?.at ?? task.updated_at;
         shown.push({ kind: "concede_failing", key: `concede:${task.id}`, detail: `Task ${task.id} failed and its job ${task.job_id} has not been given up after ${plural(task.attempts, "try", "tries")}, so its client's money is still in the job. The desk keeps trying; the log says why each try missed ("task ${task.id}: job ${task.job_id} not given up yet").`, since });
