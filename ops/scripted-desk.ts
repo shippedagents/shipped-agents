@@ -35,7 +35,7 @@ import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
 import { withDevWallet } from "./dev-wallet.ts";
 import { anvilBin, exitOnSecondSignal, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
-import { deskLog, fundingNeeds, scriptedWork } from "./scripted.ts";
+import { deskLog, firstCheckpoints, fundingNeeds, scriptedWork } from "./scripted.ts";
 
 /** What a hire still being recorded says once the fork is stale: the client following it may be in another terminal. */
 const STALE_NOTICE = "This development desk's fork of Robinhood Chain has gone stale, so new hires cannot be recorded on it. Stop the desk, start it again, and ask for a new quote.";
@@ -284,6 +284,8 @@ async function tour({ vars, pool, dataDir, prices }: { vars: Record<string, stri
     expect(ledger, [0, 3], "verify ledger");
     const checked = (JSON.parse(ledger.out) as { skills: { name: string; status: string }[] }).skills.filter((s) => s.name === "tour-notes");
     assert.deepEqual(checked.map((s) => s.status), ["checked"], "the job's catalog skill is on the skill chain, covered by a checkpoint, at the hash its terms name");
+    // The seat's hire makes the desk provision another idle seat agent; its first checkpoint is not yet made.
+    await firstCheckpoints(vars.SHIPPED_AGENTS_URL!);
     expect(await cli(["verify", "numbers", "--allow-unattested"]), [0, 3], "verify numbers");
     const entries = (await (await fetch(`${vars.SHIPPED_AGENTS_URL}/agents/${pool}/ledger.jsonl`)).text()).trim().split("\n").length;
     assert.ok(entries > 4, `the pool agent's public ledger has ${entries} entries`);
