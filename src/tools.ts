@@ -10,6 +10,7 @@ import { spending } from "./gas.ts";
 import { assetOf, chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { numbered, type Declined, type Offered } from "./exchanges.ts";
+import { outsideRecord, type RunDelivery } from "./runpart.ts";
 import { SHIPPED_API } from "./indexer.ts";
 import { DAY, type Authorized, type Ledger } from "./ledger.ts";
 import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
@@ -41,6 +42,8 @@ export interface Delivery {
   summary: string;
   body: string;
   stuck: string[];
+  /** A commissioned run's report as findings: the desk renders the body and the stuck list from the record. */
+  run?: RunDelivery;
 }
 
 /** The clock and the model budget of the run the tools work in, all times unix seconds. */
@@ -130,6 +133,12 @@ export interface ToolContext {
    * cutoff, so a report is taken as it is, with what its record does not back listed beside it, as a second attempt is.
    */
   sendBackUntil?: number;
+  /**
+   * "run": a commissioned run's report is delivered as findings the desk renders (SA_RUN_REPORT), and `recorded` gives
+   * the request numbers its record holds, which every one it cites must be.
+   */
+  report?: "run";
+  recorded?: () => ReadonlySet<number>;
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -255,6 +264,23 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   const self = account.address;
   // A report goes back to the model once; a restart that finds it already sent back does not send it again.
   let sentBack = (ctx.history ?? []).some((line) => line.type === "tool_result" && line.name === "deliver" && !line.ok && (line.output as { error?: string } | null)?.error === "report_not_backed");
+  /**
+   * Takes a delivery: checked as `checked` says, sent back once with what its record does not back while there is time
+   * for a rewrite, then recorded.
+   */
+  const take = async (delivery: Delivery, checked: Delivery, call?: Call) => {
+    if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
+    const unbacked = ctx.check?.(checked) ?? [];
+    const late = ctx.sendBackUntil !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) > ctx.sendBackUntil;
+    if (unbacked.length && !sentBack && !late) {
+      sentBack = true;
+      throw new ToolError("report_not_backed", `The report was not accepted: ${plural(unbacked.length, "thing")} in it the record does not back, or that does not belong in a report to the product's team, listed under problems. Fix each one or leave it out, and call deliver again. A report comes back only once.`, { problems: unbacked });
+    }
+    ctx.deliver(delivery, call?.id);
+    if (!unbacked.length) return { delivered: true, next: "Stop now." };
+    ctx.notice?.(`The report was delivered with ${plural(unbacked.length, "statement")} its record does not back. The run's record lists them.`);
+    return { delivered: true, unbacked, next: "Stop now." };
+  };
   /** The wallet a payment on a chain comes from: the agent's own, or the payer handed in for that chain. */
   const walletOn = (chainId: number): LocalAccount => (ctx.payer?.chainId === chainId ? ctx.payer.account : account);
   const net = ctx.net ?? guard();
@@ -798,7 +824,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         return { interrupted: true, saved, note: saved ? "The note was saved before the restart." : "The restart came before the note was saved. Write it again." };
       },
     }),
-    tool({
+    ctx.report === "run" ? runDeliver(ctx, take) : tool({
       name: "deliver",
       description: "Hand over the final result, once: a summary of what was done, the full result in body, and every place you got stuck or could not finish. This ends the task; after it, stop.",
       input: z.object({
@@ -806,20 +832,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         body: z.string().min(1).max(100_000).describe("The full result, in Markdown. The summary, the stuck list and the payments are shown with it, so leave them out of the body"),
         stuck: z.array(z.string().max(500)).max(50).describe("Every place you got stuck, could not finish, or worked around; empty if none"),
       }),
-      run: async (delivery, call) => {
-        if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
-        const unbacked = ctx.check?.(delivery) ?? [];
-        const late = ctx.sendBackUntil !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) > ctx.sendBackUntil;
-        if (unbacked.length && !sentBack && !late) {
-          sentBack = true;
-          throw new ToolError("report_not_backed", `The report was not accepted: ${plural(unbacked.length, "thing")} in it the record does not back, or that does not belong in a report to the product's team, listed under problems. Fix each one or leave it out, and call deliver again. A report comes back only once.`, { problems: unbacked });
-        }
-        ctx.deliver(delivery, call?.id);
-        if (!unbacked.length) return { delivered: true, next: "Stop now." };
-        ctx.notice?.(`The report was delivered with ${plural(unbacked.length, "statement")} its record does not back. The run's record lists them.`);
-        return { delivered: true, unbacked, next: "Stop now." };
-      },
-      recover: async () => (ctx.delivered?.() ? { interrupted: true, delivered: true, next: "The delivery was recorded before the restart. Stop now." } : { interrupted: true, delivered: false, note: "The restart came before the delivery was recorded. Call deliver again." }),
+      run: async (delivery, call) => take(delivery, delivery, call),
+      recover: async () => delivered(ctx),
     }),
   );
 
@@ -900,4 +914,57 @@ function notesCall<T>(work: () => T): T {
   } catch (error) {
     throw new ToolError("bad_note", (error as Error).message);
   }
+}
+
+/** What a run cut off by a restart learns of its delivery: recorded or not. */
+const delivered = (ctx: Pick<ToolContext, "delivered">) => (ctx.delivered?.() ? { interrupted: true, delivered: true, next: "The delivery was recorded before the restart. Stop now." } : { interrupted: true, delivered: false, note: "The restart came before the delivery was recorded. Call deliver again." });
+
+const request = z.number().int().positive();
+
+/**
+ * A commissioned run's `deliver` when its report is delivered as findings: the desk writes the requests, the payments
+ * and where the run stopped from the record; the agent gives the summary, the result, the stops and the findings, each
+ * citing only requests the record holds. Its own words are what the report's check reads.
+ */
+function runDeliver(ctx: ToolContext, take: (delivery: Delivery, checked: Delivery, call?: Call) => Promise<unknown>): ToolSpec {
+  return tool({
+    name: "deliver",
+    description: "Hand over the report, once. The desk writes the requests, the payments and where the run stopped from the record; you give the summary, the result, the stops and the findings. It checks every sentence against the record and may send the report back once with what it could not find; whatever still does not hold after that is left out. This ends the task; after it, stop.",
+    input: z.object({
+      summary: z.string().min(10).max(400).describe("What the run came to and the one or two things that matter most, in two sentences at most. Anyone can read it in the report's public envelope, even when the report itself is private, so keep the client's title, brief and details out of it"),
+      result: z.object({
+        reached: z.enum(["yes", "partly", "no"]).describe("Whether the run did what the brief asks"),
+        requests: z.array(request).max(10).describe("The requests whose answers show what the run reached; empty when it reached nothing"),
+      }),
+      stops: z
+        .array(
+          z.object({
+            request: request.describe("The request where the run stopped"),
+            finding: request.optional().describe("The finding that explains the stop, counting from 1, when the product stopped the run"),
+          }),
+        )
+        .max(5)
+        .describe("Where the run stopped; empty when the result is yes"),
+      findings: z
+        .array(
+          z.object({
+            title: z.string().min(3).max(120).describe("The point, as one plain sentence"),
+            text: z.string().min(10).max(900).describe("What the pages and answers show, in their words, and why it matters to the team. No request numbers: give them in requests"),
+            requests: z.array(request).min(1).max(6).describe("The requests it rests on"),
+            support: z.array(z.object({ request, text: z.string().min(1).max(300) })).max(4).describe("Passages it rests on, copied word for word from those requests"),
+            detour: z.boolean().describe("True when it made the run go around something"),
+            guess: z.boolean().describe("True when the point is a guess; then its title and its text say so"),
+          }),
+        )
+        .max(12),
+    }),
+    run: async ({ summary, ...run }, call) => {
+      const outside = ctx.recorded ? outsideRecord(run, ctx.recorded()) : [];
+      if (outside.length) throw new ToolError("outside_record", `The report cites what the record does not hold. Fix each and call deliver again: ${outside.join(" ")}`, { problems: outside });
+      // The agent's own words are what the check reads: the desk's parts are the record's by construction.
+      const words = run.findings.map((f) => `${f.title}\n${f.text}`).join("\n\n");
+      return take({ summary, body: "", stuck: [], run }, { summary, body: words, stuck: [] }, call);
+    },
+    recover: async () => delivered(ctx),
+  });
 }

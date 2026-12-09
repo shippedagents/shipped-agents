@@ -14,7 +14,7 @@ import { chainOf, DEEDS, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
-import { loopDriver, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { invoke, loopDriver, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
 import { openStore, type Store, type TaskRow } from "../src/store.ts";
@@ -24,9 +24,10 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { CONCEDING, conceded, createWorker, finishing, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, SENT, sent, unmeasured, workerSettings, type SkillSource } from "../src/worker.ts";
-import { deliveryHash, openRuns } from "../src/runs.ts";
+import { CONCEDING, conceded, createWorker, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SkillSource } from "../src/worker.ts";
+import { deliveryHash, openRuns, type RunState } from "../src/runs.ts";
 import { formatTime } from "../src/client/checks.ts";
+import { checkRun, type RunPart } from "../src/runreport.ts";
 import { heldCard, publicDns, shownOn } from "./tool-world.ts";
 import type { CardSecret } from "../src/buy.ts";
 import { envelopeOf } from "../src/envelope.ts";
@@ -1839,6 +1840,58 @@ test("a commissioned run reads only through its recorded tool, while a job keeps
   const job = keeping();
   await workerIn(v, job.driver).worker.tick();
   assert.equal(job.runs[0]?.research, true);
+});
+
+test("with SA_RUN_REPORT, a commissioned run delivers findings and the desk writes the rest of its report from the record", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  const seen: { prompt?: string; schema?: string; asks?: Run["asks"]; outside?: string } = {};
+  const driver: Driver = {
+    async run(run) {
+      const deliver = run.tools.find((t) => t.name === "deliver")!;
+      Object.assign(seen, { prompt: run.prompt, schema: JSON.stringify(deliver.input.shape), asks: run.asks });
+      const page = { request: 1, status: 200, contentType: "text/html", body: "<html><title>Start</title><p>Call /v1/quote.</p></html>", truncated: false };
+      const quote = { request: 2, error: "waiting_for_funds", detail: "Your wallet holds 0 USDC.", asked: ["0.05 USDC on Base"], declined: { kind: "funds", amount: "0.05 USDC", chain: "Base", held: "0 USDC" }, answer: { status: 402, contentType: "application/json", body: "{}" } };
+      for (const [n, url, ok, output] of [[1, "https://docs.product.test/start", true, page], [2, "https://api.product.test/v1/quote", false, quote]] as const) {
+        run.transcript.add({ type: "tool_call", id: `toolu_r${n}`, name: "http_request", input: { url, purpose: "Use the product" } });
+        run.transcript.add({ type: "tool_result", id: `toolu_r${n}`, name: "http_request", ok, output });
+      }
+      const report = { summary: "The start page names the quote endpoint, and the quote asks for a payment first.", result: { reached: "no", requests: [] }, stops: [{ request: 2 }], findings: [{ title: "The start page gives no price for a quote", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [{ request: 1, text: "Call /v1/quote." }], detour: false, guess: false }] };
+      const refused = await invoke(deliver, { ...report, stops: [{ request: 9 }] }, run.transcript, "toolu_d0");
+      seen.outside = (refused.output as { error?: string }).error;
+      await invoke(deliver, report, run.transcript, "toolu_d1");
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { env: { SA_RUN_REPORT: "1" } }).worker.tick();
+  assert.equal(seen.prompt?.startsWith(runReportPrompt("https://docs.product.test/start")), true);
+  assert.match(seen.schema!, /"findings"/);
+  assert.match(seen.asks!.final, /the summary, the result, where the run stopped and your findings so far/);
+  assert.equal(seen.outside, "outside_record", "a request the record does not hold is refused, and is not the one send-back");
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  const { deliverable, transcript } = JSON.parse(task.report!) as { deliverable: { summary: string; body: string; stuck: string[]; payments: never[]; run: RunPart }; transcript: never[] };
+  assert.equal(deliverable.run.stops[0]!.why, "funds");
+  assert.match(deliverable.body, /^## Where the run stopped\n\nRequest 2, GET `https:\/\/api\.product\.test\/v1\/quote`, answered 402, asking 0\.05 USDC on Base\. The paying wallet held no funds on Base, so this run did not pay\./);
+  assert.match(deliverable.body, /## Findings\n\n1\. \*\*The start page gives no price for a quote\.\*\*/);
+  assert.deepEqual(deliverable.run.check, { sentBack: false, code: "passed", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports yet" }, summary: "written" });
+  assert.deepEqual(checkRun(deliverable, transcript), [], "the client re-renders the desk's parts from the work log and finds them the same");
+});
+
+test("without SA_RUN_REPORT a run delivers as before, and a run resumed keeps the deliver its first turn was given", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  let prompt = "";
+  await workerIn(w, { run: async (run) => ((prompt = run.prompt), { text: "", stop: "aborted", refusal: null }) }).worker.tick();
+  assert.equal(prompt.startsWith(runPrompt("https://docs.product.test/start")), true);
+  const state = (tools: { name: string; input_schema: unknown }[]) => ({ request: { system: "", tools, mcp: [] } }) as unknown as RunState;
+  assert.equal(frozenFindings(state([{ name: "deliver", input_schema: { properties: { findings: {} } } }])), true);
+  assert.equal(frozenFindings(state([{ name: "deliver", input_schema: { properties: { body: {} } } }])), false);
+  assert.equal(frozenFindings(null), null, "nothing frozen yet: the setting decides");
+  assert.throws(() => workerSettings({ SA_RUN_REPORT: "yes" }), /SA_RUN_REPORT is 1 or 0/);
+  assert.equal(workerSettings({}).runReport, false);
 });
 
 test("a commissioned run's report is checked against its record before it is taken, and a job's is not", async () => {
