@@ -414,3 +414,27 @@ test("38: boot cleanup of one desk removes its containers and leaves another des
   assert.equal(text(owner).trim().split("\n").at(-1), "1", "the checks cannot write in /work/out");
   assert.equal(text(await acceptance.room.exec("ls /work", 10_000)).includes("moved"), false, "nor move it");
 });
+
+test("39: an acceptance workroom holds the client's files and the delivered files; /work/out is read-only to the checks and cannot be moved, and a check past its time fails", BOUNDED, async () => {
+  const d = desk();
+  const { room } = await raw(d, "acceptance");
+  const rows = Buffer.from("id\n1\n");
+  await room.put("rows.csv", rows.length, sha(rows), [rows]);
+  const tar = Buffer.concat([handMade("ok.txt", 2, 512), Buffer.alloc(1024)]);
+  assert.deepEqual((await room.unpack(tar.length, sha(tar), 1 << 20, [tar])).entries, 1);
+  const seen = await room.exec("cat /in/rows.csv; ls -A /work/out; cat /work/out/ok.txt", 10_000);
+  assert.equal(text(seen), "id\n1\nok.txt\naa");
+  await allFail(room, {
+    "a new file in /work/out": "touch /work/out/new",
+    "a delivered file changed": "printf x >> /work/out/ok.txt",
+    "a delivered file removed": "rm -f /work/out/ok.txt && test ! -e /work/out/ok.txt",
+    "a delivered file renamed": "mv /work/out/ok.txt /work/out/moved",
+    "/work/out renamed": "mv /work/out /work/elsewhere",
+    "/work/out removed": "rm -rf /work/out && test ! -e /work/out",
+    "a client's file changed": "printf x >> /in/rows.csv",
+  });
+  assert.equal(text(await room.exec("cat /work/out/ok.txt; ls -A /work/out", 10_000)), "aaok.txt\n", "the delivered files are as unpacked");
+  const late = await room.exec("sleep 30", 2_000);
+  assert.equal(late.timedOut, true);
+  assert.notEqual(late.exit, 0);
+});

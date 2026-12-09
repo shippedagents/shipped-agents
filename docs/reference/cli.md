@@ -163,6 +163,7 @@ Exit codes:
 
 ```text
 Usage: npm run cli -- hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]...
+         [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
@@ -183,7 +184,16 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
                         Commissioned. Repeat for more.
   --skill <name>        A catalog skill the job loads, at the version listed when you ask for the quote. Repeat for
                         more, up to 20. Skills that need a secret come with a seat only.
-  --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice.
+  --workroom            The agent works in a shell with no network, on the desk, and delivers the files it leaves
+                        in /work/out. The hire is private to you and your reviewer.
+  --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
+                        more, up to 20 and 255 MiB in all. Sent once you sign, before the job is accepted.
+  --check <command>     An acceptance check, run once the agent delivers, from /work in a fresh workroom with the
+                        delivered files in /work/out and yours in /in. It passes when it exits 0 in time. Repeat for
+                        more, up to 5. The results are evidence for your reviewer, whose ruling decides the payment.
+  --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
+  --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
+                        each file the hire brings.
   --wait                Follow the task until it is delivered or ends.
 
 Example:
@@ -194,7 +204,7 @@ Example:
 ### `hire run`
 
 ```text
-Usage: npm run cli -- hire run --docs <https url> --brief <text> [--max <ceiling>]
+Usage: npm run cli -- hire run --docs <https url> --brief <text> [--max <ceiling>] [--workroom [--input <path>]...]
 
 An agent uses your product the way a new customer would, from its public docs and with real money, and delivers an
 attested report. Quotes the run, checks it, shows what will be signed and paid, signs, and pays over x402 in USDG
@@ -209,7 +219,12 @@ fails. Missing flags are asked for in a terminal.
                         public: anyone with the link reads them.
   --payee <0x..>        An address your product is paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
-  --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice.
+  --workroom            The agent works in a shell with no network, on the desk, and delivers the files it leaves
+                        in /work/out. The run is private to you.
+  --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
+                        more, up to 20 and 255 MiB in all. Sent once you sign, before you pay.
+  --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice. Pass --input again for each file the
+                        hire brings.
   --wait                Follow the task until the report is delivered.
 
 Example:
@@ -270,7 +285,7 @@ Example:
 ### `report`
 
 ```text
-Usage: npm run cli -- report <taskId> [--out <file>] [--allow-unattested]
+Usage: npm run cli -- report <taskId> [--out <file>] [--files <file.tar>] [--allow-unattested]
 
 Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
@@ -279,6 +294,8 @@ failure is one --allow-unattested allows.
 
   --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
                         with the verdict in place of the report.
+  --files <file.tar>    For a workroom hire: save the files the agent delivered, as the one tar the report names,
+                        once its size and sha256 match the report's.
   --allow-unattested    Let a report from a development runtime pass, with a warning.
 
 Example:

@@ -1,4 +1,4 @@
-import { concat, keccak256, stringToBytes, stringToHex, type Hash } from "viem";
+import { concat, keccak256, stringToBytes, stringToHex, type Hash, type Hex } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import type { Line } from "./lines.ts";
 
@@ -39,6 +39,7 @@ interface ReportLike {
     payments: Payment[];
     ledgerHead: Hash;
     deliveredAt: number;
+    workroom?: unknown;
   };
   deliverableHash: Hash;
   transcript: Line[];
@@ -75,6 +76,23 @@ export interface DeliveryDocument {
   payments: { mark: string | null; product: string | null; chainId: number; amount: string; asset: string; to: string; via: string | null; tx: string | null; status: string }[];
   /** What binds the full report: its hash as it will be served, and the hashes its attestation covers. */
   report: { hash: Hash; deliverableHash: Hash; transcriptHead: Hash; ledgerHead: Hash; attestation: ReportLike["attestation"] };
+  /** A workroom hire's: counts and salted hashes that show what was run and checked without what it found. */
+  workroom?: WorkroomStep;
+}
+
+/**
+ * What step one shows of a workroom hire: how many commands the agent ran and workrooms it used, the delivered
+ * archive's salted hash, and each acceptance check by its place in the terms, with whether it passed and the salted
+ * hashes of its command and its output. The commands are private terms and stay out; so does every count of what the
+ * work found. Each hash is keccak256 of the report's salt and the bytes: a command's UTF-8, an archive's sha256, and
+ * for an output the sha256 of its stdout then of its stderr, as the record gives them; the parties, who hold the terms
+ * and the record, can match each one.
+ */
+export interface WorkroomStep {
+  commands: number;
+  workrooms: number;
+  archive: Hash | null;
+  checks: { position: number; pass: boolean | null; command: Hash; output: Hash | null }[];
 }
 
 /**
@@ -175,6 +193,29 @@ export function outcomeOf(report: ReportLike, deadline: number | null): Outcome 
   };
 }
 
+const salted = (salt: Hash | undefined, bytes: Hex) => keccak256(salt ? concat([salt, bytes]) : bytes);
+
+/** What step one shows of a workroom hire's record, from its transcript and salt. */
+export function workroomStepOf(report: ReportLike): WorkroomStep {
+  const lines = report.transcript;
+  const archive = lines.findLast((l) => l.type === "archive");
+  const ran = lines.findLast((l) => l.type === "checks");
+  return {
+    commands: lines.filter((l) => l.type === "tool_call" && l.name === "shell").length,
+    workrooms: lines.filter((l) => l.type === "workroom").length,
+    archive: archive?.type === "archive" && archive.sha256 ? salted(report.salt, `0x${archive.sha256}`) : null,
+    checks:
+      ran?.type === "checks"
+        ? ran.results.map((r) => ({
+            position: r.position,
+            pass: r.pass,
+            command: salted(report.salt, stringToHex(r.command)),
+            output: r.stdout && r.stderr ? salted(report.salt, `0x${r.stdout.sha256}${r.stderr.sha256}`) : null,
+          }))
+        : [],
+  };
+}
+
 /** Step one for a stored report, `served` exactly as its parties will read it, and the deadline the terms name. */
 export function deliveryOf(served: string, deadline: number | null): DeliveryDocument {
   const report = JSON.parse(served) as ReportLike;
@@ -196,6 +237,7 @@ export function deliveryOf(served: string, deadline: number | null): DeliveryDoc
     sections: Object.fromEntries(SECTIONS.map((s) => [s, sectionHash(report.salt, sections[s])])) as Record<Section, Hash>,
     payments: d.payments.map((p) => ({ mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, tx: p.tx, status: p.status })),
     report: { hash: hashOf(served), deliverableHash: report.deliverableHash, transcriptHead: report.transcript.at(-1)!.hash, ledgerHead: d.ledgerHead, attestation: report.attestation },
+    ...(d.workroom !== undefined ? { workroom: workroomStepOf(report) } : {}),
   };
 }
 
@@ -228,5 +270,6 @@ export function checkDelivery(delivery: string, served: string): string[] {
   if (doc.counts?.origins !== mine.counts.origins) problems.push(`Step one counts ${doc.counts?.origins} origins, and the report's requests went to ${mine.counts.origins}.`);
   if (canonical(doc.payments ?? null) !== canonical(mine.payments)) problems.push("The report's payments are not the ones step one lists.");
   for (const k of ["taskId", "agentId", "client", "engagementId", "jobId", "termsHash"] as const) if (doc[k] !== mine[k]) problems.push(`The report's ${k} is not step one's.`);
+  if (canonical(doc.workroom ?? null) !== canonical(mine.workroom ?? null)) problems.push("The report's record of its workroom, files and checks does not give what step one shows of them.");
   return problems;
 }

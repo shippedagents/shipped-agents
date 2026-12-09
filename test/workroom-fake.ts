@@ -3,6 +3,8 @@ import { PassThrough } from "node:stream";
 import { frame, message, type Stream } from "../src/workroom/protocol.ts";
 import type { Launcher, Opened } from "../src/workroom/launcher.ts";
 
+type Kind = "build" | "acceptance";
+
 /** A frame as the desk sent it: a kind and, for J frames, the parsed message. */
 export interface Sent {
   kind: string;
@@ -55,15 +57,37 @@ export interface Command {
   hang?: boolean;
   /** End the stream instead of answering, as a supervisor that died would. */
   die?: boolean;
+  /** Killed at its time limit, as the supervisor reports a command that ran too long. */
+  timedOut?: boolean;
 }
 
+/** What the agent left in /work/out, as the supervisor packs it: the tar's bytes, or a size alone for one over the limit. */
+export interface Packed {
+  bytes?: Buffer;
+  size?: number;
+  entries?: number;
+  skipped?: number;
+}
+
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+
 /**
- * A supervisor that speaks the protocol correctly, with commands answered by `run`. Each exec's output goes out in
- * frames of at most `chunk` bytes, stdout before stderr.
+ * A supervisor that speaks the protocol correctly, with commands answered by `run` and /work/out packed by `pack`.
+ * Each exec's output and each archive goes out in frames of at most `chunk` bytes, stdout before stderr.
  */
-export function fakeSupervisor(instance: string, { run = () => ({}), chunk = 64 << 10 }: { run?: (command: string) => Command | Promise<Command>; chunk?: number } = {}) {
+export function fakeSupervisor(instance: string, { run = () => ({}), pack = () => ({}), chunk = 64 << 10 }: { run?: (command: string) => Command | Promise<Command>; pack?: () => Packed; chunk?: number } = {}) {
   const p = pipe();
-  const seen = { hellos: 0, commands: [] as string[], puts: [] as { name: string; bytes: Buffer }[], closes: 0 };
+  const seen = { hellos: 0, commands: [] as string[], puts: [] as { name: string; bytes: Buffer }[], unpacked: [] as Buffer[], closes: 0 };
+  const take = async (size: number) => {
+    const parts: Buffer[] = [];
+    let got = 0;
+    while (got < size) {
+      const d = await p.next();
+      parts.push(d.bytes);
+      got += d.bytes.length;
+    }
+    return Buffer.concat(parts);
+  };
   void (async () => {
     for (;;) {
       const sent = await p.next();
@@ -84,19 +108,23 @@ export function fakeSupervisor(instance: string, { run = () => ({}), chunk = 64 
         for (let at = 0; at < out.length; at += chunk) p.send(frame("O", out.subarray(at, at + chunk)));
         for (let at = 0; at < err.length; at += chunk) p.send(frame("E", err.subarray(at, at + chunk)));
         const bytes = result.claim ?? { stdout: out.length, stderr: err.length };
-        p.answer({ type: "exited", id, instance, exit: result.exit ?? 0, signal: null, timedOut: false, killedFor: null, ms: 5, bytes });
+        p.answer({ type: "exited", id, instance, exit: result.timedOut ? null : (result.exit ?? 0), signal: result.timedOut ? "SIGKILL" : null, timedOut: result.timedOut === true, killedFor: null, ms: result.timedOut ? (body.timeoutMs as number) : 5, bytes });
       } else if (body.type === "put") {
         const size = body.size as number;
-        const parts: Buffer[] = [];
-        let got = 0;
-        while (got < size) {
-          const d = await p.next();
-          parts.push(d.bytes);
-          got += d.bytes.length;
-        }
-        const bytes = Buffer.concat(parts);
+        const bytes = await take(size);
         seen.puts.push({ name: String(body.name), bytes });
-        p.answer({ type: "stored", id, instance, name: body.name, size, sha256: createHash("sha256").update(bytes).digest("hex") });
+        p.answer({ type: "stored", id, instance, name: body.name, size, sha256: sha256(bytes) });
+      } else if (body.type === "archive") {
+        const packed = pack();
+        const bytes = packed.bytes ?? Buffer.alloc(0);
+        const size = packed.size ?? bytes.length;
+        const sent = size > 0 && size <= (body.max as number);
+        p.answer({ type: "archive", id, instance, size, sha256: sha256(sent ? bytes : Buffer.alloc(0)), entries: packed.entries ?? (size ? 1 : 0), skipped: packed.skipped ?? 0 });
+        if (sent) for (let at = 0; at < bytes.length; at += chunk) p.send(frame("D", bytes.subarray(at, at + chunk)));
+      } else if (body.type === "unpack") {
+        const bytes = await take(body.size as number);
+        seen.unpacked.push(bytes);
+        p.answer({ type: "unpacked", id, instance, entries: 1, skipped: 0 });
       } else if (body.type === "close") {
         seen.closes++;
         p.answer({ type: "closed", id, instance });
@@ -107,16 +135,18 @@ export function fakeSupervisor(instance: string, { run = () => ({}), chunk = 64 
 }
 
 /** A launcher of fake supervisors, keeping each one it opened and each it destroyed. */
-export function fakeLauncher(options: { run?: (command: string) => Command | Promise<Command>; fail?: () => Error | null; destroy?: () => Promise<void> } = {}) {
-  const opened: { task: string; instance: string; supervisor: ReturnType<typeof fakeSupervisor> }[] = [];
+export function fakeLauncher(options: { run?: (command: string, kind: Kind) => Command | Promise<Command>; pack?: () => Packed; fail?: () => Error | null; destroy?: () => Promise<void>; slots?: number } = {}) {
+  const opened: { task: string; instance: string; kind: Kind; supervisor: ReturnType<typeof fakeSupervisor> }[] = [];
   const destroyed: string[] = [];
   const launcher: Launcher = {
-    async open(task): Promise<Opened> {
+    free: () => (options.slots ?? Infinity) - (opened.length - destroyed.length),
+    async open(task, _signal, { kind = "build" } = {}): Promise<Opened> {
       const failed = options.fail?.();
       if (failed) throw failed;
       const instance = randomBytes(16).toString("hex");
-      const supervisor = fakeSupervisor(instance, { run: options.run ?? (() => ({})) });
-      opened.push({ task, instance, supervisor });
+      const run = options.run ?? (() => ({}));
+      const supervisor = fakeSupervisor(instance, { run: (command) => run(command, kind), pack: options.pack });
+      opened.push({ task, instance, kind, supervisor });
       return {
         instance,
         ...supervisor.stream,

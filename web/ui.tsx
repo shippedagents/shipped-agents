@@ -465,9 +465,9 @@ export function Markdown({ source, foreign: outside = false }: { source: string;
   );
 }
 
-/** Saves text as a file the reader downloads, without a round trip to the desk. */
-export function download(name: string, text: string, type = "application/json") {
-  const url = URL.createObjectURL(new Blob([text], { type: `${type};charset=utf-8` }));
+/** Saves text or bytes as a file the reader downloads, without a round trip to the desk. */
+export function download(name: string, data: string | Uint8Array<ArrayBuffer>, type = "application/json") {
+  const url = URL.createObjectURL(new Blob([data], { type: typeof data === "string" ? `${type};charset=utf-8` : type }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;

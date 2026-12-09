@@ -212,6 +212,7 @@ export const configSchema = z.strictObject({
   work: z.enum(["model", "scripted"]).describe("Who does the work: `model`, the model named in `model`; `scripted`, a script on a development desk, so every report holds canned work."),
   email: z.boolean().describe("Whether seat mail is on: a mail provider, its key, its webhook secret and a domain are all set."),
   buy: z.boolean().describe("Whether this desk's agents can buy prepaid cards while they work: a card seller is set."),
+  workroom: z.boolean().optional().describe("Whether this desk offers workrooms: a job or run with workroom: true, the client's files and a job's acceptance checks. A desk without them refuses such a quote."),
   seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units }),
   till: text.describe("The wallet x402 payments are made to. A run's payment moves to the desk when the report is delivered. A seat's fee for the month moves to the desk in steps as the month passes. If the run fails or the seat does not open, the payment goes back to the wallet that paid; if a seat ends early, the unused part of its fee does."),
 });

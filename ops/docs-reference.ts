@@ -241,6 +241,7 @@ const ROUTES: Record<string, string> = {
   "src/skills/staged.ts": "`POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status`",
   "src/skills/signed.ts": "Signed seat skill, secret and catalog actions",
   "src/usage.ts": "`/v1/seats/{agentId}/topups`",
+  "src/workroom/files.ts": "`PUT /v1/quotes/{quoteId}/inputs/{name}`",
   "Shipped's SDK, job terms": "`POST /v1/quotes`",
 };
 
@@ -262,6 +263,8 @@ const API_ROUTES: Record<string, string | null> = {
   not_empty: "`POST /v1/ops/restore` on a running desk",
   not_found: "Any route",
   no_inbox: "`POST /v1/inbound/email`",
+  no_workrooms: "`PUT /v1/quotes/{quoteId}/inputs/{name}` on a desk that offers no workroom",
+  no_files: "`GET /v1/tasks/{taskId}/files`",
   not_opened: "`POST /v1/quotes/{quoteId}/pay`",
   not_a_party: "`GET /v1/terms/{hash}/private`",
   payment_required: null,

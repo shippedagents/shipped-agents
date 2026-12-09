@@ -2,7 +2,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { getAddress, keccak256, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
-import { PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
+import { checksSchema, inputsSchema, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
+import { EVIDENCE } from "./workroom/wording.ts";
 import { caip10, USDG } from "./chain.ts";
 import { priceFloor, usdgText } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
@@ -45,6 +46,14 @@ const workroom = z
   .literal(true)
   .optional()
   .describe("Ask for a workroom: the agent works in a shell with no network, and from its first command every tool that reaches outside the desk is closed, so it can call out only before then. Web search, web fetch and connectors are off for the whole hire, which is private to its parties. A desk that offers no workroom refuses the quote.");
+/** The client's files for the workroom: listed in the private terms, uploaded before the accept. */
+const inputs = inputsSchema
+  .optional()
+  .describe("Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name} before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.");
+/** A job's acceptance checks: run by the desk on the delivered files, evidence for the reviewer. */
+const checks = checksSchema
+  .optional()
+  .describe("A job's acceptance checks, at most 5, each a command and the seconds it may run (at most 600). Once the agent delivers, the desk runs each in a fresh workroom, from /work, with the delivered files read-only in /work/out and your files in /in; a check passes when it exits 0 in time. The checks are evidence for the reviewer, and the reviewer's ruling decides the payment. Kept in the private terms; the agent can read them only once its workroom is in use. Only on a job with workroom: true.");
 
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
@@ -62,6 +71,8 @@ export const quoteRequest = z.discriminatedUnion("product", [
     skills,
     figure,
     workroom,
+    inputs,
+    checks,
   }),
   z.strictObject({
     product: z.literal("run"),
@@ -73,6 +84,9 @@ export const quoteRequest = z.discriminatedUnion("product", [
     ownPayees,
     figure,
     workroom,
+    inputs,
+    // Named here only to be refused with the reason: a run has no reviewer to weigh them.
+    checks,
   }),
   z.strictObject({
     product: z.literal("seat"),
@@ -148,12 +162,29 @@ export interface Terms {
   figure?: { seed: string; version: number };
   /** A run or job worked in a workroom: always private to its parties. Absent otherwise. */
   workroom?: true;
+  /** A workroom hire's files, from the private part. Absent when it brings none. */
+  inputs?: InputFile[];
+  /** A workroom job's acceptance checks, from the private part. Absent when it names none. */
+  checks?: Check[];
   issuedAt: number;
   validUntil: number;
 }
 
+/** A file the client brings to a workroom: its name in /in, its size in bytes and its sha256. */
+export interface InputFile {
+  name: string;
+  size: number;
+  sha256: string;
+}
+
+/** An acceptance check: a command the desk runs on the delivered files, and the seconds it may take. */
+export interface Check {
+  command: string;
+  timeoutSeconds: number;
+}
+
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
@@ -167,8 +198,12 @@ export interface PrivateTerms {
   brief: string;
   docsUrl: string | null;
   uploads: { name: string; hash: string }[];
+  /** A workroom hire's files. Absent when it brings none, so earlier parts hash as they did. */
+  inputs?: InputFile[];
+  /** A workroom job's acceptance checks, with `evidence` beside them. Absent when it names none. */
+  checks?: Check[];
+  evidence?: typeof EVIDENCE;
 }
-
 
 /** The hash v2 terms carry of their private part. */
 export const privateHash = (part: PrivateTerms): Hash => keccak256(stringToBytes(canonical(part)));
@@ -182,9 +217,9 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const served = JSON.parse(row.terms) as Terms;
   if (!row.private) return served;
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
-  if (!parsed.success || !privateFits(served.product, parsed.data)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
+  if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}) };
 }
 
 /**
@@ -325,6 +360,10 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   const workroom = request.product !== "seat" && request.workroom === true;
   if (workroom && !ctx.shell) throw new QuoteError("workroom_unavailable", "This desk does not offer a workroom. Ask without one.");
   if (workroom && visibilityOf(request) !== "parties") throw new QuoteError("workroom_private", "A hire with a workroom is private to its parties. Ask again with visibility parties, or leave visibility out.");
+  const files = request.product !== "seat" && request.inputs?.length ? request.inputs : null;
+  const tests = request.product !== "seat" && request.checks?.length ? request.checks : null;
+  if (tests && request.product === "run") throw new QuoteError("checks_job_only", "Acceptance checks are for jobs, whose reviewer weighs them before ruling. A run has no reviewer. Ask without checks, or hire a job.");
+  if ((files || tests) && !workroom) throw new QuoteError("workroom_needed", `${files ? "Files" : "Acceptance checks"} go with a workroom. Ask again with workroom: true.`);
   if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
 
   const quoteId = randomUUID();
@@ -337,6 +376,8 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     brief: request.brief,
     docsUrl: request.product === "run" ? request.docsUrl : null,
     uploads,
+    ...(files ? { inputs: files.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}),
+    ...(tests ? { checks: tests.map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })), evidence: EVIDENCE } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,

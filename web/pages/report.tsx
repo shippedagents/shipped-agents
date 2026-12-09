@@ -12,6 +12,7 @@ import { viewerOf } from "../task.ts";
 import { listOf, summarize } from "../verdict.ts";
 import { Addr, Button, Disclosure, download, Loading, Markdown, Notice, ProblemNotice, Raw, Skeleton } from "../ui.tsx";
 import { txLink, useTerms } from "./task.tsx";
+import { WorkroomReport, WorkroomStepOne } from "./workroom.tsx";
 
 type Payment = Omit<NonNullable<ReportResult["report"]>["deliverable"]["payments"][number], "purpose"> & { purpose?: string };
 
@@ -157,7 +158,7 @@ const pretty = (raw: string) => {
 };
 
 /** Step one, what a job's reviewer rules on while the report is sealed: the counts, the payments and how it checks. */
-function StepOne({ result }: { result: DeliveryResult }) {
+function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<typeof useTerms> }) {
   const d = result.delivery;
   if (!d) return <Notice title="Step one cannot be read"><p>The desk served something that is not step one.</p></Notice>;
   return (
@@ -190,6 +191,7 @@ function StepOne({ result }: { result: DeliveryResult }) {
       </dl>
       <p class="muted">The desk took all of this from the record, none of it from the agent's words, and bound each count to that part's hash: once the report is released, the page checks every count against it.</p>
       <Payments payments={d.payments} />
+      {d.workroom && <WorkroomStepOne step={d.workroom} terms={terms} />}
       <h3>Checks</h3>
       <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
         {result.verdict.checks.map((c) => (
@@ -298,7 +300,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
         </header>
         <div class="stack" style={{ maxWidth: "720px" }}>
           {stepOne ? (
-            <StepOne result={stepOne} />
+            <StepOne result={stepOne} terms={terms} />
           ) : (
             <>
               {task.visibility === "parties" && <p>Step one is read by {task.product === "job" ? "the client and the reviewer" : "the client"}: your wallet signs a message that proves which wallet you are, which grants nothing else and moves no money.</p>}
@@ -419,6 +421,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
                 <h2 id="paid">What the agent paid for</h2>
                 <Payments payments={d.payments} />
               </section>
+              {d.workroom && <WorkroomReport task={task} part={d.workroom} terms={terms} />}
             </>
           ) : (
             <header class="deliverable-head">

@@ -11,6 +11,8 @@ import { quoteLeft } from "../task.ts";
 import { listOf } from "../verdict.ts";
 import { Addr, Button, Disclosure, Notice, ProblemNotice, Raw, useNow, type LabelField } from "../ui.tsx";
 import { shown as withWords, type Shown } from "../types.ts";
+import { filesFor, unheld, type InputFile } from "../workroom.ts";
+import { Repick, roomFields, sendStep } from "./workroom.tsx";
 
 // One hire from its quote to the task: the terms in words, what the wallet will be asked, the checks, the review of
 // what is signed and paid, signing, paying or funding, and resuming after a reload. The quote page and the console's
@@ -83,6 +85,7 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
       if (bill?.usage) fields.push({ k: "Bill", v: <>Fee {usdg(bill.fee)}, plus usage {usdg(bill.usage.due)} after top-up credit. Your usage statement itemises it.</>, wide: true });
     }
   }
+  fields.push(...roomFields(terms));
   fields.push({ k: "Agent wallet", v: <Addr value={terms.agentWallet} /> }, { k: terms.format === "shipped-agents/terms/v1" ? "Report" : "Brief and report", v: terms.visibility === "public" ? "Public, to anyone with its link" : terms.product === "job" ? "You and your reviewer" : "Only you" });
   return fields;
 }
@@ -118,10 +121,13 @@ function skillsField(terms: Pick<Shown, "catalog" | "skills" | "product">): Labe
 /** What the wallet will be asked, in order, for each kind of hire. */
 export function signSteps(terms: Shown, till: string | null, chain: string): { title: string; body: string }[] {
   const engagement = { title: "Sign the engagement", body: `An EIP-712 signature over the agent, your wallet, the desk, the dates and the terms' hash. The desk records it on the Engagement Registry on ${chain}, where it names your wallet as the client. It moves no money.` };
+  const send = sendStep(terms.inputs ?? []);
+  const files = send ? [send] : [];
   if (terms.product === "job") {
     const later = terms.review?.bondAfterFunding === true;
     return [
       engagement,
+      ...files,
       { title: "Wait for the agent to open the job", body: later ? "The agent opens the Shipped job. This usually takes a minute. This page checks the job on chain against the terms before anything is funded." : "The agent opens the Shipped job and puts up its bond. This usually takes a minute. This page checks the job on chain against the terms before anything is funded." },
       { title: `Fund the job with ${usdg(terms.price.amount)}`, body: `Your wallet sends the funding: an approval for USDG and the funding itself. These are transactions, so they need a little ETH for gas.${later ? ` The agent then posts its ${usdg(terms.review!.workerBond)} bond, usually within a minute, or gives the job up and your payment is credited back.` : ""} The money stays locked until ${terms.review?.reviewer === "council" ? "Shipped's council" : "your reviewer"} accepts the work, and ${later ? "your payment comes" : "comes"} back to you if nobody does.` },
     ];
@@ -129,6 +135,7 @@ export function signSteps(terms: Shown, till: string | null, chain: string): { t
   const own = terms.uploads ?? [];
   return [
     engagement,
+    ...files,
     ...(own.length ? [{ title: `Send your ${own.length === 1 ? "skill" : `${own.length} skills`}`, body: `${listOf(own.map((u) => u.name))} ${own.length === 1 ? "goes" : "go"} to the desk, sealed and kept for this quote alone. The terms you sign name each by its hash, so only those files are taken. They load when the seat is recorded, and are dropped if it never is. It moves no money and asks for no signature.` }] : []),
     { title: `Sign the payment of ${usdg(terms.price.amount)}`, body: `An EIP-3009 authorization that moves exactly ${usdg(terms.price.amount)} from your wallet to the desk's till${till ? ` ${short(till)}` : ""}, once, within five minutes. You send no transaction and pay no gas. ${terms.product === "run" ? "The till releases it to the desk when the report is delivered, and sends it back to you if the run fails." : "The till releases the month's fee to the desk in steps as the month passes. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does."}` },
   ];
@@ -149,6 +156,12 @@ export interface Flow {
   spent: boolean;
   resuming: boolean;
   wrongWallet: boolean;
+  /** A workroom hire's files this page no longer holds, as after a reload: picked again before it goes on. */
+  missing: InputFile[];
+  /** Picked again: the page reads what it holds. */
+  repicked: () => void;
+  /** The files are on their way to the desk. */
+  sending: boolean;
 }
 
 /**
@@ -162,6 +175,8 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
   const [pending, setPending] = useState<Flow["pending"]>(null);
   const [log, setLog] = useState<string[]>([]);
   const [error, setError] = useState<unknown>(null);
+  const [step, setStep] = useState<Progress["step"] | null>(null);
+  const [, setPicked] = useState(0);
   const flow = useRef<AbortController | null>(null);
   const now = useNow();
 
@@ -186,13 +201,18 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
   const terms = withWords(hire.quote.terms, hire.quote.private);
   const left = quoteLeft(terms.validUntil, now, MARGIN[terms.product]);
   const spent = Boolean(hire.signature) && error !== null && problemOf(error).kind === "expired";
+  const inputs = terms.inputs ?? [];
+  // Once the task is recorded, the files are with the desk and the hire needs them no more.
+  const missing = hire.taskId ? [] : unheld(inputs);
 
   async function start() {
     if (!session) {
       await connect();
       return;
     }
+    if (missing.length) return;
     setError(null);
+    setStep(null);
     setLog([]);
     setPhase("checking");
     const controller = new AbortController();
@@ -210,11 +230,12 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
         setHire({ ...p.hire });
       }
       if (p.step === "signed") setPhase("signing");
+      setStep(p.step);
       if (p.hire?.taskId) saved.note({ kind: "task", id: p.hire.taskId, product: terms.product, title: terms.title, at: Math.floor(Date.now() / 1000) });
       setLog((l) => [...l, p.detail]);
     };
     try {
-      const options = { resume: hire, onProgress, signal: controller.signal };
+      const options = { resume: hire, onProgress, signal: controller.signal, ...(inputs.length ? { files: filesFor(inputs) } : {}) };
       const request = hire.request;
       const result =
         request.product === "job"
@@ -236,6 +257,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
     } finally {
       off();
       setPending(null);
+      setStep(null);
       if (flow.current === controller) flow.current = null;
     }
   }
@@ -259,6 +281,9 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
     spent,
     resuming: Boolean(hire.signature) && !hire.taskId && !spent,
     wrongWallet: Boolean(session && session.account !== hire.request.client),
+    missing,
+    repicked: () => setPicked((n) => n + 1),
+    sending: step === "uploading",
   };
 }
 
@@ -270,8 +295,9 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
   const { wallet, onChain, config, connect, wallets, settings } = useApp();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<unknown>(null);
-  const { hire, phase, pending, log, error, start, answer, expired, spent, resuming, wrongWallet } = flow;
-  const steps = signSteps(withWords(hire.quote.terms, hire.quote.private), config.till ?? null, chainName(config.chainId));
+  const { hire, phase, pending, log, error, start, answer, expired, spent, resuming, wrongWallet, missing, repicked, sending } = flow;
+  const terms = withWords(hire.quote.terms, hire.quote.private);
+  const steps = signSteps(terms, config.till ?? null, chainName(config.chainId));
   const changed = error instanceof Error && (error.message === "account_changed" || error.message === "chain_changed");
   const shown = switchError ?? error;
 
@@ -290,8 +316,8 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
         <ReviewStep hire={hire} step={pending.step} steps={steps} onAnswer={answer} headingLevel={headingLevel} />
       ) : phase === "checking" || phase === "signing" ? (
         <section class="stack" aria-live="polite">
-          <Notice tone="gold" title={phase === "checking" ? "Checking the quote" : "Waiting on your wallet and the desk"}>
-            <p>{phase === "checking" ? "The quote is checked against what you asked for, the terms the desk serves and the desk's published settings." : "Confirm each request in your wallet. Keep this page open; if it closes, open the quote again and it continues."}</p>
+          <Notice tone="gold" title={phase === "checking" ? "Checking the quote" : sending ? "Sending your files" : "Waiting on your wallet and the desk"}>
+            <p>{phase === "checking" ? "The quote is checked against what you asked for, the terms the desk serves and the desk's published settings." : sending ? "Keep this page open until every file is sent. If it closes, open the quote again and pick the same files to continue." : "Confirm each request in your wallet. Keep this page open; if it closes, open the quote again and it continues."}</p>
           </Notice>
           {log.length > 0 && (
             <ol class="progress-log">
@@ -336,6 +362,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
               <p>Signing happens on {chainName(config.chainId)}, chain {config.chainId}. If your wallet does not know it yet, it asks to add it with the public RPC.</p>
             </Notice>
           ) : null}
+          {!expired && !spent && missing.length > 0 && <Repick listed={terms.inputs ?? []} missing={missing} onPicked={repicked} />}
           {headingLevel === 2 ? <h2 class="visually-hidden">What happens next</h2> : <h3 class="visually-hidden">What happens next</h3>}
           <ol class="sign-steps">
             {steps.map((s, i) => (
@@ -348,7 +375,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
           {!spent && (
             <>
               <div class="btn-row">
-                <Button kind="solid" size="lg" onClick={start} disabled={expired || wrongWallet || (Boolean(wallet.account) && !onChain)}>
+                <Button kind="solid" size="lg" onClick={start} disabled={expired || wrongWallet || (Boolean(wallet.account) && !onChain) || missing.length > 0}>
                   {!wallet.account ? "Connect wallet" : resuming ? "Continue" : "Review what you sign"}
                 </Button>
                 {!hire.signature && (
@@ -357,7 +384,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
                   </Button>
                 )}
               </div>
-              <p class="field-hint">{resuming ? "Continuing sends the saved signature again; the desk recognises it and nothing is charged twice." : "Reviewing runs the checks first. Your wallet asks nothing until you choose to sign."}</p>
+              <p class="field-hint">{missing.length > 0 ? "Pick your files again to continue. Nothing is signed or sent until you do." : resuming ? "Continuing sends the saved signature again; the desk recognises it and nothing is charged twice." : "Reviewing runs the checks first. Your wallet asks nothing until you choose to sign."}</p>
             </>
           )}
         </section>

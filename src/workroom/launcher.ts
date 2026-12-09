@@ -1,3 +1,5 @@
+import { isAbsolute, relative, resolve } from "node:path";
+import { roomFor } from "./pool.ts";
 import { connect, WorkroomLost, type Stream, type Workroom } from "./protocol.ts";
 
 /** One workroom a launcher started: its instance id, its stream, and how to destroy it from outside. */
@@ -23,14 +25,23 @@ export interface Opened extends Stream {
  * free once that succeeds.
  */
 export interface Launcher {
-  /** Gives up once `signal` aborts; a workroom it starts all the same is destroyed by the caller. */
-  open: (task: string, signal?: AbortSignal) => Promise<Opened>;
+  /**
+   * Gives up once `signal` aborts; a workroom it starts all the same is destroyed by the caller. A `build` workroom
+   * runs the agent's commands; an `acceptance` one unpacks the delivered files and runs a job's checks.
+   */
+  open: (task: string, signal?: AbortSignal, options?: { kind?: "build" | "acceptance" }) => Promise<Opened>;
+  /** How many more workrooms it could start now; a launcher without slots leaves this out. */
+  free?: () => number;
 }
+
+const MIB = 1024 * 1024;
 
 /**
  * Env: `SA_SHELL` (0) offers the shell tool to run and job hires that ask for a workroom; `SA_SHELL_COMMANDS` (200)
  * is the most commands one run may send; `SA_SHELL_MAX_SECONDS` (7200) the longest a workroom lives, within its run's
- * cutoff.
+ * cutoff. `SA_SHELL_DIR`, required with the shell on and outside the data folder, holds the delivered files
+ * (`archives/`, `SA_SHELL_ARCHIVE_QUOTA` MiB, 8192) and the clients' files (`inputs/`, `SA_SHELL_INPUT_QUOTA` MiB, 4096);
+ * `SA_SHELL_ARCHIVE_MAX` (256) is the most MiB one delivery's files may take, reserved before its workroom opens.
  */
 export function shellSettings(env: NodeJS.ProcessEnv = process.env) {
   const value = env.SA_SHELL ?? "0";
@@ -40,7 +51,16 @@ export function shellSettings(env: NodeJS.ProcessEnv = process.env) {
     if (!Number.isInteger(n) || n < min || n > max) throw new Error(`${key} is a whole number from ${min} to ${max}.`);
     return n;
   };
-  return { on: value === "1", commands: int("SA_SHELL_COMMANDS", 200, 1, 1_000), maxSeconds: int("SA_SHELL_MAX_SECONDS", 7_200, 60, 7_200) };
+  const archiveMax = int("SA_SHELL_ARCHIVE_MAX", 256, 1, 256) * MIB;
+  return {
+    on: value === "1",
+    commands: int("SA_SHELL_COMMANDS", 200, 1, 1_000),
+    maxSeconds: int("SA_SHELL_MAX_SECONDS", 7_200, 60, 7_200),
+    dir: env.SA_SHELL_DIR?.trim() || null,
+    archiveMax,
+    archiveQuota: int("SA_SHELL_ARCHIVE_QUOTA", 8_192, 1, 1 << 20) * MIB,
+    inputQuota: int("SA_SHELL_INPUT_QUOTA", 4_096, 256, 1 << 20) * MIB,
+  };
 }
 
 export type ShellSettings = ReturnType<typeof shellSettings>;
@@ -52,11 +72,15 @@ export const DSTACK_SOCKET = "/var/run/dstack.sock";
  * Why a desk may not offer the shell, or null when it may: never outside development mode, never where the desk runs
  * in a CVM, whatever development mode says, and never without a launcher.
  */
-export function shellRefusal({ settings, dev, cvm, launcher }: { settings: ShellSettings; dev: boolean; cvm: boolean; launcher: boolean }): string | null {
+export function shellRefusal({ settings, dev, cvm, launcher, dataDir }: { settings: ShellSettings; dev: boolean; cvm: boolean; launcher: boolean; dataDir: string }): string | null {
   if (!settings.on) return null;
   if (cvm) return `SA_SHELL=1 is refused where ${DSTACK_SOCKET} exists: a workroom never runs beside the desk in its CVM.`;
   if (!dev) return "SA_SHELL=1 runs only in development mode (SA_DEV=1).";
   if (!launcher) return "SA_SHELL=1 needs a workroom launcher, and this desk has none.";
+  if (!settings.dir) return "SA_SHELL=1 needs SA_SHELL_DIR: a folder outside SA_DATA_DIR for the clients' files and the delivered files.";
+  const inside = relative(resolve(dataDir), resolve(settings.dir));
+  if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) return "SA_SHELL_DIR is inside SA_DATA_DIR. Put it outside: the clients' files and the delivered files stay out of the desk's data and its backups.";
+  if (settings.archiveQuota < roomFor(settings.archiveMax)) return "SA_SHELL_ARCHIVE_QUOTA is smaller than one delivery's files (SA_SHELL_ARCHIVE_MAX), so no workroom hire could start.";
   return null;
 }
 
@@ -183,9 +207,9 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
   }
 
   /** The launcher's workroom within `openMs`. One that starts after that is destroyed, since nothing will use it. */
-  async function start(task: string): Promise<Opened> {
+  async function start(task: string, kind: "build" | "acceptance"): Promise<Opened> {
     const controller = new AbortController();
-    const starting = launcher.open(task, controller.signal);
+    const starting = launcher.open(task, controller.signal, { kind });
     let timer: NodeJS.Timeout | undefined;
     const opened = await Promise.race([starting, new Promise<null>((resolve) => (timer = setTimeout(resolve, openMs, null)))]).finally(() => clearTimeout(timer));
     if (opened) return opened;
@@ -194,7 +218,25 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
     throw new WorkroomLost(`the workroom did not start within ${openMs / 1000} s`);
   }
 
+  /** Tasks that hold a slot's turn from the start of their work to its end, whether a workroom of theirs is open or not. */
+  const claimed = new Set<string>();
+  const holding = (task: string) => live.has(task) || live.has(checksKey(task));
+
   return {
+    /**
+     * Takes a slot's turn for the task, before its work starts, so the workroom it opens later has a slot: false when
+     * every free slot is spoken for, and the task waits. Kept until `release`.
+     */
+    claim(task: string): boolean {
+      if (claimed.has(task)) return true;
+      const waiting = [...claimed].filter((t) => !holding(t)).length;
+      if ((launcher.free?.() ?? Infinity) - waiting <= 0) return false;
+      claimed.add(task);
+      return true;
+    },
+    release(task: string) {
+      claimed.delete(task);
+    },
     /** The task's workroom, when one is live with this instance id. */
     live(task: string, instance: string): Workroom | null {
       const entry = live.get(task);
@@ -204,10 +246,10 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
      * Opens the task's workroom. `bind` keeps the instance id before the first request is sent, so a crash after it
      * cannot leave a workroom the run does not know of. It lives until `close`, a fault, or `until` (unix seconds).
      */
-    async open(task: string, { until, bind, limits }: { until: number; bind: (instance: string) => void; limits: Record<string, number> }): Promise<Workroom> {
+    async open(task: string, { until, bind, limits, kind = "build" }: { until: number; bind: (instance: string) => void; limits: Record<string, number>; kind?: "build" | "acceptance" }): Promise<Workroom> {
       if (live.has(task)) throw new Error(`Task ${task} already has a workroom.`);
       gone.delete(task);
-      const opened = await start(task);
+      const opened = await start(task, kind);
       bind(opened.instance);
       let entry!: Live;
       const room = connect(opened, opened.instance, {
@@ -259,3 +301,6 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
 }
 
 export type Workrooms = ReturnType<typeof workrooms>;
+
+/** Where a task's acceptance workroom is kept among the live ones: apart from its build workroom, which ended first. */
+export const checksKey = (task: string) => `${task}:checks`;

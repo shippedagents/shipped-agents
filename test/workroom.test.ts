@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { zeroAddress } from "viem";
+import { concat, keccak256, stringToHex, zeroAddress, type Hash, type Hex } from "viem";
+import { canonical } from "@shippedcalls/sdk";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import type { Agent } from "../src/agents.ts";
@@ -18,13 +19,19 @@ import { books as openBooks } from "../src/ledger.ts";
 import { invoke, loopDriver, type Driver, type MessagesApi, type Run } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
-import { buildQuote, QuoteError, quoteRequest, TERMS_V2 } from "../src/quote.ts";
+import { offlineChecks } from "../src/client/report.ts";
+import { checkDelivery, deliveryOf } from "../src/delivery.ts";
+import { envelopeOf, type Deliverable } from "../src/envelope.ts";
+import type { CheckRecord } from "../src/lines.ts";
+import { buildQuote, privateHash, QuoteError, quoteRequest, TERMS_V2, type PrivateTerms } from "../src/quote.ts";
 import { openRuns } from "../src/runs.ts";
 import { boot } from "../src/server.ts";
 import { openStore, type TaskRow } from "../src/store.ts";
 import type { ToolSpec } from "../src/tools.ts";
 import { transcript as openTranscript } from "../src/transcript.ts";
 import { createWorker, workerSettings, type SkillSet } from "../src/worker.ts";
+import { workroomFiles, type WorkroomFiles } from "../src/workroom/files.ts";
+import { EVIDENCE } from "../src/workroom/wording.ts";
 import { shellSettings, workrooms, type Launcher, type WorkroomsOptions } from "../src/workroom/launcher.ts";
 import { WorkroomLost } from "../src/workroom/protocol.ts";
 import { classify, CLOSED_WHEN_SEALED, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, OUTBOUND_CLOSED, sealing, shellTool, SHOWN_MAX, viewOf } from "../src/workroom/tool.ts";
@@ -86,7 +93,11 @@ interface WorkerOptions {
 }
 
 function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLauncher(), rooms: roomOptions = {}, skills, seen = [], env = {} }: WorkerOptions = {}) {
-  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(shell ? { SA_SHELL: "1" } : {}), ...env });
+  const shellDir = mkdtempSync(join(tmpdir(), "sa-shell-"));
+  dirs.push(shellDir);
+  const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(shell ? { SA_SHELL: "1", SA_SHELL_DIR: shellDir } : {}), ...env });
+  const settings = shellSettings(config.env);
+  const files = settings.on ? workroomFiles({ settings, sealer: w.enclave.sealer, store: w.store }) : null;
   const logs: string[] = [];
   const rooms = launcher ? workrooms(launcher.launcher, { retries: [5, 5], ...roomOptions }) : null;
   const transport = async (request: Request) => (seen.push(request.url), new Response("the page"));
@@ -106,8 +117,9 @@ function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLaunc
     net: () => guard({ resolve: publicDns, transport }),
     seatAllowance: () => 10n ** 12n,
     workrooms: rooms,
+    files,
   });
-  return { worker, logs, rooms, seen };
+  return { worker, logs, rooms, seen, files };
 }
 
 type Block = { type: "tool_use"; id: string; name: string; input: unknown } | { type: "text"; text: string; citations: null };
@@ -217,7 +229,7 @@ async function sealedWorld() {
   let bound: string | null = null;
   const shell = shellTool({
     task: "task-1",
-    settings: { on: true, commands: 200, maxSeconds: 7_200 },
+    settings: shellSettings({ SA_SHELL: "1" }),
     rooms,
     state: { sealed: () => sealed, seal: () => void (sealed = true), bound: () => bound, bind: (instance) => void (bound = instance) },
     sent: () => 1,
@@ -569,7 +581,7 @@ test("the model is shown all of what its result says: escaping that would run pa
 });
 
 test("boot refuses the shell outside development mode, beside a dstack socket, and without a launcher", BOUNDED, async () => {
-  const base = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data" });
+  const base = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: "/dev/null/shell" });
   const release = configWith(base, { dev: false, blocked: [], blockedWallets: [], operators: [privateKeyToAccount(generatePrivateKey()).address], publicUrl: "https://desk.example.test", inviteOnly: false });
   const views = () => ({}) as never;
   const socket = join(mkdtempSync(join(tmpdir(), "sa-dstack-")), "dstack.sock");
@@ -581,7 +593,14 @@ test("boot refuses the shell outside development mode, beside a dstack socket, a
   await assert.rejects(boot(base, { views, launcher, dstackSocket: socket }), /^Error: SA_SHELL=1 is refused where \/var\/run\/dstack\.sock exists/);
   await assert.rejects(boot(release, { views, launcher, dstackSocket: socket }), /dstack\.sock exists/, "the socket is refused whatever development mode says");
   await assert.rejects(boot(base, { views, dstackSocket: nowhere }), /^Error: SA_SHELL=1 needs a workroom launcher, and this desk has none\.$/);
-  // Development mode, a launcher and no socket: the shell is allowed, and the boot goes on to what this test cannot open.
+  // The workroom files live in a folder of their own, never inside the data folder, with room for at least one archive.
+  const without = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data" });
+  await assert.rejects(boot(without, { views, launcher, dstackSocket: nowhere }), /^Error: SA_SHELL=1 needs SA_SHELL_DIR/);
+  for (const inside of ["/dev/null/data", "/dev/null/data/shell", "/dev/null/data/../data/x"]) {
+    await assert.rejects(boot(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: inside }), { views, launcher, dstackSocket: nowhere }), /^Error: SA_SHELL_DIR is inside SA_DATA_DIR\. Put it outside/, inside);
+  }
+  await assert.rejects(boot(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: "/dev/null/shell", SA_SHELL_ARCHIVE_MAX: "256", SA_SHELL_ARCHIVE_QUOTA: "255" }), { views, launcher, dstackSocket: nowhere }), /^Error: SA_SHELL_ARCHIVE_QUOTA/);
+  // Development mode, a launcher, a folder of its own and no socket: the shell is allowed, and the boot goes on to what this test cannot open.
   await assert.rejects(boot(base, { views, launcher, dstackSocket: nowhere }), (error: Error) => !/SA_SHELL/.test(error.message));
   const off = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: "/dev/null/data" });
   await assert.rejects(boot(off, { views, dstackSocket: socket }), (error: Error) => !/SA_SHELL/.test(error.message), "off, nothing is refused");
@@ -607,7 +626,7 @@ test("a workroom past its time is destroyed and ends as a deadline, and the shel
   const end = now() + 1;
   const shell = shellTool({
     task: "task-2",
-    settings: { on: true, commands: 200, maxSeconds: 7_200 },
+    settings: shellSettings({ SA_SHELL: "1" }),
     rooms: workrooms(fakeLauncher({ run: () => ({ stdout: "one\n" }) }).launcher, { retries: [] }),
     state: { sealed: () => sealed, seal: () => void (sealed = true), bound: () => bound, bind: (instance) => void (bound = instance) },
     sent: () => 1,
@@ -727,5 +746,192 @@ test("with the container runtime hung on destroy, a run still delivers and a fai
     assert.equal(w.store.tasks.get(id)!.state, outcome);
     const closed = linesOf(w, id).filter((l) => l.type === "workroom_closed");
     assert.deepEqual(closed.map((l) => [l.why, l.destroyed]), [[outcome, null]], outcome);
+  }
+});
+
+// A workroom hire's files and a job's acceptance checks, on the worker's side.
+
+const ROWS = Buffer.from("id,amount\n1,10\n2,x\n3,30\n");
+const NOTES = Buffer.from("Column amount is in cents.\n");
+const TAR = Buffer.concat([Buffer.from("rows.txt\0"), Buffer.alloc(1015, 7)]);
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+const listed = (name: string, bytes: Buffer) => ({ name, size: bytes.length, sha256: sha256(bytes) });
+const JOB_CHAIN = { get: async () => ({ state: "in_progress" }), deliver: async () => ({ tx: { hash: "0x" } }), evidence: async () => ({ tx: { hash: "0x" } }) };
+const CHECKS = [
+  { command: "python3 /in/checks/rows.py /work/out/rows.txt", timeoutSeconds: 60 },
+  { command: "test -s /work/out/summary.txt", timeoutSeconds: 60 },
+  { command: "python3 /in/checks/slow.py", timeoutSeconds: 2 },
+];
+
+/**
+ * A workroom job whose private terms list `inputs`, held in the input pool, and `checks`. With `tamper`, the private
+ * part the desk stores is not the one whose hash the signed terms carry.
+ */
+function jobIn(w: World, files: WorkroomFiles, { inputs = [] as [string, Buffer][], checks = CHECKS, tamper = false } = {}) {
+  const id = taskIn(w, "1", { product: "job", jobId: "77" });
+  const row = w.store.quotes.get(w.store.tasks.get(id)!.quote_id)!;
+  const part: PrivateTerms = { format: "shipped-agents/terms-private/v1", salt: `0x${"ab".repeat(32)}`, title: "Workroom test", brief: "Count the rows in the client's files and list the malformed ones.", docsUrl: null, uploads: [], ...(inputs.length ? { inputs: inputs.map(([name, bytes]) => listed(name, bytes)) } : {}), ...(checks.length ? { checks, evidence: EVIDENCE } : {}) };
+  const stored = tamper ? { ...part, checks: [{ command: "true", timeoutSeconds: 1 }] } : part;
+  w.store.db.prepare("update quotes set terms = ?, private = ? where id = ?").run(JSON.stringify({ ...JSON.parse(row.terms), private: privateHash(part) }), canonical(stored), row.id);
+  for (const [at, [, bytes]] of inputs.entries()) {
+    const writer = files.inputs.writer(row.id, at, bytes.length);
+    writer.write(bytes);
+    writer.finish();
+  }
+  return { id, quote: row.id, termsHash: row.terms_hash };
+}
+
+/** What the agent ran in a build workroom, and what the checks get, as the fake supervisor answers. */
+function checkRunner() {
+  return fakeLauncher({
+    pack: () => ({ bytes: TAR, entries: 2 }),
+    run: (command, kind): Command => {
+      if (kind === "build") return { stdout: "4 /in/rows.csv\n" };
+      if (command === CHECKS[0]!.command) return { stdout: "3 rows, 1 malformed\n" };
+      if (command === CHECKS[1]!.command) return { exit: 1, stderr: "missing\n" };
+      return { timedOut: true };
+    },
+  });
+}
+
+test("a workroom job: its files reach /in, the prompt names them by name and size alone, and the checks run in a fresh workroom on the delivered files", BOUNDED, async () => {
+  const w = await world();
+  agentIn(w, "1", JOB_CHAIN);
+  const launcher = checkRunner();
+  const m = model((n) => (n === 0 ? [use("shell", { command: "wc -l /in/rows.csv" })] : [deliver()]));
+  const { worker, files } = workerIn(w, m.driver, { launcher });
+  const { id, quote, termsHash } = jobIn(w, files!, { inputs: [["rows.csv", ROWS], ["notes.txt", NOTES]] });
+  await worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+
+  // The prompt names each file by name and size, and holds no hash and no check.
+  const prompt = JSON.stringify(m.requests[0]);
+  assert.match(prompt, /The client's files are in your workroom's \/in, read-only: rows\.csv \(24 bytes\), notes\.txt \(27 bytes\)\./);
+  assert.match(prompt, /They are in \/in\/checks in your workroom\./);
+  for (const request of m.requests) {
+    const text = JSON.stringify(request);
+    for (const hash of [sha256(ROWS), sha256(NOTES)]) assert.ok(!text.includes(hash), "no file's hash reaches the model");
+    for (const c of CHECKS) assert.ok(!text.includes(c.command), "no check reaches the model unless it reads one");
+  }
+
+  // The build workroom gets the files, then the checks; the acceptance one is fresh and gets the files and the archive.
+  const [build, acceptance] = launcher.opened;
+  assert.deepEqual(launcher.opened.map((o) => o.kind), ["build", "acceptance"]);
+  assert.notEqual(build!.instance, acceptance!.instance);
+  assert.deepEqual(build!.supervisor.seen.puts.map((p) => p.name), ["rows.csv", "notes.txt", "checks/1", "checks/2", "checks/3"]);
+  assert.deepEqual(build!.supervisor.seen.puts.slice(2).map((p) => p.bytes.toString("utf8")), CHECKS.map((c) => c.command));
+  assert.deepEqual(acceptance!.supervisor.seen.puts.map((p) => [p.name, p.bytes]), [["rows.csv", ROWS], ["notes.txt", NOTES]]);
+  assert.deepEqual(acceptance!.supervisor.seen.unpacked, [TAR], "the delivered files, exactly as archived");
+  assert.deepEqual(acceptance!.supervisor.seen.commands, CHECKS.map((c) => c.command), "the checks alone, in order: none of the agent's commands");
+
+  // The record: the archive, then the checks with pass and fail, a check past its time a fail.
+  const lines = openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines();
+  const archive = lines.find((l) => l.type === "archive")!;
+  assert.deepEqual(archive.type === "archive" && [archive.instance, archive.size, archive.sha256, archive.entries], [build!.instance, TAR.length, sha256(TAR), 2]);
+  const checks = lines.find((l) => l.type === "checks")!;
+  assert.ok(checks.type === "checks");
+  assert.equal(checks.termsHash, termsHash);
+  assert.equal(checks.instance, acceptance!.instance);
+  assert.deepEqual(checks.results.map((r) => [r.position, r.pass, r.exit, r.timedOut]), [[1, true, 0, false], [2, false, 1, false], [3, false, null, true]]);
+  assert.equal(checks.why, undefined);
+  assert.deepEqual(lines.filter((l) => l.type === "workroom").map((l) => l.type === "workroom" && [l.instance, l.role ?? "build"]), [[build!.instance, "build"], [acceptance!.instance, "checks"]]);
+
+  // The report says what the record shows, beside the line on what the workroom reported, and what the checks decide.
+  const report = JSON.parse(w.store.tasks.get(id)!.report!) as { deliverable: Deliverable; salt: Hash };
+  assert.deepEqual(report.deliverable.workroom, {
+    record: "The record shows every command the desk ran and what it printed during this run; rerunning may differ, and the work is checked by your own tests on the delivered files.",
+    reported: "Exit codes, signals and timings in the record are as the workroom reported them.",
+    files: { size: TAR.length, sha256: sha256(TAR), entries: 2, skipped: 0 },
+    filesNote: null,
+    checks: { evidence: "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment.", results: [{ position: 1, pass: true }, { position: 2, pass: false }, { position: 3, pass: false }], note: null },
+  });
+
+  // The archive stays for the report; the client's files and the room the work held go with the work.
+  assert.equal(files!.archives.has(id), true);
+  assert.equal(files!.archives.held(id), false);
+  assert.equal(files!.inputs.quotes().includes(quote), false);
+});
+
+test("step one shows a workroom job's counts and salted hashes alone, which the parties can match and nobody can guess", BOUNDED, async () => {
+  const w = await world();
+  agentIn(w, "1", JOB_CHAIN);
+  const m = model((n) => (n === 0 ? [use("shell", { command: "wc -l /in/rows.csv" })] : [deliver()]));
+  const { worker, files } = workerIn(w, m.driver, { launcher: checkRunner() });
+  const { id } = jobIn(w, files!, { inputs: [["rows.csv", ROWS]] });
+  await worker.tick();
+  const served = w.store.tasks.get(id)!.report!;
+  const report = JSON.parse(served) as { salt: Hash; transcript: { type: string; results?: CheckRecord[] }[] };
+  const step = deliveryOf(served, null);
+  const salted = (bytes: Hex) => keccak256(concat([report.salt, bytes]));
+  const ran = report.transcript.find((l) => l.type === "checks")!.results!;
+  assert.deepEqual(step.workroom, {
+    commands: 1,
+    workrooms: 2,
+    archive: salted(`0x${sha256(TAR)}`),
+    checks: ran.map((r) => ({ position: r.position, pass: r.pass, command: salted(stringToHex(r.command)), output: salted(`0x${r.stdout!.sha256}${r.stderr!.sha256}`) })),
+  });
+  for (const c of step.workroom!.checks) {
+    const command = CHECKS[c.position - 1]!.command;
+    assert.notEqual(c.command, keccak256(stringToHex(command)), "unsalted, a short command could be confirmed by a guess");
+    assert.notEqual(c.command.slice(2), sha256(Buffer.from(command)));
+  }
+  const text = JSON.stringify(step);
+  for (const c of CHECKS) assert.ok(!text.includes(c.command), "no check command in step one");
+  assert.ok(!text.includes("rows.csv") && !text.includes(sha256(ROWS)), "nor a file's name or hash");
+  assert.deepEqual(Object.keys(step.workroom!).sort(), ["archive", "checks", "commands", "workrooms"]);
+  assert.deepEqual(checkDelivery(canonical(step), served), []);
+  const altered = JSON.parse(served) as { transcript: { type: string; results?: CheckRecord[] }[] };
+  altered.transcript.find((l) => l.type === "checks")!.results![1]!.pass = true;
+  assert.ok(checkDelivery(canonical(step), JSON.stringify(altered)).some((p) => /workroom, files and checks/.test(p)), "a report whose checks differ from step one's fails the match");
+
+  const row = w.store.tasks.get(id)!;
+  const expected = { task: { id, product: row.product, agentId: row.agent_id, client: row.client, jobId: row.job_id, engagementId: row.engagement_id } };
+  const workroomCheck = (raw: string) => offlineChecks(raw, envelopeOf(served), expected).checks.find((c) => c.name === "workroom")!;
+  assert.equal(workroomCheck(served).ok, true, workroomCheck(served).detail);
+  const claimed = JSON.parse(served) as { deliverable: Deliverable };
+  claimed.deliverable.workroom!.files!.sha256 = "0".repeat(64);
+  claimed.deliverable.workroom!.checks!.results[0]!.pass = !claimed.deliverable.workroom!.checks!.results[0]!.pass;
+  assert.match(workroomCheck(JSON.stringify(claimed)).detail, /differs from the record in the delivered files and the acceptance checks/);
+});
+
+test("a stored private part that does not hash to the signed terms runs no check, and the report says the checks were not run", BOUNDED, async () => {
+  const w = await world();
+  agentIn(w, "1", JOB_CHAIN);
+  const launcher = checkRunner();
+  const m = model((n) => (n === 0 ? [use("shell", { command: "wc -l /in/rows.csv" })] : [deliver()]));
+  const { worker, files } = workerIn(w, m.driver, { launcher });
+  const { id } = jobIn(w, files!, { inputs: [["rows.csv", ROWS]], tamper: true });
+  await worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.deepEqual(launcher.opened.map((o) => o.kind), ["build"], "no acceptance workroom");
+  assert.deepEqual(launcher.opened[0]!.supervisor.seen.puts.map((p) => p.name), ["rows.csv"], "and no check in /in/checks");
+  const why = "The checks the desk holds do not match the terms you signed, so none was run.";
+  const deliverable = (JSON.parse(w.store.tasks.get(id)!.report!) as { deliverable: Deliverable }).deliverable;
+  assert.deepEqual(deliverable.workroom!.checks, { evidence: EVIDENCE, results: [], note: `The acceptance checks could not be run (neither passed nor failed). ${why}` }, "nothing of checks the client did not sign is named");
+});
+
+test("a workroom hire waits for a free slot and for room for its delivery, each taken before its workroom opens", BOUNDED, async () => {
+  for (const wait of ["slot", "room"] as const) {
+    const w = await world();
+    agentIn(w, "1");
+    agentIn(w, "2");
+    const first = taskIn(w, "1");
+    const second = taskIn(w, "2");
+    const launcher = fakeLauncher(wait === "slot" ? { slots: 1 } : {});
+    const env: Record<string, string> = wait === "room" ? { SA_SHELL_ARCHIVE_MAX: "1", SA_SHELL_ARCHIVE_QUOTA: "2" } : {};
+    const m = model((n) => (n === 0 ? [use("shell", { command: "ls /in" })] : [deliver()]));
+    const { worker, files } = workerIn(w, m.driver, { launcher, env });
+    const heldAtOpen: boolean[] = [];
+    const open = launcher.launcher.open;
+    launcher.launcher.open = (task, signal, options) => (heldAtOpen.push(files!.archives.held(task)), open(task, signal, options));
+    await worker.tick();
+    const states = [first, second].map((id) => w.store.tasks.get(id)!.state);
+    assert.equal(states.filter((s) => s === "delivered").length, 1, `${wait}: one delivered`);
+    const waiting = states[0] === "working" ? first : second;
+    assert.equal(launcher.opened.length, 1, `${wait}: the other's workroom never opened`);
+    assert.deepEqual(linesOf(w, waiting), [], `${wait}: the other never started`);
+    await worker.tick();
+    assert.deepEqual([first, second].map((id) => w.store.tasks.get(id)!.state), ["delivered", "delivered"], `${wait}: it starts once the first is done`);
+    assert.deepEqual(heldAtOpen, [true, true], `${wait}: the room for a delivery is taken before the workroom opens`);
   }
 });

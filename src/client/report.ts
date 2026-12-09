@@ -139,6 +139,18 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
           : `The transcript's ${report.transcript.length} lines chain from the brief to the delivery.`,
   );
 
+  if (d.workroom) {
+    const archive = report.transcript.findLast((l) => l.type === "archive");
+    const ran = report.transcript.findLast((l) => l.type === "checks");
+    const files = archive?.type === "archive" && archive.sha256 !== null ? { size: archive.size, sha256: archive.sha256, entries: archive.entries, skipped: archive.skipped } : null;
+    const results = ran?.type === "checks" ? ran.results.map((r) => ({ position: r.position, pass: r.pass })) : null;
+    const off = [
+      canonical(d.workroom.files) !== canonical(files) && "the delivered files",
+      d.workroom.checks && results && canonical(d.workroom.checks.results) !== canonical(results) && "the acceptance checks",
+    ].filter(Boolean);
+    add("workroom", off.length === 0, off.length ? `The deliverable's workroom section differs from the record in ${off.join(" and ")}.` : "The deliverable's files and check results are the ones the record holds.");
+  }
+
   const data = attestedData(report.deliverableHash, head.hash);
   add("attestation", report.attestation.reportData === data, report.attestation.reportData === data ? "The attestation's report data covers this deliverable and this transcript." : "The attestation's report data covers another deliverable or transcript.");
 

@@ -91,6 +91,9 @@ export interface Words {
   brief: string;
   docsUrl: string | null;
   uploads: { name: string; hash: string }[];
+  /** A workroom hire's files and a workroom job's acceptance checks: empty when it names none. */
+  inputs: { name: string; size: number; sha256: string }[];
+  checks: { command: string; timeoutSeconds: number }[];
 }
 
 /**
@@ -100,12 +103,12 @@ export interface Words {
  */
 export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const terms = quote.terms;
-  if (terms.format === "shipped-agents/terms/v1") return { title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, uploads: terms.uploads ?? [] };
+  if (terms.format === "shipped-agents/terms/v1") return { title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, uploads: terms.uploads ?? [], inputs: [], checks: [] };
   const part = quote.private ?? fail("terms", "The quote holds no private part, so the brief and title it was made for cannot be checked. Nothing was signed; ask for a new quote.");
   const parsed = privateTermsSchema.safeParse(part);
-  if (!parsed.success || !privateFits(terms.product, parsed.data)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
+  if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads };
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [] };
 }
 
 /**
@@ -147,6 +150,14 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   const renewing = request.product === "seat" && request.agentId !== undefined;
   const drawn = (f: unknown) => f === undefined || (!!f && typeof f === "object" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(String((f as { seed?: unknown }).seed)) && Number.isInteger((f as { version?: unknown }).version));
   if (renewing ? !drawn(terms.figure) : canonical(terms.figure ?? null) !== canonical(request.figure ?? null)) fail("request", "The agent's figure in the quote is not the one your build drew. Nothing was signed.");
+  if (request.product !== "seat") {
+    const asked = request.workroom === true;
+    if ((terms.workroom === true) !== asked) fail("request", asked ? "You asked for a workroom and the quote has none. Nothing was signed." : "The quote puts the work in a workroom, which you did not ask for. Nothing was signed.");
+    const files = (list: readonly { name: string; size: number; sha256: string }[] | undefined) => canonical((list ?? []).map((f) => ({ name: f.name, size: f.size, sha256: f.sha256.toLowerCase() })));
+    if (files(words.inputs) !== files(request.inputs)) fail("request", "The files in the quote are not the ones you listed. Nothing was signed.");
+    const tests = (list: readonly { command: string; timeoutSeconds: number }[] | undefined) => canonical((list ?? []).map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })));
+    if (tests(words.checks) !== tests(request.product === "job" ? request.checks : undefined)) fail("request", "The acceptance checks in the quote are not the ones you wrote. Nothing was signed.");
+  }
   const visibility = request.visibility ?? "parties";
   if (terms.visibility !== visibility) fail("visibility", `The quote makes the report ${terms.visibility === "public" ? "public" : "readable by its parties only"}, and you asked for ${visibility}. Nothing was signed.`);
 

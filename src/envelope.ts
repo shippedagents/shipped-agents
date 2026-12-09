@@ -22,6 +22,21 @@ export interface Deliverable {
   transcriptHead: Hash;
   ledgerHead: Hash;
   deliveredAt: number;
+  /** A workroom hire's: what its record shows, the files it delivered and a job's acceptance checks. */
+  workroom?: WorkroomPart;
+}
+
+/** What a workroom hire's report says of its record, its delivered files and a job's acceptance checks. */
+export interface WorkroomPart {
+  /** The record's sentence, and beside it the line on what the workroom itself reported. */
+  record: string;
+  reported: string;
+  /** The files the agent left in /work/out, as one archive: its size, sha256 and entries. Null when none are attached. */
+  files: { size: number; sha256: string; entries: number; skipped: number } | null;
+  /** Why the files are not attached, when the agent left some that could not be. */
+  filesNote: string | null;
+  /** A job's acceptance checks, each by its place in the terms (passed, failed, or null when not run), and what they decide. */
+  checks?: { evidence: string; results: { position: number; pass: boolean | null }[]; note: string | null };
 }
 
 /**

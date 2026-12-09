@@ -43,6 +43,12 @@ const REFUSED: Record<string, string> = {
   not_taking_work: "This wallet gets no new quotes",
   not_invited: "This wallet is not invited yet",
   invite_refused: "This invite cannot be used",
+  inputs_missing: "Your files have not reached the desk",
+  workroom_unavailable: "This desk does not offer workrooms",
+  wallet_files_full: "Too many files are waiting",
+  no_room: "The desk has no room for files right now",
+  uploading: "This file is on its way already",
+  no_files: "No files to download",
 };
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
@@ -52,6 +58,8 @@ export function problemOf(error: unknown): Problem {
   if (error instanceof Declined) return { kind: "declined", title: "Stopped before signing", detail: "Nothing was signed or paid.", wait: null, code: "declined" };
   if (code !== null && WALLET[code]) return { kind: code === 4001 ? "declined" : "wallet", ...WALLET[code]!, wait: null, code: `wallet_${code}` };
   if (error instanceof QuoteExpired) return { kind: "expired", ...DESK.quote_expired!, wait: null, code: error.code };
+  // Files are checked after the signature, so for them the detail says what was and was not sent.
+  if (error instanceof CheckFailed && error.check === "files") return { kind: "check", title: "Your files were not sent", detail: error.message, wait: null, code: error.check };
   if (error instanceof CheckFailed) return { kind: "check", title: "A check failed, so nothing was signed", detail: error.message, wait: null, code: error.check };
   if (error instanceof OverLimit) return { kind: "check", title: "Over your limit", detail: error.message, wait: null, code: error.code };
   if (error instanceof RateLimited) return { kind: "busy", title: "Too many requests", detail: `The desk asked to wait${error.retryAfter ? ` ${error.retryAfter} seconds` : ""} before trying again. Nothing was charged.`, wait: error.retryAfter, code: error.code };
@@ -60,6 +68,8 @@ export function problemOf(error: unknown): Problem {
     if (error.code === "no_agent") return { kind: "busy", ...DESK.no_agent!, wait, code: error.code };
     // The engagement is recorded and the job could not open on it, so this quote is spent: only a new one goes on.
     if (error.code === "not_opened") return { kind: "expired", title: "The job could not be opened", detail: error.message, wait: null, code: error.code };
+    // The desk's own words name the upload route; the page sends the files itself when the client continues.
+    if (error.code === "inputs_missing") return { kind: "desk", title: REFUSED.inputs_missing!, detail: "The hire stopped before it was recorded, and nothing was charged. Continue to send your files again.", wait, code: error.code };
     return { kind: error.status === 503 ? "busy" : "desk", title: REFUSED[error.code] ?? "The desk said no", detail: error.message, wait, code: error.code };
   }
   if (error instanceof Unreachable) return { kind: "network", title: "The desk could not be reached", detail: "Check your connection and try again. Trying again is safe: nothing is signed or paid twice.", wait: null, code: error.code };

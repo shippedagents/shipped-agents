@@ -8,6 +8,7 @@ export const CHECKS: { name: string; label: string; short: string; establishes: 
   { name: "delivery", short: "step one", label: "Holds what step one counted", establishes: "The report is the one step one binds, and holds every count step one showed, section by section." },
   { name: "deliverable", short: "the deliverable's hash", label: "The deliverable is unchanged", establishes: "The deliverable hashes to the value the attestation covers." },
   { name: "transcript", short: "the work log", label: "The work log is complete", establishes: "Every line of the work log chains from the brief to the delivery, with nothing dropped, reordered or edited." },
+  { name: "workroom", short: "the workroom section", label: "The workroom section matches the work log", establishes: "The delivered files and the check results the deliverable gives are the ones the work log records." },
   { name: "attestation", short: "the attestation", label: "The attestation covers this report", establishes: "The attestation's report data is made from this deliverable and this work log." },
   { name: "task", short: "the task it names", label: "It is this task's report", establishes: "The report names this task, its client and its agent." },
   { name: "terms", short: "the terms it names", label: "Made under the terms signed", establishes: "The report names the terms the client signed." },

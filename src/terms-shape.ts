@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CHECK_SECONDS_MAX, CHECKS_MAX, EVIDENCE, INPUT_BYTES_MAX, INPUT_FILES_MAX } from "./workroom/wording.ts";
 
 /**
  * The terms' shapes, apart from the rest of the API's so the clients' quote check, which runs in a browser too, loads
@@ -81,6 +82,25 @@ export const termsV2Schema = z
 
 export const termsSchema = z.discriminatedUnion("format", [termsV1Schema, termsV2Schema]);
 
+/** A file's name in a workroom's /in: letters, digits, dots, dashes and underscores, never `..`, and never `checks`, where the checks go. */
+export const inputName = z
+  .string()
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/, "Name each file with letters, digits, dots, dashes and underscores, starting with a letter or digit, in at most 100 characters.")
+  .refine((name) => !name.includes("..") && name !== "checks", "A file's name cannot hold two dots in a row, or be checks.");
+
+/** The client's files for a workroom, each by name, size in bytes and sha256: the agent finds them in /in. */
+export const inputsSchema = z
+  .array(z.strictObject({ name: inputName, size: z.number().int().min(0).max(INPUT_BYTES_MAX), sha256: z.string().regex(/^[0-9a-f]{64}$/, "Give each file's sha256 as 64 lowercase hex characters.") }))
+  .max(INPUT_FILES_MAX, `Bring at most ${INPUT_FILES_MAX} files.`)
+  .refine((list) => new Set(list.map((f) => f.name)).size === list.length, "Name each file once.")
+  .refine((list) => list.reduce((sum, f) => sum + f.size, 0) <= INPUT_BYTES_MAX, "The files come to more than 255 MiB in all.");
+
+/** A job's acceptance checks: each a command run on the delivered files, and the seconds it may take. */
+export const checksSchema = z
+  .array(z.strictObject({ command: z.string().min(1).max(16_000), timeoutSeconds: z.number().int().min(1).max(CHECK_SECONDS_MAX) }))
+  .min(1)
+  .max(CHECKS_MAX, `Name at most ${CHECKS_MAX} checks.`);
+
 export const privateTermsSchema = z
   .strictObject({
     format: z.literal("shipped-agents/terms-private/v1"),
@@ -89,8 +109,19 @@ export const privateTermsSchema = z
     brief: z.string().min(1).max(1_500),
     docsUrl: nullable(z.url({ protocol: /^https$/ })).describe("A run's docs address; null for a job or a seat."),
     uploads: z.array(z.strictObject({ name: skillId, hash: hash32 })).max(20).describe("A seat's own skills by name and hash; empty for a job or a run."),
+    inputs: inputsSchema.optional().describe("A workroom hire's files, each by name, size and sha256: the client uploads each before accepting, and the agent reads them in /in. Absent when it brings none."),
+    checks: checksSchema.optional().describe("A workroom job's acceptance checks, each a command and its timeout: once the agent delivers, the desk runs each on the delivered files in a fresh workroom, and records whether it passed. Absent when the job names none."),
+    evidence: z.literal(EVIDENCE).optional().describe("With checks, and only then: what they decide."),
   })
-  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address and a seat's own skills. Its keccak256, as canonical JSON, is the terms' private.");
+  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private.");
 
-/** Whether a private part holds only what its product takes: a docs address for a run alone, own skills for a seat alone. */
-export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[] }) => (product === "run") === (part.docsUrl !== null) && (product === "seat" || part.uploads.length === 0);
+/**
+ * Whether a private part holds only what its hire takes: a docs address for a run alone, own skills for a seat alone,
+ * files for a workroom hire alone, and acceptance checks, with what they decide, for a workroom job alone.
+ */
+export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string }, workroom = false) =>
+  (product === "run") === (part.docsUrl !== null) &&
+  (product === "seat" || part.uploads.length === 0) &&
+  (workroom || part.inputs === undefined) &&
+  ((product === "job" && workroom) || part.checks === undefined) &&
+  (part.checks !== undefined) === (part.evidence !== undefined);

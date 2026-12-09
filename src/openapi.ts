@@ -57,6 +57,8 @@ export interface Route {
   params?: Record<string, z.ZodType>;
   query?: z.ZodObject;
   body?: z.ZodType;
+  /** A body of raw bytes, not JSON: what it holds. */
+  bytes?: string;
   responses: Record<number, Response>;
 }
 
@@ -135,7 +137,7 @@ export const ROUTES: Route[] = [
     tag: "hire",
     params: { id: uuid },
     body: signatureBody,
-    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need. Nothing was recorded."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: { description: "The desk is paused and takes no new work (paused), the agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.", schema: unavailableSchema } },
+    responses: { 201: { description: "The engagement is recorded and the job is open to fund. A repeated request gets the same task.", schema: acceptedSchema }, 202: { description: "The job is still being opened. Follow the task.", schema: acceptedSchema }, 400: problem("Not a job quote, or a bad body."), 401: problem("Not the client's signature."), 403: problem("This wallet gets no new work."), 404: problem("No quote has that id."), 409: problem("The quote was used, a catalog skill it names is no longer offered at its version, the client's wallet holds less USDG than this job and its other unfunded jobs need, or a workroom job's files were not all uploaded first (inputs_missing). Nothing was recorded."), 410: problem("The quote expired."), 422: problem("The brief was declined. Nothing was recorded or charged."), ...takenUp, 503: { description: "The desk is paused and takes no new work (paused), the agent cannot take the job right now, the brief could not be reviewed now, or the chain could not be read. When work the agent already took on keeps it busy, earliestDeadline names the earliest deadline it could take.", schema: unavailableSchema } },
   },
   {
     method: "post",
@@ -153,7 +155,7 @@ export const ROUTES: Route[] = [
       402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
       403: problem("This wallet gets no new work."),
       404: problem("No quote has that id."),
-      409: problem("The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, or a seat's own skills its terms name were not sent first (skills_not_staged)."),
+      409: problem("The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, a seat's own skills its terms name were not sent first (skills_not_staged), or a workroom run's files were not all uploaded first (inputs_missing)."),
       410: problem("The quote expired."),
       ...takenUp,
       422: problem("The brief was declined."),
@@ -170,6 +172,15 @@ export const ROUTES: Route[] = [
     auth: "wallet",
     params: { id: uuid },
     responses: { 200: { description: "The report, exactly as hashed." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this report (not_a_party); or, for a job delivered in two steps, the report is sealed until the chain shows the work accepted (sealed), with the reason."), 404: problem("No report yet."), ...unchecked },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/files",
+    summary: "The files a workroom hire delivered from /work/out, as one tar: regular files and folders, sorted by name, owner 0 and time 0. Its sha256 is the one the report's workroom.files names. Same reading rule as the report, and deleted with it.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: { 200: { description: "The tar, streamed.", media: "binary" }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read these files (not_a_party), or the report they come with is sealed until the chain shows the work accepted (sealed)."), 404: problem("No report yet, or this task delivered no files (no_files)."), ...unchecked },
   },
   {
     method: "get",
@@ -251,6 +262,23 @@ export const ROUTES: Route[] = [
   { method: "get", path: "/v1/seats/:agentId/notes/:name", summary: "One note as Markdown.", tag: "seats", auth: "seat", params: { agentId, name: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/) }, responses: { 200: { description: "The note.", media: "markdown" }, ...holderRead, 409: problem("The note's stored copy can no longer be opened (note_unreadable). Remove it; the agent can write it again.") } },
   { method: "post", path: "/v1/seats/:agentId/notes/:name/delete", summary: 'Remove one note from the notebook, such as one that can no longer be opened. Sign hashJson({ action: "note.delete", name }).', tag: "seats", params: { agentId, name: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,79}$/) }, body: signedOnly, responses: { 200: { description: "Removed.", schema: z.strictObject({ deleted: z.string() }) }, ...holderAct } },
   { method: "get", path: "/v1/seats/:agentId/notebook", summary: "The whole notebook as one Markdown document.", tag: "seats", auth: "seat", params: { agentId }, responses: { 200: { description: "Every note.", media: "markdown" }, ...holderRead } },
+  {
+    method: "put",
+    path: "/v1/quotes/:id/inputs/:name",
+    summary: "Upload one of the files a workroom quote's private terms list, by the name they give it, before you accept or pay. The desk reads no more than the size the terms name, checks the size and sha256 as it reads, and keeps the file sealed until the hire's work is over; a quote that lapses unaccepted loses its files. No signature: only the bytes whose hash the terms name are taken, and your signature on the terms covers that hash. A file already stored answers at once. A wallet holds at most 256 MiB of files across its quotes not yet accepted.",
+    tag: "hire",
+    params: { id: uuid, name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/) },
+    bytes: "The file's bytes, exactly; Content-Length, when sent, must be the size the terms name.",
+    responses: {
+      201: { description: "Stored, or stored already.", schema: z.strictObject({ name: z.string(), size: z.number().int(), sha256: z.string(), stored: z.literal(true) }) },
+      400: problem("The quote's terms name no files (no_inputs)."),
+      404: problem("No quote has that id, or its terms name no file by that name (not_in_terms)."),
+      409: problem("The hire is accepted, so its files are fixed (quote_used), or this file is being uploaded already (uploading)."),
+      410: problem("The quote expired."),
+      422: problem("The bytes are not the file the terms name: another size, or another sha256 (file_mismatch); nothing was kept. Or this wallet already has 256 MiB of files on quotes not yet accepted (wallet_files_full)."),
+      507: problem("No room for this file now (no_room). Nothing was kept; try again later."),
+    },
+  },
   {
     method: "post",
     path: "/v1/quotes/:id/skills",
@@ -372,6 +400,7 @@ export function openapi(config: Pick<Config, "publicUrl">) {
         ...(route.auth ? { security: [{ [route.auth]: [] }] } : {}),
         ...(parameters.length ? { parameters } : {}),
         ...(route.body ? { requestBody: { required: true, content: { "application/json": { schema: schemaOf(route.body, "input") } } } } : {}),
+        ...(route.bytes ? { requestBody: { required: true, description: route.bytes, content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } } } : {}),
         responses: Object.fromEntries(
           Object.entries(responses).map(([status, r]) => [status, { description: r.description, ...(r.schema || r.media ? { content: { [MEDIA[r.media ?? "json"]]: r.schema ? { schema: r.schema === errorSchema ? { $ref: "#/components/schemas/Error" } : schemaOf(r.schema, "output") } : {} } } : {}) }]),
         ),

@@ -135,7 +135,7 @@ export async function serveDesk(config: Config, options: DeskOptions = {}) {
  */
 export async function workroomLauncher(config: Config, { log = openLogger({ base: { service: "shipped-agents" } }), docker }: { log?: Logger; docker?: string } = {}): Promise<Pick<DeskOptions, "launcher">> {
   const shell = shellSettings(config.env);
-  if (shellRefusal({ settings: shell, dev: config.dev, cvm: existsSync(DSTACK_SOCKET), launcher: true }) || !shell.on) return {};
+  if (shellRefusal({ settings: shell, dev: config.dev, cvm: existsSync(DSTACK_SOCKET), launcher: true, dataDir: config.dataDir }) || !shell.on) return {};
   const settings = dockerSettings(config.env);
   if (!settings.image) throw new Error("SA_SHELL=1 needs SA_SHELL_IMAGE: the workroom image, pinned by digest.");
   const launcher = dockerLauncher({ image: settings.image, slots: settings.slots, uidBase: settings.uidBase, desk: deskId(config.dataDir), ...(docker ? { docker } : {}), log: (text, level = "info") => log[level](text) });

@@ -1,0 +1,50 @@
+/**
+ * What a workroom hire's client reads about the record, the checks and what went wrong, word for word wherever it is
+ * shown: the report, the envelope, the terms, the task page, the CLI. No Node-only import, for the web app.
+ */
+
+/** The record's sentence: all a workroom hire claims of its record, in the report and wherever the record is described. */
+export const RECORD = "The record shows every command the desk ran and what it printed during this run; rerunning may differ, and the work is checked by your own tests on the delivered files.";
+
+/** Beside the record's sentence, wherever it appears. */
+export const REPORTED = "Exit codes, signals and timings in the record are as the workroom reported them.";
+
+/** What a job's acceptance checks decide, in its terms and its report. */
+export const EVIDENCE = "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment.";
+
+/** Why a task fails when its workroom never started. */
+export const NEVER_STARTED = "The workroom for this work could not be started, so the agent could not do the work.";
+
+/** Why a task fails when its workroom was lost with the files in it. */
+export const LOST = "The workroom failed during the work and its files could not be recovered, so the agent could not finish. The commands that ran are in the record.";
+
+/** The delivered files, when they were over the archive's limit. */
+export const overCap = (maxBytes: number) => `The delivered files were over the ${mib(maxBytes)} limit and are not attached.`;
+
+/** Acceptance checks that could not be run, with the reason from the failure cases. */
+export const checksNotRun = (reason: string) => `The acceptance checks could not be run (neither passed nor failed). ${reason}`;
+
+/** Some of a job's acceptance checks ran and some could not, with the reason. */
+export const someNotRun = (reason: string) => `Some acceptance checks could not be run (neither passed nor failed). ${reason}`;
+
+/** The most input files one hire takes, and their size in all: the workroom keeps a little of its 256 MiB for the checks. */
+export const INPUT_FILES_MAX = 20;
+export const INPUT_BYTES_MAX = 255 * 1024 * 1024;
+/** What a client wallet may hold in input files across its quotes not yet accepted. */
+export const WALLET_INPUT_BYTES = 256 * 1024 * 1024;
+/** The most acceptance checks a job names, and the longest one may run. */
+export const CHECKS_MAX = 5;
+export const CHECK_SECONDS_MAX = 600;
+
+/** A size in MiB as the client reads it: "256 MiB", "1.5 MiB". */
+export function mib(bytes: number): string {
+  const n = bytes / (1024 * 1024);
+  return `${Number.isInteger(n) ? n : n.toFixed(1)} MiB`;
+}
+
+/** A file's size as the client reads it, in bytes, KiB or MiB. */
+export function sizeText(bytes: number): string {
+  if (bytes < 1024) return `${bytes} ${bytes === 1 ? "byte" : "bytes"}`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10 * 1024 ? 1 : 0)} KiB`;
+  return `${(bytes / (1024 * 1024)).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MiB`;
+}

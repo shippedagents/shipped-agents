@@ -107,13 +107,15 @@ export interface DeskDeps {
   run?: { maxSeconds: number; margin: number };
   /** The client's own skills a seat quote names whose files the desk has not been sent. */
   unstaged?: (quoteId: string) => string[];
+  /** Why a workroom quote cannot be accepted or paid yet: files its terms name that the desk has not received. */
+  inputsUnsent?: (quoteId: string, route: "accept" | "pay") => string | null;
   /** The operator's pause (src/pause.ts): while it is on, no new quote, accept or paid hire is taken. */
   pause?: Pick<Pause, "refuse">;
   /** Invite only (src/invites.ts): refuses a wallet not on the list while SA_INVITE_ONLY is on. */
   invited?: (wallet: string) => void;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], pause = { refuse: () => {} }, invited = () => {} }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {} }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -292,6 +294,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!renewal(row)) invited(message.client);
     admit(message.client);
     stillOffered(termsOfRow(row));
+    // A workroom hire starts with every file its terms name, so none is accepted or paid for with some missing.
+    const unsent = inputsUnsent(quoteId, route);
+    if (unsent) throw new DeskError(409, "inputs_missing", unsent);
     return { row, message, prior: null };
   }
 
