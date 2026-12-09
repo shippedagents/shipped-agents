@@ -781,7 +781,7 @@ export function createClient(options: ClientOptions = {}) {
     const { task, raw, envelopeRaw, deliveryRaw } = await readRaw(taskId, headers);
     const f = await facts();
     const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw });
-    if (!offline.report) return { verdict: verdictOf(offline.checks, [], []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
+    if (!offline.report) return { verdict: verdictOf(offline.checks, offline.notChecked, []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
     let ledger: PublicClient | null = null;
     try {
       ledger = chain();
@@ -793,7 +793,7 @@ export function createClient(options: ClientOptions = {}) {
       ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw }) : { checks: [], notChecked: [], warnings: [] },
       runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks(offline.report!, { evidence, verifyQuote: options.verifyQuote, allowUnattested })),
     ]);
-    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
     return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
   }
 
