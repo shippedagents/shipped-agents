@@ -53,7 +53,7 @@
       <id>
         <uid>9200005</uid>
         <idType>Digital Currency Address - ETH</idType>
-        <idNumber>0xa11ce000000000000000000000000000000a11</idNumber>
+        <idNumber>0xa11ce0000000000000000000000000000000a11</idNumber>
       </id>
     </idList>
     <akaList>
@@ -124,6 +124,21 @@
         <uid>9200013</uid>
         <idType>Digital Currency Address - ETH</idType>
         <idNumber>0xA11ce0000000000000000000000000000000a11c</idNumber>
+      </id>
+      <id>
+        <uid>9200015</uid>
+        <idType>Digital Currency Address - ETH</idType>
+        <idNumber>0xfeed00000000000000000000000000000000feed;</idNumber>
+      </id>
+      <id>
+        <uid>9200016</uid>
+        <idType>Digital Currency Address - USDT</idType>
+        <idNumber>0x5eed00000000000000000000000000000000beef; alt. 0x0dd0000000000000000000000000000000000dd0</idNumber>
+      </id>
+      <id>
+        <uid>9200017</uid>
+        <idType>Digital Currency Address - ETH</idType>
+        <idNumber>0xbad00000000000000000000000000000000000bad</idNumber>
       </id>
     </idList>
     <remarks>(Linked To: EXAMPLE EXCHANGE &amp; CO.)</remarks>

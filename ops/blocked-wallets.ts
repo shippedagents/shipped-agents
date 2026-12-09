@@ -6,8 +6,8 @@
 //   node --disable-warning=ExperimentalWarning ops/blocked-wallets.ts --file <SDN.XML>      read a copy downloaded before
 //
 // SDN.XML gives each digital currency address as an <id> of its <sdnEntry>, typed "Digital Currency Address - <asset>",
-// with the address as its idNumber. Every one that is an EVM address is taken, whatever asset its type names: a key on
-// the list is the same key on every EVM chain. The addresses are checksummed, kept once each and sorted, and printed on
+// with the address as its idNumber. Every EVM address an idNumber holds is taken, beside a note or a second address too,
+// whatever asset its type names: a key on the list is the same key on every EVM chain. The addresses are checksummed, kept once each and sorted, and printed on
 // stdout comma-separated, the form the desk reads. stderr says how many there are, the publication date the file gives
 // and the file's sha256, which the Sanctions List Service shows beside the file on its SDN List page.
 //
@@ -15,18 +15,23 @@
 // list with no EVM address each stop the script with a non-zero exit, and nothing on stdout.
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { getAddress, isAddress, type Address } from "viem";
+import { getAddress, type Address } from "viem";
 
 /** SDN.XML on OFAC's Sanctions List Service. The older www.treasury.gov/ofac/downloads/sdn.xml redirects here. */
 export const SDN_URL = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML";
 const NAMESPACE = "https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML";
 const DIGITAL_CURRENCY = "Digital Currency Address - ";
+// An address anywhere in the field, so one followed by a note or a second address is taken; more than 40 hex digits
+// is no address, and no prefix of it is.
+const EVM_ADDRESS = /(?<![0-9a-f])0x[0-9a-f]{40}(?![0-9a-f])/gi;
+// A value meant as an EVM address: 0x at the start of a word, which a Bitcoin bech32 address holding "0x" does not have.
+const EVM_LIKE = /(?<![0-9a-z])0x/i;
 
 export interface SanctionedWallets {
   addresses: Address[];
   /** The publication date as the file states it, MM/DD/YYYY. */
   published: string;
-  /** Digital currency addresses that start with 0x and are not EVM addresses, which no wallet can have. */
+  /** Digital currency values that hold a 0x word and no EVM address, which no wallet can have. */
   malformed: { type: string; value: string }[];
 }
 
@@ -60,8 +65,9 @@ export function sanctionedWallets(xml: string): SanctionedWallets {
     if (!type?.startsWith(DIGITAL_CURRENCY)) continue;
     listed++;
     const value = field(id!, "idNumber") ?? "";
-    if (isAddress(value, { strict: false })) found.add(getAddress(value));
-    else if (/^0x/i.test(value)) malformed.push({ type, value });
+    const held = value.match(EVM_ADDRESS) ?? [];
+    for (const address of held) found.add(getAddress(address));
+    if (!held.length && EVM_LIKE.test(value)) malformed.push({ type, value });
   }
   if (!found.size) {
     const what = listed ? "no EVM address" : `no digital currency address, typed "${DIGITAL_CURRENCY}<asset>"`;

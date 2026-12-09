@@ -20,8 +20,13 @@ import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
  */
 const FIXTURE = join(import.meta.dirname, "fixtures", "ofac", "sdn.xml");
 const sdn = readFileSync(FIXTURE, "utf8");
-const LISTED = ["0xA11ce0000000000000000000000000000000a11c", "0xb0B0000000000000000000000000000000000B0B", "0xC0FFEe000000000000000000000000000c0ffee0", "0xD00D000000000000000000000000000000000D0d", "0xe5CA1a7e00000000000000000000000000000e5C"];
-const MALFORMED = "0xa11ce000000000000000000000000000000a11";
+// The second address of a field that names two, "0x…; alt. 0x…", and one followed by a semicolon.
+const SECOND = "0x0Dd0000000000000000000000000000000000dD0";
+const BEFORE_SEMICOLON = "0xfEeD00000000000000000000000000000000fEed";
+const LISTED = [SECOND, "0x5eed00000000000000000000000000000000BEEf", "0xA11ce0000000000000000000000000000000a11c", "0xb0B0000000000000000000000000000000000B0B", "0xC0FFEe000000000000000000000000000c0ffee0", "0xD00D000000000000000000000000000000000D0d", "0xe5CA1a7e00000000000000000000000000000e5C", BEFORE_SEMICOLON];
+// 39 and 41 hex digits: no address, and neither is the 41's first 40.
+const SHORT = "0xa11ce0000000000000000000000000000000a11";
+const LONG = "0xbad00000000000000000000000000000000000bad";
 const script = (...args: string[]) => spawnSync(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "ops", "blocked-wallets.ts"), ...args], { encoding: "utf8" });
 
 let d: DeskWorld;
@@ -50,22 +55,23 @@ const refusal = async (res: Response) => [res.status, ((await res.json()) as { e
 
 test("a desk started with the list the script prints refuses a wallet on it, written in any case, and takes work from another", async () => {
   assert.deepEqual(d.config.blockedWallets, LISTED);
-  const [status, body] = await refusal(await d.post("/v1/quotes", job(LISTED[0]!.toLowerCase(), someone()), {}, "198.51.100.200"));
+  const [status, body] = await refusal(await d.post("/v1/quotes", job(SECOND.toLowerCase(), someone()), {}, "198.51.100.200"));
   assert.deepEqual([status, body.error], [403, "wallet_refused"]);
   const client = await d.client(20_000_000n);
-  const [reviewed, why] = await refusal(await d.post("/v1/quotes", job(client.address, LISTED[4]!), {}, "198.51.100.200"));
+  const [reviewed, why] = await refusal(await d.post("/v1/quotes", job(client.address, BEFORE_SEMICOLON), {}, "198.51.100.200"));
   assert.deepEqual([reviewed, why.error], [403, "wallet_refused"]);
   assert.equal((await d.post("/v1/quotes", job(client.address, someone()), {}, "198.51.100.200")).status, 201);
-  assert.deepEqual(refusals(), [[LISTED[0], "client", "quote"], [LISTED[4], "reviewer", "quote"]]);
+  assert.deepEqual(refusals(), [[SECOND, "client", "quote"], [BEFORE_SEMICOLON, "reviewer", "quote"]]);
 });
 
 test("the list is every EVM address the SDN file gives, under any asset, checksummed, once each and in order", () => {
   const { addresses, published, malformed } = sanctionedWallets(sdn);
-  // Bitcoin, Tron and Monero addresses are left out, and the address one entry lists under ETH, USDT and ETH again, in
-  // three spellings, is there once.
+  // Bitcoin, Tron and Monero addresses are left out, the address one entry lists under ETH, USDT and ETH again, in
+  // three spellings, is there once, and both addresses of a field that names two are there.
   assert.deepEqual(addresses, LISTED);
   assert.equal(published, "12/08/2026");
-  assert.deepEqual(malformed, [{ type: "Digital Currency Address - ETH", value: MALFORMED }], "no wallet can have it, and the script says so");
+  assert.deepEqual(malformed, [SHORT, LONG].map((value) => ({ type: "Digital Currency Address - ETH", value })), "no wallet can have them, and the script says so");
+  assert.ok(!addresses.some((a) => LONG.toLowerCase().startsWith(a.toLowerCase())), "41 hex digits are no address, and their first 40 are not taken for one");
   assert.deepEqual(sanctionedWallets(sdn.replaceAll("\n", "\r\n")), sanctionedWallets(sdn), "OFAC's own file ends its lines with CRLF");
 });
 
@@ -75,8 +81,9 @@ test("the script prints the setting's value on stdout, as the desk reads it, and
   assert.equal(run.stdout, `${LISTED.join(",")}\n`);
   assert.deepEqual(loadConfig({ ...DEV_PRICES, SA_BLOCKED_WALLETS: run.stdout }).blockedWallets, LISTED);
   assert.deepEqual(run.stderr.trim().split("\n"), [
-    `Left out ${MALFORMED}, listed as "Digital Currency Address - ETH": it is not an EVM address.`,
-    "5 addresses from the SDN list published 12/08/2026.",
+    `Left out ${SHORT}, listed as "Digital Currency Address - ETH": it is not an EVM address.`,
+    `Left out ${LONG}, listed as "Digital Currency Address - ETH": it is not an EVM address.`,
+    "8 addresses from the SDN list published 12/08/2026.",
     `sha256 ${createHash("sha256").update(readFileSync(FIXTURE)).digest("hex")}  ${FIXTURE}`,
   ]);
 });

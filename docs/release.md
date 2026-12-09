@@ -252,24 +252,27 @@ blocked=$(npm run -s blocked-wallets)
 
 `ops/blocked-wallets.ts` downloads `SDN.XML`, the SDN list as OFAC publishes it through its Sanctions List Service at
 `https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML` (the older address under
-`www.treasury.gov/ofac/downloads` redirects there). It takes every digital currency address on the list that is an EVM
-address, whichever asset OFAC files it under (ETH, USDT, USDC, ARB, BSC, ETC and others), since a wallet's key gives it
-the same address on every EVM chain. It prints them checksummed, once each and sorted, comma-separated: the value
-`SA_BLOCKED_WALLETS` takes. The list goes into the shell variable `blocked` and from there into the CVM's encrypted
-variables. It is not written to the release file, the compose or the repository.
+`www.treasury.gov/ofac/downloads` redirects there). It takes every EVM address the list's digital currency entries hold,
+one followed by a note or a second address included, whichever asset OFAC files it under (ETH, USDT, USDC, ARB, BSC, ETC
+and others), since a wallet's key gives it the same address on every EVM chain. It prints them checksummed, once each
+and sorted, comma-separated: the value `SA_BLOCKED_WALLETS` takes. The list goes into the shell variable `blocked` and
+from there into the CVM's encrypted variables. It is not written to the release file, the compose or the repository.
 
-On stderr it says how many addresses it found, the publication date the file gives, and the file's sha256:
+On stderr it says how many addresses it found, the publication date the file gives, and the file's sha256. The lines
+below are an example from one day's list, published 8 December 2026. A later list has its own count, date and hash, so
+never compare a run with them:
 
 ```text
 127 addresses from the SDN list published 12/08/2026.
 sha256 cd4d46bc9ffb5a989591ab870a7ffb2a76bab840d8d4d8e7a471a63a475ac3c8  https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML
 ```
 
-Compare the sha256 with the one the [SDN List page](https://sanctionslist.ofac.treas.gov/Home/SdnList) of the Sanctions
-List Service shows for `SDN.XML`. The script prints nothing on stdout and exits non-zero, with one sentence saying why,
-when the download fails, when the file is not in the format it reads or does not hold the number of entries its header
-counts, and when the list has no EVM address. A digital currency address that starts with `0x` but is not an EVM address
-is left out, and stderr names it. To read a copy downloaded before, run `npm run -s blocked-wallets -- --file SDN.XML`.
+Compare the sha256 of each run with the one the [SDN List page](https://sanctionslist.ofac.treas.gov/Home/SdnList) of
+the Sanctions List Service shows for `SDN.XML` that day. The script prints nothing on stdout and exits non-zero, with
+one sentence saying why, when the download fails, when the file is not in the format it reads or does not hold the
+number of entries its header counts, and when the list has no EVM address. A digital currency entry that holds a `0x`
+value and no EVM address, such as one with 39 or 41 hex digits, is left out, and stderr names it. To read a copy
+downloaded before, run `npm run -s blocked-wallets -- --file SDN.XML`.
 
 ### Approve the compose hash
 
