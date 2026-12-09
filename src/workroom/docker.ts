@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Opened } from "./launcher.ts";
 
@@ -90,7 +90,11 @@ export function runArgs({ image, desk, instance, slot, uidBase, kind }: { image:
 export function deskId(dataDir: string): string {
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const path = join(dataDir, "workroom-desk.id");
-  if (!existsSync(path)) writeFileSync(path, `${randomBytes(16).toString("hex")}\n`, { mode: 0o600, flag: "wx" });
+  try {
+    writeFileSync(path, `${randomBytes(16).toString("hex")}\n`, { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
   const id = readFileSync(path, "utf8").trim();
   if (!/^[0-9a-f]{32}$/.test(id)) throw new Error(`${path} does not hold a workroom desk id.`);
   return id;

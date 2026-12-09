@@ -235,18 +235,34 @@ async function serve(options: Options) {
   }
   const answer = (body: Record<string, unknown>) => write(frame("J", Buffer.from(JSON.stringify({ ...body, instance }), "utf8")));
 
-  /** Runs `argv` as `uid` the way a job process runs, or as this user on a plain machine. */
-  function start(uid: number, role: "job" | "step", argv: string[], stdin: "ignore" | "pipe" = "ignore"): ChildProcess {
-    const stdio: ["ignore" | "pipe", "pipe", "pipe"] = [stdin, "pipe", "pipe"];
+  /** The job's environment on a plain machine, where it runs as this user. */
+  function plainEnv() {
+    const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: options.work, TMPDIR: `${options.work}/.tmp`, LANG: "C.UTF-8", ...(options.kind === "acceptance" ? { PYTHONSAFEPATH: "1" } : {}) };
+    mkdirSync(env.TMPDIR, { recursive: true, mode: 0o700 });
+    return env;
+  }
+
+  /** A command, as `bash -c` under the slot's job uid the way every job process starts; on a plain machine, as this user. */
+  function shell(command: string): ChildProcess {
+    const stdio: ["ignore", "pipe", "pipe"] = ["ignore", "pipe", "pipe"];
     if (!options.uids) {
-      const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: options.work, TMPDIR: `${options.work}/.tmp`, LANG: "C.UTF-8", ...(options.kind === "acceptance" ? { PYTHONSAFEPATH: "1" } : {}) };
-      mkdirSync(env.TMPDIR, { recursive: true, mode: 0o700 });
-      const child = spawn(argv[0]!, argv.slice(1), { cwd: options.work, env, detached: true, stdio });
+      const child = spawn("/bin/bash", ["-c", command], { cwd: options.work, env: plainEnv(), detached: true, stdio });
       group = child.pid ?? null;
       return child;
     }
-    const as = role === "job" && options.kind === "acceptance" ? "check" : role;
-    return spawn("/usr/bin/python3", ["-I", "-S", "-c", BECOME, String(uid), as, ...argv], { cwd: "/", env: {}, detached: true, stdio });
+    const role = options.kind === "acceptance" ? "check" : "job";
+    return spawn("/usr/bin/python3", ["-I", "-S", "-c", BECOME, String(options.uids.job), role, "/bin/bash", "-c", command], { cwd: "/", env: {}, detached: true, stdio });
+  }
+
+  /** This file again, as one of its own steps (archive, unpack, clear), under `uid`; on a plain machine, as this user. */
+  function step(uid: number, args: string[], stdin: "ignore" | "pipe"): ChildProcess {
+    const stdio: ["ignore" | "pipe", "pipe", "pipe"] = [stdin, "pipe", "pipe"];
+    if (!options.uids) {
+      const child = spawn(process.execPath, [...NODE.slice(1), ...args], { cwd: options.work, env: plainEnv(), detached: true, stdio });
+      group = child.pid ?? null;
+      return child;
+    }
+    return spawn("/usr/bin/python3", ["-I", "-S", "-c", BECOME, String(uid), "step", ...NODE, ...args], { cwd: "/", env: {}, detached: true, stdio });
   }
 
   /** Kills every process of `uid`, and returns once none is left; a uid it cannot clear ends the workroom. */
@@ -281,7 +297,7 @@ async function serve(options: Options) {
     let child: ChildProcess;
     try {
       if (command.includes("\0")) throw new Error("the command holds a NUL byte, which bash cannot take");
-      child = start(jobUid(), "job", ["/bin/bash", "-c", command]);
+      child = shell(command);
     } catch (error) {
       const text = Buffer.from(`The command could not start: ${(error as Error).message}\n`, "utf8");
       await write(frame("E", text));
@@ -397,7 +413,7 @@ async function serve(options: Options) {
 
   /** Runs one of this file's own children as `uid` and gives back how it ended; its stdout goes to `onData`. */
   async function child(uid: number, args: string[], onData: (chunk: Buffer) => void | Promise<void>, feed?: (stdin: NodeJS.WritableStream) => Promise<void>) {
-    const c = start(uid, "step", [...NODE, ...args], feed ? "pipe" : "ignore");
+    const c = step(uid, args, feed ? "pipe" : "ignore");
     let failure = "";
     c.stderr!.on("data", (chunk: Buffer) => void (failure = (failure + chunk.toString("utf8")).slice(-2_000)));
     c.stdin?.on("error", () => {});
