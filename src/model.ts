@@ -68,11 +68,12 @@ export interface Run {
  * How a run ended. `delivered`: the model called deliver. `end_turn`: it stopped without delivering. `budget`: it ran
  * out of turns or tokens and did not deliver when asked. `deadline`: the cutoff came first. `aborted`: the runtime is
  * shutting down; the run resumes from its checkpoint. `refusal`: the model declined. `unmetered`: a response's usage
- * could not be metered; its turn is charged the most it could have used.
+ * could not be metered; its turn is charged a bound on what it could have used. `unreadable`: the run's own saved
+ * counts are not whole numbers, so it stops before the model is asked again.
  */
 export interface Outcome {
   text: string;
-  stop: "delivered" | "end_turn" | "budget" | "deadline" | "aborted" | "refusal" | "unmetered";
+  stop: "delivered" | "end_turn" | "budget" | "deadline" | "aborted" | "refusal" | "unmetered" | "unreadable";
   refusal: string | null;
 }
 
@@ -167,6 +168,7 @@ const ENDINGS: Record<Outcome["stop"], string> = {
   aborted: "The runtime stopped. The run resumes from its checkpoint.",
   refusal: "The model declined to continue.",
   unmetered: "The run stopped because the model service reported usage the desk could not measure.",
+  unreadable: "The run stopped because the desk could not read its own record of what the run had used.",
 };
 
 let calls = 0;
@@ -281,7 +283,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const n = state[key];
       if ((n === undefined && (key === "cacheRead" || key === "costNanos")) || (Number.isSafeInteger(n) && n! >= 0)) continue;
       run.log?.(`the run's saved ${key} is ${JSON.stringify(n)}, not a count, so the run stopped`, "error");
-      return { text: "", stop: "unmetered", refusal: null };
+      return { text: "", stop: "unreadable", refusal: null };
     }
     // A checkpoint written before requests were frozen: freeze what this process would send.
     state.request ??= freeze(run, settings.meter === true);

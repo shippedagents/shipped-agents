@@ -34,6 +34,8 @@ export function priceOf(model: string): Prices | null {
 const CONTEXT_WINDOW = 1_000_000;
 /** The iterations the server's tool loop runs in one request before it pauses: Anthropic's documented default. */
 const SERVER_LOOP = 10;
+/** The most output tokens one response holds on any model Anthropic documents. */
+const MAX_OUTPUT = 128_000;
 
 export interface TurnUsage {
   model: string;
@@ -144,40 +146,42 @@ export function contextOf(message: BetaMessage): number {
 
 /**
  * What a response is charged when its own counts cannot be read: a bound on what `params` could read and write, at the
- * table's highest prices, every input token at its highest input-side price. The request runs in steps: one, plus one
- * for each search and fetch it allows, and at least the server loop's 10 iterations when the server runs tools for it
- * (search, fetch, code or MCP servers), or the iterations the response lists when there are more; plus one when it may
- * compact. Each step reads the request (its size in bytes, or the compaction trigger when larger) and what the server
- * adds: up to max_content_tokens for each fetch, and the whole context window for a search, code, an MCP call or a
- * fetch without that limit, as no documented limit bounds them; no step reads more than the window. Each step writes
- * up to max_tokens. Outside the bound: a request the API ran past its documented loop limit or context window, one with
- * more tokens than bytes, and the per-use fee of a server tool given no max_uses.
+ * table's highest prices, every input token at its highest input-side price. The request runs in at most the server
+ * loop's 10 steps when the server runs tools for it (search, fetch, code or MCP servers), and in one otherwise, plus
+ * one when it may compact. Each step reads the request (its size in bytes, or the compaction trigger when larger) and
+ * what the server adds: up to max_content_tokens for each fetch, and the whole context window for a search, code, an
+ * MCP call or a fetch without that limit, as no documented limit bounds them; no step reads more than the window. Each
+ * step writes max_tokens, at most the 128,000 tokens a response can hold.
+ *
+ * So the estimate is at most 11 steps of 1M tokens read and 128,000 written, 232.32 dollars, for a request with server
+ * tools that may compact (204.16 at the desk's default max_tokens of 64,000); 42.24 dollars without server tools
+ * (37.12), and 21.12 for a request that neither runs server tools nor compacts. Outside the bound: a request the API
+ * ran past its documented loop limit, context window or output limit, and one with more tokens than bytes.
  */
 export function worstUsage(message: BetaMessage, requested: string, params: MessageCreateParamsBase, compactAt = 0): TurnUsage {
   const tools = (params.tools ?? []) as { type?: string; max_uses?: number | null; max_content_tokens?: number | null }[];
   const of = (kind: string) => tools.filter((tool) => tool.type?.startsWith(kind));
   const allowed = (kind: string) => of(kind).reduce((n, tool) => n + (tool.max_uses ?? 0), 0);
-  const searches = allowed("web_search");
   const fetches = allowed("web_fetch");
   const fetchBound = of("web_fetch").every((tool) => tool.max_content_tokens) ? Math.max(0, ...of("web_fetch").map((tool) => tool.max_content_tokens!)) : CONTEXT_WINDOW;
   const mcp = (params.mcp_servers?.length ?? 0) > 0;
   const open = mcp || of("web_search").length > 0 || of("code_execution").length > 0 || (fetchBound === CONTEXT_WINDOW && of("web_fetch").length > 0);
   const serverRuns = mcp || of("web_search").length + of("web_fetch").length + of("code_execution").length > 0;
   const compacts = params.context_management?.edits?.some((edit) => edit.type.startsWith("compact")) ?? false;
-  const listed = Array.isArray(message.usage?.iterations) ? message.usage.iterations.length : 0;
-  const steps = Math.max(listed, 1 + searches + fetches, serverRuns ? SERVER_LOOP : 1) + (compacts ? 1 : 0);
+  const steps = (serverRuns ? SERVER_LOOP : 1) + (compacts ? 1 : 0);
   const read = Math.min(CONTEXT_WINDOW, Math.max(Buffer.byteLength(JSON.stringify(params)), compactAt) + fetches * fetchBound + (open ? CONTEXT_WINDOW : 0));
+  const written = Math.min(params.max_tokens, MAX_OUTPUT);
   const inputPrice = Math.max(HIGHEST.input, HIGHEST.write5m, HIGHEST.write1h);
   return {
     model: message.model || requested,
     input: steps * read,
-    output: steps * params.max_tokens,
+    output: steps * written,
     cacheRead: 0,
     write5m: 0,
     write1h: 0,
-    webSearches: searches,
+    webSearches: allowed("web_search"),
     webFetches: fetches,
-    costNanos: Math.round(steps * (read * inputPrice + params.max_tokens * HIGHEST.output) * 1000),
+    costNanos: Math.min(Number.MAX_SAFE_INTEGER, Math.round(steps * (read * inputPrice + written * HIGHEST.output) * 1000)),
     estimated: true,
   };
 }

@@ -256,14 +256,14 @@ export const FUNDING_PER_PASS = 4;
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
 /**
- * Why a run stopped on usage the desk could not measure, with what happens to the money on that path: a paid run's
- * refund line is added by the desk, a job's money goes back through Shipped's registry when the agent concedes it, and
- * a seat's holder is not billed for the turn charged at an estimate.
+ * Why a run stopped on usage the desk could not count: the model service's (`unmetered`) or the desk's own saved record
+ * (`unreadable`). What happens to the money is said where each product says it: the desk adds a paid run's refund line,
+ * a failed job's notice says where giving it up stands, and a seat's holder is not billed for a turn charged at an
+ * estimate.
  */
-export function unmeasured(task: Pick<TaskRow, "product" | "parent">): string {
-  const stopped = "The run stopped because the model service reported usage the desk could not measure.";
-  if (task.product === "job") return `${stopped} Nothing was delivered. Your whole payment is credited back to you on Shipped's job registry; withdraw it from there.`;
-  if (task.product === "seat" && task.parent) return `${stopped} Nothing was delivered, and the usage it could not measure is not billed to your seat.`;
+export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unmetered" | "unreadable"): string {
+  const stopped = stop === "unmetered" ? "The run stopped because the model service reported usage the desk could not measure." : "The run stopped because the desk could not read its own record of what the run had used.";
+  if (stop === "unmetered" && task.product === "seat" && task.parent) return `${stopped} Nothing was delivered, and the usage it could not measure is not billed to your seat.`;
   return `${stopped} Nothing was delivered.`;
 }
 
@@ -1040,7 +1040,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       budget: "The run used its model budget and did not deliver when asked to.",
       end_turn: "The model stopped without delivering.",
       delivered: "The run ended without a delivery.",
-      unmetered: unmeasured(task),
+      unmetered: unmeasured(task, "unmetered"),
+      unreadable: unmeasured(task, "unreadable"),
     };
     return reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
   }

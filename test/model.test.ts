@@ -436,7 +436,7 @@ test("a checkpoint that holds a count as the null JSON keeps for a NaN stops the
     checkpoint.save(JSON.parse(JSON.stringify({ ...checkpoint.peek()!, [key]: Number.NaN })) as RunState);
     const logged: string[] = [];
     const second = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint, limits: limits(), now: () => 2_000 });
-    assert.equal((await second.go({ log: (line, level) => void logged.push(`${level} ${line}`) })).stop, "unmetered", key);
+    assert.equal((await second.go({ log: (line, level) => void logged.push(`${level} ${line}`) })).stop, "unreadable", key);
     assert.equal(second.requests.length, 0, `${key}: the model is not asked`);
     assert.deepEqual(second.ran, [], `${key}: no tool runs`);
     assert.deepEqual(logged, [`error the run's saved ${key} is null, not a count, so the run stopped`]);
@@ -460,10 +460,10 @@ test("a response whose usage cannot be metered stops the run, its turn charged a
   const outcome = await run.go({ onTurn: (_turn, _message, used) => void charged.push(used), log: (line, level) => void logged.push(`${level} ${line}`) });
   assert.equal(outcome.stop, "unmetered");
   assert.equal(run.requests.length, 1, "no further request");
-  // With web search and fetch, 20 uses each, and compaction: 1 + 20 + 20 steps and the compaction step. A search adds
-  // results no documented limit bounds, so each step reads the whole 1M context window, at Fable's 1-hour cache-write
-  // price, and writes all of max_tokens at its output price.
-  const steps = 42;
+  // With web search and fetch, the server loop's 10 steps at most, and the compaction step. A search adds results no
+  // documented limit bounds, so each step reads the whole 1M context window, at Fable's 1-hour cache-write price, and
+  // writes all of max_tokens at its output price: 204.16 dollars.
+  const steps = 11;
   assert.deepEqual(charged, [{ model: "claude-opus-5-5", input: steps * 1_000_000, output: steps * 64_000, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 20, webFetches: 20, costNanos: steps * (1_000_000 * 16 + 64_000 * 40) * 1000, estimated: true }]);
   assert.deepEqual([run.checkpoint.peek()!.input, run.checkpoint.peek()!.output, run.checkpoint.peek()!.costNanos], [steps * 1_000_000, steps * 64_000, steps * (1_000_000 * 16 + 64_000 * 40) * 1000], "the run's totals hold the charge");
   assert.deepEqual(logged, ["error The model's response gives usage.cache_read_input_tokens as 2.5, which is not a whole number of zero or more, so its use cannot be metered."]);
@@ -483,6 +483,18 @@ test("the bound for a request without search: each fetch at its max_content_toke
   assert.deepEqual([worstUsage(odd, "claude-opus-5-5", plain).input, worstUsage(odd, "claude-opus-5-5", plain, 150_000).input], [Buffer.byteLength(JSON.stringify(plain)), 150_000], "one step, the request or the compaction trigger");
   const mcp = request({ mcp_servers: [{ type: "url", url: "https://mcp.example.com", name: "acme" }] as never });
   assert.deepEqual([worstUsage(odd, "claude-opus-5-5", mcp).input, worstUsage(odd, "claude-opus-5-5", mcp).costNanos], [10 * 1_000_000, 10 * (1_000_000 * 16 + 8_000 * 40) * 1000]);
+});
+
+test("the bound has a largest value: the server loop's steps and the compaction step, each reading the context window and writing a response's most", () => {
+  // A malformed response that lists a million iterations, on a request with search and compaction and a max_tokens
+  // past what a response can hold: 11 steps, each 1M tokens read and 128,000 written.
+  const odd = message({ content: [], usage: { ...usage(), output_tokens: -1, iterations: Array.from({ length: 1_000_000 }, () => ({ type: "message" })) } } as never);
+  const request = (over: Partial<MessageCreateParamsBase>): MessageCreateParamsBase => ({ model: "claude-opus-5-5", max_tokens: 1_000_000, messages: [{ role: "user", content: "Read the docs." }], context_management: { edits: [{ type: "compact_20260112", trigger: { type: "input_tokens", value: 150_000 } }] } as never, ...over });
+  const researching = worstUsage(odd, "claude-opus-5-5", request({ tools: [{ type: "web_search_20260209", name: "web_search", max_uses: 20 }, { type: "web_fetch_20260209", name: "web_fetch", max_uses: 20 }] as never }), 150_000);
+  assert.deepEqual([researching.input, researching.output, researching.costNanos], [11 * 1_000_000, 11 * 128_000, 232_320_000_000]);
+  assert.ok(Number.isSafeInteger(researching.costNanos));
+  const plain = worstUsage(odd, "claude-opus-5-5", request({ messages: [{ role: "user", content: "x".repeat(3_000_000) }] }), 150_000);
+  assert.deepEqual([plain.input, plain.costNanos], [2 * 1_000_000, 42_240_000_000], "without server tools: one step and the compaction step, each read capped at the window");
 });
 
 test("an id that adds a date to a listed name is priced as that name; one that adds anything else is not listed", () => {

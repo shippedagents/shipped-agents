@@ -1458,14 +1458,28 @@ test("a turn whose usage cannot be metered fails the run with a plain reason, me
   assert.deepEqual([usage.turns, usage.input, usage.cacheRead, usage.output, usage.costNanos], [1, 2 * 150_000, 0, 2 * output, 2 * (150_000 * 16 + output * 40) * 1000]);
 });
 
-test("the reason a client reads for a run stopped on usage the desk could not measure says what happens to the money on its path", () => {
-  const stopped = "The run stopped because the model service reported usage the desk could not measure.";
-  // A paid run: the desk adds the refund line, with the amount and the wallet it goes back to.
-  assert.equal(unmeasured({ product: "run", parent: null }), `${stopped} Nothing was delivered.`);
-  // A job: the agent concedes it, and the registry credits everything it holds to the client.
-  assert.equal(unmeasured({ product: "job", parent: null }), `${stopped} Nothing was delivered. Your whole payment is credited back to you on Shipped's job registry; withdraw it from there.`);
-  // A seat's message: nothing is refunded, and the turn charged at an estimate is left off the seat's bill.
-  assert.equal(unmeasured({ product: "seat", parent: "seat-task" }), `${stopped} Nothing was delivered, and the usage it could not measure is not billed to your seat.`);
+test("the reason a client reads for a run stopped on usage the desk could not count leaves the money to where each product says it", () => {
+  const measured = "The run stopped because the model service reported usage the desk could not measure.";
+  const saved = "The run stopped because the desk could not read its own record of what the run had used.";
+  // A paid run: the desk adds its refund line, with the amount and the wallet it goes back to. A job: its notice says
+  // where giving it up stands. A seat's message: nothing is refunded, and a turn charged at an estimate is not billed.
+  assert.equal(unmeasured({ product: "run", parent: null }, "unmetered"), `${measured} Nothing was delivered.`);
+  assert.equal(unmeasured({ product: "job", parent: null }, "unmetered"), `${measured} Nothing was delivered.`);
+  assert.equal(unmeasured({ product: "seat", parent: "seat-task" }, "unmetered"), `${measured} Nothing was delivered, and the usage it could not measure is not billed to your seat.`);
+  for (const task of [{ product: "run" as const, parent: null }, { product: "job" as const, parent: null }, { product: "seat" as const, parent: "seat-task" }]) assert.equal(unmeasured(task, "unreadable"), `${saved} Nothing was delivered.`, `${task.product}: no estimate was charged`);
+});
+
+test("a job stopped on usage the desk could not measure is given up, and its client is told so by the job's notice", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const conceded_: string[] = [];
+  agentIn(w, "1", { get: async () => holding(now), concede: async (jobId: string) => void conceded_.push(jobId) });
+  const id = taskIn(w, "1", { product: "job", jobId: "46", deadline: now + 86_400, bond: 1_000_000n });
+  const odd = stub([{ ...use("toolu_note", "notes_write", { name: "plan", text: "step one" }), usage: { input_tokens: 1_000, output_tokens: -200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }]);
+  await workerIn(w, odd.driver).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.error, task.outcome, task.notice], ["failed", unmeasured(task, "unmetered"), "conceded", conceded(11_000_000n, 10_000_000n, 1_000_000n)]);
+  assert.deepEqual(conceded_, ["46"]);
 });
 
 test("a restart in the middle of a payment tells the model what the chain says, and never pays again", async () => {
