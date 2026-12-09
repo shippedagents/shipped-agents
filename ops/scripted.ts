@@ -30,6 +30,23 @@ export async function fundingNeeds(read: () => Promise<Response>, fork: string):
 }
 
 /** What each task's one payment costs: small enough to leave a seat's allowance and an agent's float nearly whole. */
+/**
+ * Waits until every ledger the desk's public numbers name has its first checkpoint, re-reading the list as it goes. An
+ * agent the desk provisions during a tour, such as the idle seat agent that follows a seat's hire, gets its first
+ * checkpoint within 30 seconds (src/checkpoints.ts), and `verify numbers` reads every ledger the numbers name.
+ */
+export async function firstCheckpoints(desk: string, { seconds = 90, get = fetch, wait = (ms: number) => new Promise((r) => setTimeout(r, ms)) }: { seconds?: number; get?: typeof fetch; wait?: (ms: number) => Promise<unknown> } = {}): Promise<void> {
+  const until = Date.now() + seconds * 1_000;
+  for (;;) {
+    const { ledgers } = (await (await get(`${desk}/numbers.json`)).json()) as { ledgers: { agentId: string; checkpoints: string }[] };
+    const missing: string[] = [];
+    for (const ledger of ledgers) if (!((await (await get(`${desk}${ledger.checkpoints}`)).json()) as { latest: unknown }).latest) missing.push(ledger.agentId);
+    if (!missing.length) return;
+    if (Date.now() > until) throw new Error(`Agent ${missing.join(", ")} still has no checkpoint ${seconds} s on.`);
+    await wait(2_000);
+  }
+}
+
 export const CANNED_PAYMENT = "0.25";
 
 const quoted = (text: string) => text.trim().slice(0, 600).split("\n").map((line) => `> ${line}`).join("\n");

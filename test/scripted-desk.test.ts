@@ -12,7 +12,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { forkTrouble, startFork, watchFork } from "../ops/anvil.ts";
 import { buildWeb } from "../ops/build-web.ts";
 import { renderCompose, type Release } from "../ops/release-compose.ts";
-import { deskLog, fundingNeeds, rulesOnly, scriptedWork } from "../ops/scripted.ts";
+import { deskLog, firstCheckpoints, fundingNeeds, rulesOnly, scriptedWork } from "../ops/scripted.ts";
 import { SCRIPTED } from "../src/api.ts";
 import { openDesk } from "../src/bin/desk.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
@@ -218,4 +218,19 @@ test("the scripted treasury says the fork stopped when the funding list cannot b
   await assert.rejects(fundingNeeds(unreadable, stopped), { message: `The fork at ${stopped} has stopped answering, so the treasury funded nothing. Stop the desk with Ctrl-C and start it again.` });
   await assert.rejects(fundingNeeds(async () => Promise.reject(new TypeError("fetch failed")), stopped), /has stopped answering/, "nor when the desk did not answer at all");
   await assert.rejects(fundingNeeds(unreadable, w.url), { message: "The desk's funding list could not be read, so the treasury funded nothing: Robinhood Chain did not answer." });
+});
+
+test("the tour reads the numbers only once every ledger they name has its first checkpoint", async () => {
+  // An agent provisioned a moment ago: its ledger is named at once, its first checkpoint comes a few reads later.
+  let reads = 0;
+  const get = (async (url: string) => {
+    if (url.endsWith("/numbers.json")) return Response.json({ ledgers: [{ agentId: "1", checkpoints: "/agents/1/checkpoints.json" }, { agentId: "3", checkpoints: "/agents/3/checkpoints.json" }] });
+    const fresh = url.includes("/agents/3/") && ++reads < 3;
+    return Response.json({ latest: fresh ? null : { count: 1 } });
+  }) as typeof fetch;
+  const waits: number[] = [];
+  await firstCheckpoints("http://desk.test", { get, wait: async (ms) => void waits.push(ms) });
+  assert.equal(waits.length, 2, "it waited for agent 3's first checkpoint instead of racing it");
+  const never = (async (url: string) => Response.json(url.endsWith("/numbers.json") ? { ledgers: [{ agentId: "3", checkpoints: "/agents/3/checkpoints.json" }] } : { latest: null })) as typeof fetch;
+  await assert.rejects(firstCheckpoints("http://desk.test", { seconds: 0, get: never, wait: async () => {} }), /Agent 3 still has no checkpoint 0 s on/);
 });
