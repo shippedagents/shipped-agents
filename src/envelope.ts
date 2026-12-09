@@ -1,6 +1,7 @@
 import { keccak256, stringToBytes, type Address, type Hash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { verifyLines, type CheckResult, type Line } from "./lines.ts";
+import type { RunPart } from "./runreport.ts";
 
 /** The deliverable as the client and anyone they share it with can read it. Its hash is what goes on the Shipped job. */
 export interface Deliverable {
@@ -24,6 +25,8 @@ export interface Deliverable {
   deliveredAt: number;
   /** A workroom hire's: what its record shows, the files it delivered and a job's acceptance checks. */
   workroom?: WorkroomPart;
+  /** A commissioned run's: its findings, result and stops, from which the desk rendered the body and the stuck list. */
+  run?: RunPart;
 }
 
 /** What a workroom hire's report says of its record, its delivered files and a job's acceptance checks. */
