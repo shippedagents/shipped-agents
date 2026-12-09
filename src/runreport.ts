@@ -7,7 +7,7 @@
 import { exchangesOf } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import { exchangesOf as exchangesOfV1 } from "./runreport/v1/exchanges.ts";
-import { maskerOf, quoted, renderV1 } from "./runreport/v1/render.ts";
+import { agentText, maskerOf, quoted, renderV1 } from "./runreport/v1/render.ts";
 
 /** The renderer version this module writes. What a version writes never changes: a change is a new version. */
 export const RUN_REPORT_FORMAT = "shipped-agents/run-report/v1";
@@ -109,6 +109,12 @@ export function renderRun(record: Lines, payments: readonly PaymentLike[], part:
 
 /** What masks credentials in the team's text, the agent's summary and findings included, as the report masks them. */
 export const maskerFor = (record: Lines) => maskerOf(exchangesOfV1(record));
+
+/** The agent's own words (its summary) as the team's text takes them: masked, on one line, nothing in them read as markup. */
+export function agentWords(record: Lines): (text: string) => string {
+  const mask = maskerFor(record);
+  return (text) => agentText(text, mask);
+}
 
 /**
  * The summary the desk writes from the record when the agent's is left out: neither the payment nor the stop again.

@@ -14,9 +14,9 @@ Request 6, GET `https://api.acme.example/6`, answered 402, asking 0.5 USDC on Ba
 
 Request 7, GET `https://api.acme.example/7`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked more than this run had left to pay, so it did not pay.
 
-Request 8, GET `https://api.acme.example/8`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked 0.5 USDC, more than the run's wallet had left to pay that day, so it did not pay.
+Request 8, GET `https://api.acme.example/8`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked 0.5 USDC, more than was left to pay that day, so it did not pay.
 
-Request 9, GET `https://api.acme.example/9`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked more than the run's wallet had left to pay that day, so it did not pay.
+Request 9, GET `https://api.acme.example/9`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked more than was left to pay that day, so it did not pay.
 
 Request 10, GET `https://api.acme.example/10`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked for payment only on networks this run does not pay on, so it did not pay.
 
@@ -32,7 +32,7 @@ Request 15, GET `https://api.acme.example/15`, answered 402, asking 0.5 USDC on 
 
 Request 16, GET `https://api.acme.example/16`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked for terms this run was not set to pay, so it did not pay.
 
-Request 17, GET `https://api.acme.example/17`, answered 200, application/json: `{"rows":[]}`. The run's time ended here.
+Request 17, GET `https://api.acme.example/17`, answered 200, application/json: `{"rows":[]}`.
 
 Request 18, GET `https://docs.acme.example/private`, was not sent: the site's robots.txt asks general clients to stay off `/private`.
 

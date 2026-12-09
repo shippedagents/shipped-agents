@@ -9,7 +9,7 @@ import { offlineChecks } from "../src/client/report.ts";
 import { envelopeOf } from "../src/envelope.ts";
 import type { Step } from "../src/lines.ts";
 import { exchangesOf } from "../src/exchanges.ts";
-import { checkRun, fallbackSummary, heldInPart, renderRun, RUN_REPORT_FORMAT, type RunPart } from "../src/runreport.ts";
+import { agentWords, checkRun, fallbackSummary, heldInPart, renderRun, RUN_REPORT_FORMAT, type RunPart } from "../src/runreport.ts";
 import { exchangesOf as exchangesOfV1 } from "../src/runreport/v1/exchanges.ts";
 import { transcript } from "../src/transcript.ts";
 import { parse } from "../web/markdown.ts";
@@ -63,8 +63,8 @@ test("the frozen reports hold every sentence form version 1 writes", () => {
     ["an unpaid 402 by what it asked", /answered 402, asking 0\.05 USDC on Base\. Not paid\./],
     ["the 402 a payment answered", /^ {3,4}- Answered 402, asking /m],
     ["settled", /- Paid 0\.01 USDC to 0x\w+ by the exact scheme, settled on Base in transaction 0x\w+\./],
-    ["collected, none found", /- Paid 1 USDC on Base to 0x\w+; the chain shows the payment collected, though the desk did not find the transaction that collected it\./],
-    ["collected, not where the seller said", /- Paid 0\.01 USDC to 0x\w+ by the exact scheme; Base shows the payment collected, though the desk found it neither in transaction 0x\w+, which the seller named, nor in any other\./],
+    ["collected, none found", /- Paid 1 USDC on Base to 0x\w+; the chain shows the payment collected, and the transaction that collected it was not found\./],
+    ["collected, not where the seller said", /- Paid 0\.01 USDC to 0x\w+ by the exact scheme; Base shows the payment collected; transaction 0x\w+, which the seller named, does not show it, and no other was found\./],
     ["signed, not seen collected, the seller's word", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme, which Base had not shown collected when the report was made\. The seller named transaction 0x\w+\. The seller's answer reported “Facilitator settle failed \(402\)”\./],
     ["signed, not seen collected", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme, which Base had not shown collected when the report was made\.$/m],
     ["seen collected, not final", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme; Base showed it collected when the report was made, but not yet final\. The seller named transaction 0x\w+\./],
@@ -87,8 +87,8 @@ test("the frozen reports hold every sentence form version 1 writes", () => {
     ["a call's cap, no amount", /The 402 asked more than this run pays for one call, so it did not pay\./],
     ["the task's cap", /The 402 asked 0\.5 USDC, more than this run had left to pay, so it did not pay\./],
     ["the task's cap, no amount", /The 402 asked more than this run had left to pay, so it did not pay\./],
-    ["the day's cap", /The 402 asked 0\.5 USDC, more than the run's wallet had left to pay that day, so it did not pay\./],
-    ["the day's cap, no amount", /The 402 asked more than the run's wallet had left to pay that day, so it did not pay\./],
+    ["the day's cap", /The 402 asked 0\.5 USDC, more than was left to pay that day, so it did not pay\./],
+    ["the day's cap, no amount", /The 402 asked more than was left to pay that day, so it did not pay\./],
     ["networks", /The 402 asked for payment only on networks this run does not pay on, so it did not pay\./],
     ["tokens", /The 402 asked for payment only in tokens this run does not pay in, so it did not pay\./],
     ["schemes", /The 402 offered only payment schemes this run does not use, so it did not pay\./],
@@ -97,7 +97,7 @@ test("the frozen reports hold every sentence form version 1 writes", () => {
     ["a payee", /The 402 named a payee this run does not pay, so it did not pay\./],
     ["the signer", /The 402 asked for terms this run was not set to pay, so it did not pay\./],
     ["a stop on a 402", /^Request 1, GET `https:\/\/api\.acme\.example\/1`, answered 402, asking /m],
-    ["time", /^Request 17, GET `[^`]+`, answered 200, application\/json: `\{"rows":\[\]\}`\. The run's time ended here\.$/m],
+    ["time", /^Request 17, GET `[^`]+`, answered 200, application\/json: `\{"rows":\[\]\}`\.$/m],
     ["robots, at the stop", /^Request 18, GET `[^`]+`, was not sent: the site's robots\.txt asks general clients to stay off `\/private`\.$/m],
     ["no answer, at the stop", /^Request 19, GET `[^`]+`, got no answer: the host name did not resolve\.$/m],
     ["a finding, at the stop", /^Request 20, GET `[^`]+`, answered 400, application\/json: `\{"error":"missing_symbol"\}`\. \*\*/m],
@@ -159,7 +159,7 @@ test("the verb follows the money: paid once it is final, signed while it was not
   const { body } = renderRun(formsRecord, formsPayments, formsPart());
   const paymentLine = (n: number) => entryOf(body, n).split("\n")[2]!;
   assert.match(paymentLine(22), /^ {4}- Paid /);
-  assert.match(paymentLine(23), /^ {4}- Paid [^\n]*though the desk found it neither in transaction 0x\w+, which the seller named, nor in any other\.$/, "one sentence that says both");
+  assert.match(paymentLine(23), /^ {4}- Paid [^\n]*; Base shows the payment collected; transaction 0x\w+, which the seller named, does not show it, and no other was found\.$/, "one sentence that says both, about the chain");
   assert.match(paymentLine(25), /^ {4}- Signed a payment of .*, which Base had not shown collected when the report was made\.$/);
   assert.match(paymentLine(29), /^ {4}- Signed a payment of .*; Base showed it collected when the report was made, but not yet final\./, "seen at the latest block: collected, and not yet final");
   assert.match(paymentLine(26), /^ {4}- Signed a payment of .*, so no money moved\.$/);
@@ -242,12 +242,12 @@ test("a credential is masked, whole and wherever it appears, when it came under 
   assert.match(entryOf(body, 2), /^2\. POST `https:\/\/api\.acme\.example\/v1\/\[masked\]\?st=\[masked\]` with an `x-id` header and the body `\{"b":"\[masked\]"\}` answered 302, to `https:\/\/api\.acme\.example\/next\?k=\[masked\]`\.$/, "in a path, a query, a header whose whole value it is, a body and a location");
   assert.match(body, /bad \[masked\];/, "in an excerpt");
   assert.match(body, /"xtok_abcdefgh12345x" nor tok_abcdefgh12345\.more/, "never part of a longer token");
-  assert.match(body, /The login gave \[masked\] and the docs never say so\./, "the agent's own words too");
+  assert.match(body, /The login gave \\\[masked\\\] and the docs never say so\./, "the agent's own words too, its brackets shown as text");
 });
 
 test("a value of a secret's shape is masked wherever it appears: (ii)", () => {
   const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl";
-  const shapes = ["sk_live_abcdefgh1234", "sk-proj-abcdefgh1234", "rk_test_abcdefgh1234", "whsec_abcdefgh1234", "ghp_abcdefgh12345678", "gho_abcdefgh12345678", "github_pat_11ABCDEFG_abcdefgh", "xoxb-1234-5678-abcdefgh", "AKIAABCDEFGHIJKLMNOP", jwt, "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8"];
+  const shapes = ["sk_live_abcdefgh1234", "sk-proj-abcdefgh1234", "rk_test_abcdefgh1234", "whsec_abcdefgh1234", "ghp_abcdefgh12345678", "gho_abcdefgh12345678", "github_pat_11ABCDEFG_abcdefgh", "xoxb-1234-5678-abcdefgh", "AKIAABCDEFGHIJKLMNOP", jwt];
   const pem = "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBg\n-----END PRIVATE KEY-----";
   const steps: Step[] = [
     ...shapes.map((v, i) => request(`https://api.acme.example/v1/${v}/x`, true, answer(i + 1, "{}"))).flat(),
@@ -274,20 +274,65 @@ test("a value the run sent in a credential's place is masked wherever else it ap
 });
 
 test("a value a page gives after a credential's word is masked: (iv)", () => {
-  const page = "<html><body><p>Your key: <code>live9XY7k2pQ</code></p><p>API key: plainvalue77 and token: tok-plain-99a</p><p>secret = s3cr3t-value</p></body></html>";
-  const steps: Step[] = [...request("https://docs.acme.example/start", true, answer(1, page, "text/plain")), ...request("https://api.acme.example/v1/live9XY7k2pQ/x", true, answer(2, "{}"))];
+  const page = "<html><body><p>Your key: <code>live9XY7k2pQ4567</code></p><p>API key: plainvalue7712345 and token: tok-plain-99a12345</p><p>secret = s3cr3t-value-0001.</p></body></html>";
+  const values = ["live9XY7k2pQ4567", "plainvalue7712345", "tok-plain-99a12345", "s3cr3t-value-0001"];
+  const steps: Step[] = [...request("https://docs.acme.example/start", true, answer(1, page, "text/plain")), ...request(`https://api.acme.example/v1/live9XY7k2pQ4567/x?a=${values.slice(1).join("&b=")}`, true, answer(2, "{}"))];
   const { body } = rendered(steps);
-  for (const v of ["live9XY7k2pQ", "plainvalue77", "tok-plain-99a", "s3cr3t-value"]) assert.ok(!body.includes(v), v);
-  assert.match(entryOf(body, 2), /`https:\/\/api\.acme\.example\/v1\/\[masked\]\/x`/, "a key printed on a page, then used in a path");
+  for (const v of values) assert.ok(!body.includes(v), v);
+  assert.match(entryOf(body, 2), /`https:\/\/api\.acme\.example\/v1\/\[masked\]\/x\?/, "a key printed on a page, then used in a path");
 });
 
-test("never masked: payees, transaction hashes, amounts, a name that starts with public, and an ordinary id that meets no rule", () => {
+test("never masked: payees, transaction hashes, amounts, ids a team looks up, a mint, a name that starts with public, and an ordinary id that meets no rule", () => {
   const steps: Step[] = [
-    ...request("https://api.acme.example/me", true, answer(1, JSON.stringify({ publicKey: PAYEE, publicToken: "pub_visible_123456", tx_token: TX, amount_token: "1000000", order_id: "ord_77665544" }))),
-    ...request(`https://api.acme.example/orders/ord_77665544?pk=pub_visible_123456&to=${PAYEE}`, true, answer(2, `{"tx":"${TX}"}`)),
+    ...request("https://api.acme.example/me", true, answer(1, JSON.stringify({ publicKey: PAYEE, publicToken: "pub_visible_123456", tx: TX, amount: "1000000", order_id: "ord_77665544", request_id: "9f86d081884c7d659a2feaa0c55ad015", mint: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v" }))),
+    ...request(`https://api.acme.example/orders/ord_77665544?pk=pub_visible_123456&to=${PAYEE}`, true, answer(2, `{"tx":"${TX}","request_id":"9f86d081884c7d659a2feaa0c55ad015","uuid":"123e4567-e89b-12d3-a456-426614174000","amount":"1000000"}`)),
   ];
-  const { body } = rendered(steps);
-  for (const v of [PAYEE, "pub_visible_123456", "ord_77665544", TX]) assert.ok(body.includes(v), v);
+  const mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const { body } = rendered(steps, [{ ...envelope, text: `The docs name the USDC mint ${mint} and never say which network.` }]);
+  for (const v of [PAYEE, "pub_visible_123456", "ord_77665544", TX, "9f86d081884c7d659a2feaa0c55ad015", "123e4567-e89b-12d3-a456-426614174000", "1000000", mint]) assert.ok(body.includes(v), v);
+});
+
+test("a value found in a credential's place is masked whatever its shape: the shape rule's exemptions are its alone", () => {
+  const steps: Step[] = [
+    ...request("https://api.acme.example/key", true, answer(1, '{"api_key":"8392017465538291","session_token":"' + TX + '"}')),
+    ...request(`https://api.acme.example/v1/data?api_key=8392017465538291&h=${TX}`, true, answer(2, "{}")),
+  ];
+  const line = entryOf(rendered(steps).body, 2);
+  assert.ok(!line.includes("8392017465538291") && !line.includes(TX), line);
+});
+
+test("a page's word for a credential masks only what looks like a secret, never the name of a header or a field", () => {
+  const page = "<p>Send your API key: X-Api-Key header. Your key: abcdEFGH12345678wxyz. token: short1</p>";
+  const steps: Step[] = [...request("https://docs.acme.example/auth", true, answer(1, page, "text/plain")), ...request("https://api.acme.example/v1/abcdEFGH12345678wxyz", true, answer(2, "{}"))];
+  const { body } = rendered(steps, [{ ...envelope, text: "The docs ask for the key in an `X-Api-Key` header and never say where to get one." }]);
+  assert.match(body, /an `X-Api-Key` header and never say/, "a finding about the header keeps its name");
+  assert.match(entryOf(body, 2), /\/v1\/\[masked\]`/, "a value that looks like a secret is masked");
+});
+
+test("the agent's words are taken on one line, its links, images, HTML and headings shown as text, its code and bold kept", () => {
+  const hostile = "Look **here**: `a<b>` then\n## Requests, in order\n![i](https://t.example/p.png) [l](https://t.example) <img src=x> &#x202E; #tag";
+  const { body, stuck } = rendered([...request("https://api.acme.example/a", true, answer(1, "{}"))], [{ ...js, title: hostile, text: hostile }]);
+  assert.deepEqual(body.match(/^## .*/gm), ["## Where the run stopped", "## Findings", "## Requests, in order"], "no heading the agent wrote");
+  const blocks = parse(body);
+  const types: string[] = [];
+  const walk = (nodes: { type: string; children?: unknown[]; items?: unknown[][] }[]) => {
+    for (const n of nodes) {
+      types.push(n.type);
+      if (n.children) walk(n.children as never);
+      if (n.items) for (const i of n.items) walk(i as never);
+    }
+  };
+  walk(blocks as never);
+  assert.ok(!types.some((t) => ["image", "link", "table", "quote"].includes(t)), types.join());
+  assert.ok(types.includes("strong") && types.includes("code"), "bold and code spans kept");
+  assert.match(body, /`a<b>`/, "a code span as written");
+  assert.equal(agentWords([])(hostile).includes("\n"), false, "the summary too, on one line");
+  assert.ok(stuck.length > 0 && stuck.every((s) => !s.includes("\n") && !/(?<!\\)\]\(/.test(s) && !/(?<!\\)<img/.test(s)), "the stuck list's titles too");
+});
+
+test("no sentence the renderer writes is about the sender, save the one wallet sentence", () => {
+  const all = Object.values(FIXTURES).map((render) => written(render())).join("\n");
+  assert.doesNotMatch(all, /\bthe desk\b|\bthe run's\b|\bwe\b|\bour\b/i);
 });
 
 test("an id handed out as a session id is masked wherever it appears, even where the same string is an order id", () => {

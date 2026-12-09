@@ -70,10 +70,10 @@ const CREDENTIAL = /(?:key|token|secret|session|sessionid|password|passwd|pwd|au
 const credential = (name: string) => !/^public/i.test(name) && CREDENTIAL.test(name.replace(/[^A-Za-z0-9]/g, ""));
 const MASKED = "[masked]";
 
-/** Values that are never masked: an address, a transaction hash, an amount. */
+/** What a secret's shape never catches: an address, a transaction hash, an amount. */
 const plain = (value: string) => /^0x[0-9a-f]{40}$|^0x[0-9a-f]{64}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$/i.test(value) || /^\d+(\.\d+)?$/.test(value);
 
-/** A secret by its shape alone: a known key prefix, a JWT, a PEM block, or 32 or more mixed letters and digits. */
+/** A secret by its shape alone: a known key prefix, a JWT, a PEM block. */
 const SHAPES = [
   /(?:sk|rk)[_-][A-Za-z0-9_-]{8,}/g,
   /whsec_[A-Za-z0-9_-]{8,}/g,
@@ -83,12 +83,13 @@ const SHAPES = [
   /AKIA[0-9A-Z]{16}/g,
   /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
   /-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g,
-  /[A-Za-z0-9]{32,}/g,
 ];
-const longMixed = (token: string) => /^[A-Za-z0-9]{32,}$/.test(token);
 /** Whatever follows Bearer or Basic. */
 const SCHEMED = /\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})/gi;
-/** A value a page gives after a credential's word: "Your key: X", "API key: X", "token: X", "secret: X". */
+/**
+ * A value a page gives after a credential's word: "Your key: X", "API key: X", "token: X", "secret: X". Only one that
+ * looks like a secret, not a name: 16 characters or more with a digit, and not a header's or a field's name.
+ */
 const AFTER_WORD = /\b(?:api[ _-]?key|secret[ _-]?key|access[ _-]?key|key|access[ _-]?token|token|client[ _-]?secret|secret|password|passcode)\b\s*[:=]\s*["'`]?([A-Za-z0-9._~+/=-]{8,})/gi;
 
 /** A character that, beside a value, makes it part of a longer token; a dot only between two such characters. */
@@ -130,19 +131,25 @@ function sent(x: Exchange): string[] {
 
 /**
  * What hides credentials in the team's text, the agent's included, with one label for all: any value, whole and never
- * inside a longer token, that (i) appeared under a credential's name, (ii) has a secret's shape, (iii) the run sent in
- * a credential's place, or (iv) a page gave after a credential's word; and the tool's placeholders. Never an address, a
- * transaction hash, an amount or a payee.
+ * inside a longer token, that (i) appeared under a credential's name, (ii) has a secret's shape (never an address, a
+ * transaction hash or an amount), (iii) the run sent in a credential's place, or (iv) a page gave after a credential's
+ * word; and the tool's placeholders. Never a payee.
  */
 export function maskerOf(exchanges: readonly Exchange[]): Mask {
   const payees = new Set(exchanges.flatMap((x) => [x.paid?.to ?? "", ...x.offers.map((o) => o.payTo ?? "")]).filter(Boolean).map((p) => p.toLowerCase()));
-  const keep = (v: string) => v.length >= 8 && !/\{\{/.test(v) && !plain(v) && !payees.has(v.toLowerCase());
+  // A value found in a credential's place is masked whatever its shape; only the shape rule spares addresses and amounts.
+  const keep = (v: string) => v.length >= 8 && !/\{\{/.test(v) && !payees.has(v.toLowerCase());
+  const shaped = (v: string) => keep(v) && !plain(v);
+  const secretLike = (v: string) => v.length >= 16 && /\d/.test(v) && !/(^|[-_.\s])(header|key|token)$/i.test(v);
   const values = new Set<string>();
   for (const x of exchanges) {
     for (const text of [x.body, x.challenge?.body, x.location]) {
       if (!text) continue;
       for (const v of named(text)) values.add(v);
-      for (const m of text.replace(/<[^>]+>/g, " ").matchAll(AFTER_WORD)) values.add(m[1]!);
+      for (const m of text.replace(/<[^>]+>/g, " ").matchAll(AFTER_WORD)) {
+        const v = m[1]!.replace(/[.,;:!?]+$/, "");
+        if (secretLike(v)) values.add(v);
+      }
     }
     for (const v of sent(x)) values.add(v);
   }
@@ -155,14 +162,8 @@ export function maskerOf(exchanges: readonly Exchange[]): Mask {
     };
     for (const m of text.matchAll(/\{\{(?:secret|card):[^}]*\}\}/g)) ranges.push([m.index!, m.index! + m[0].length]);
     for (const v of known) for (let at = text.indexOf(v); at !== -1; at = text.indexOf(v, at + 1)) take(at, at + v.length);
-    for (const m of text.matchAll(SCHEMED)) if (keep(m[1]!)) take(m.index! + m[0].length - m[1]!.length, m.index! + m[0].length);
-    for (const shape of SHAPES) {
-      for (const m of text.matchAll(shape)) {
-        const v = m[0];
-        if (longMixed(v) && (!/[A-Za-z]/.test(v) || !/\d/.test(v) || plain(v) || text.slice(m.index! - 2, m.index!).toLowerCase() === "0x")) continue;
-        if (keep(v)) take(m.index!, m.index! + v.length);
-      }
-    }
+    for (const m of text.matchAll(SCHEMED)) if (shaped(m[1]!)) take(m.index! + m[0].length - m[1]!.length, m.index! + m[0].length);
+    for (const shape of SHAPES) for (const m of text.matchAll(shape)) if (shaped(m[0])) take(m.index!, m.index! + m[0].length);
     ranges.sort((a, b) => a[0] - b[0]);
     let out = "";
     let at = 0;
@@ -272,8 +273,8 @@ function paymentText(s: Standing, p: { amount: string; to: string; chain: string
   const word = named ? ` The seller named transaction ${named}.` : "";
   if (s.state === "settled" && tx) return `Paid ${what}, settled${p.outside ? "" : ` on ${chain}`} in transaction ${tx}.${seller}`;
   if (s.state === "settled" || s.state === "used") {
-    const missing = named ? `though the desk found it neither in transaction ${named}, which the seller named, nor in any other` : "though the desk did not find the transaction that collected it";
-    return `Paid ${what}; ${on} shows the payment collected, ${missing}.${seller}`;
+    const missing = named ? `; transaction ${named}, which the seller named, does not show it, and no other was found` : ", and the transaction that collected it was not found";
+    return `Paid ${what}; ${on} shows the payment collected${missing}.${seller}`;
   }
   if (s.state === "expired") return `Signed a payment of ${what}, which was never collected: the authorization expired unused, so no money moved.${seller}`;
   if (s.state === "seen") return `Signed a payment of ${what}; ${on} showed it collected when the report was made, but not yet final.${word}${seller}`;
@@ -385,7 +386,7 @@ function whySentence(why: StopWhy, x: Exchange): string | null {
     case "task_cap":
       return asked("this run had left to pay");
     case "day_cap":
-      return asked("the run's wallet had left to pay that day");
+      return asked("was left to pay that day");
     case "probe":
       return "The run read the 402's terms without paying them.";
     case "payee":
@@ -393,15 +394,33 @@ function whySentence(why: StopWhy, x: Exchange): string | null {
     case "signer":
       return "The 402 asked for terms this run was not set to pay, so it did not pay.";
     case "time":
-      return "The run's time ended here.";
+      return null;
     case "robots":
     case "no_answer":
       return null;
   }
 }
 
-/** A finding the agent wrote, masked like everything else in the team's text. */
-const findingText = (f: Finding, mask: Mask) => `**${sentence(mask(f.title))}** ${sentence(mask(f.text))} *${requestsOf(f.requests)}${f.detour ? "; the run had to go around this" : ""}.*`;
+/**
+ * The agent's own words, written from pages anyone could have written, as the team's text takes them: masked, on one
+ * line, controls written out, and nothing in them read as a link, an image, HTML or a heading; its code spans and bold
+ * kept. Outside a code span every bracket, angle, entity and hash is escaped, and no bare address is left to become a
+ * link; inside one, only its controls are written out.
+ */
+export function agentText(text: string, mask: Mask): string {
+  const one = shown(flat(mask(text)));
+  let out = "";
+  let at = 0;
+  for (const m of one.matchAll(/(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g)) {
+    out += prose(one.slice(at, m.index!)) + m[0];
+    at = m.index! + m[0].length;
+  }
+  return out + prose(one.slice(at));
+}
+const prose = (text: string) => text.replace(/[\\[\]<>#|&@!]/g, (c) => `\\${c}`).replace(/\b(https?|ftp|mailto):/gi, "$1\\:").replace(/\bwww\./gi, "www\\.");
+
+/** A finding the agent wrote, in the team's text as its words are taken. */
+const findingText = (f: Finding, mask: Mask) => `**${sentence(agentText(f.title, mask))}** ${sentence(agentText(f.text, mask))} *${requestsOf(f.requests)}${f.detour ? "; the run had to go around this" : ""}.*`;
 const sameFinding = (a: Finding, b: Finding) => a.title === b.title && a.text === b.text;
 
 /** Where the run stopped at a request: its answer, then the finding that explains it, said once, or the desk's reason. */
@@ -431,14 +450,14 @@ const byRequest = (a: Stop, b: Stop) => a.request - b.request;
 /** The deliverable's stuck list: where the product stopped the run or made it go around something, each once, never the run's own stops. */
 function stuckOf(part: RunPart, exchanges: Map<number, Exchange>, mask: Mask): string[] {
   const product = [...part.stops].sort(byRequest).flatMap((s) => {
-    if (s.finding) return [sentence(mask(s.finding.title))];
+    if (s.finding) return [sentence(agentText(s.finding.title, mask))];
     const x = exchanges.get(s.request);
     if (!x) return [];
     if (s.why === "robots") return [`The site's robots.txt closes ${quoted(mask(pathOf(x.url)), "code")} to general clients.`];
     if (s.why === "no_answer") return [`${quoted(hostOf(x.url))} ${HOST_SILENT[x.error ?? ""] ?? "could not be reached"}.`];
     return [];
   });
-  return [...new Set([...product, ...part.findings.filter((f) => f.detour).map((f) => sentence(mask(f.title)))])];
+  return [...new Set([...product, ...part.findings.filter((f) => f.detour).map((f) => sentence(agentText(f.title, mask)))])];
 }
 
 /** Where the run stopped, the findings, then every request in order, and the payments no request made. */
