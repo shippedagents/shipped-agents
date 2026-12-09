@@ -5,6 +5,7 @@
 // same version of it to check that the desk's parts say what the record holds. No Node-only import, for readers in a
 // browser.
 import { exchangesOf, type Exchange, type Offered } from "./exchanges.ts";
+import { shown } from "./hostile.ts";
 import type { Line, Step } from "./lines.ts";
 
 /** The renderer version this module writes. What a version writes never changes: a change is a new version. */
@@ -83,6 +84,8 @@ const thousands = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",")
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 /** Text a page gives, such as its title, written so Markdown shows it as it is. */
 const literal = (text: string) => text.replace(/[\\`*_{}[\]<>#|~]/g, (c) => `\\${c}`);
+/** A product's or a seller's own words, as written: control and direction characters shown, nothing taken as markup. */
+const said = (text: string) => literal(shown(text));
 /** A code span that holds `text` exactly, however many backticks it carries. */
 function code(text: string) {
   const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
@@ -153,9 +156,19 @@ function excerptOf(x: Exchange, mask: (text: string) => string): string {
   return code(points.length <= 600 && !x.truncated ? points.join("") : `${points.slice(0, 300).join("")}…`);
 }
 
+/**
+ * A request that carried a card's details, by reference: its answer may echo them back, and no redactor finds every
+ * detail on its own (an expiry, a postcode), so nothing of that answer is quoted.
+ */
+const carded = (x: Exchange) => [...Object.values(x.headers), x.sent ?? ""].some((v) => /\{\{\s*card\s*:/i.test(v));
+
 /** What came back, after the status: a page by its title, anything else by its type and size, and an excerpt where it matters. */
 function described(x: Exchange, earlier: Map<string, number>, excerpt: boolean, mask: (text: string) => string): string {
   const status = String(x.status);
+  if (carded(x)) {
+    const size = sizeOf(x);
+    return `${status}${size ? `, an answer of ${size}` : ""}, not quoted: the request carried card details`;
+  }
   if (x.status !== null && x.status >= 300 && x.status < 400 && x.location) return `${status}, to ${address(x.location, mask)}`;
   if (x.body === null || x.body.trim() === "") {
     const bytes = /^(At least )?(\d+) bytes of (.+), not shown\.$/.exec(x.note ?? "");
@@ -186,26 +199,32 @@ function offersText(offers: readonly Offered[], paidTo: string | null): string {
   const named = !paidTo || offers.some((o) => !same(o.payTo, paidTo));
   return groups
     .map(({ offer: o, schemes }) => {
-      const amount = o.amount ?? `${o.units} of token ${o.asset}, in its smallest unit,`;
-      const scheme = schemes.length === 1 ? `the ${schemes[0]} scheme` : `the ${schemes.slice(0, -1).join(", ")} or ${schemes.at(-1)} scheme`;
-      return `${o.scheme === "upto" ? "up to " : ""}${amount} on ${o.chain ?? o.network}${named ? ` to ${o.payTo ?? "a payee not named here"}` : ""} by ${scheme}`;
+      // The offer's terms are the product's own strings, from its 402.
+      const amount = o.amount ?? `${said(o.units)} of token ${said(o.asset)}, in its smallest unit,`;
+      const scheme = schemes.length === 1 ? `the ${said(schemes[0]!)} scheme` : `the ${schemes.slice(0, -1).map(said).join(", ")} or ${said(schemes.at(-1)!)} scheme`;
+      return `${o.scheme === "upto" ? "up to " : ""}${amount} on ${o.chain ?? said(o.network)}${named ? ` to ${o.payTo ? said(o.payTo) : "a payee not named here"}` : ""} by ${scheme}`;
     })
     .join("; or ");
 }
 
-/** How a payment stood when the report was made: only the chain's read of its authorization ever says it was not collected. */
+/**
+ * How a payment stood when the report was made, one phrase a state: final and settled in a transaction; final as used,
+ * no transaction found; handed to the seller and not final (a use only the latest block showed is not final); expired
+ * unused. Only the chain's read of its authorization ever says it was not collected.
+ */
 function standingText(s: Standing, chain: string): string {
+  const named = s.named ? said(s.named) : null;
   const phrase =
     s.state === "settled" && s.tx
-      ? `settled on ${chain} in transaction ${s.tx}`
+      ? `settled on ${chain} in transaction ${said(s.tx)}`
       : s.state === "used" || s.state === "settled"
-        ? `collected: ${chain} shows the authorization used${s.named ? `; the seller named transaction ${s.named}` : ""}`
+        ? `collected: ${chain} shows the authorization used, and no transaction that used it was found${named ? `; the seller named transaction ${named}` : ""}`
         : s.state === "expired"
           ? "not collected: the authorization expired unused"
           : s.state === "unsent"
             ? "not sent"
-            : `signed and handed to the seller${s.named ? `, which named transaction ${s.named}` : ""}`;
-  return s.seller ? `${phrase}; the seller's answer reported “${literal(s.seller)}”` : phrase;
+            : `signed and handed to the seller${named ? `, who named transaction ${named}` : ""}`;
+  return s.seller ? `${phrase}; the seller's answer reported “${said(s.seller)}”` : phrase;
 }
 
 const NO_ANSWER: Record<string, string> = {
@@ -253,12 +272,12 @@ function line(x: Exchange, paid: Paid | null, earlier: Map<string, number>, mask
   if (x.error === "blocked_host") return `${head} was not sent: the site's robots.txt asks general clients to stay off ${mask(pathOf(x.url))}.`;
   if (x.status === null) return `${head} got no answer: ${NO_ANSWER[x.error ?? ""] ?? "the connection failed"}.`;
   if (x.paid) {
-    const standing = paid ? standingText(paid.at.standing, paid.at.chain) : `signed and handed to the seller${x.paid.tx ? `, which named transaction ${x.paid.tx}` : ""}`;
-    const scheme = x.paid.scheme ? ` by the ${x.paid.scheme} scheme` : "";
+    const standing = paid ? standingText(paid.at.standing, paid.at.chain) : `signed and handed to the seller${x.paid.tx ? `, who named transaction ${said(x.paid.tx)}` : ""}`;
+    const scheme = x.paid.scheme ? ` by the ${said(x.paid.scheme)} scheme` : "";
     return `${head} answered 402, asking ${offersText(x.offers, x.paid.to)}. Paid ${x.paid.amount} to ${x.paid.to}${scheme}: ${standing}. Then ${described(x, earlier, true, mask)}.`;
   }
   if (x.status === 402 && x.offers.length) return `${head} answered 402, asking ${offersText(x.offers, null)}. Not paid.`;
-  if (x.status === 402 && x.asked.length) return `${head} answered 402, asking ${x.asked.join("; or ")}. Not paid.`;
+  if (x.status === 402 && x.asked.length) return `${head} answered 402, asking ${x.asked.map(said).join("; or ")}. Not paid.`;
   return `${head} answered ${described(x, earlier, false, mask)}.`;
 }
 

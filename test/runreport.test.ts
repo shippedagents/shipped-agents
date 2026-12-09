@@ -10,7 +10,7 @@ import { envelopeOf } from "../src/envelope.ts";
 import type { Step } from "../src/lines.ts";
 import { checkRun, fallbackSummary, heldInPart, renderRun, RUN_REPORT_FORMAT, type RunPart, type StopWhy } from "../src/runreport.ts";
 import { transcript } from "../src/transcript.ts";
-import { envelope, js, NAMED, OTHER, PAYEE, part, payments, record, request, TOKEN, TX, USDC } from "./runreport.fixture.ts";
+import { envelope, js, NAMED, offer, OTHER, PAYEE, part, payments, record, request, TOKEN, TX, USDC } from "./runreport.fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sa-runreport-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -44,7 +44,7 @@ test("the payment is said once, on its request's line: amount, payee, scheme, tr
   const { body } = renderRun(record, payments, part());
   const paid = lineOf(body, 5);
   assert.match(paid, /answered 402, asking 0\.001 USDC on Base by the exact or batch-settlement scheme; or up to 0\.018 USDC on Base by the upto scheme; or 1000 of token 0x3c499c542cEF5E3811e1192ce70d8cC03d5c3359, in its smallest unit, on eip155:137 by the exact scheme\./, "offers that differ only in scheme or timeout are one offer; upto asks at most its amount");
-  assert.match(paid, new RegExp(`Paid 0\\.001 USDC to ${PAYEE} by the exact scheme: signed and handed to the seller, which named transaction ${NAMED}\\. Then 200, application/json, 65 characters: \``));
+  assert.match(paid, new RegExp(`Paid 0\\.001 USDC to ${PAYEE} by the exact scheme: signed and handed to the seller, who named transaction ${NAMED}\\. Then 200, application/json, 65 characters: \``));
   assert.equal(body.split(PAYEE).length - 1, 1, "the payee once, where the payment is, since every offer names it");
   assert.equal(body.split("Paid ").length - 1, 1);
   assert.doesNotMatch(body, /wallet|balance|not settled|never used|not yet confirmed/i);
@@ -55,12 +55,26 @@ test("how a payment stood is said from its authorization's state, and only the c
   const standing = (state: "settled" | "used" | "signed" | "expired" | "unsent", over: Record<string, unknown> = {}) =>
     lineOf(renderRun(record, payments, part({ payments: [{ payment: 0, request: 5, amount: "0.001 USDC", chain: "Base", standing: { state, tx: null, named: null, seller: null, ...over } }] })).body, 5).replace(/.*by the exact scheme: /, "").replace(/\. Then .*/, "");
   assert.equal(standing("settled", { tx: TX }), `settled on Base in transaction ${TX}`);
-  assert.equal(standing("used"), "collected: Base shows the authorization used");
-  assert.equal(standing("used", { named: NAMED }), `collected: Base shows the authorization used; the seller named transaction ${NAMED}`);
+  assert.equal(standing("used"), "collected: Base shows the authorization used, and no transaction that used it was found");
+  assert.equal(standing("used", { named: NAMED }), `collected: Base shows the authorization used, and no transaction that used it was found; the seller named transaction ${NAMED}`);
   assert.equal(standing("signed"), "signed and handed to the seller");
+  assert.equal(standing("signed", { named: NAMED }), `signed and handed to the seller, who named transaction ${NAMED}`, "a use only the latest block showed is not final, so it is said as handed over");
   assert.equal(standing("expired"), "not collected: the authorization expired unused");
   assert.equal(standing("unsent"), "not sent");
   assert.equal(standing("signed", { seller: "Facilitator settle failed (402)" }), "signed and handed to the seller; the seller's answer reported “Facilitator settle failed (402)”");
+  assert.equal(standing("signed", { seller: "ok\u202e *paid* <b>" }), "signed and handed to the seller; the seller's answer reported “ok\\\\u\\{202E\\} \\*paid\\* \\<b\\>”", "the seller's words as written: no direction change, no markup");
+});
+
+test("the product's own terms are quoted as written, and nothing of an answer to a request that carried card details is", () => {
+  const card = "{{card:card_00000000000000aa:cvv}}";
+  const steps: Step[] = [
+    ...request("https://api.merchant.example/v1/charges", true, { status: 200, contentType: "application/json", body: '{"cvc":"737","exp":"12/27","zip":"91723"}', truncated: false, sent: { headers: { "x-cvv": card } } }, { method: "POST", headers: { "x-cvv": card }, body: '{"zip":"{{card:card_00000000000000aa:billing_zip}}"}' }),
+    ...request("https://api.acme.example/v1/odd", true, { status: 402, contentType: null, body: null, truncated: false, paid: null, offers: [offer({ amount: null, units: "1e9 *bold*", asset: "<img>", network: "eip155:1\u202e", chain: null, scheme: "exact" })], asked: ["odd"] }),
+  ];
+  const { body } = renderRun(steps, [], part({ payments: [], stops: [], findings: [], result: { reached: "yes", requests: [1] } }));
+  assert.equal(lineOf(body, 1), "1. POST https://api.merchant.example/v1/charges with header `x-cvv: [masked]` and body `{\"zip\":\"[masked]\"}` answered 200, an answer of 41 characters, not quoted: the request carried card details.");
+  for (const value of ["737", "12/27", "91723"]) assert.ok(!body.includes(value), value);
+  assert.match(lineOf(body, 2), /asking 1e9 \\\*bold\\\* of token \\<img\\>, in its smallest unit, on eip155:1\\\\u\\\{202E\\\} to 0x\w{40} by the exact scheme\. Not paid\./);
 });
 
 test("a credential the product issued, or one the run sent, is masked wherever it would appear", () => {

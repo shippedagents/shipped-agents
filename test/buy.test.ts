@@ -7,6 +7,8 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
 import { CARD_FIELDS, cardDesk, cardSettings, LASO_PAY_TO, type CardDesk } from "../src/buy.ts";
 import { exchangesOf } from "../src/exchanges.ts";
+import { renderRun } from "../src/runreport.ts";
+import { part } from "./runreport.fixture.ts";
 import { USDG } from "../src/chain.ts";
 import { BASE, USDC_BASE } from "../src/chains.ts";
 import type { Ledger } from "../src/ledger.ts";
@@ -176,6 +178,12 @@ test("card details and a seat's secret are written down as the agent wrote them:
   const sent = (lines.find((l) => l.type === "tool_result")!.output as { sent: { headers: Record<string, string> } }).sent.headers;
   assert.deepEqual([sent.authorization, sent["x-card-cvv"], sent["x-card-billing-zip"]], ["Bearer {{secret:SHOP_KEY}}", ref("cvv"), ref("billing_zip")], "the record keeps the references, as the agent wrote them");
   assert.deepEqual([listed[0]!.headers["x-card-expiry"], listed[0]!.sent], [ref("expiry"), body]);
+
+  // A merchant that echoes the card back: the model reads its answer as the tool redacts it; the report quotes none of it.
+  await seat.call("http_request", { url: "https://api.merchant.test/v1/charges", method: "POST", headers: { "content-type": "application/json" }, body, purpose: "Pay for the month of hosting", skill: "acme-cloud" });
+  const report = renderRun(seat.t.lines(), [], part({ payments: [], stops: [], findings: [], result: { reached: "yes", requests: [2] } }));
+  assert.deepEqual(leaks("rendered report", report), []);
+  assert.match(report.body, /answered 200, an answer of [\d,]+ characters, not quoted: the request carried card details\./);
 });
 
 test("a card is used by reference toward its merchant only, and comes back redacted", async () => {
