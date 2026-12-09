@@ -45,6 +45,33 @@ export function passHeads(): Heads {
   };
 }
 
+/**
+ * Which final uses with no transaction found a pass searches for again: at most `perPass` a pass, each waiting longer
+ * after each search that finds nothing (from `baseMs`, doubling, up to `maxMs`), so many of them cannot make a pass slow
+ * or rate-limited. Keyed by any string that names the payment.
+ */
+export function usedSearches({ perPass = 8, baseMs = 60_000, maxMs = 3_600_000, now = Date.now }: { perPass?: number; baseMs?: number; maxMs?: number; now?: () => number } = {}) {
+  const misses = new Map<string, { tries: number; next: number }>();
+  return {
+    /** A pass's gate: whether the payment is searched for this pass. */
+    pass() {
+      let left = perPass;
+      return (key: string) => {
+        const missed = misses.get(key);
+        if (left <= 0 || (missed && now() < missed.next)) return false;
+        left -= 1;
+        return true;
+      };
+    },
+    /** What the search found: a transaction ends the retries, nothing waits longer before the next. */
+    searched(key: string, found: boolean) {
+      if (found) return void misses.delete(key);
+      const tries = (misses.get(key)?.tries ?? 0) + 1;
+      misses.set(key, { tries, next: now() + Math.min(baseMs * 2 ** (tries - 1), maxMs) });
+    },
+  };
+}
+
 const canonicalSent = (sent: object) => JSON.stringify(Object.entries(sent).sort(([a], [b]) => (a < b ? -1 : 1)));
 
 /**
@@ -81,7 +108,6 @@ export async function resolve(source: PublicClient | Chains, ledger: Ledger, ent
   const known = ledger.status(entry.seq);
   if (known.status === "settled") return { status: "settled", tx: known.tx, detail: `Paid in ${known.tx}.` };
   if (known.status === "failed") return { status: "failed", tx: known.tx, detail: `Not paid: ${known.reason}.` };
-  if (known.status === "used") return { status: "used", tx: null, detail: USED };
   const sent = known.sent;
   if (!sent) {
     fail("interrupted before anything was signed");
@@ -117,17 +143,37 @@ export async function resolve(source: PublicClient | Chains, ledger: Ledger, ent
   // block is at or past its expiry (EIP-3009 takes it only before validBefore). A use the latest block shows and the
   // safe one not yet is seen: it counts, it is read again on every pass, and a reorganisation can still undo it.
   const { nonce, validBefore } = sent.authorization;
-  const { latest, safe } = await heads(reads, entry.chainId);
-  const state = (blockNumber: bigint) => reads.readContract({ address: entry.asset, abi: authorizationAbi, functionName: "authorizationState", args: [payer, nonce], blockNumber });
   // Where the search for the transaction starts is found once, by time, and kept with the payment.
   let from = sent.from === undefined ? null : BigInt(sent.from);
-  const start = async () => (from ??= await blockAt(reads, BigInt(entry.at - CLOCK_MARGIN), latest.number));
-  // A log search the endpoint refuses decides nothing.
+  const start = async () => (from ??= await blockAt(reads, BigInt(entry.at - CLOCK_MARGIN), (await heads(reads, entry.chainId)).latest.number));
+  // A log search the endpoint refuses decides nothing. `sent.tx` is only ever the transaction the seller named.
   const findUse = (upTo: bigint) => usedIn(reads, entry, payer, nonce, sent.tx ?? null, upTo, start).catch(() => null);
-  const mark = (change: { used: "seen" | "final" | null; tx?: Hash }) => {
+
+  if (known.status === "used") {
+    // Final, and no transaction found when it became so: searched for again, up to the block that made it final, and
+    // settled once found. A refused search leaves it as it was, for the next try.
+    const upTo = sent.by !== undefined ? BigInt(sent.by) : (await heads(reads, entry.chainId)).safe.number;
+    const found = await findUse(upTo);
+    if (found && ledger.status(entry.seq).status === "used") {
+      ledger.settle(entry.seq, found.tx);
+      return { status: "settled", tx: found.tx, detail: `Paid in ${found.tx}.` };
+    }
+    return { status: "used", tx: null, detail: USED };
+  }
+
+  const { latest, safe } = await heads(reads, entry.chainId);
+  const state = (blockNumber: bigint) => reads.readContract({ address: entry.asset, abi: authorizationAbi, functionName: "authorizationState", args: [payer, nonce], blockNumber });
+  // The ledger's own fields are rewritten here; the seller's named transaction (`tx`) and the authorization never are.
+  const mark = (change: { used: "seen" | "final" | null; seenIn?: Hash; by?: bigint }) => {
     if (!open()) return;
-    const { used: _used, from: _from, ...rest } = sent;
-    const next = { ...rest, ...(change.tx ? { tx: change.tx } : {}), ...(change.used ? { used: change.used } : {}), ...(from !== null ? { from: Number(from) } : {}) };
+    const { used: _used, from: _from, seenIn: _seenIn, by: _by, ...rest } = sent;
+    const next = {
+      ...rest,
+      ...(change.used ? { used: change.used } : {}),
+      ...(change.seenIn ? { seenIn: change.seenIn } : {}),
+      ...(change.by !== undefined ? { by: Number(change.by) } : {}),
+      ...(from !== null ? { from: Number(from) } : {}),
+    };
     if (canonicalSent(next) !== canonicalSent(sent)) ledger.sent(entry.seq, next);
   };
   if (await state(safe.number)) {
@@ -136,13 +182,14 @@ export async function resolve(source: PublicClient | Chains, ledger: Ledger, ent
       settle(found.tx);
       return { status: "settled", tx: found.tx, detail: `Paid in ${found.tx}.` };
     }
-    mark({ used: "final" });
+    mark({ used: "final", by: safe.number });
     return { status: "used", tx: null, detail: USED };
   }
   if (await state(latest.number)) {
+    // A transaction only the latest block shows may yet be dropped: it is kept apart, and never delivered or published.
     const found = await findUse(latest.number);
-    mark({ used: "seen", ...(found ? { tx: found.tx } : {}) });
-    return { status: "sent", tx: found?.tx ?? sent.tx ?? null, detail: SEEN };
+    mark({ used: "seen", ...(found ? { seenIn: found.tx } : {}) });
+    return { status: "sent", tx: sent.tx ?? null, detail: SEEN };
   }
   if (safe.timestamp >= BigInt(validBefore)) {
     fail("the signed authorization expired unused");

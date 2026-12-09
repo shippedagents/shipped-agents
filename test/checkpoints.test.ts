@@ -274,7 +274,8 @@ test("a payment used at a block no reorganisation will change is used on the pub
   const validBefore = Math.floor(Date.now() / 1000) + 60;
   const paid = books("6").authorize(policy, agent, { kind: "payment", agentId: "6", scope: "task:one", client, mark: "earned", product: "shop", skill: "pay", purpose: "data", chainId: 4663, asset: USDG, amount: 100_000n, to: shop });
   books("6").sent(paid.seq, { authorization: { nonce, validBefore } });
-  books("6").sent(paid.seq, { authorization: { nonce, validBefore }, used: "seen" });
+  const seenIn = `0x${"5e".repeat(32)}` as Hash;
+  books("6").sent(paid.seq, { authorization: { nonce, validBefore }, used: "seen", seenIn });
   const r0 = openRecord({ db: new DatabaseSync(":memory:"), books, key, agents: () => ["6"], enclave: { attest: dev }, chainId: 4663, identity: async () => identity, now: () => 1_900_000_000 });
   r0.syncAll();
   assert.deepEqual(r0.payments("6").map((p) => p.status), ["sent"], "a use only the latest block shows is not published");
@@ -284,6 +285,7 @@ test("a payment used at a block no reorganisation will change is used on the pub
   assert.deepEqual(r.payments("6").map((p) => p.status), ["used"]);
   const lines = project("6", books("6").entries(), key);
   assert.deepEqual([lines[1]!.type, "used" in lines[1]!, "used" in lines[2]!, (lines[3] as { used?: boolean }).used], ["sent", false, false, true], "only a final use is published, and earlier sent entries carry no new field");
+  assert.deepEqual([(lines[2] as { tx: unknown }).tx, JSON.stringify(lines).includes(seenIn)], [null, false], "a transaction only the latest block showed is never published");
   assert.equal(brokenAt(lines, "6"), null);
   // A reorganisation dropped the seller's transaction: the next sent entry carries no use, and the record follows.
   books("6").sent(paid.seq, { authorization: { nonce, validBefore } });

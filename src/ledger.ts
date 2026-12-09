@@ -51,9 +51,11 @@ export interface CardRef {
  * or an EIP-3009 authorization a seller submits (with the seller's transaction once it names one). `used`: the chain
  * shows the authorization used; `seen` at the latest block, which a reorganisation can still undo (the payment stays
  * `sent`), or `final` at a block no reorganisation will change, with no transaction found (the payment is `used`).
- * `from`: the block the search for the transaction starts at, found once.
+ * `from`: the block the search for the transaction starts at, found once. `by`: the block that made a use final, which
+ * its transaction is at or below. `seenIn`: the transaction a use only the latest block shows was found in, which a
+ * reorganisation may drop; never delivered or published. `tx` is only ever the transaction the seller named.
  */
-export type Sent = { tx: Hash; nonce?: number } | { authorization: { nonce: Hash; validBefore: number }; tx?: Hash; used?: "seen" | "final"; from?: number };
+export type Sent = { tx: Hash; nonce?: number } | { authorization: { nonce: Hash; validBefore: number }; tx?: Hash; used?: "seen" | "final"; from?: number; by?: number; seenIn?: Hash };
 
 type Body =
   | ({ type: "authorized" } & Omit<Authorization, "amount"> & { amount: string })

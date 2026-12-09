@@ -16,7 +16,7 @@ import type { Product } from "./marks.ts";
 import { modelSettings, type Driver, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
-import { blockAt, CLOCK_MARGIN, passHeads, resolve } from "./payments.ts";
+import { blockAt, CLOCK_MARGIN, passHeads, resolve, usedSearches } from "./payments.ts";
 import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
@@ -1267,17 +1267,29 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
   }
 
-  /** Payments of tasks nothing is running for, settled or failed from the chain where it has the answer. */
+  const usedRetries = usedSearches();
+
+  /**
+   * Payments of tasks nothing is running for, settled or failed from the chain where it has the answer; and final uses
+   * whose transaction was not found, searched for again a few a pass.
+   */
   async function reconcile() {
     // One read of each chain's latest and safe blocks for the whole pass, shared by every open payment.
     const heads = passHeads();
+    const search = usedRetries.pass();
     for (const agent of pool.all()) {
       const book = books(agent.id);
-      const open = book.payments((e) => e.kind === "payment" && e.agentId === agent.row.agent_id).filter((p) => p.status === "pending" || p.status === "sent");
-      for (const payment of open) {
+      const mine = book.payments((e) => e.kind === "payment" && e.agentId === agent.row.agent_id);
+      for (const payment of mine.filter((p) => p.status === "pending" || p.status === "sent")) {
         const taskId = payment.scope.replace(/^task:/, "");
         if (inflight.has(taskId)) continue;
         await resolve(chains.reads, book, payment, agent.account.address, { heads }).catch((error: Error) => log(`reconcile ${payment.scope}: ${error.message.slice(0, 160)}`, "warn"));
+      }
+      for (const payment of mine.filter((p) => p.status === "used")) {
+        const key = `${agent.id}:${payment.seq}`;
+        if (!search(key)) continue;
+        const outcome = await resolve(chains.reads, book, payment, agent.account.address, { heads }).catch((error: Error) => (log(`reconcile ${payment.scope}: ${error.message.slice(0, 160)}`, "warn"), null));
+        usedRetries.searched(key, outcome?.status === "settled");
       }
     }
   }

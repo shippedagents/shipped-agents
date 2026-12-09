@@ -162,11 +162,13 @@ Every step of every payment is appended to the agent's ledger, and each entry ha
   will change makes it final: the node's `safe` block, or, where the node serves none or names one at or past the
   latest, the first block 15 minutes before the latest's time. Used there, the payment is final at once, however long
   the authorization would have stayed valid: it settles in the transaction that used it (found first in the transaction
-  the seller named, then in the chain's logs, at or below that block), or, with none found, it is `used` for good, the
-  money having moved. Unused there, it fails only once that block is at or past the authorization's expiry. A use
+  the seller named, then in the chain's logs, at or below that block), or, with none found, it is `used`: the money moved for
+  good, and the transaction is searched for again, up to the block that made the use final, a few payments a pass and
+  each waiting longer after each search that finds nothing, until it settles. Unused there, it fails only once that block is at or past the authorization's expiry. A use
   only the latest block shows is seen, not final: the payment stays `sent` (on the ledger, in a report and on the
-  public pages), keeps counting, keeps the transaction found for it, and is read again on the next pass, since a
-  reorganisation can still undo it. Each pass reads every chain's latest and safe blocks once for all its open payments,
+  public pages), keeps counting, and is read again on the next pass, since a reorganisation can still
+  undo it. The transaction found for it is kept apart and is never delivered or published: a payment's transaction,
+  where one is shown before it settles, is only ever the one the seller named. Each pass reads every chain's latest and safe blocks once for all its open payments,
   and a payment keeps the block its transaction search starts at. So neither a node behind the chain nor the desk's
   own clock can fail a payment the seller collected.
 - A transfer whose broadcast gets no clear answer (a timeout, a dropped connection) stays `sent` and keeps counting

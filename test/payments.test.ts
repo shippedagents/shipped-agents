@@ -7,7 +7,7 @@ import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/
 import { USDG } from "../src/chain.ts";
 import { BASE, chainRegistry, domainOf, USDC_BASE } from "../src/chains.ts";
 import { ledger, LedgerError } from "../src/ledger.ts";
-import { firstLog, passHeads, REORG_SECONDS, resolve, strictSigner } from "../src/payments.ts";
+import { firstLog, passHeads, REORG_SECONDS, resolve, strictSigner, usedSearches } from "../src/payments.ts";
 import { policyOf, type AssetRule } from "../src/policy.ts";
 import type { ActiveSkill } from "../src/tools.ts";
 import { baseOffer, cleanup, context, dataSkill, mockSeller, offer, output, seller, settleOnChain, tempDir, USDC_RULE, USDG_RULE } from "./tool-world.ts";
@@ -258,18 +258,57 @@ test("where a node serves no safe block, or names the latest as safe, the first 
   }
 });
 
-test("a use only the latest block shows stays sent, kept with its transaction; a reorganisation undoes it; only the safe block makes it final", async () => {
+test("a use only the latest block shows stays sent, its transaction kept apart; a reorganisation undoes it; only the safe block makes it final", async () => {
   const { book, entry, agent, validBefore } = await signedPayment();
   const tx = `0x${"5e".repeat(32)}` as Hash;
   // The latest block shows the use, in a transaction at block 9,999; the safe block, at 9,550, does not.
   const seen = await resolve(chainAt({ latest: validBefore - 60, safe: validBefore - 150, used: (n) => n >= 9_999n, use: { tx, block: 9_999n } }).reads, book, entry, agent);
-  assert.deepEqual([seen.status, book.status(entry.seq).status, book.status(entry.seq).tx, book.payments()[0]!.status], ["sent", "sent", tx, "sent"], "not settled, and nothing built from the ledger calls it collected");
+  assert.deepEqual([seen.status, book.status(entry.seq).status, book.payments()[0]!.status], ["sent", "sent", "sent"], "not settled, and nothing built from the ledger calls it collected");
+  assert.deepEqual([seen.tx, book.status(entry.seq).tx, (book.status(entry.seq).sent as { seenIn?: Hash }).seenIn], [null, null, tx], "the transaction is kept apart: what is delivered or published carries only one the seller named");
   // A reorganisation drops the seller's transaction: unused at the latest block and the safe one.
   assert.equal((await resolve(chainAt({ latest: validBefore - 30, safe: validBefore - 120 }).reads, book, entry, agent)).status, "sent");
-  assert.equal((book.status(entry.seq).sent as { used?: string }).used, undefined, "no longer seen used");
+  assert.deepEqual([(book.status(entry.seq).sent as { used?: string }).used, (book.status(entry.seq).sent as { seenIn?: Hash }).seenIn], [undefined, undefined], "no longer seen used, nor in that transaction");
   // The use comes back, and a safe block at or above its transaction's block makes it final: settled in it.
   const final = await resolve(chainAt({ latest: validBefore - 10, safe: validBefore - 20, used: (n) => n >= 9_900n, use: { tx, block: 9_900n } }).reads, book, entry, agent);
   assert.deepEqual([final.status, book.status(entry.seq).tx], ["settled", tx]);
+});
+
+test("a final use whose transaction search was refused is searched for again, up to the block that made it final, and settles when found", async () => {
+  const { book, entry, agent, validBefore } = await signedPayment();
+  const tx = `0x${"6f".repeat(32)}` as Hash;
+  const refused = chainAt({ latest: validBefore - 60, safe: validBefore - 150, used: (n) => n >= 9_500n, use: { tx, block: 9_500n } });
+  refused.reads.getLogs = (async () => {
+    throw new Error("method eth_getLogs is not available on this endpoint");
+  }) as never;
+  assert.equal((await resolve(refused.reads, book, entry, agent)).status, "used");
+  const by = (book.status(entry.seq).sent as { by?: number }).by;
+  assert.equal(typeof by, "number", "the block that made it final is kept");
+  // The node's safe block is now far past the one that made it final.
+  const later = chainAt({ latest: validBefore + 600, safe: validBefore + 590, used: (n) => n >= 9_500n, use: { tx, block: 9_500n } });
+  const spans: bigint[] = [];
+  const getLogs = later.reads.getLogs;
+  later.reads.getLogs = (async (args: { fromBlock: bigint; toBlock: bigint }) => (spans.push(args.toBlock), getLogs(args as never))) as never;
+  const found = await resolve(later.reads, book, book.payments()[0]!, agent);
+  assert.deepEqual([found.status, found.tx, book.status(entry.seq).status, book.status(entry.seq).tx], ["settled", tx, "settled", tx]);
+  assert.ok(spans.every((to) => to <= BigInt(by!)), "searched no further than the block that made it final");
+});
+
+test("final uses are searched for again a few a pass, each waiting longer after each search that finds nothing", () => {
+  let now = 0;
+  const retries = usedSearches({ perPass: 2, baseMs: 1_000, maxMs: 4_000, now: () => now });
+  const pass = retries.pass();
+  assert.deepEqual(["a", "b", "c"].map(pass), [true, true, false], "at most two a pass");
+  retries.searched("a", false);
+  retries.searched("b", true);
+  assert.deepEqual(["a", "b", "c"].map(retries.pass()), [false, true, true], "a waits a second after its first miss");
+  now = 1_000;
+  assert.equal(retries.pass()("a"), true);
+  retries.searched("a", false);
+  now = 2_500;
+  assert.equal(retries.pass()("a"), false, "two seconds after the second miss");
+  for (let i = 0; i < 5; i += 1) retries.searched("a", false);
+  now = 2_500 + 4_000;
+  assert.equal(retries.pass()("a"), true, "never longer than the most");
 });
 
 test("a use at the safe block is final at once, however long the authorization would have stayed valid", async () => {
