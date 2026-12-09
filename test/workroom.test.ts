@@ -223,6 +223,7 @@ async function sealedWorld() {
     byLedger: () => null,
     open: () => null,
     used: () => {},
+    scrubber: () => (value: unknown) => value,
   };
   const jobs = { get: async (id: string) => (jobReads.push(id), { id, state: "in_progress" }), evidence: async () => (jobReads.push("evidence"), { tx: { hash: "0x" } }) };
   const interim = { list: () => [], add: (call: string) => ({ n: 1, call, uri: "https://desk.test/v1/tasks/task-1/evidence/1", hash: `0x${"0".repeat(64)}` }), posted: () => {} };

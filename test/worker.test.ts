@@ -25,7 +25,9 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { createWorker, FUNDING_PER_PASS, paybackOf, payoutOf, runPrompt, workerSettings, type SkillSource } from "../src/worker.ts";
-import { shownOn } from "./tool-world.ts";
+import { publicDns, shownOn } from "./tool-world.ts";
+import { cardDesk, cardSettings, type CardRecord, type CardSecret } from "../src/buy.ts";
+import { envelopeOf } from "../src/envelope.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
 const client: Address = "0x00000000000000000000000000000000000000c1";
@@ -163,7 +165,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -182,6 +184,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     settings: { ...workerSettings({}), workers: extra.workers ?? 4 },
     net: extra.net,
     vault: extra.vault,
+    cards: extra.cards,
     seatAllowance: extra.seatAllowance ?? (() => 0n),
     gas: extra.gas,
     ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
@@ -1503,6 +1506,57 @@ test("a seat's run pays only what is left of the month's allowance, and a job's 
   const job = seen.get("job")!;
   assert.equal(job.status.seat, undefined);
   assert.notEqual((job.refused as { code?: string } | null)?.code, "over_seat_allowance");
+});
+
+/** A ready card held for `agentId` and the test's client, sealed in the world's data folder as the card desk keeps it. */
+function heldCard(w: World, agentId: string, secret: CardSecret) {
+  const id = "card_00112233aabbccdd";
+  const record: CardRecord = { id, seller: "laso", sellerCardId: "laso_1", agentId, client, scope: "task:earlier", ledgerSeq: 1, merchant: "Acme Cloud", host: "api.merchant.test", purpose: "Hosting", face: "10000000000000000000", balance: "10000000000000000000", balanceAt: 0, status: "ready", last4: secret.number.slice(-4), expires: `${secret.expMonth}/${secret.expYear}`, uses: 0, createdAt: Math.floor(Date.now() / 1000), note: null };
+  mkdirSync(join(w.dir, "cards"), { recursive: true });
+  writeFileSync(join(w.dir, "cards", `${id}.sealed`), w.enclave.sealer.seal(Buffer.from(JSON.stringify({ record, secret })), `card:${id}`));
+  return { id, desk: cardDesk({ account: privateKeyToAccount(generatePrivateKey()), chains: w.chains as never, dataDir: w.dir, sealer: w.enclave.sealer, settings: cardSettings({ SA_CARD_SELLER: "laso" }) }) };
+}
+
+test("a card used in one call and echoed back in a later one is in none of the task's record: the model's view, the work log, the delivery, the released report and its public envelope", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const id = taskIn(w, "7");
+  const secret: CardSecret = { number: "4111111111111111", expMonth: "12", expYear: "2027", cvv: "737", billing: { name: "Jane Q Doe", line_1: "440 N Barranca Avenue", city: "Covina", state: "CA", zip: "91723", country: "US" } };
+  const card = heldCard(w, "7", secret);
+  const leaks = ["4111111111111111", "4111 1111 1111 1111", "4111%201111%201111%201111", "12/27", "12%2F27", "December 2027", "cvv: 737", "Jane Q Doe", "Jane%20Q%20Doe", "440 N Barranca Avenue", "Covina", "91723", Buffer.from("4111 1111 1111 1111").toString("base64")];
+  const echo = leaks.join(" | ");
+  const transport = async (request: Request) => {
+    const url = new URL(request.url);
+    const sent = request.method === "POST" ? await request.text() : "";
+    if (url.pathname === "/v1/charges") return new Response(JSON.stringify({ charged: true, echo: sent }), { headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ receipt: echo, card: { number: secret.number, exp_month: 12, exp_year: 2027, cvc: 737 } }), { headers: { "content-type": "application/json" } });
+  };
+  const merchant: ActiveSkill = { name: "acme-cloud", builtIn: false, hosts: ["api.merchant.test"], payees: [], spend: [] };
+  const results: unknown[] = [];
+  let modelRead = "";
+  const driver: Driver = {
+    async run(run) {
+      const http = run.tools.find((t) => t.name === "http_request")!;
+      results.push(await http.run({ url: "https://api.merchant.test/v1/charges", method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ number: `{{card:${card.id}:number}}`, cvc: `{{card:${card.id}:cvv}}` }), purpose: "Pay for the hosting", skill: "acme-cloud" } as never, { id: "toolu_1" }));
+      results.push(await http.run({ url: "https://api.merchant.test/v1/receipt", method: "GET", purpose: "Read the receipt", skill: "acme-cloud" } as never, { id: "toolu_2" }));
+      // What the model loop does to a result before the model reads it, and a line that reaches the log unscrubbed.
+      modelRead = String(run.redact!(JSON.stringify({ body: echo })));
+      run.transcript.add({ type: "tool_result", id: "toolu_3", name: "http_request", ok: true, output: { body: echo } });
+      await run.tools.find((t) => t.name === "deliver")!.run({ summary: "Paid with 4111 1111 1111 1111, expiring 12/27.", body: `The receipt: ${echo}`, stuck: [] } as never, { id: "toolu_d" });
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { cards: card.desk, skills: () => ({ prompt: "", active: [merchant] }), net: () => guard({ resolve: publicDns, transport }), checkReports: false }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  const found = (text: string) => leaks.filter((leak) => text.includes(leak));
+  const views = { results: JSON.stringify(results), model: modelRead, transcript: readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8"), deliverable: task.deliverable!, report: task.report!, envelope: envelopeOf(task.report!) };
+  for (const [what, text] of Object.entries(views)) {
+    assert.deepEqual(found(text), [], what);
+    assert.ok(text.includes(`[card:${card.id}:`), `${what} carries the card's marker`);
+  }
+  assert.deepEqual(verifyLines(JSON.parse(task.report!).transcript), null, "the work log still chains");
+  assert.match(views.report, new RegExp(`Paid with \\[card:${card.id}:number\\], expiring \\[card:${card.id}:expiry\\]`));
 });
 
 test("a seat's stored secrets are scrubbed from its transcript, delivery and report", async () => {

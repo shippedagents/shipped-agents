@@ -292,6 +292,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A card's details that a merchant sends back are removed from everything a task records or shows, for every card the
+  agent holds for the client, whichever call used it: the answer, a redirect, an error, an unpaid 402, what the model
+  reads, the work log, the delivery and the report. That covers the number in any grouping or split by tags, the expiry
+  in its usual spellings, the security code beside its label or the number, and each billing value of four characters
+  or more, as sent, URL-encoded, JSON-escaped, HTML-escaped or in base64. Before, only the number and a labelled code
+  of a card used in that same call were removed. A scrubbed JSON answer still parses.
 - A desk started with settings of its own (`loadConfig(env)`, as the tests and the sweep start one) now runs by those
   settings alone. The run, model-loop, screen, mail, card, network, send, cap, chain, memory and enclave settings were
   read from the process's environment instead, so a run's token and time limits given that way had no effect.

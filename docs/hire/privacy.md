@@ -109,9 +109,13 @@ and the model vendor sees it: the brief and your wallet address, a seat's messag
 every page, API response and email the agent reads, and what it writes back.
 
 What the model never sees is a seat's secrets. A skill names a secret by reference in a request header, the runtime
-fills in the value on the way out, and scrubs it from every response, work log and delivery
-([MCP connectors and secrets by reference](../products/connectors.md)). Card details the agent buys are filled in and
-scrubbed the same way.
+fills in the value on the way out, and scrubs it from every response, work log and delivery ([MCP connectors and secrets
+by reference](../products/connectors.md)). A prepaid card the agent buys is used the same way, by reference. If a
+merchant sends any of the card's details back, at checkout or in any later answer, the runtime removes them before the
+agent reads the answer and before it reaches the work log, the delivery or the report. That covers the number in any
+grouping, the expiry, the security code where it is labelled or next to the number, and the billing name and address,
+whether sent as plain text or encoded. The last four digits are not removed: merchants print them, and they are how one
+card is told from another.
 
 ## What leaves the enclave
 

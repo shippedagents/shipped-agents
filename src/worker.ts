@@ -208,7 +208,15 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
   // Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now.
   const scrubberOf = (task: TaskRow) => (task.product === "seat" ? secretsOf(task.agent_id) : null);
-  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: secrets?.redact ?? identity, onRecover: (message) => log(`task ${task.id}: ${message}`, "warn") });
+  /**
+   * Everything a task records or shows goes through this: a seat's secrets, then the details of every card its agent
+   * holds for the client, whichever call of the task, or of an earlier one, used them.
+   */
+  const scrubOf = (task: TaskRow, secrets = scrubberOf(task)) => {
+    const card = cards?.scrubber({ agentId: task.agent_id, client: getAddress(task.client) }) ?? identity;
+    return (value: unknown) => card(secrets ? secrets.redact(value) : value);
+  };
+  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: scrubOf(task, secrets), onRecover: (message) => log(`task ${task.id}: ${message}`, "warn") });
 
   /**
    * A seat's stored secret values, for scrubbing, and its MCP tokens. A token read during the run joins the scrubbed
@@ -767,7 +775,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const scope = `task:${task.id}`;
     const book = books(agent.id);
     const secrets = scrubberOf(task);
-    const redact = secrets?.redact ?? identity;
+    const redact = scrubOf(task, secrets);
     const tx = transcriptOf(task, secrets);
     const saved = runs.load(task.id);
     if (!saved && book.payments((e) => e.scope === scope && e.kind === "payment").length > 0) {
@@ -1089,7 +1097,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     let why = UNSCRUBBED;
     try {
       secrets = scrubberOf(task);
-      why = String(secrets?.redact(reason) ?? reason).slice(0, 500);
+      why = String(scrubOf(task, secrets)(reason)).slice(0, 500);
     } catch (error) {
       log(`task ${task.id}: secrets not read to scrub the failure: ${(error as Error).message.slice(0, 200)}`, "error");
     }
