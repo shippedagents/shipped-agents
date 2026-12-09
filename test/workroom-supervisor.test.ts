@@ -197,12 +197,14 @@ test("unpack refuses a tar whose headers claim more than they carry or more than
     { why: "claims more than max", tar: Buffer.concat([handMade("big.bin", 2048, 2048), Buffer.alloc(1024)]), max: 1024, code: "size" },
     { why: "a header that is not a header", tar: Buffer.alloc(512, 0x41), max: 1 << 20, code: "size" },
   ];
+  // One workroom for all of them: a refusal leaves no folder behind, so the next unpack is not busy.
+  const refusing = await started("acceptance");
   for (const c of cases) {
-    const a = await started("acceptance");
-    await assert.rejects(a.room.unpack(c.tar.length, sha(c.tar), c.max, [c.tar]), (e: WorkroomRefused) => e.code === c.code, c.why);
-    assert.equal(a.room.lost, null, c.why);
-    await a.room.close();
+    await assert.rejects(refusing.room.unpack(c.tar.length, sha(c.tar), c.max, [c.tar]), (e: WorkroomRefused) => e.code === c.code, c.why);
+    assert.equal(refusing.room.lost, null, c.why);
+    assert.ok(!existsSync(join(refusing.dir, "work", "out")), c.why);
   }
+  await refusing.room.close();
   const a = await started("acceptance");
   const tar = Buffer.concat([handMade("../escape", 3, 512), handMade("/etc/owned", 3, 512), handMade("link", 0, 0, "2"), handMade("ok.txt", 2, 512), Buffer.alloc(1024)]);
   const done = await a.room.unpack(tar.length, sha(tar), 1 << 20, [tar]);

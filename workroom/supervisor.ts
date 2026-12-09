@@ -464,13 +464,14 @@ async function serve(options: Options) {
         stdin.end();
       },
     );
-    if (hash.digest("hex") !== sha256) {
-      // Unpacked from bytes the desk did not mean: taken out again by the uid that wrote them.
-      await child(unpackUid(), ["clear", `${options.work}/out`], () => {});
-      return answer({ type: "refused", id, code: "hash" });
-    }
-    if (code === EXIT.size || code === EXIT.malformed) return answer({ type: "refused", id, code: "size" });
+    // A folder already there is the earlier unpack's: this one wrote nothing.
     if (code === EXIT.busy) return answer({ type: "refused", id, code: "busy" });
+    const refused = hash.digest("hex") !== sha256 ? "hash" : code === EXIT.size || code === EXIT.malformed ? "size" : null;
+    if (refused) {
+      // What it unpacked before the refusal is taken out again by the uid that wrote it, so a refusal leaves nothing.
+      await child(unpackUid(), ["clear", `${options.work}/out`], () => {});
+      return answer({ type: "refused", id, code: refused });
+    }
     if (code !== EXIT.ok) throw new Fault(`the unpack failed (${code})`);
     const { entries, skipped } = JSON.parse(reply) as { entries: number; skipped: number };
     return answer({ type: "unpacked", id, entries, skipped });

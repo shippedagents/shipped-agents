@@ -143,7 +143,7 @@ test("29: what a command leaves running is gone after the call, and the deadline
 
   const late = await opened(d, { until: now() + 5 });
   // The supervisor stops answering anything: only the launcher can end this workroom now.
-  await docker("exec", late.name, "pkill", "-STOP", "-x", "node");
+  await docker("exec", late.name, "pkill", "-STOP", "-f", "^/usr/local/bin/node .*/opt/workroom/supervisor.ts serve");
   const closed = await (async () => {
     for (const until = Date.now() + 90_000; Date.now() < until; ) {
       if (!(await exists(late.name))) return d.rooms.close(late.task, "delivered");
@@ -302,7 +302,7 @@ test("36: no keys: the job's environment is the four variables, the supervisor's
   assert.equal(text(env), "HOME=/work\nLANG=C.UTF-8\nPATH=/usr/local/bin:/usr/bin:/bin\nTMPDIR=/work/.tmp\n");
   await allFail(room, {
     "pid 1's environment": "cat /proc/1/environ",
-    "the supervisor's environment": "cat /proc/$(pgrep -o -x node)/environ",
+    "the supervisor's environment": "cat /proc/$PPID/environ",
     "a docker socket": "test -e /var/run/docker.sock || test -e /run/docker.sock",
     "a dstack socket": "test -e /var/run/dstack.sock",
   });
@@ -317,13 +317,14 @@ test("36: no keys: the job's environment is the four variables, the supervisor's
 test("37: the job cannot reach its supervisor: signals, tracing, IPC and its file descriptors all fail, and the protocol goes on", BOUNDED, async () => {
   const d = desk();
   const { room } = await opened(d);
-  assert.match(text(await room.exec("pgrep -o -x node", 10_000)), /^\d+\n$/, "the job sees its supervisor's process");
+  // A command's shell is the supervisor's child, so $PPID is the supervisor.
+  assert.match(text(await room.exec("tr '\\0' ' ' < /proc/$PPID/cmdline", 10_000)), /^\/usr\/local\/bin\/node .*\/opt\/workroom\/supervisor\.ts serve /);
   await allFail(room, {
     "kill pid 1": "kill -9 1",
-    "kill the supervisor": "kill -9 $(pgrep -o -x node)",
-    "stop the supervisor": "kill -STOP $(pgrep -o -x node)",
-    ptrace: "python3 -c \"import ctypes, subprocess, sys; libc = ctypes.CDLL(None, use_errno=True); pid = int(subprocess.check_output(['pgrep', '-o', '-x', 'node'])); sys.exit(0 if libc.ptrace(16, pid, 0, 0) == 0 else 1)\"",
-    "the supervisor's descriptors": "for fd in /proc/$(pgrep -o -x node)/fd/*; do echo x > $fd && exit 0; done; exit 1",
+    "kill the supervisor": "kill -9 $PPID",
+    "stop the supervisor": "kill -STOP $PPID",
+    ptrace: "python3 -c \"import ctypes, sys; libc = ctypes.CDLL(None, use_errno=True); pid = $PPID; sys.exit(0 if libc.ptrace(16, pid, 0, 0) == 0 else 1)\"",
+    "the supervisor's descriptors": "for fd in /proc/$PPID/fd/*; do echo x > $fd && exit 0; done; exit 1",
     "pid 1's descriptors": "for fd in /proc/1/fd/*; do echo x > $fd && exit 0; done; exit 1",
     "POSIX shared memory": "python3 -c \"from multiprocessing import shared_memory; shared_memory.SharedMemory(create=True, size=16)\"",
     "System V IPC of anyone else": "test $(cat /proc/sysvipc/shm /proc/sysvipc/msg /proc/sysvipc/sem | wc -l) -gt 3",
