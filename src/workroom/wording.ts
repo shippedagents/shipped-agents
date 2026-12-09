@@ -35,6 +35,11 @@ export const INPUT_FILES_MAX = 20;
 export const INPUT_BYTES_MAX = 255 * 1024 * 1024;
 /** What a client wallet may hold in input files across its quotes not yet accepted. */
 export const WALLET_INPUT_BYTES = 256 * 1024 * 1024;
+/**
+ * What the quotes asked from one network address (an IPv4 address, or an IPv6 /64) may hold in input files while not
+ * yet accepted, whatever wallets they name: so fresh wallets made by one caller cannot fill the desk's room for files.
+ */
+export const CALLER_INPUT_BYTES = 512 * 1024 * 1024;
 /** The most acceptance checks a job names, and the longest one may run. */
 export const CHECKS_MAX = 5;
 export const CHECK_SECONDS_MAX = 600;

@@ -1414,8 +1414,11 @@ refuses every `SA_SHELL` setting.
   - `inputs/`, the files clients upload with their quotes, within `SA_SHELL_INPUT_QUOTA` MiB. An upload carries the
     client's signature over the quote, checked before any of it is read, and is checked against the size and sha256 the
     quote lists as it arrives, and kept only when both match. A client wallet holds at most 256 MiB on quotes it has
-    not accepted. A file has a minute, and a second a MiB, to arrive; on a desk that takes files, Node's request
-    timeout is raised from five minutes to cover the largest. A quote's files are deleted when it lapses unaccepted, or when its
+    not accepted, and the quotes asked from one network address (an IPv4 address, or an IPv6 /64) at most 512 MiB,
+    so fresh wallets from one caller cannot fill the room. An invite-only desk quotes invited wallets alone, so only
+    they can send files at all. A file has a minute, and a second a MiB, to arrive. On a desk that takes files, Node's
+    request timeout is raised from five minutes to cover the largest, for every request: a slow sender of any other
+    request can hold its connection that long too. A quote's files are deleted when it lapses unaccepted, or when its
     hire's work ends, after a job's acceptance checks.
   - `archives/`, the files each hire delivers from `/work/out`, one tar per task, within `SA_SHELL_ARCHIVE_QUOTA` MiB.
     A delivery is deleted with its report.
@@ -1431,8 +1434,10 @@ refuses every `SA_SHELL` setting.
   much earlier for a job with checks: the sum of their timeouts, a minute to open their workroom and a second a MiB
   for the client's files and `SA_SHELL_ARCHIVE_MAX`. Checks that cannot open, fill and unpack their workroom in the
   time left are recorded as not run, as is one with no time left or cut short by the deadline; a check whose workroom
-  stops under it is recorded as stopped. With the shell on, boot refuses an `SA_DEADLINE_MARGIN_SECONDS` of 300 plus
-  that opening time or less: 871 seconds with the largest files and deliveries.
+  stops under it is recorded as stopped. With the shell on, boot refuses an `SA_DEADLINE_MARGIN_SECONDS` of 871 seconds
+  or less with the largest files and deliveries (the floor follows `SA_SHELL_ARCHIVE_MAX`). Since the cutoff already
+  leaves the checks their time, the margin keeps 300 seconds for the report and evidence, and covers what still runs
+  after the cutoff: a model turn in flight, and packing the delivered files, up to 30 seconds and a second a MiB.
 
 ## Logs
 

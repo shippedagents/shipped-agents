@@ -277,7 +277,7 @@ export const ROUTES: Route[] = [
       408: problem("The file did not arrive in its time, a minute and a second a MiB (upload_too_slow). Nothing was kept; upload it again."),
       409: problem("The hire is accepted, so its files are fixed (quote_used), or this file is being uploaded already (uploading)."),
       410: problem("The quote expired."),
-      422: problem("The bytes are not the file the terms name: another size, or another sha256 (file_mismatch); nothing was kept. Or this wallet already has 256 MiB of files on quotes not yet accepted (wallet_files_full)."),
+      422: problem("The bytes are not the file the terms name: another size, or another sha256 (file_mismatch); nothing was kept. Or this wallet already has 256 MiB of files on quotes not yet accepted (wallet_files_full), or the quotes asked from your network address have 512 MiB (caller_files_full)."),
       507: problem("No room for this file now (no_room). Nothing was kept; try again later."),
     },
   },

@@ -64,6 +64,8 @@ const DAY = 86_400;
  * it, a bond only raises the share of the price a silent reviewer leaves the agent.
  */
 const MAX_BOND_BPS = 2_000;
+/** The range of a delivery's limit this client takes from a desk: the desk's own setting runs from 1 to 256 MiB. */
+const ARCHIVE_MAX = { least: 1024 * 1024, most: 256 * 1024 * 1024 };
 const same = (a: string | null | undefined, b: string | null | undefined) => typeof a === "string" && typeof b === "string" && a.toLowerCase() === b.toLowerCase();
 const fail = (check: string, message: string): never => {
   throw new CheckFailed(check, message);
@@ -180,7 +182,9 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     if (facts.config.workerBondBps > MAX_BOND_BPS) fail("review", `The desk publishes a bond of ${facts.config.workerBondBps / 100}% of the price, and this client takes at most ${MAX_BOND_BPS / 100}%. Nothing was signed.`);
     if (bond !== (price * BigInt(facts.config.workerBondBps)) / 10_000n) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price. Nothing was signed.`);
     // A workroom job's checks run between its work and its deadline, so it is funded that much earlier.
-    const checks = request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), facts.config.workroomArchiveMax ?? 256 * 1024 * 1024) : 0;
+    const archiveMax = facts.config.workroomArchiveMax ?? ARCHIVE_MAX.most;
+    if (request.workroom === true && !(Number.isSafeInteger(archiveMax) && archiveMax >= ARCHIVE_MAX.least && archiveMax <= ARCHIVE_MAX.most)) fail("review", `The desk publishes ${archiveMax} bytes as the most a delivery may be, and this client takes 1 to 256 MiB. Nothing was signed.`);
+    const checks = request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), archiveMax) : 0;
     if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds - checks))) fail("review", `The quote asks for funding by ${formatTime(review.fundBy)}, which is not the desk's published time before the deadline. Nothing was signed. Ask for a new quote.`);
     if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
     if (review.silenceSplitBps !== undefined && review.silenceSplitBps !== silenceSplit(price, bond)) fail("review", `If your reviewer stays silent, the quote leaves the agent ${review.silenceSplitBps} basis points of the job, not the ${silenceSplit(price, bond)} that return your price to you and its bond to the agent. Nothing was signed.`);

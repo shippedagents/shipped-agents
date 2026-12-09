@@ -1,7 +1,7 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import { roomFor } from "./pool.ts";
 import { CHECKS_RESERVE, checksSetup, INPUT_BYTES_MAX } from "./wording.ts";
-import { connect, WorkroomLost, type Stream, type Workroom } from "./protocol.ts";
+import { connect, transferMs, WorkroomLost, type Stream, type Workroom } from "./protocol.ts";
 
 /** One workroom a launcher started: its instance id, its stream, and how to destroy it from outside. */
 export interface Opened extends Stream {
@@ -82,9 +82,12 @@ export function shellRefusal({ settings, dev, cvm, launcher, dataDir, margin }: 
   const inside = relative(resolve(dataDir), resolve(settings.dir));
   if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) return "SA_SHELL_DIR is inside SA_DATA_DIR. Put it outside: the clients' files and the delivered files stay out of the desk's data and its backups.";
   if (settings.archiveQuota < roomFor(settings.archiveMax)) return "SA_SHELL_ARCHIVE_QUOTA is smaller than one delivery's files (SA_SHELL_ARCHIVE_MAX), so no workroom hire could start.";
-  // After a job's work, its checks' workroom opens and takes the files, and the report and evidence still land in time.
+  // The run's cutoff already comes early by the checks' setup and timeouts. The margin, beyond the report's reserve, is
+  // for what still runs after the cutoff and before the checks: a model turn in flight, and the last pack of /work/out.
+  // It asks for the setup's time again, which is more than the pack alone may take.
   const floor = CHECKS_RESERVE + checksSetup(INPUT_BYTES_MAX, settings.archiveMax);
-  if (margin <= floor) return `SA_DEADLINE_MARGIN_SECONDS is ${margin}; with workrooms it must be above ${floor}: ${CHECKS_RESERVE} seconds for a job's report and evidence after its checks, and ${floor - CHECKS_RESERVE} to open the checks' workroom and send it the largest files.`;
+  const pack = Math.ceil(transferMs(settings.archiveMax) / 1000);
+  if (margin <= floor) return `SA_DEADLINE_MARGIN_SECONDS is ${margin}; with workrooms it must be above ${floor}: ${CHECKS_RESERVE} seconds for a job's report and evidence after its checks, and ${floor - CHECKS_RESERVE} for what still runs after the work's cutoff and before the checks, a model turn in flight and the packing of the delivered files, which may take ${pack}.`;
   return null;
 }
 

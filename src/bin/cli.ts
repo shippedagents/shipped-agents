@@ -880,8 +880,9 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
   --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
                         more, up to 20 and 255 MiB in all. Sent once you sign, before the job is accepted.
   --check <command>     An acceptance check, run once the agent delivers, from /work in a fresh workroom with the
-                        delivered files in /work/out and yours in /in. It passes when it exits 0 in time. Repeat for
-                        more, up to 5. The results are evidence for your reviewer, whose ruling decides the payment.
+                        delivered files in /work/out and yours in /in. It passes when it exits 0 in time. The checks
+                        share /work, so name paths in full. Repeat for more, up to 5. The results are evidence for
+                        your reviewer, whose ruling decides the payment.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
                         each file the hire brings.

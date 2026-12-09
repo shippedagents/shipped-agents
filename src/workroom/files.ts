@@ -5,7 +5,7 @@ import type { Sealer } from "../seal.ts";
 import type { QuoteRow, Store, TaskState } from "../store.ts";
 import type { ShellSettings } from "./launcher.ts";
 import { archivePool, inputPool, PoolError } from "./pool.ts";
-import { mib, SIGNATURE_HEADER, sizeText, uploadSeconds, WALLET_INPUT_BYTES } from "./wording.ts";
+import { CALLER_INPUT_BYTES, mib, SIGNATURE_HEADER, sizeText, uploadSeconds, WALLET_INPUT_BYTES } from "./wording.ts";
 
 /** States after which a task's work, its acceptance checks included, is over: its files are not needed again. */
 const OVER: readonly TaskState[] = ["delivered", "paid", "refunded", "ended", "failed"];
@@ -18,7 +18,8 @@ const listOf = (names: string[]) => (names.length === 1 ? names[0]! : `${names.s
  * for a quote before it is accepted, and each task's delivered archive.
  *
  * An input is uploaded by the client, with the signature it made over the quote: the terms name its size and sha256,
- * so only those bytes are taken. A wallet holds at most 256 MiB of files across its quotes not yet accepted. A quote's
+ * so only those bytes are taken. A wallet holds at most 256 MiB of files across its quotes not yet accepted, and the
+ * quotes asked from one network address at most 512 MiB, whatever wallets they name. A quote's
  * files are deleted when it lapses unaccepted, and once its task's work is over. `uploadMs` is the longest one file's
  * upload may take.
  */
@@ -37,12 +38,12 @@ export function workroomFiles({ settings, sealer, store, now = () => Math.floor(
     return task ? OVER.includes(task.state) : row.status !== "open" || row.expires_at < now();
   };
 
-  /** What a wallet's unaccepted quotes hold in files, stored or on their way, apart from one file of one quote. */
-  function walletBytes(client: string, except: { quote: string; at: number }) {
+  /** What the unaccepted quotes `of` picks hold in files, stored or on their way, apart from one file of one quote. */
+  function waiting(of: (row: QuoteRow) => boolean, except: { quote: string; at: number }) {
     let sum = 0;
     for (const quote of inputs.quotes()) {
       const row = store.quotes.get(quote);
-      if (!row || row.client.toLowerCase() !== client.toLowerCase() || !unaccepted(row)) continue;
+      if (!row || !of(row) || !unaccepted(row)) continue;
       listed(row).forEach((f, at) => {
         if ((quote !== except.quote || at !== except.at) && (inputs.has(quote, at) || inputs.uploading(quote, at))) sum += f.size;
       });
@@ -94,7 +95,9 @@ export function workroomFiles({ settings, sealer, store, now = () => Math.floor(
       if (inputs.has(quote, at)) return { name, size: file.size, sha256: file.sha256, stored: true };
       if (inputs.uploading(quote, at)) throw new DeskError(409, "uploading", `${name} is being uploaded already. Wait for that upload to end, then try again if it failed.`, 30);
       if (length !== null && length !== file.size) throw new DeskError(422, "file_mismatch", `The file does not match the terms: ${name} should be ${file.size} bytes, and this upload is ${length}.`);
-      if (walletBytes(row.client, { quote, at }) + file.size > WALLET_INPUT_BYTES) throw new DeskError(422, "wallet_files_full", `This wallet already has ${mib(WALLET_INPUT_BYTES)} of files waiting on quotes not yet accepted. Accept one of them or let it lapse, then upload again.`);
+      const client = row.client.toLowerCase();
+      if (waiting((r) => r.client.toLowerCase() === client, { quote, at }) + file.size > WALLET_INPUT_BYTES) throw new DeskError(422, "wallet_files_full", `This wallet already has ${mib(WALLET_INPUT_BYTES)} of files waiting on quotes not yet accepted. Accept one of them or let it lapse, then upload again.`);
+      if (row.caller !== null && waiting((r) => r.caller === row.caller, { quote, at }) + file.size > CALLER_INPUT_BYTES) throw new DeskError(422, "caller_files_full", `Quotes asked for from your network address already have ${mib(CALLER_INPUT_BYTES)} of files waiting on them, not yet accepted. Accept one of them or let it lapse, then upload again.`);
       if (!inputs.fits(file.size)) throw new DeskError(507, "no_room", "No room for this file now. Nothing was kept; try again later.", 300);
       if (!body) throw new DeskError(422, "file_mismatch", `The file does not match the terms: ${name} should be ${file.size} bytes, and none arrived.`);
       const writer = inputs.writer(quote, at, file.size);
@@ -165,13 +168,14 @@ async function* timed(body: AsyncIterable<Uint8Array>, ms: number, name: string)
  * 255 MiB: `PUT /v1/quotes/:id/inputs/:name` takes one file the terms list, as raw bytes, reading no more of the body
  * than the terms say it holds; `GET /v1/quotes/:id/inputs` says which the desk holds. Each request carries the
  * client's signature over the quote, checked before anything else: without it every request gets the same 404, so
- * nobody else learns whether a quote exists, what it lists, or what is in.
+ * nobody else learns whether a quote exists, what it lists, or what is in. A signature that cannot be checked, being
+ * malformed or the chain unreadable, gets that 404 too, since either answer would come only for a quote that exists.
  */
 export function mountInputs(app: Hono, files: WorkroomFiles, signedBy: (quote: string, signature: string) => Promise<boolean>) {
   const client = async (c: Context) => {
     const quote = c.req.param("id") ?? "";
     const signature = c.req.header(SIGNATURE_HEADER) ?? "";
-    if (!UUID.test(quote) || !/^0x[0-9a-fA-F]{2,}$/.test(signature) || !(await signedBy(quote, signature))) {
+    if (!UUID.test(quote) || !/^0x[0-9a-fA-F]{2,}$/.test(signature) || !(await signedBy(quote, signature).catch(() => false))) {
       throw new DeskError(404, "not_found", `Nothing here for this request. A workroom quote's client uploads its files with the signature it made over the quote, in the ${SIGNATURE_HEADER} header.`);
     }
     return quote;

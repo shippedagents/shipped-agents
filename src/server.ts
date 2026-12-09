@@ -449,8 +449,9 @@ export function run(booted: Booted, { background = [] as { stop: () => unknown }
   const { config, log, lifecycle } = booted;
   background = [...background, booted.backups.start()];
   const server: ServerType = createAdaptorServer({ fetch: booted.app.fetch });
-  // Node cuts every request at five minutes. A desk that takes workroom files allows the largest one its own time (a
-  // minute and a second a MiB), which the upload route holds each file to; every other request is bounded as before.
+  // Node cuts the receipt of every request at five minutes. A desk that takes workroom files raises that, for every
+  // request, to the largest file's own time (a minute and a second a MiB) and 30 seconds more; the upload route holds
+  // each file to its own time. Any other request's body is small, but a slow sender can take that long to send it.
   if (booted.takesFiles) (server as HttpServer).requestTimeout = Math.max((server as HttpServer).requestTimeout, (uploadSeconds(INPUT_BYTES_MAX) + 30) * 1000);
   if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
   server.listen(config.port, config.host);

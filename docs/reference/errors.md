@@ -273,6 +273,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
+| `caller_files_full` | Quotes asked for from your network address already have … of files waiting on them, not yet accepted. Accept one of them or let it lapse, then upload again. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `declined` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `file_mismatch` | The file does not match the terms: … should be … bytes, and this upload is …. (and 4 more) | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `refused` | The product was not queued: …. …: … (and 1 more) | `/v1/catalog` |

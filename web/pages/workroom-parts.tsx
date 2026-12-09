@@ -105,7 +105,7 @@ function ChecksField({ checks, onChange, error }: { checks: CheckForm[]; onChang
         Acceptance checks <span class="field-optional">Optional</span>
       </h3>
       <div class="field-hint">
-        <p>Commands that test the delivered work, up to {CHECKS_MAX}. After the agent delivers, each one runs in a fresh workroom from /work, with the delivered files in /work/out and yours in /in, all read-only. A check passes when it exits with 0 in its time.</p>
+        <p>Commands that test the delivered work, up to {CHECKS_MAX}. After the agent delivers, they run one after another in a fresh workroom from /work, with the delivered files in /work/out and yours in /in, all read-only. A check passes when it exits with 0 in its time. The checks share /work, so name paths in full.</p>
         <p>{EVIDENCE} The checks are part of the terms you sign, listed with your files, and are never published. The agent can read them once its work in the workroom has started, so it can aim for them, and it cannot change them.</p>
       </div>
       {checks.map((c, n) => (

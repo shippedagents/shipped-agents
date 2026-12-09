@@ -603,9 +603,9 @@ test("boot refuses the shell outside development mode, beside a dstack socket, w
     await assert.rejects(boot(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: inside }), { views, launcher, dstackSocket: nowhere }), /^Error: SA_SHELL_DIR is inside SA_DATA_DIR\. Put it outside/, inside);
   }
   await assert.rejects(boot(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: "/dev/null/shell", SA_SHELL_ARCHIVE_MAX: "256", SA_SHELL_ARCHIVE_QUOTA: "255" }), { views, launcher, dstackSocket: nowhere }), /^Error: SA_SHELL_ARCHIVE_QUOTA/);
-  // The deadline margin holds a job's report after its checks and the opening of their workroom with the largest files.
+  // The deadline margin holds a job's report after its checks, and what still runs after the cutoff: a turn and the last pack.
   const margined = (margin: string, archive = "256") => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: "/dev/null/shell", SA_DEADLINE_MARGIN_SECONDS: margin, SA_SHELL_ARCHIVE_MAX: archive });
-  await assert.rejects(boot(margined("871"), { views, launcher, dstackSocket: nowhere }), /^Error: SA_DEADLINE_MARGIN_SECONDS is 871; with workrooms it must be above 871: 300 seconds for a job's report and evidence after its checks, and 571 to open the checks' workroom and send it the largest files\.$/);
+  await assert.rejects(boot(margined("871"), { views, launcher, dstackSocket: nowhere }), /^Error: SA_DEADLINE_MARGIN_SECONDS is 871; with workrooms it must be above 871: 300 seconds for a job's report and evidence after its checks, and 571 for what still runs after the work's cutoff and before the checks, a model turn in flight and the packing of the delivered files, which may take 286\.$/);
   await assert.rejects(boot(margined("679", "64"), { views, launcher, dstackSocket: nowhere }), /must be above 679/, "a smaller delivery limit, a smaller floor");
   for (const fine of [margined("872"), margined("680", "64")]) await assert.rejects(boot(fine, { views, launcher, dstackSocket: nowhere }), (error: Error) => !/SA_SHELL|SA_DEADLINE_MARGIN/.test(error.message));
   // Development mode, a launcher, a folder of its own and no socket: the shell is allowed, and the boot goes on to what this test cannot open.

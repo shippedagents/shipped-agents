@@ -77,3 +77,26 @@ test("a workroom job with checks is funded earlier by their time, which the clie
   // 120 seconds of checks, a minute to open, a second for the file and 256 for the largest delivery.
   assert.equal(fundBy, deadline - h.config.minWorkSeconds - (120 + 60 + 1 + 256));
 });
+
+test("a client refuses a workroom job from a desk that publishes a delivery limit outside 1 to 256 MiB, before it signs anything", async () => {
+  const buyer = await h.client(10_000_000n);
+  const reviewer = await h.client();
+  const desk = h.fetcher();
+  const publishing = (archiveMax: number): typeof fetch =>
+    (async (input: string | URL | Request, init?: RequestInit) => {
+      const res = await desk(input, init);
+      if (new URL(new Request(input, init).url).pathname !== "/v1/config") return res;
+      return Response.json({ ...((await res.json()) as object), workroomArchiveMax: archiveMax }, { status: res.status, headers: res.headers });
+    }) as typeof fetch;
+  const request = { product: "job" as const, client: buyer.address, title: "Count the rows", brief: "Count the rows in my files and list the malformed ones, with their line numbers.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400, reviewer: reviewer.address, workroom: true as const, inputs: [listed("rows.csv", rows)], checks: [{ command: "test -s /work/out/rows.txt", timeoutSeconds: 120 }] };
+  for (const archiveMax of [0, 1024 * 1024 - 1, 256 * 1024 * 1024 + 1, 2 ** 53]) {
+    const client = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: buyer, fetch: publishing(archiveMax), maxWait: 1 });
+    let signed = false;
+    await assert.rejects(
+      client.hireJob(request, { files: { "rows.csv": rows }, onProgress: (p) => void (signed ||= p.step === "signed") }),
+      (error) => error instanceof CheckFailed && error.check === "review" && error.message === `The desk publishes ${archiveMax} bytes as the most a delivery may be, and this client takes 1 to 256 MiB. Nothing was signed.`,
+      String(archiveMax),
+    );
+    assert.equal(signed, false);
+  }
+});

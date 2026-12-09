@@ -10,7 +10,7 @@ import { openEnclave } from "../src/enclave.ts";
 import { archivePool, FRAME, frameReader, frameWriter, PoolError, roomFor } from "../src/workroom/pool.ts";
 import { workroomFiles } from "../src/workroom/files.ts";
 import { DeskError } from "../src/errors.ts";
-import { EVIDENCE, SIGNATURE_HEADER, WALLET_INPUT_BYTES } from "../src/workroom/wording.ts";
+import { CALLER_INPUT_BYTES, EVIDENCE, SIGNATURE_HEADER, WALLET_INPUT_BYTES } from "../src/workroom/wording.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 
 const MIB = 1024 * 1024;
@@ -297,6 +297,40 @@ test("a wallet holds at most 256 MiB of files across its quotes not yet accepted
   assert.deepEqual(await answer(await put(a.quoteId as string, "a.bin", big.body(), signedA)), [410, "quote_expired"]);
 });
 
+test("the quotes asked from one network address hold at most 512 MiB of files not yet accepted, whatever wallets they name", { timeout: 120_000 }, async () => {
+  const ip = "198.51.100.9";
+  const reviewer = await d.client();
+  const signedFill = async () => {
+    const wallet = await d.client();
+    const fill = zeros(255 * MIB);
+    const quote = await d.quote(workroomJob(wallet.address, reviewer.address, { inputs: [{ name: "fill.bin", size: 255 * MIB, sha256: fill.sha256 }] }), ip);
+    assert.equal((await put(quote.quoteId as string, "fill.bin", fill.body(), await d.sign(wallet, quote as never))).status, 201);
+    return quote.quoteId as string;
+  };
+  const first = await signedFill();
+  await signedFill();
+
+  // A third fresh wallet, from the same address: refused before any of its file is read.
+  const fresh = await d.client();
+  const small = zeros(3 * MIB);
+  const third = await d.quote(workroomJob(fresh.address, reviewer.address, { inputs: [{ name: "rows.bin", size: 3 * MIB, sha256: small.sha256 }] }), ip);
+  const signed = await d.sign(fresh, third as never);
+  const before = d.files!.inputs.used();
+  const full = await put(third.quoteId as string, "rows.bin", small.body(), signed);
+  assert.deepEqual([full.status, await full.json()], [422, { error: "caller_files_full", detail: `Quotes asked for from your network address already have ${CALLER_INPUT_BYTES / MIB} MiB of files waiting on them, not yet accepted. Accept one of them or let it lapse, then upload again.` }]);
+  assert.equal(d.files!.inputs.used(), before);
+
+  // The same wallet's hire asked from another address is taken.
+  const other = zeros(3 * MIB);
+  const elsewhere = await d.quote(workroomJob(fresh.address, reviewer.address, { inputs: [{ name: "rows.bin", size: 3 * MIB, sha256: other.sha256 }] }), "198.51.100.10");
+  assert.equal((await put(elsewhere.quoteId as string, "rows.bin", other.body(), await d.sign(fresh, elsewhere as never))).status, 201);
+
+  // Once one of the address's quotes lapses, its third is taken too.
+  d.store.db.prepare("update quotes set expires_at = ? where id = ?").run(Math.floor(Date.now() / 1000) - 1, first);
+  d.files!.sweep();
+  assert.equal((await put(third.quoteId as string, "rows.bin", zeros(3 * MIB).body(), signed)).status, 201);
+});
+
 test("without the client's signature over the quote, every upload and every question about one gets the same 404, before any body is read", async () => {
   const client = await d.client();
   const reviewer = await d.client();
@@ -305,6 +339,20 @@ test("without the client's signature over the quote, every upload and every ques
   const quoteId = quote.quoteId as string;
   const signature = await d.sign(client, quote as never);
   const theirs = await d.sign(stranger, quote as never);
+  // A quote whose client is asked about only while the chain cannot be read, so no earlier answer is remembered for it.
+  const unread = await d.quote(workroomJob((await d.client()).address, reviewer.address, { inputs: [listed("rows.csv", rows)] }));
+  const unreadBy = await d.sign(stranger, unread as never);
+  const chainDown = async (ask: () => Response | Promise<Response>) => {
+    const getCode = d.w.reads.getCode;
+    d.w.reads.getCode = async () => {
+      throw new Error("fetch failed");
+    };
+    try {
+      return await ask();
+    } finally {
+      d.w.reads.getCode = getCode;
+    }
+  };
   const nobody = { error: "not_found", detail: `Nothing here for this request. A workroom quote's client uploads its files with the signature it made over the quote, in the ${SIGNATURE_HEADER} header.` };
   const endless = () => new ReadableStream<Uint8Array>({ pull: (controller) => controller.enqueue(new Uint8Array(64 * 1024)) });
   const asked = async () => {
@@ -312,6 +360,8 @@ test("without the client's signature over the quote, every upload and every ques
       ["no signature", await put(quoteId, "rows.csv", endless(), null)],
       ["another wallet's signature over the same terms", await put(quoteId, "rows.csv", endless(), theirs)],
       ["a signature that is not one", await put(quoteId, "rows.csv", endless(), "0x1234")],
+      ["a signature of an odd number of digits", await put(quoteId, "rows.csv", endless(), "0x123")],
+      ["a signature checked while the chain cannot be read", await chainDown(() => put(unread.quoteId as string, "rows.csv", endless(), unreadBy))],
       ["a name the terms do not list", await put(quoteId, "other.csv", endless(), null)],
       ["a size that differs", await put(quoteId, "rows.csv", rows, null, { "content-length": "1" })],
       ["a quote that does not exist", await put(randomUUID(), "rows.csv", endless(), signature)],
