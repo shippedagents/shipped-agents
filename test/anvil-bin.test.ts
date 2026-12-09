@@ -7,7 +7,9 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RPC_URLS } from "@shippedcalls/sdk";
-import { anvilBin, forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
+import { createPublicClient, createTestClient, http } from "viem";
+import { USDG } from "../src/chain.ts";
+import { anvilBin, forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
 import { freePort, tool } from "./anvil.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sa-anvil-"));
@@ -251,4 +253,32 @@ setInterval(() => {}, 1_000);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("the fork scripts send the whale's USDG with the gas estimated first, so a transfer that cannot go through says why", async (t) => {
+  // A plain anvil with Robinhood Chain's block gas limit, and at USDG's address code that reverts every call, then code
+  // that answers every call with true.
+  const port = await freePort();
+  const node = spawn(tool("anvil"), ["--port", String(port), "--gas-limit", String(2n ** 50n), "--auto-impersonate", "--silent"], { stdio: "ignore" });
+  t.after(() => node.kill("SIGTERM"));
+  const url = `http://127.0.0.1:${port}`;
+  const reads = createPublicClient({ transport: http(url) });
+  for (let i = 0; !(await reads.getChainId().then(() => true, () => false)); i++) {
+    if (i > 100) assert.fail("anvil did not start");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const anvil = createTestClient({ mode: "anvil", transport: http(url) });
+  const to = "0x00000000000000000000000000000000000000a1";
+
+  await anvil.setCode({ address: USDG, bytecode: "0x60006000fd" });
+  await assert.rejects(usdgFromWhale(url, to, 1_000_000n), (error: Error) => {
+    assert.match(error.message, /reverted/);
+    assert.doesNotMatch(error.message, /exceeds the balance/, "not anvil's insufficient funds at the block's gas limit");
+    return true;
+  });
+
+  await anvil.setCode({ address: USDG, bytecode: "0x600160005260206000f3" });
+  await usdgFromWhale(url, to, 1_000_000n);
+  const [sent] = (await reads.getBlock({ includeTransactions: true })).transactions;
+  assert.ok(sent && sent.gas < 100_000n, "sent with its estimate, not the block's gas limit");
 });

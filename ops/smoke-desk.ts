@@ -17,13 +17,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, parseEther, parseUnits, type Address } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, http, parseEther, parseUnits, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
-import { anvilBin, exitOnSecondSignal, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
+import { anvilBin, exitOnSecondSignal, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork, usdgFromWhale } from "./anvil.ts";
 
 const PORT = Number(process.env.FORK_PORT ?? 8621);
 const API = `http://127.0.0.1:${PORT + 1}`;
@@ -31,7 +31,6 @@ const LOCAL = `http://127.0.0.1:${PORT}`;
 // Before anything that can fail on the fork: each such failure is one line, not a stack.
 process.on("uncaughtException", forkFailed);
 const ANVIL = anvilBin();
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const KEEP = process.argv.includes("--keep");
 const SCRIPTED = process.argv.includes("--scripted");
 const OUT = join(import.meta.dirname, "out");
@@ -61,9 +60,7 @@ for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => pr
 const fund = async (to: Address, eth: string, usdg: string) => {
   await test.setBalance({ address: to, value: parseEther(eth) });
   if (usdg === "0") return;
-  await test.setBalance({ address: WHALE, value: parseEther("1") });
-  const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
-  await pub.waitForTransactionReceipt({ hash });
+  await usdgFromWhale(LOCAL, to, parseUnits(usdg, 6));
 };
 
 const deployer = privateKeyToAccount(generatePrivateKey());

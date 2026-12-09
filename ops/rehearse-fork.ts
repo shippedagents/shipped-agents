@@ -57,7 +57,7 @@ import { checkSkill, toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { token3009Abi, token3009Runtime } from "../test/fixtures/token3009.ts";
 import { bytesText, leaks, routePaths } from "./marker-scan.ts";
-import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkStale, forkTrouble, portFree, startFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkStale, forkTrouble, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
 
 // The desk's agents pay on the home chain only (its config says so too); the rotation on Base starts a desk of its own
@@ -67,7 +67,6 @@ const PORT = Number(process.env.FORK_PORT ?? 8611);
 const API_PORT = PORT + 1;
 const LOCAL = `http://127.0.0.1:${PORT}`;
 const API = `http://127.0.0.1:${API_PORT}`;
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const ROOT = join(import.meta.dirname, "..");
 const OUT = join(import.meta.dirname, "out");
 const FAIL = "Stop before delivering: this task is rehearsed as a failure.";
@@ -1761,9 +1760,7 @@ step(`fork up at block ${await pub.getBlockNumber()}`);
 const fund = async (to: Address, eth: string, units: string) => {
   if (eth !== "0") await test.setBalance({ address: to, value: (await pub.getBalance({ address: to })) + parseEther(eth) });
   if (units === "0") return;
-  await test.setBalance({ address: WHALE, value: parseEther("1") });
-  const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(units, 6)] });
-  await pub.waitForTransactionReceipt({ hash });
+  await usdgFromWhale(LOCAL, to, parseUnits(units, 6));
 };
 const usdgOf = (address: Address) => pub.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
 const deed = (id: string) => pub.readContract({ address: DEEDS, abi: deedsAbi, functionName: "getDeed", args: [BigInt(id)] });

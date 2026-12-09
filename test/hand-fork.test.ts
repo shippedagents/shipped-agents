@@ -9,7 +9,7 @@ import { createPublicClient, createTestClient, createWalletClient, defineChain, 
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEEDS, USDG } from "../src/chain.ts";
 import type { Line, Step } from "../src/lines.ts";
-import { anvilBin, forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
+import { anvilBin, forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
 import { main as bond } from "../ops/hand/bond.ts";
 import { main as concede } from "../ops/hand/concede.ts";
 import { main as unapprove } from "../ops/hand/unapprove.ts";
@@ -22,7 +22,6 @@ const enabled = process.env.SA_FORK_TEST === "1";
 const skip = !enabled && "set SA_FORK_TEST=1 to run on a fork of Robinhood Chain";
 const PORT = 8711;
 const RPC = `http://127.0.0.1:${PORT}`;
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const chain = defineChain({ id: 4663, name: "Robinhood Chain fork", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [RPC] } } });
 const reads = createPublicClient({ chain, transport: http(RPC), cacheTime: 0 });
 const anvilTest = createTestClient({ chain, mode: "anvil", transport: http(RPC) });
@@ -42,13 +41,12 @@ const person = () => {
   return { account: privateKeyToAccount(key), file };
 };
 const usdgTo = async (to: Address, amount: string) => {
-  await reads.waitForTransactionReceipt({ hash: await createWalletClient({ account: WHALE, chain, transport: http(RPC) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(amount, 6)] }) });
+  await usdgFromWhale(RPC, to, parseUnits(amount, 6));
 };
 
 before(async () => {
   if (!enabled) return;
   anvil = await startFork(anvilBin().path, forkEndpoints(), PORT, { patience: forkPatience(), args: ["--no-storage-caching"] });
-  await anvilTest.setBalance({ address: WHALE, value: parseEther("1") });
 });
 after(() => {
   anvil?.kill("SIGTERM");

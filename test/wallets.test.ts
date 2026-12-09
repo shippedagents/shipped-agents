@@ -14,7 +14,7 @@ import { evidenceHashOf } from "../src/evidence.ts";
 import { keystore } from "../src/keystore.ts";
 import { bindingOf, engagementRegistryAbi, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "../src/registry.ts";
 import { heldElsewhere, moveElsewhere, rotateWallet, stuckElsewhere, type PayChain } from "../src/wallets.ts";
-import { forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
+import { forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
 import { freePort, tool } from "./anvil.ts";
 import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
 
@@ -23,7 +23,6 @@ import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
 const ANVIL = process.env.ANVIL_BIN ?? join(homedir(), ".foundry/versions/stable/anvil");
 const PORT = 8631;
 const LOCAL = `http://127.0.0.1:${PORT}`;
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const skip = process.env.SA_FORK_TEST === "1" && existsSync(ANVIL) ? false : "set SA_FORK_TEST=1 to rotate a wallet on a fork of Robinhood Chain";
 
 let anvil: ChildProcess | undefined;
@@ -142,9 +141,7 @@ test("a wallet rotation moves the agent, its funds and its evidence to a fresh k
   };
   await attest(agentId, agent.address);
 
-  await testClient.setBalance({ address: WHALE, value: parseEther("1") });
-  const whale = createWalletClient({ account: WHALE, chain, transport: http(LOCAL) });
-  await reads.waitForTransactionReceipt({ hash: await whale.writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [agent.address, parseUnits("2", 6)] }) });
+  await usdgFromWhale(LOCAL, agent.address, parseUnits("2", 6));
   // Its float on Base, where it pays by signed authorizations, and the ETH an operator sent so the rotation can move it.
   const base = await baseLike();
   t.after(() => base.stop());

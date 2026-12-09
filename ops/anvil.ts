@@ -4,6 +4,8 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { RPC_URLS } from "@shippedcalls/sdk";
+import { createPublicClient, createTestClient, createWalletClient, erc20Abi, http, parseEther, type Address } from "viem";
+import { USDG } from "../src/chain.ts";
 import { scrub } from "../src/log.ts";
 
 /**
@@ -225,4 +227,24 @@ export async function forkStale(port: number): Promise<string | null> {
 export function forkFailed(error: Error): never {
   console.error(error instanceof ForkError ? error.message : (forkTrouble(String(error)) ?? error));
   process.exit(1);
+}
+
+/** The account the fork scripts take USDG from: it holds plenty on Robinhood Chain, and the forks impersonate it. */
+export const USDG_WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
+
+/**
+ * Sends `units` of USDG from the whale to `to` on the fork at `rpc`, and waits until it is mined. The gas is estimated
+ * here, not by anvil: anvil sends an impersonated transaction whose estimate failed with the block's gas limit, which on
+ * Robinhood Chain is 2^50 and no balance covers, so the estimate's own error, a read the fork's RPC did not answer
+ * included, came back as "insufficient funds".
+ */
+export async function usdgFromWhale(rpc: string, to: Address, units: bigint): Promise<void> {
+  const transport = http(rpc, { timeout: 120_000 });
+  const reads = createPublicClient({ transport, pollingInterval: 250 });
+  await createTestClient({ mode: "anvil", transport }).setBalance({ address: USDG_WHALE, value: parseEther("1") });
+  const transfer = { account: USDG_WHALE, address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, units] } as const;
+  const gas = await reads.estimateContractGas(transfer);
+  const hash = await createWalletClient({ transport }).writeContract({ ...transfer, chain: null, gas });
+  const { status } = await reads.waitForTransactionReceipt({ hash });
+  if (status !== "success") throw new Error(`The whale's USDG transfer to ${to} reverted in ${hash}.`);
 }
