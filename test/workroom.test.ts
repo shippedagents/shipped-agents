@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -25,8 +25,9 @@ import { openStore, type TaskRow } from "../src/store.ts";
 import type { ToolSpec } from "../src/tools.ts";
 import { transcript as openTranscript } from "../src/transcript.ts";
 import { createWorker, workerSettings, type SkillSet } from "../src/worker.ts";
-import { shellSettings, workrooms, type Launcher } from "../src/workroom/launcher.ts";
-import { classify, CLOSED_WHEN_SEALED, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, OUTBOUND_CLOSED, sealing, shellTool } from "../src/workroom/tool.ts";
+import { shellSettings, workrooms, type Launcher, type WorkroomsOptions } from "../src/workroom/launcher.ts";
+import { WorkroomLost } from "../src/workroom/protocol.ts";
+import { classify, CLOSED_WHEN_SEALED, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, OUTBOUND_CLOSED, sealing, shellTool, SHOWN_MAX, viewOf } from "../src/workroom/tool.ts";
 import { context, fakeChains, hirer as client, publicDns, seller } from "./tool-world.ts";
 import { fakeLauncher, type Command } from "./workroom-fake.ts";
 
@@ -78,15 +79,16 @@ function taskIn(w: World, agentId: string, { product = "run", workroom = true, j
 interface WorkerOptions {
   shell?: boolean;
   launcher?: { launcher: Launcher } | null;
+  rooms?: WorkroomsOptions;
   skills?: (task: TaskRow) => SkillSet;
   seen?: string[];
   env?: Record<string, string>;
 }
 
-function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLauncher(), skills, seen = [], env = {} }: WorkerOptions = {}) {
+function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLauncher(), rooms: roomOptions = {}, skills, seen = [], env = {} }: WorkerOptions = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(shell ? { SA_SHELL: "1" } : {}), ...env });
   const logs: string[] = [];
-  const rooms = launcher ? workrooms(launcher.launcher, { retries: [5, 5] }) : null;
+  const rooms = launcher ? workrooms(launcher.launcher, { retries: [5, 5], ...roomOptions }) : null;
   const transport = async (request: Request) => (seen.push(request.url), new Response("the page"));
   const worker = createWorker({
     config,
@@ -148,9 +150,14 @@ function results(requests: MessageCreateParamsBase[]) {
 const linesOf = (w: World, id: string) => openTranscript(join(w.dir, "transcripts", `${id}.jsonl`)).lines() as unknown as { type: string; name?: string; ok?: boolean; output?: Record<string, unknown>; why?: string; destroyed?: boolean | null; instance?: string }[];
 const toolNames = (request: MessageCreateParamsBase) => (request.tools ?? []).map((t) => (t as { name: string }).name);
 
-test("off by default: no hire asks for a workroom, and a desk with the shell on sends the same requests for one that did not", BOUNDED, async () => {
+/**
+ * What main at 4a5dff9, before workrooms, sent the model for the hire in the test below, with what differs between
+ * any two runs (the task, wallets, call ids, the clock) written as TASK, WALLET, CALL and TIME.
+ */
+const REQUESTS_BEFORE = JSON.parse(readFileSync(new URL("./fixtures/requests-without-workroom.json", import.meta.url), "utf8")) as unknown;
+
+test("off by default: no hire asks for a workroom, and with the shell off or on, a hire without one sends the requests it sent before workrooms", BOUNDED, async () => {
   assert.equal(shellSettings({}).on, false);
-  const sent: string[] = [];
   for (const shell of [false, true]) {
     const w = await world();
     agentIn(w, "1");
@@ -162,10 +169,9 @@ test("off by default: no hire asks for a workroom, and a desk with the shell on 
       assert.ok(!toolNames(request).includes("shell"), "no shell tool");
       assert.doesNotMatch(JSON.stringify(request), /workroom/i);
     }
-    // What differs between any two runs: the task, the agent's wallet, the call ids and the clock.
-    sent.push(JSON.stringify(m.requests).replaceAll(id, "TASK").replace(/0x[0-9a-fA-F]{40}/g, "WALLET").replace(/toolu_[0-9a-f]+/g, "CALL").replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, "TIME"));
+    const sent = JSON.stringify(m.requests).replaceAll(id, "TASK").replace(/0x[0-9a-fA-F]{40}/g, "WALLET").replace(/toolu_[0-9a-f]+/g, "CALL").replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/g, "TIME");
+    assert.deepEqual(JSON.parse(sent), REQUESTS_BEFORE, `shell ${shell ? "on" : "off"}: the requests are the ones sent before workrooms`);
   }
-  assert.equal(sent[0], sent[1], "the shell setting changes nothing for a hire without a workroom");
   // A desk that does not offer workrooms refuses a quote that asks for one, and a quote without one has no trace of it.
   const config = loadConfig({ ...DEV_PRICES, SA_PUBLIC_URL: "https://desk.test" });
   const ctx = { config, provider: zeroAddress, agentId: 1n, agentWallet: zeroAddress, now: now(), registry: zeroAddress };
@@ -271,6 +277,23 @@ test("job_status once sealed answers for the task's own job alone: another id is
   for (const [name, input] of [["notes_write", { name: "plan", text: "rows" }], ["notes_list", {}], ["time_left", {}], ["wallet_status", {}]] as const) {
     assert.doesNotMatch(JSON.stringify((await s.call(name, input)).output), /outbound_closed/, name);
   }
+});
+
+test("once sealed, a closed tool's recovery of a call a restart cut off answers outbound_closed and asks nobody; an open tool's still recovers", BOUNDED, async () => {
+  let asked = 0;
+  let sealed = false;
+  const recovering = (name: string): ToolSpec => ({ name, description: name, input: z.object({}), run: async () => ({}), recover: async () => (asked++, { interrupted: true }) });
+  for (const [spec, skill] of [[recovering("pay_transfer"), false], [recovering("lookup_order"), true]] as const) {
+    const wrapped = sealing(spec, { sealed: () => sealed, jobId: null, skill });
+    sealed = false;
+    assert.deepEqual(await wrapped.recover!({} as never, { id: "a" }), { interrupted: true }, `${spec.name} recovers before the seal`);
+    sealed = true;
+    await assert.rejects(wrapped.recover!({} as never, { id: "b" }), { code: "outbound_closed" }, `${spec.name} once sealed`);
+  }
+  assert.equal(asked, 2, "only the two calls before the seal asked anything");
+  const open = sealing(recovering("deliver"), { sealed: () => true, jobId: null, skill: false });
+  assert.deepEqual(await open.recover!({} as never, { id: "c" }), { interrupted: true });
+  assert.equal(asked, 3);
 });
 
 test("every tool a run can be built with is on the open list or the closed one, and a new name is closed once sealed", BOUNDED, async () => {
@@ -427,6 +450,30 @@ test("after a restart, a run whose workroom this desk does not hold fails by the
   }
 });
 
+test("a skill tool with the name of a tool that stays open once sealed fails a workroom hire before any work; other hires are as before", BOUNDED, async () => {
+  const skillTool = (name: string): ToolSpec => ({ name, description: `the skill's own ${name}`, input: z.object({}), run: async () => ({ fromSkill: true }) });
+  for (const name of OPEN_WHEN_SEALED) {
+    const w = await world();
+    agentIn(w, "1");
+    const id = taskIn(w, "1");
+    const m = model(() => [deliver()]);
+    const launcher = fakeLauncher();
+    await workerIn(w, m.driver, { launcher, skills: () => ({ prompt: "", active: [], tools: [skillTool(name)] }) }).worker.tick();
+    const task = w.store.tasks.get(id)!;
+    assert.equal(task.state, "failed", name);
+    assert.equal(task.error, `A skill this hire uses brings its own ${name} tool, a name a hire with a workroom keeps for the desk's own, so the agent did no work.`);
+    assert.equal(m.requests.length, 0, `${name}: the model was never asked`);
+    assert.equal(launcher.opened.length, 0, `${name}: no workroom was opened`);
+  }
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { workroom: false });
+  const m = model((n) => (n === 0 ? [use("notes_list", {})] : [deliver()]));
+  await workerIn(w, m.driver, { skills: () => ({ prompt: "", active: [], tools: [skillTool("notes_list")] }) }).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.deepEqual(results(m.requests)[0]!.output, { fromSkill: true }, "a hire without a workroom keeps the skill's tool in the runtime's place");
+});
+
 test("a workroom that never starts, or a desk with no launcher, fails the task with the never-started reason", BOUNDED, async () => {
   for (const setup of ["launcher fails", "no launcher"] as const) {
     const w = await world();
@@ -473,6 +520,29 @@ test("hostile output reaches the model escaped, and the record keeps the bytes a
   assert.deepEqual(Buffer.from(stdout.head, "base64"), HOSTILE_BYTES);
   const report = w.store.tasks.get(id)!.report!;
   assert.doesNotMatch(report, RAW_CONTROLS, "the report holds no raw control or direction mark");
+});
+
+test("the model is shown all of what its result says: escaping that would run past the loop's limit shows less of each end, stated, and the record keeps how much", BOUNDED, async () => {
+  // Control bytes on both streams, each over 32 KiB: escaped whole, the ends would come to some 590,000 characters.
+  const controls = Buffer.alloc(40 << 10, 0x01);
+  const text = Buffer.alloc(40 << 10, "a");
+  for (const [output, ends] of [[controls, 2_048], [text, 16_384]] as const) {
+    const w = await world();
+    agentIn(w, "1");
+    const id = taskIn(w, "1");
+    const m = model((n) => (n === 0 ? [use("shell", { command: "cat /in/evil" })] : [deliver()]));
+    await workerIn(w, m.driver, { launcher: fakeLauncher({ run: () => ({ stdout: output, stderr: output }) }) }).worker.tick();
+    const raw = m.requests.at(-1)!.messages.flatMap((message) => (Array.isArray(message.content) ? message.content : [])).find((b) => b.type === "tool_result") as { content: string };
+    assert.ok(raw.content.length <= SHOWN_MAX, `${raw.content.length} characters`);
+    assert.doesNotMatch(raw.content, /The runtime cut/);
+    const read = JSON.parse(raw.content) as { ends: number; stdout: { bytes: number; text: string } };
+    assert.equal(read.ends, ends);
+    assert.equal(read.stdout.bytes, output.length);
+    assert.equal(read.stdout.text, `${shown(output.subarray(0, ends))}\n[${(output.length - 2 * ends).toLocaleString("en")} bytes left out here, of ${output.length.toLocaleString("en")} in all]\n${shown(output.subarray(-ends))}`);
+    const result = linesOf(w, id).find((l) => l.type === "tool_result" && l.name === "shell")!;
+    assert.equal(result.output!.ends, ends, "the record keeps how much of each end was shown");
+    assert.deepEqual(viewOf(result.output), read, "and the text shown is a function of the record alone");
+  }
 });
 
 test("boot refuses the shell outside development mode, beside a dstack socket, and without a launcher", BOUNDED, async () => {
@@ -529,23 +599,76 @@ test("a workroom past its time is destroyed and ends as a deadline, and the shel
   assert.deepEqual(lines.map((l) => l.type), ["workroom"]);
 });
 
-test("a workroom that cannot be destroyed is tried again after each wait, then raised for the operator", BOUNDED, async () => {
+/** Waits for `done`, polling; the test's own timeout fails it if that never comes. */
+async function until(done: () => boolean) {
+  while (!done()) await new Promise((resolve) => setTimeout(resolve, 10));
+}
+
+test("a destroy that hangs or fails never holds up the end of the work: the record says null, the tries go on, and the operator is alerted until one works", BOUNDED, async () => {
   const fake = fakeLauncher();
   let tries = 0;
+  let aborted = 0;
+  let mode: "hang" | "fail" | "work" = "hang";
   const launcher: Launcher = {
     open: async (task) => ({
       ...(await fake.launcher.open(task)),
-      destroy: async () => {
+      destroy: (signal) => {
         tries++;
-        throw new Error("the daemon is gone");
+        if (mode === "work") return Promise.resolve();
+        if (mode === "fail") return Promise.reject(new Error("the daemon is gone"));
+        // A runtime that never answers: only the try's time limit ends it.
+        return new Promise<void>((_, reject) => signal?.addEventListener("abort", () => (aborted++, reject(new Error("given up")))));
       },
     }),
   };
   const logs: string[] = [];
-  const rooms = workrooms(launcher, { retries: [5, 5, 5], log: (text, level) => logs.push(`${level} ${text}`), now: () => 1_800_000_000 });
+  const rooms = workrooms(launcher, { retries: [5, 5, 5], destroyMs: 50, log: (text, level) => logs.push(`${level} ${text}`), now: () => 1_800_000_000 });
   const room = await rooms.open("task-9", { until: now() + 3_600, bind: () => {}, limits: {} });
-  assert.deepEqual(await rooms.close("task-9", "delivered"), { instance: room.instance, why: "delivered", destroyed: false, tries: 4 });
+  const started = Date.now();
+  assert.deepEqual(await rooms.close("task-9", "delivered"), { instance: room.instance, why: "delivered", destroyed: null, tries: 1 });
+  assert.ok(Date.now() - started < 2_000, "the close waited out one try's limit and no more");
+  assert.equal(aborted, 1, "the hung try was told to give up");
+  mode = "fail";
+  await until(() => rooms.alerts().length > 0);
   assert.equal(tries, 4, "the first try and one after each of the three waits");
-  assert.deepEqual(rooms.alerts(), [{ kind: "workroom_not_destroyed", key: `workroom:${room.instance}`, detail: `The workroom ${room.instance} of task task-9 could not be destroyed (the daemon is gone). Remove it by hand.`, since: 1_800_000_000 }]);
+  assert.deepEqual(rooms.alerts(), [{ kind: "workroom_not_destroyed", key: `workroom:${room.instance}`, detail: `The workroom ${room.instance} of task task-9 could not be destroyed (the daemon is gone). The desk keeps trying; remove it by hand if this stays.`, since: 1_800_000_000 }]);
   assert.ok(logs.some((l) => l.startsWith("error ") && l.includes("not destroyed after 4 tries")));
+  mode = "work";
+  await until(() => rooms.alerts().length === 0);
+  assert.ok(logs.some((l) => l.startsWith("info ") && /destroyed after \d+ tries/.test(l)), "the try that worked clears the alert");
+});
+
+test("a launcher that does not start a workroom in time fails the open, and one that starts after all is destroyed at once", BOUNDED, async () => {
+  const fake = fakeLauncher();
+  let started!: () => void;
+  const late = new Promise<void>((resolve) => (started = resolve));
+  let signal: AbortSignal | undefined;
+  const launcher: Launcher = {
+    open: async (task, s) => {
+      signal = s;
+      await late;
+      return fake.launcher.open(task);
+    },
+  };
+  const rooms = workrooms(launcher, { openMs: 50 });
+  await assert.rejects(rooms.open("task-3", { until: now() + 3_600, bind: () => assert.fail("nothing to bind"), limits: {} }), (error: Error) => error instanceof WorkroomLost && /did not start within 0.05 s/.test(error.message));
+  assert.equal(signal?.aborted, true, "the launcher was told to give up");
+  started();
+  await until(() => fake.destroyed.length === 1);
+  assert.deepEqual(fake.destroyed, [fake.opened[0]!.instance]);
+  assert.equal(rooms.size(), 0);
+});
+
+test("with the container runtime hung on destroy, a run still delivers and a failed one still fails, each recording destroyed as null", BOUNDED, async () => {
+  for (const outcome of ["delivered", "failed"] as const) {
+    const w = await world();
+    agentIn(w, "1");
+    const id = taskIn(w, "1");
+    const m = model((n) => (n === 0 ? [use("shell", { command: "wc -l /in/rows.csv" })] : outcome === "delivered" ? [deliver()] : [{ type: "text", text: "I stop here.", citations: null }]));
+    const launcher = fakeLauncher({ run: () => ({ stdout: "3 /in/rows.csv\n" }), destroy: () => new Promise<void>(() => {}) });
+    await workerIn(w, m.driver, { launcher, rooms: { destroyMs: 50, retries: [] } }).worker.tick();
+    assert.equal(w.store.tasks.get(id)!.state, outcome);
+    const closed = linesOf(w, id).filter((l) => l.type === "workroom_closed");
+    assert.deepEqual(closed.map((l) => [l.why, l.destroyed]), [[outcome, null]], outcome);
+  }
 });

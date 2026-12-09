@@ -32,7 +32,7 @@ import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, ty
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable } from "./envelope.ts";
 import { shellSettings, type ShellSettings, type Workrooms } from "./workroom/launcher.ts";
-import { LOST, NEVER_STARTED, sealing, shellTool } from "./workroom/tool.ts";
+import { LOST, NEVER_STARTED, OPEN_WHEN_SEALED, sealing, shellTool } from "./workroom/tool.ts";
 
 export interface SkillSet {
   /** The text the system prompt carries for these skills, uploaded ones fenced off as the client's instructions. */
@@ -628,6 +628,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // ends it here, as any job its agent cannot do: the agent concedes and the registry credits the client.
     const unloaded = task.product === "job" ? (terms.catalog ?? []).filter((pin) => !set.active.some((s) => !s.builtIn && s.name === pin.id)) : [];
     if (unloaded.length) return `The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
+    // A skill's tool takes the place of a runtime tool of its name. On a workroom hire, one in the place of shell, deliver
+    // or another tool that stays open once sealed would keep the run from sealing or from delivering.
+    const shadowing = roomy ? [...new Set((set.tools ?? []).map((t) => t.name).filter((name) => OPEN_WHEN_SEALED.includes(name)))] : [];
+    if (shadowing.length) return `A skill this hire uses brings its own ${shadowing.join(" and ")} tool, a name a hire with a workroom keeps for the desk's own, so the agent ${saved ? "stopped" : "did no work"}.`;
     const budget = (): Budget => ({
       deadline: limits.deadline,
       cutoff: limits.cutoff,

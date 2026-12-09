@@ -103,3 +103,28 @@ test("an address with brackets in its query is read whole, and a quote of the re
   const report = { summary: `GET ${url} answered 402 (see [the call](${url})).`, body: '## Where I stopped\n\nThe call in "Where I stopped" asked 0.003 USDC on Base.', stuck: [] };
   assert.deepEqual(checkReport(report, evidenceOf(record)), []);
 });
+
+/** A command the agent ran in its workroom, and what it printed, as the transcript records them. */
+function command(text: string, stdout: Buffer, stderr = Buffer.alloc(0)): Step[] {
+  const id = `toolu_${++n}`;
+  const stream = (b: Buffer) => ({ bytes: b.length, sha256: "0".repeat(64), cut: b.length > 32 << 10, head: b.subarray(0, b.length > 32 << 10 ? 16 << 10 : b.length).toString("base64"), headSha256: "0".repeat(64), tail: b.length > 32 << 10 ? b.subarray(-(16 << 10)).toString("base64") : "", tailSha256: "0".repeat(64) });
+  return [
+    { type: "tool_call", id, name: "shell", input: { command: text, timeout_s: 120 } },
+    { type: "tool_result", id, name: "shell", ok: true, output: { exit: 0, signal: null, timedOut: false, killedFor: null, ms: 40, ends: 16 << 10, stdout: stream(stdout), stderr: stream(stderr) } },
+  ];
+}
+
+test("in a workroom, the commands run and the output the model was shown are evidence, and the part it was not shown is not", () => {
+  const counted = command("python3 count.py /in/rows.csv", Buffer.from("rows: 1204\nmalformed: 3\nrow 17: missing amount\nsource https://data.example/export.csv\n"));
+  const report = {
+    summary: "The file holds 1204 rows, 3 of them malformed.",
+    body: 'Counted with `python3 count.py /in/rows.csv`. It printed "row 17: missing amount" for the first bad row; the rows came from https://data.example/export.csv.',
+    stuck: [],
+  };
+  assert.deepEqual(checkReport(report, evidenceOf(counted)), []);
+
+  // 40 KiB of output: the model was shown its first and last 16 KiB, and a count printed in the middle is not evidence.
+  const long = Buffer.concat([Buffer.alloc(20 << 10, "."), Buffer.from(" total 98765 "), Buffer.alloc(20 << 10, ".")]);
+  const problems = checkReport({ summary: "The total came to $98765.", body: "It printed one total.", stuck: [] }, evidenceOf(command("cat /in/total.txt", long)));
+  assert.deepEqual(problems, ["It gives $98765, an amount the record does not show."]);
+});

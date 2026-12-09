@@ -2,7 +2,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { shown } from "../hostile.ts";
 import type { Step } from "../lines.ts";
-import { ToolError, type ToolSpec } from "../tools.ts";
+import { ToolError, type Call, type ToolSpec } from "../tools.ts";
 import type { Closed, ShellSettings, Workrooms } from "./launcher.ts";
 import { KEPT, WorkroomLost, WorkroomRefused, type Captured, type Exited, type Workroom } from "./protocol.ts";
 
@@ -29,10 +29,14 @@ export const classify = (name: string): "open" | "closed" | null => (OPEN_WHEN_S
 /**
  * A tool as a run that may open a workroom has it. A runtime tool on the open list acts as before; `job_status`
  * answers for the task's own job alone, since the id the model picks reaches the chain endpoint; anything else, and
- * every skill's tool, refuses once the run is sealed.
+ * every skill's tool, refuses once the run is sealed, and so does its recovery of a call a restart cut off.
  */
 export function sealing(spec: ToolSpec, { sealed, jobId, skill }: { sealed: () => boolean; jobId: string | null; skill: boolean }): ToolSpec {
-  if (skill || classify(spec.name) !== "open") return { ...spec, run: (input, call) => (sealed() ? closed() : spec.run(input, call)) };
+  if (skill || classify(spec.name) !== "open") {
+    // A call a restart cut off is recovered by asking what became of it, which reaches outside as the call would.
+    const { recover } = spec;
+    return { ...spec, run: (input, call) => (sealed() ? closed() : spec.run(input, call)), ...(recover ? { recover: (input: never, call: Call) => (sealed() ? closed() : recover(input, call)) } : {}) };
+  }
   if (spec.name !== "job_status") return spec;
   return {
     ...spec,
@@ -66,22 +70,52 @@ const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 /** A stream as the record keeps it: the desk's own count and hash of every byte, and the kept ends, raw. */
 const kept = (c: Captured) => ({ bytes: c.bytes, sha256: c.sha256, cut: c.cut, head: c.head.toString("base64"), headSha256: sha(c.head), tail: c.tail.toString("base64"), tailSha256: sha(c.tail) });
 
-/** A stream as the model reads it: the kept ends escaped, and where the middle was left out. */
-export function streamText(c: { bytes: number; cut: boolean; head: Buffer; tail: Buffer }): string {
-  if (!c.cut) return shown(c.head);
-  return `${shown(c.head)}\n[${(c.bytes - c.head.length - c.tail.length).toLocaleString("en")} bytes left out here, of ${c.bytes.toLocaleString("en")} in all]\n${shown(c.tail)}`;
+/**
+ * The most of one command's result the model reads, in characters of its JSON. The loop cuts any result past 120,000
+ * after scrubbing it, so a result kept under this is never cut there, and the model reads all of what the result says.
+ */
+export const SHOWN_MAX = 100_000;
+/**
+ * How many bytes of each end of a stream the model may be shown, largest first. Escaping writes a control byte as
+ * nine characters of JSON, so the last always fits: four ends of 2 KiB are under 74,000 characters.
+ */
+const ENDS = [KEPT, KEPT / 2, KEPT / 4, KEPT / 8];
+
+/** A stream as the model reads it: the escaping of its first and last `ends` bytes, whole when it is at most twice that. */
+export function streamText(c: { bytes: number; cut: boolean; head: Buffer; tail: Buffer }, ends: number = KEPT): string {
+  const whole = c.cut ? null : c.head;
+  if (whole && whole.length <= 2 * ends) return shown(whole);
+  const first = c.head.subarray(0, ends);
+  const last = whole ? whole.subarray(whole.length - ends) : c.tail.subarray(Math.max(0, c.tail.length - ends));
+  return `${shown(first)}\n[${(c.bytes - first.length - last.length).toLocaleString("en")} bytes left out here, of ${c.bytes.toLocaleString("en")} in all]\n${shown(last)}`;
 }
+
+type Kept = ReturnType<typeof kept>;
+type Base = Pick<Exited, "exit" | "signal" | "timedOut" | "killedFor" | "ms"> & { stdout: Kept; stderr: Kept };
+
+/** The result as the model reads it when it is shown `ends` bytes of each end of each stream; `ends` is stated once a stream is cut. */
+function view(r: Base, ends: number) {
+  const text = (s: Kept) => ({ bytes: s.bytes, text: streamText({ bytes: s.bytes, cut: s.cut, head: Buffer.from(s.head, "base64"), tail: Buffer.from(s.tail, "base64") }, ends) });
+  const cut = r.stdout.bytes > 2 * ends || r.stderr.bytes > 2 * ends;
+  return { exit: r.exit, signal: r.signal, timedOut: r.timedOut, killedFor: r.killedFor, seconds: r.ms / 1000, ...(cut ? { ends } : {}), stdout: text(r.stdout), stderr: text(r.stderr) };
+}
+
+/** The most of each end the result can show and stay within `SHOWN_MAX`. */
+const endsFor = (r: Base) => ENDS.find((ends) => JSON.stringify(view(r, ends)).length <= SHOWN_MAX) ?? KEPT / 8;
 
 type Recorded = ReturnType<typeof recordOf>;
 
-const recordOf = (r: Exited) => ({ exit: r.exit, signal: r.signal, timedOut: r.timedOut, killedFor: r.killedFor, ms: r.ms, stdout: kept(r.stdout), stderr: kept(r.stderr) });
+/** A result as the record keeps it, with how much of each end the model is shown, so anyone holding it can rebuild that text. */
+function recordOf(r: Exited) {
+  const base: Base = { exit: r.exit, signal: r.signal, timedOut: r.timedOut, killedFor: r.killedFor, ms: r.ms, stdout: kept(r.stdout), stderr: kept(r.stderr) };
+  return { ...base, ends: endsFor(base) };
+}
 
-/** What the model reads of a recorded result: the same bytes the record keeps, escaped. */
+/** What the model reads of a recorded result: the escaping of the ends the record says it is shown. */
 export function viewOf(output: unknown): unknown {
   const r = output as Recorded;
   if (!r || typeof r !== "object" || !("stdout" in r)) return output;
-  const text = (s: Recorded["stdout"]) => ({ bytes: s.bytes, text: streamText({ bytes: s.bytes, cut: s.cut, head: Buffer.from(s.head, "base64"), tail: Buffer.from(s.tail, "base64") }) });
-  return { exit: r.exit, signal: r.signal, timedOut: r.timedOut, killedFor: r.killedFor, seconds: r.ms / 1000, stdout: text(r.stdout), stderr: text(r.stderr) };
+  return view(r, r.ends ?? endsFor(r));
 }
 
 export function shellTool(ctx: ShellContext): ToolSpec {
@@ -119,7 +153,7 @@ export function shellTool(ctx: ShellContext): ToolSpec {
   return {
     name: "shell",
     description:
-      "Run one command with bash -c in /work, inside this task's workroom: a machine with no network, where the client's files are in /in, read-only. Each call starts fresh in /work, which keeps its files between calls, and nothing a command starts outlives it. Output over 32 KiB on a stream shows its first and last 16 KiB, with the byte count. Your first command closes every tool that reaches outside the desk for the rest of the run.",
+      "Run one command with bash -c in /work, inside this task's workroom: a machine with no network, where the client's files are in /in, read-only. Each call starts fresh in /work, which keeps its files between calls, and nothing a command starts outlives it. Output over 32 KiB on a stream shows its first and last 16 KiB with the byte count, and less of each end (stated as ends) when control bytes, written out escaped, would make the result too long. Your first command closes every tool that reaches outside the desk for the rest of the run.",
     input: z.object({
       command: z.string().min(1).max(16_000).describe("The command, as bash -c runs it"),
       timeout_s: z.number().int().min(1).max(600).default(120).describe("Seconds before the command is killed, 1 to 600"),

@@ -23,8 +23,11 @@ export type Step =
   | { type: "deliver"; deliverable: Hash }
   /** A workroom opened for the run: its instance id and the limits it was opened with. */
   | { type: "workroom"; instance: string; limits: Record<string, number> }
-  /** How the run's workroom ended, and whether it was destroyed (null when a restart lost it and boot removes it). */
-  | { type: "workroom_closed"; instance: string; why: string; destroyed: boolean | null; tries: number };
+  /**
+   * How the run's workroom ended, and whether the first try destroyed it: null when it did not and the tries went on
+   * after the work ended, or when a restart lost it and boot removes it.
+   */
+  | { type: "workroom_closed"; instance: string; why: string; destroyed: true | null; tries: number };
 
 export type Line = Step & { seq: number; at: number; prev: Hash; hash: Hash };
 

@@ -216,6 +216,42 @@ test("deadlines: each answer has one, a transfer's grows a second a MiB, and a t
   assert.equal((await result).exit, 0);
 });
 
+test("a put or unpack where only the desk sends stays open past the idle limit while its frames keep moving, and is lost once they stop", BOUNDED, async (t) => {
+  const alive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(alive));
+  // Six frames 60 ms apart: the transfer takes 360 ms, over twice the 150 ms a transfer may go without a frame.
+  const chunk = Buffer.from("0123456789");
+  const all = Buffer.concat(Array.from({ length: 6 }, () => chunk));
+  async function* slowly(gapMs = 60, count = 6) {
+    for (let i = 0; i < count; i++) {
+      await new Promise((resolve) => setTimeout(resolve, gapMs));
+      yield chunk;
+    }
+  }
+  /** Reads the request and its data frames as the supervisor would, then answers. */
+  async function take(p: ReturnType<typeof pipe>, answer: (id: number) => Record<string, unknown>) {
+    const request = await p.next();
+    let received = 0;
+    while (received < all.length) received += (await p.next()).bytes.length;
+    p.answer(answer(request.body!.id as number));
+  }
+
+  const { p, room, losses } = await opened({ idleMs: 150 });
+  const putting = room.put("rows.csv", all.length, sha(all), slowly());
+  await take(p, (id) => ({ type: "stored", id, instance: INSTANCE, name: "rows.csv", size: all.length, sha256: sha(all) }));
+  await putting;
+  const unpacking = room.unpack(all.length, sha(all), 1 << 20, slowly());
+  await take(p, (id) => ({ type: "unpacked", id, instance: INSTANCE, entries: 1, skipped: 0 }));
+  assert.deepEqual(await unpacking, { type: "unpacked", id: 2, instance: INSTANCE, entries: 1, skipped: 0 });
+  assert.equal(room.lost, null);
+  assert.deepEqual(losses, []);
+
+  // A source that stalls past the limit loses the workroom all the same.
+  const stalled = await opened({ idleMs: 150 });
+  const stalling = stalled.room.put("rows.csv", all.length, sha(all), slowly(400, 2));
+  await lostWith(stalled.room, stalled.losses, stalling, /no frame for 0.15 s inside a transfer/);
+});
+
 test("an archive arrives in frames to its sink, checked against its declared size and hash; one over the cap sends only its size", BOUNDED, async () => {
   const { p, room } = await opened();
   const got: Buffer[] = [];

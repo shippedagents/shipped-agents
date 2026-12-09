@@ -1,12 +1,13 @@
 import { parseUnits } from "viem";
 import type { Step } from "./lines.ts";
+import { viewOf } from "./workroom/tool.ts";
 
 /**
  * What a commissioned run's report may state, checked against its own record before the report is accepted. Every
  * address it says was requested, every status, amount, token, network, payee and transaction it gives, and every line
- * it quotes or marks as code, has to be in what the product answered or in the requests the agent made. It says
- * nothing of the run's own setup, says the wallet held no funds at most once in the summary and once in the body, and
- * repeats no sentence. A report addressed to the product's team can be read against the record line by line; this is
+ * it quotes or marks as code, has to be in what the product answered or in the requests the agent made, or in a
+ * workroom's commands and what the model was shown of their output. It says nothing of the run's own setup, says the
+ * wallet held no funds at most once in the summary and once in the body, and repeats no sentence. A report addressed to the product's team can be read against the record line by line; this is
  * the part of that reading a program can do.
  */
 export interface Evidence {
@@ -22,12 +23,21 @@ interface Asked {
   answer?: { status?: number; body?: string | null; contentType?: string | null; location?: string | null };
 }
 
-/** What the record holds that a report may draw on: the requests made, and what came back to each. */
+/**
+ * What the record holds that a report may draw on: the requests made and what came back to each, and the commands run
+ * in a workroom and what the model was shown of their output.
+ */
 export function evidenceOf(steps: readonly Step[]): Evidence {
   const calls = new Map<string, { method: string; url: string; headers?: Record<string, string>; body?: string }>();
   const parts: string[] = [];
   const requests: Evidence["requests"] = [];
   for (const step of steps) {
+    if (step.type === "tool_call" && step.name === "shell") parts.push(String((step.input as { command?: unknown } | null)?.command ?? ""));
+    // A command's output counts as the model read it: the escaped ends of each stream, never the bytes it was not shown.
+    if (step.type === "tool_result" && step.name === "shell" && step.ok) {
+      const shown = viewOf(step.output) as { stdout?: { text?: string }; stderr?: { text?: string } };
+      parts.push(shown.stdout?.text ?? "", shown.stderr?.text ?? "");
+    }
     if (step.type === "tool_call" && step.name === "http_request") {
       const input = (step.input ?? {}) as { url?: string; method?: string; headers?: Record<string, string>; body?: string };
       calls.set(step.id, { method: input.method ?? "GET", url: input.url ?? "", headers: input.headers, body: input.body });

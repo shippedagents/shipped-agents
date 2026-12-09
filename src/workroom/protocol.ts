@@ -262,8 +262,13 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
     }
   })();
 
+  /** Writes frames in order. Each one written restarts the idle timer, as each one read does: a transfer moves either way. */
   async function send(...frames: Buffer[]) {
-    for (const f of frames) if (!stream.input.write(f)) await Promise.race([once(stream.input, "drain"), ended]);
+    for (const f of frames) {
+      if (!stream.input.write(f)) await Promise.race([once(stream.input, "drain"), ended]);
+      if (lost || closed) return;
+      touch();
+    }
   }
 
   function request<K extends keyof typeof answers>(expect: K, body: Record<string, unknown>, ms: number, extra: Partial<Pick<Pending, "onData" | "onAnswer" | "idle">> = {}, after?: () => Promise<void>): Promise<Answer<K>> {
