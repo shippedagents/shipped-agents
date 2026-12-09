@@ -34,6 +34,7 @@ export const RUNTIME_TOOLS = [
   "email_read",
   "web_search",
   "web_fetch",
+  "shell",
 ] as const;
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;

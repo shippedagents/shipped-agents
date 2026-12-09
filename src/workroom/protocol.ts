@@ -131,7 +131,11 @@ interface Pending {
   onAnswer?: (answer: unknown) => boolean;
   resolve: (answer: unknown) => void;
   reject: (error: Error) => void;
-  /** Reset the idle timer on every frame, for transfers. */
+  /**
+   * Whether the idle timer runs, restarted on every frame either way: only while a transfer's frames move. It is off
+   * while the supervisor works without sending, packing an archive before its first frame or unpacking after the
+   * desk's last, and the request's own deadline, a second a MiB, bounds that.
+   */
   idle: boolean;
 }
 
@@ -284,7 +288,15 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
     touch();
     void (async () => {
       await send(message({ type: body.type, id: n, ...body }));
-      await after?.();
+      if (!after) return;
+      await after();
+      // The desk's last frame is out; the supervisor sends nothing until it answers.
+      const open = pending as Pending | null;
+      if (open?.id === n) {
+        open.idle = false;
+        if (idleTimer) clearTimeout(idleTimer);
+        idleTimer = null;
+      }
     })().catch((error: Error) => fault(`could not write to the workroom: ${error.message.slice(0, 160)}`));
     return answer;
   }
@@ -351,6 +363,11 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
       };
       const onData = async (kind: Kind, payload: Buffer) => {
         if (kind !== "D" || !declared) return fault("archive bytes came before the archive's answer");
+        // From the first frame on, the bytes have to keep moving.
+        if (!received && pending) {
+          pending.idle = true;
+          touch();
+        }
         received += payload.length;
         if (received > declared.size) return fault("an archive sent more bytes than it declared");
         hash.update(payload);
@@ -360,7 +377,8 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
         clearTimers();
         done(declared);
       };
-      const answering = request("archive", { type: "archive", max }, answerMs, { onData, onAnswer, idle: true });
+      // The supervisor packs and hashes /work/out before it answers, up to `max` bytes of it.
+      const answering = request("archive", { type: "archive", max }, transferMs(max, answerMs), { onData, onAnswer });
       const answer = await Promise.race([answering, all]);
       if (answer.size === 0 || answer.size > max) return { ...answer, sent: false };
       await all;

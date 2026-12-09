@@ -22,7 +22,8 @@ export type Step =
   /** Named `deliverable` because `hash` already holds the line's own hash. */
   | { type: "deliver"; deliverable: Hash }
   /** A workroom opened for the run: its instance id and the limits it was opened with. */
-  | { type: "workroom"; instance: string; limits: Record<string, number> }
+  /** A workroom opened: its instance, and where the launcher says, its slot and the image's id as it found it. */
+  | { type: "workroom"; instance: string; slot?: number; image?: string; limits: Record<string, number> }
   /**
    * How the run's workroom ended, and whether the first try destroyed it: null when it did not and the tries went on
    * after the work ended, or when a restart lost it and boot removes it.

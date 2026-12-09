@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { RPC_URLS } from "@shippedcalls/sdk";
 import { mountA2a } from "../a2a.ts";
 import { createCards } from "../cards.ts";
@@ -5,13 +6,15 @@ import { commitKey, openRecord, type PublicRecord } from "../checkpoints.ts";
 import { loadConfig, publicView, type Config } from "../config.ts";
 import { deskHiring } from "../hiring.ts";
 import { indexer, shippedRecords } from "../indexer.ts";
-import type { Logger } from "../log.ts";
+import { logger as openLogger, type Logger } from "../log.ts";
 import { deskVerifier, mountMcp } from "../mcp.ts";
 import { deedJobs, mountNumbers, numbers, shippedWallets, storeHires } from "../numbers.ts";
 import { mountRecord, pages } from "../pages.ts";
 import { boot, run, type BootOptions } from "../server.ts";
 import { skillRecord } from "../skills/seat.ts";
 import { mountWebapp, webTree } from "../webapp.ts";
+import { deskId, dockerLauncher, dockerSettings } from "../workroom/docker.ts";
+import { DSTACK_SOCKET, shellRefusal, shellSettings } from "../workroom/launcher.ts";
 
 /** The indexer may trail the head by this many blocks before /ready says so. */
 const MAX_INDEXER_LAG = 600n;
@@ -125,4 +128,24 @@ export async function serveDesk(config: Config, options: DeskOptions = {}) {
   return { ...desk, ...served };
 }
 
-if (import.meta.main) await serveDesk(loadConfig(), { webDir: process.env.SA_WEB_DIR ?? "web/dist" });
+/**
+ * The workroom launcher a desk with SA_SHELL=1 starts its workrooms with, once its image is on this machine and the
+ * containers an earlier run of this desk left are gone. None where the shell is off or boot will refuse it, so boot's
+ * own refusal says why.
+ */
+export async function workroomLauncher(config: Config, { log = openLogger({ base: { service: "shipped-agents" } }), docker }: { log?: Logger; docker?: string } = {}): Promise<Pick<DeskOptions, "launcher">> {
+  const shell = shellSettings(config.env);
+  if (shellRefusal({ settings: shell, dev: config.dev, cvm: existsSync(DSTACK_SOCKET), launcher: true }) || !shell.on) return {};
+  const settings = dockerSettings(config.env);
+  if (!settings.image) throw new Error("SA_SHELL=1 needs SA_SHELL_IMAGE: the workroom image, pinned by digest.");
+  const launcher = dockerLauncher({ image: settings.image, slots: settings.slots, uidBase: settings.uidBase, desk: deskId(config.dataDir), ...(docker ? { docker } : {}), log: (text, level = "info") => log[level](text) });
+  const image = await launcher.image();
+  const removed = await launcher.cleanup();
+  log.info("workrooms: docker", { image, slots: settings.slots, uidBase: settings.uidBase, removed });
+  return { launcher };
+}
+
+if (import.meta.main) {
+  const config = loadConfig();
+  await serveDesk(config, { webDir: process.env.SA_WEB_DIR ?? "web/dist", ...(await workroomLauncher(config)) });
+}

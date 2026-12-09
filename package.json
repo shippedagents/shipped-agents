@@ -19,6 +19,7 @@
   "scripts": {
     "preinstall": "node ops/node-version.mjs",
     "test": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 \"test/**/*.test.ts\"",
+    "test:workroom": "node --disable-warning=ExperimentalWarning --test --test-concurrency=1 test/workroom-container.ts",
     "typecheck": "tsc --noEmit -p .",
     "typecheck:web": "tsc --noEmit -p web",
     "build:web": "node --disable-warning=ExperimentalWarning ops/build-web.ts",

@@ -201,11 +201,13 @@ test("deadlines: each answer has one, a transfer's grows a second a MiB, and a t
   await p.next();
   await lostWith(room, losses, hello, /no ready within 0 s/);
 
+  // An archive whose bytes start and then stop is lost at the idle limit.
   const quiet = await opened({ idleMs: 100 });
   const taking = quiet.room.archive(4 << 20, () => {});
   taking.catch(() => {});
   const sent = await quiet.p.next();
   quiet.p.answer({ type: "archive", id: sent.body!.id, instance: INSTANCE, size: 3 << 20, sha256: "0".repeat(64), entries: 1, skipped: 0 });
+  quiet.p.send(frame("D", Buffer.alloc(1024)));
   await lostWith(quiet.room, quiet.losses, taking, /no frame for 0.1 s inside a transfer/);
 
   // A command's own deadline is its timeout and ten seconds' grace; a command that answers in time is not lost.
@@ -250,6 +252,38 @@ test("a put or unpack where only the desk sends stays open past the idle limit w
   const stalled = await opened({ idleMs: 150 });
   const stalling = stalled.room.put("rows.csv", all.length, sha(all), slowly(400, 2));
   await lostWith(stalled.room, stalled.losses, stalling, /no frame for 0.15 s inside a transfer/);
+});
+
+test("while the supervisor works without sending, packing an archive before its first frame or unpacking after the desk's last, the idle limit does not run", BOUNDED, async (t) => {
+  const alive = setInterval(() => {}, 1_000);
+  t.after(() => clearInterval(alive));
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  const { p, room, losses } = await opened({ idleMs: 100 });
+
+  // 300 ms packing and hashing before the answer, and 300 ms more before the first frame: three times the idle limit each.
+  const bytes = Buffer.from("tar bytes, after a long pack");
+  const taking = room.archive(1 << 20, () => {});
+  const asked = await p.next();
+  await wait(300);
+  p.answer({ type: "archive", id: asked.body!.id, instance: INSTANCE, size: bytes.length, sha256: sha(bytes), entries: 1, skipped: 0 });
+  await wait(300);
+  p.send(frame("D", bytes));
+  assert.equal((await taking).sent, true);
+
+  // 300 ms extracting after the desk's last frame of an unpack, and of a put.
+  for (const [request, answer] of [
+    [() => room.unpack(bytes.length, sha(bytes), 1 << 20, [bytes]), (id: number) => ({ type: "unpacked", id, instance: INSTANCE, entries: 1, skipped: 0 })],
+    [() => room.put("rows.csv", bytes.length, sha(bytes), [bytes]), (id: number) => ({ type: "stored", id, instance: INSTANCE, name: "rows.csv", size: bytes.length, sha256: sha(bytes) })],
+  ] as const) {
+    const pending = request();
+    const sent = await p.next();
+    await p.next();
+    await wait(300);
+    p.answer(answer(sent.body!.id as number));
+    await pending;
+  }
+  assert.equal(room.lost, null);
+  assert.deepEqual(losses, []);
 });
 
 test("an archive arrives in frames to its sink, checked against its declared size and hash; one over the cap sends only its size", BOUNDED, async () => {
