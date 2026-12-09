@@ -1,12 +1,12 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { CheckFailed, createClient, type Hire } from "../src/client.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
 
 /**
- * A workroom hire's files through the client library: each upload carries the client's signature over the quote, and
- * a hire picked up again sends only the files the desk does not hold.
+ * A workroom hire's files through the client library: each upload carries the client's signature over the quote, a
+ * hire picked up again sends only the files the desk does not hold, and the files the agent delivered come back whole.
  */
 
 let h: HireWorld;
@@ -99,4 +99,17 @@ test("a client refuses a workroom job from a desk that publishes a delivery limi
     );
     assert.equal(signed, false);
   }
+});
+
+test("the files a workroom run delivered come back through the client whole, at a size that is no whole number of kilobytes", async () => {
+  const buyer = await h.client(10_000_000n);
+  const client = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: buyer, fetch: h.fetcher(), maxWait: 1 });
+  const request = { product: "run" as const, client: buyer.address, docsUrl: "https://docs.example.com/start", brief: "Count the rows in my files and list the malformed ones, with their line numbers.", workroom: true as const, inputs: [listed("rows.csv", rows)] };
+  const { task } = await client.commissionRun(request, { maxPrice: "50", files: { "rows.csv": rows } });
+  const tar = randomBytes(1537);
+  await h.deliver(task.id, { files: tar });
+  await h.desk.hooks.delivered(h.store.tasks.get(task.id)!);
+  const got = await client.deliveredFiles(task.id, { allowUnattested: true });
+  assert.deepEqual(got.verdict.failures, []);
+  assert.deepEqual([got.size, Buffer.from(got.tar).equals(tar)], [1537, true]);
 });

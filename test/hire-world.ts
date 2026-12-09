@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,7 @@ import { envelopeOf, type Deliverable } from "../src/envelope.ts";
 import { privateHire, termsOf, twoStep } from "../src/quote.ts";
 import type { QuoteRow } from "../src/store.ts";
 import { transcript } from "../src/transcript.ts";
+import { RECORD, REPORTED } from "../src/workroom/wording.ts";
 import { deskWorld, type DeskWorld, type Jobs } from "./desk-world.ts";
 import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 
@@ -75,22 +76,35 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
     return { mark: "earned", product: null, chainId: d.chains.chain.id, amount: units.toString(), asset: USDG, to, via: null, purpose: "Data the brief needed", tx: hash, status: "settled" };
   }
 
-  /** Builds and stores the report for a working task, the way the worker does. Returns the report and its envelope. */
-  async function deliver(taskId: string, { payments = [] as Payment[], body = "# Result\n\nThe work, in full.", summary = "The work is done, with sources." } = {}) {
+  /**
+   * Builds and stores the report for a working task, the way the worker does, and for a workroom hire the archive of
+   * the files it delivered. Returns the report and its envelope.
+   */
+  async function deliver(taskId: string, { payments = [], body = "# Result\n\nThe work, in full.", summary = "The work is done, with sources.", files }: { payments?: Payment[]; body?: string; summary?: string; files?: Uint8Array } = {}) {
     const task = d.store.tasks.get(taskId)!;
     const quote = d.store.quotes.get(task.quote_id)!;
     const terms = termsOf(quote);
     const tx = transcript(join(dir, `${taskId}.jsonl`));
     tx.add({ type: "brief", text: terms.brief });
     tx.add({ type: "model", text: "Working through the brief.", stop: "tool_use" });
-    const deliverable = { format: "shipped-agents/deliverable/v1", heading: `Delivered for ${task.client}`, taskId, product: task.product, agentId: task.agent_id, agentWallet: terms.agentWallet, client: task.client, engagementId: task.engagement_id, jobId: task.job_id, termsHash: quote.terms_hash, summary, body, stuck: [], payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: Math.floor(Date.now() / 1000) };
+    const named = files && { size: files.byteLength, sha256: createHash("sha256").update(files).digest("hex"), entries: 1, skipped: 0 };
+    if (named) tx.add({ type: "archive", instance: "room-1", ...named });
+    const workroom = named ? { workroom: { record: RECORD, reported: REPORTED, files: named, filesNote: null } } : {};
+    const deliverable = { format: "shipped-agents/deliverable/v1", heading: `Delivered for ${task.client}`, taskId, product: task.product, agentId: task.agent_id, agentWallet: terms.agentWallet, client: task.client, engagementId: task.engagement_id, jobId: task.job_id, termsHash: quote.terms_hash, summary, body, stuck: [], payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: Math.floor(Date.now() / 1000), ...workroom };
     const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
     tx.add({ type: "deliver", deliverable: deliverableHash });
     const reportData = keccak256(stringToBytes(canonical({ deliverableHash, transcriptHead: tx.head() })));
     const salt = twoStep(terms) ? { salt: toHex(randomBytes(32)) } : {};
     const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await enclave.attest(reportData)), reportData }, ...salt });
+    if (files) {
+      d.files!.archives.reserve(taskId);
+      const archive = d.files!.archives.writer(taskId);
+      archive.write(files);
+      archive.finish();
+      d.files!.archives.release(taskId);
+    }
     if (task.state !== "working") d.store.tasks.update(taskId, { state: "working" });
-    d.store.tasks.update(taskId, { state: "delivered", report });
+    d.store.tasks.update(taskId, { state: "delivered", report, ...(named ? { deliverable: canonical(deliverable) } : {}) });
     return { report, envelope: envelopeOf(report, !privateHire(terms)) };
   }
 

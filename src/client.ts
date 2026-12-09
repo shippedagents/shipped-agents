@@ -765,7 +765,8 @@ export function createClient(options: ClientOptions = {}) {
     if (!result.verdict.ok) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}), so the files it names were not fetched. Read it with report.`);
     const named = result.report?.deliverable.workroom?.files;
     if (!named) throw new ShippedError("no_files", `Task ${taskId} delivered no files.`);
-    const answer = await api.send("GET", `/v1/tasks/${taskId}/files`, { headers: proof, raw: true, timeout: 60_000 + named.size / 1000 });
+    // A minute and a second a megabyte, in whole seconds: an abort signal takes whole milliseconds only.
+    const answer = await api.send("GET", `/v1/tasks/${taskId}/files`, { headers: proof, raw: true, timeout: (60 + Math.ceil(named.size / 1_000_000)) * 1000 });
     const tar = answer.bytes ?? new Uint8Array();
     if (tar.byteLength !== named.size || (await sha256Hex(tar)) !== named.sha256) throw new CheckFailed("files", `The files the desk sent are not the ones task ${taskId}'s report names: their size or sha256 differs.`);
     return { tar, size: named.size, sha256: named.sha256, entries: named.entries, verdict: result.verdict };
