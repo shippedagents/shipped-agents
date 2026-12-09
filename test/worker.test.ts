@@ -1473,10 +1473,14 @@ test("a job stopped on usage the desk could not measure is given up, and its cli
   const w = await world();
   const now = Math.floor(Date.now() / 1000);
   const conceded_: string[] = [];
-  agentIn(w, "1", { get: async () => holding(now), concede: async (jobId: string) => void conceded_.push(jobId) });
+  agentIn(w, "1", { get: async () => holding(now), concede: async (jobId: string) => (conceded_.push(jobId), deeds.set(jobId, concededAt(0n))) });
   const id = taskIn(w, "1", { product: "job", jobId: "46", deadline: now + 86_400, bond: 1_000_000n });
   const odd = stub([{ ...use("toolu_note", "notes_write", { name: "plan", text: "step one" }), usage: { input_tokens: 1_000, output_tokens: -200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }]);
-  await workerIn(w, odd.driver).worker.tick();
+  const { worker } = workerIn(w, odd.driver);
+  await worker.tick();
+  due_(w, id);
+  await worker.tick();
+  deeds.delete("46");
   const task = w.store.tasks.get(id)!;
   assert.deepEqual([task.state, task.error, task.outcome, task.notice], ["failed", unmeasured(task, "unmetered"), "conceded", conceded(11_000_000n, 10_000_000n, 1_000_000n)]);
   assert.deepEqual(conceded_, ["46"]);
