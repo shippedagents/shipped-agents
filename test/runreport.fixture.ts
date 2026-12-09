@@ -71,3 +71,118 @@ export const part = (over: Partial<RunPart> = {}): RunPart => ({
   check: { sentBack: false, code: "passed", reading: { readings: 1, model: "m", outcome: "passed", why: null }, summary: "written" },
   ...over,
 });
+
+export const stoppedPart = (over: Partial<RunPart> = {}) => part({ result: { reached: "no", requests: [] }, findings: [envelope], stops: [{ request: 6, finding: null, why: "funds" }, { request: 12, finding: js, why: null }, { request: 3, finding: null, why: "robots" }, { request: 7, finding: null, why: "no_answer" }], ...over });
+
+const json = (n: number, body: string, over: Record<string, unknown> = {}) => ({ request: n, status: 200, contentType: "application/json", body, truncated: false, ...over });
+const paidAt = (n: number, over: Record<string, unknown> = {}) =>
+  json(n, '{"rows":3}', { paid: { amount: "0.01 USDC", chain: "Base", to: PAYEE, mark: "commissioned", status: "sent", tx: null, detail: "", scheme: "exact", asset: USDC, units: "10000", reason: null, ...over }, refused: null, asked: ["0.01 USDC on Base"], offers: [offer({ amount: "0.01 USDC", units: "10000" })] });
+
+/** A record with one request for each form a line of the request list takes, and the payments each state gives. */
+export const formsRecord: Step[] = [
+  ...request("https://docs.acme.example/plain.html", true, { request: 1, status: 200, contentType: "text/html", body: "<html><body><p>Hello.</p></body></html>", truncated: false }),
+  ...request("https://docs.acme.example/guide", true, { request: 2, status: 200, contentType: "text/html", body: "<html><head><title>Guide</title></head>", truncated: true, length: { characters: 300_000, whole: false } }),
+  ...request("https://api.acme.example/v1/ok", true, json(3, '{"ok":true}')),
+  ...request("https://api.acme.example/v1/bad", true, { request: 4, status: 400, contentType: null, body: "bad", truncated: false }),
+  ...request("https://api.acme.example/v1/ok", true, json(5, '{"ok":true}')),
+  ...request("https://api.acme.example/v1/made", true, json(6, '{"ok":true}', { status: 201 })),
+  ...request("https://api.acme.example/v1/dump", true, json(7, "x".repeat(100_000), { truncated: true, length: { characters: 150_000, whole: true } })),
+  ...request("https://api.acme.example/v1/dump?all=1", true, json(8, "x".repeat(100_000), { truncated: true, length: { characters: 400_000, whole: true } })),
+  ...request("https://docs.acme.example/logo.png", true, { request: 9, status: 200, contentType: "image/png", body: null, note: "551 bytes of image/png, not shown.", truncated: false }),
+  ...request("https://docs.acme.example/big.png", true, { request: 10, status: 200, contentType: "image/png", body: null, note: "At least 2000000 bytes of image/png, not shown.", truncated: true }),
+  ...request("https://docs.acme.example/old", true, { request: 11, status: 301, contentType: null, location: "https://docs.acme.example/new", body: "", truncated: false }),
+  ...request("https://api.acme.example/v1/ping", true, { request: 12, status: 204, contentType: null, body: "", truncated: false }),
+  ...request("https://api.merchant.example/v1/charges", true, json(13, '{"cvc":"737"}', { sent: { headers: { "x-cvc": "{{card:card_00000000000000aa:cvv}}" } } }), { method: "POST", headers: { "x-cvc": "{{card:card_00000000000000aa:cvv}}" } }),
+  ...request("https://docs.acme.example/private", false, { request: 14, error: "blocked_host", detail: "https://docs.acme.example/robots.txt asks general clients to stay off /private, so the request was not sent." }),
+  ...request("https://api.acme.example/v1/slow", false, { request: 15, error: "timeout", detail: "" }),
+  ...request("https://down.acme.example/", false, { request: 16, error: "connect_failed", detail: "" }),
+  ...request("https://gone.acme.example/", false, { request: 17, error: "dns_failed", detail: "" }),
+  ...request("https://api.acme.example/v1/garbled", false, { request: 18, error: "bad_response", detail: "" }),
+  ...request("https://api.acme.example/v1/lost", false, { request: 19, error: "payment_unknown", detail: "" }),
+  ...request("https://api.acme.example/v1/quote", true, { request: 20, status: 402, contentType: "application/json", body: "{}", truncated: false, paid: null, refused: "", asked: ["a", "b", "c"], offers: [offer({ payTo: OTHER }), offer({ amount: "0.002 USDC", units: "2000", payTo: OTHER }), offer({ amount: null, units: "5", asset: OTHER, network: "eip155:137", chain: null, payTo: OTHER })] }),
+  ...request("https://api.acme.example/v1/quote-old", true, { request: 21, status: 402, contentType: null, body: null, truncated: false, paid: null, refused: "", asked: ["0.05 USDC on Base"] }),
+  ...request("https://api.acme.example/v1/settled", true, paidAt(22, { status: "settled", tx: TX })),
+  ...request("https://api.acme.example/v1/used", true, paidAt(23, { status: "sent", tx: NAMED })),
+  ...request("https://api.acme.example/v1/named", true, paidAt(24, { tx: NAMED, reason: "Facilitator settle failed (402)" })),
+  ...request("https://api.acme.example/v1/signed", true, paidAt(25)),
+  ...request("https://api.acme.example/v1/expired", true, paidAt(26)),
+  ...request("https://api.acme.example/v1/unsent", true, paidAt(27)),
+  ...request("https://api.acme.example/v1/unlisted", true, paidAt(28, { tx: NAMED })),
+];
+
+const standing = (state: Standing["state"], over: Partial<Standing> = {}): Standing => ({ state, tx: null, named: null, seller: null, ...over });
+const ledgered = (status: string, tx: string | null = null): PaymentLike => ({ amount: "10000", asset: USDC, chainId: 8453, to: PAYEE, tx, status });
+
+export const formsPayments: PaymentLike[] = [
+  ledgered("settled", TX),
+  ledgered("used", NAMED),
+  ledgered("sent", NAMED),
+  ledgered("sent"),
+  ledgered("failed"),
+  ledgered("failed"),
+  { amount: "1000000", asset: USDC, chainId: 8453, to: OTHER, tx: TX, status: "settled" },
+  { amount: "1000000", asset: USDC, chainId: 8453, to: OTHER, tx: null, status: "used" },
+  { amount: "1000000", asset: USDC, chainId: 8453, to: OTHER, tx: null, status: "sent" },
+  { amount: "1000000", asset: USDC, chainId: 8453, to: OTHER, tx: null, status: "failed" },
+  { amount: "1000000", asset: USDC, chainId: 8453, to: OTHER, tx: null, status: "failed" },
+];
+
+export const formsPart = (over: Partial<RunPart> = {}): RunPart =>
+  part({
+    findings: [],
+    result: { reached: "yes", requests: [22] },
+    payments: [
+      { payment: 0, request: 22, amount: "0.01 USDC", chain: "Base", standing: standing("settled", { tx: TX }) },
+      { payment: 1, request: 23, amount: "0.01 USDC", chain: "Base", standing: standing("used", { named: NAMED }) },
+      { payment: 2, request: 24, amount: "0.01 USDC", chain: "Base", standing: standing("signed", { named: NAMED, seller: "Facilitator settle failed (402)" }) },
+      { payment: 3, request: 25, amount: "0.01 USDC", chain: "Base", standing: standing("signed") },
+      { payment: 4, request: 26, amount: "0.01 USDC", chain: "Base", standing: standing("expired") },
+      { payment: 5, request: 27, amount: "0.01 USDC", chain: "Base", standing: standing("unsent") },
+      { payment: 6, request: null, amount: "1 USDC", chain: "Base", standing: standing("settled", { tx: TX }) },
+      { payment: 7, request: null, amount: "1 USDC", chain: "Base", standing: standing("used") },
+      { payment: 8, request: null, amount: "1 USDC", chain: "Base", standing: standing("signed") },
+      { payment: 9, request: null, amount: "1 USDC", chain: "Base", standing: standing("expired") },
+      { payment: 10, request: null, amount: "1 USDC", chain: "Base", standing: standing("unsent") },
+    ],
+    ...over,
+  });
+
+const declined402 = (n: number, declined: Record<string, unknown> | null, over: Record<string, unknown> = {}) => ({ request: n, status: 402, contentType: "application/json", body: '{"error":"payment_required"}', truncated: false, paid: null, refused: "", asked: ["0.5 USDC on Base"], offers: [offer({ amount: "0.5 USDC", units: "500000" })], ...(declined ? { declined } : {}), ...over });
+
+/** A record with a stop at each request, one for each reason the desk gives, with and without the amounts it names. */
+export const stopsRecord: Step[] = [
+  ...request("https://api.acme.example/1", false, { request: 1, error: "waiting_for_funds", detail: "", asked: ["0.5 USDC on Base"], offers: [offer({ amount: "0.5 USDC", units: "500000" })], declined: { kind: "funds", amount: "0.5 USDC", chain: "Base", held: "0 USDC" }, answer: { status: 402, contentType: "application/json", body: "{}" } }),
+  ...request("https://api.acme.example/2", false, { request: 2, error: "waiting_for_funds", detail: "", asked: ["0.5 USDC on Base"], offers: [offer({ amount: "0.5 USDC", units: "500000" })], declined: { kind: "funds", amount: "0.5 USDC", chain: "Base", held: "0.2 USDC" }, answer: { status: 402, contentType: "application/json", body: "{}" } }),
+  ...request("https://api.acme.example/3", false, { request: 3, error: "waiting_for_funds", detail: "", asked: ["5 of token 0xabc"], offers: [], declined: { kind: "funds", amount: null, chain: null, held: "0.2 USDC" }, answer: { status: 402, contentType: null, body: null } }),
+  ...request("https://api.acme.example/4", true, declined402(4, { kind: "call_cap", amount: "0.5 USDC", chain: "Base" })),
+  ...request("https://api.acme.example/5", true, declined402(5, { kind: "call_cap", amount: null, chain: "Base" })),
+  ...request("https://api.acme.example/6", true, declined402(6, { kind: "task_cap", amount: "0.5 USDC", chain: "Base" })),
+  ...request("https://api.acme.example/7", true, declined402(7, { kind: "task_cap", amount: null, chain: null })),
+  ...request("https://api.acme.example/8", true, declined402(8, { kind: "day_cap", amount: "0.5 USDC", chain: "Base" })),
+  ...request("https://api.acme.example/9", true, declined402(9, { kind: "day_cap", amount: null, chain: null })),
+  ...request("https://api.acme.example/10", true, declined402(10, { kind: "network", amount: null, chain: null })),
+  ...request("https://api.acme.example/11", true, declined402(11, { kind: "token", amount: null, chain: null })),
+  ...request("https://api.acme.example/12", true, declined402(12, { kind: "scheme", amount: null, chain: null })),
+  ...request("https://api.acme.example/13", true, declined402(13, { kind: "terms", amount: null, chain: null })),
+  ...request("https://api.acme.example/14", true, declined402(14, { kind: "probe", amount: "0.5 USDC", chain: "Base" })),
+  ...request("https://api.acme.example/15", true, declined402(15, { kind: "payee", amount: null, chain: null })),
+  ...request("https://api.acme.example/16", true, declined402(16, { kind: "signer", amount: "0.5 USDC", chain: "Base" })),
+  ...request("https://api.acme.example/17", true, json(17, '{"rows":[]}')),
+  ...request("https://docs.acme.example/private", false, { request: 18, error: "blocked_host", detail: "https://docs.acme.example/robots.txt asks general clients to stay off /private, so the request was not sent." }),
+  ...request("https://gone.acme.example/", false, { request: 19, error: "dns_failed", detail: "" }),
+  ...request("https://api.acme.example/20", true, { request: 20, status: 400, contentType: "application/json", body: '{"error":"missing_symbol"}', truncated: false }),
+  ...request("https://api.acme.example/21", true, paidAt(21, { tx: NAMED })),
+];
+
+const whys = ["funds", "funds", "funds", "call_cap", "call_cap", "task_cap", "task_cap", "day_cap", "day_cap", "network", "token", "scheme", "terms", "probe", "payee", "signer", "time", "robots", "no_answer"] as const;
+
+export const stopsPart = (over: Partial<RunPart> = {}): RunPart =>
+  part({
+    result: { reached: "no", requests: [] },
+    findings: [],
+    payments: [{ payment: 0, request: 21, amount: "0.01 USDC", chain: "Base", standing: standing("signed", { named: NAMED }) }],
+    stops: [...whys.map((why, i) => ({ request: i + 1, finding: null, why })), { request: 20, finding: js, why: null }, { request: 21, finding: envelope, why: null }, { request: 99, finding: null, why: null }],
+    ...over,
+  });
+
+export const stopsPayments: PaymentLike[] = [ledgered("sent", NAMED)];

@@ -183,7 +183,7 @@ test("card details and a seat's secret are written down as the agent wrote them:
   await seat.call("http_request", { url: "https://api.merchant.test/v1/charges", method: "POST", headers: { "content-type": "application/json" }, body, purpose: "Pay for the month of hosting", skill: "acme-cloud" });
   const report = renderRun(seat.t.lines(), [], part({ payments: [], stops: [], findings: [], result: { reached: "yes", requests: [2] } }));
   assert.deepEqual(leaks("rendered report", report), []);
-  assert.match(report.body, /answered 200, an answer of [\d,]+ characters, not quoted: the request carried card details\./);
+  assert.match(report.body, /answered 200, not quoted: the request carried card details\./);
 });
 
 test("a card is used by reference toward its merchant only, and comes back redacted", async () => {
