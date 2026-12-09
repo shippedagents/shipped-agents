@@ -4,7 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { renderCompose, SETTINGS, type Release } from "../ops/release-compose.ts";
 import { USDG } from "../src/chain.ts";
-import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig } from "../src/config.ts";
 import { assertMeasured } from "../src/enclave.ts";
 import { isSecretSetting, measuredEnvironment, SERVICE } from "../src/evidence.ts";
 import { settingChecks, startRefusal } from "../src/server.ts";
@@ -110,7 +110,7 @@ test("the desk takes each client's address from the PROXY protocol header of the
   const config = loadConfig(Object.fromEntries([...environment].filter(([name]) => !isSecretSetting(name))));
   assert.equal(config.proxyProtocol, true);
   assert.deepEqual(config.trustedProxies, [edge]);
-  assert.equal(settingChecks({ ...config, blocked: [] }).proxies!.ok, true);
+  assert.equal(settingChecks(configWith(config, { blocked: [] })).proxies!.ok, true);
   for (const [name, value] of [["SA_TRUSTED_PROXIES", "0.0.0.0/0"], ["SA_PROXY_PROTOCOL", "0"]] as const) {
     assert.throws(() => renderCompose(template, { ...release, settings: { ...release.settings, [name]: value } }), new RegExp(`${name} is set by the template`));
   }

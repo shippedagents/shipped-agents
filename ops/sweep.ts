@@ -88,17 +88,18 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const dollars = (nanos: number) => (nanos / 1e9).toFixed(2);
 
 /**
- * The most one run on `model` can cost under `caps`. The loop checks the caps after each turn, so a run can pass them by
- * three turns: the one that crosses a cap, then the two final turns it is given to deliver in. Each of those three
- * reads at most about the compaction trigger and writes at most one turn's output. Every input token is priced at the
- * higher of the input and cache-write prices, and every turn, the two final ones included, may make twenty searches.
+ * The most one run on `model` can cost under `caps`, for the sweep and the panel alike. The loop checks the caps after
+ * each turn, so a run can pass them by three turns: the one that crosses a cap, then the two final turns it is given to
+ * deliver in. Each of those three reads at most about the compaction trigger and writes at most one turn's output.
+ * Every input token is priced at the higher of the input and cache-write prices, and every turn, the two final ones
+ * included, may make `searches` web searches (twenty a request, or none for a run that has no search).
  */
-export function worstCaseNanos(model: string, caps: RunCaps = CAPS): number {
+export function worstCaseNanos(model: string, caps: RunCaps = CAPS, searches = 20): number {
   const price = priceOf(model);
   if (!price) throw new Error(`No price for ${model} in src/prices.ts, so its use cannot be held to the budget.`);
   const input = caps.input + 3 * COMPACT_AT;
   const output = caps.output + 3 * (caps.perTurn ?? TURN_OUTPUT);
-  return Math.round((input * Math.max(price.input, price.write5m) + output * price.output) * 1000) + (caps.turns + 2) * 20 * SEARCH_NANOS;
+  return Math.round((input * Math.max(price.input, price.write5m) + output * price.output) * 1000) + (caps.turns + 2) * searches * SEARCH_NANOS;
 }
 
 /** The two halves of the list, by a hash of a fixed seed and each id: prompts are tuned on one and scored on the other. */

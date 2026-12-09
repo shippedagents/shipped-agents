@@ -10,7 +10,7 @@ import { canonical } from "@shippedcalls/sdk";
 import { catalogPage, productPage, type ProductDetail } from "../src/catalog.ts";
 import { openRecord, type PublicRecord } from "../src/checkpoints.ts";
 import { USDG } from "../src/chain.ts";
-import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import type { QuoteVerdict } from "../src/evidence.ts";
 import { indexer, shippedRecords, type Indexer, type RecordOf } from "../src/indexer.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
@@ -72,7 +72,7 @@ before(async () => {
   w = await world();
   const { agent, owner, clientA, clientB } = w.accounts;
   dir = mkdtempSync(join(tmpdir(), "sa-record-pages-"));
-  config = { ...loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_CHAIN_ID: "31337", SA_ENGAGEMENT_REGISTRY: w.registry, SA_BLOCKED_PAYEES: blocked }), caps: [rule] };
+  config = configWith(loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_CHAIN_ID: "31337", SA_ENGAGEMENT_REGISTRY: w.registry, SA_BLOCKED_PAYEES: blocked }), { caps: [rule] });
   store = openStore(dir);
 
   const dev = await w.addAgent(agent);

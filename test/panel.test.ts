@@ -13,8 +13,9 @@ import { checkDelivery } from "../src/delivery.ts";
 import { checkReport as checkEnvelope, envelopeOf } from "../src/envelope.ts";
 import { verifyLines, type Line, type Step } from "../src/lines.ts";
 import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, endpointOf, evidenceFor, resultOf, unbacked, type Disagreement, type ModelApi, type Served, type StartRun } from "../ops/sweep/combined.ts";
-import { capsOf, CEILINGS, keepAttempt, leftOf, makeKey, modelsFor, panelBrief, panelFiles, panelMain, plantedSchedule, scheduleOf, startDeskCaps, startKey, startsIn, startWorstNanos, worstLeft } from "../ops/sweep/panel.ts";
+import { capsOf, CEILINGS, keepAttempt, leftOf, makeKey, modelsFor, panelBrief, panelFiles, panelMain, plantedSchedule, scheduleOf, startDeskCaps, START_CAPS, startKey, startsIn, startWorstNanos, worstLeft } from "../ops/sweep/panel.ts";
 import { payingAccount, payLedger, termsSeen, type Paid } from "../ops/sweep/pay.ts";
+import { worstCaseNanos } from "../ops/sweep.ts";
 import { baseOffer, cleanup, context, dataSkill, mockSeller, output, seller, USDC_RULE, USDG_RULE } from "./tool-world.ts";
 import { sealPanel, stepOneMarkdown } from "../ops/sweep/seal.ts";
 
@@ -136,10 +137,11 @@ test("every start gets the same brief: the endpoints by method and path and what
   assert.deepEqual(planted.endpoints.map((e) => e.url.replace("https://fir.sweep.test:8683", "")), ["/v1/price", "/v1/history", "/v1/depth", "/v1/stream"]);
 });
 
-test("a start's worst case prices every input token at the cache-writing price and one turn past each cap, so the budget holds", () => {
-  // (600,000 + 300,000) input at 5 and (40,000 + 16,000) output at 20, plus a brief review.
-  assert.equal(startWorstNanos("claude-opus-5-5"), 5_870_000_000);
-  assert.equal(startWorstNanos("claude-fable-5-2"), 11_490_000_000);
+test("a start's worst case is a run's, priced as the sweep prices one: every input token at the cache-writing price and three turns past the caps, so the budget holds", () => {
+  // (600,000 + 3 × 150,000) input at 5 and (40,000 + 3 × 16,000) output at 20, no search, plus a brief review.
+  assert.equal(startWorstNanos("claude-opus-5-5"), 7_260_000_000);
+  assert.equal(startWorstNanos("claude-fable-5-2"), 14_270_000_000);
+  assert.equal(startWorstNanos("claude-opus-5-5"), worstCaseNanos("claude-opus-5-5", START_CAPS, 0) + 250_000_000, "one formula for both");
   assert.throws(() => startWorstNanos("claude-unknown"), /No price for claude-unknown/);
 });
 

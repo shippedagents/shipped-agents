@@ -10,10 +10,11 @@ import { rulesOnly } from "../ops/scripted.ts";
 import { openDesk } from "../src/bin/desk.ts";
 import { USDG } from "../src/chain.ts";
 import { BASE, chainRegistry } from "../src/chains.ts";
-import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import { silent } from "../src/log.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
 import { check } from "../src/policy.ts";
+import { workerSettings } from "../src/worker.ts";
 import { world, type World } from "./anvil.ts";
 
 /** Every setting a desk reads past its config: the run's, the model loop's, the screen's, mail, cards, nets, sends, caps and chains. */
@@ -54,16 +55,21 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-test("a desk started with settings of its own runs by them alone: with none in the process, a run stops at the input tokens and the time its settings allow, payments meet its dollar cap, and agents pay on its chains only", async () => {
+/**
+ * Starts a desk on the config `start` makes of one loaded with settings of its own, none of them in the process, and
+ * shows it runs by them: a run stops at their input tokens and time, payments meet their dollar cap, and agents pay
+ * on their chains only.
+ */
+async function runsBySettings(name: string, start: (loaded: Config) => Config) {
   const kept = Object.fromEntries(READ_PAST_CONFIG.map((key) => [key, process.env[key]]));
   for (const key of READ_PAST_CONFIG) delete process.env[key];
   let desk: Awaited<ReturnType<typeof openDesk>> | null = null;
   try {
-    const config = loadConfig({
+    const loaded = loadConfig({
       ...DEV_PRICES,
       SA_DEV: "1",
       SA_PAY_CHAINS: "",
-      SA_DATA_DIR: join(dir, "data"),
+      SA_DATA_DIR: join(dir, name),
       SA_CHAIN_ID: "31337",
       SA_RPC_URL: w.url,
       SA_ENGAGEMENT_REGISTRY: w.registry,
@@ -78,6 +84,7 @@ test("a desk started with settings of its own runs by them alone: with none in t
       SA_DOLLAR_ASSETS: `31337:${USDG}`,
       SA_CAPS_TOTAL: JSON.stringify({ perPayment: "0.5", perJob: "1", perDay: "2" }),
     });
+    const config = start(loaded);
     // Every turn reads 60,000 input tokens and takes another note, and never delivers.
     const requests: MessageCreateParamsBase[] = [];
     let turn = 0;
@@ -135,4 +142,13 @@ test("a desk started with settings of its own runs by them alone: with none in t
     for (const [key, value] of Object.entries(kept)) if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-});
+}
+
+test("a desk started with settings of its own runs by them alone: with none in the process, a run stops at the input tokens and the time its settings allow, payments meet its dollar cap, and agents pay on its chains only", () =>
+  runsBySettings("loaded", (config) => config));
+
+test("a desk started from a copy of its config with changes runs by the same settings, which a spread would leave behind", () =>
+  runsBySettings("copied", (loaded) => {
+    assert.equal(workerSettings({ ...loaded }.env).maxSeconds, 7_200, "a spread runs by the process's settings, here the two-hour default");
+    return configWith(loaded, { publicUrl: "http://copy.desk.test" });
+  }));

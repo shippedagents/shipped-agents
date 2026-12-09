@@ -445,6 +445,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return Object.defineProperty(config, "env", { value: env, enumerable: false });
 }
 
+/** `config` with `changes`, keeping the settings it was loaded from, which a spread leaves behind. */
+export const configWith = (config: Config, changes: Partial<Config>): Config => Object.defineProperty({ ...config, ...changes }, "env", { value: config.env, enumerable: false });
+
 function percent(env: NodeJS.ProcessEnv, key: string, fallback: number): number {
   const value = int(env, key, fallback, 1);
   if (value > 99) throw new Error(`${key} is a percentage from 1 to 99.`);

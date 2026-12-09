@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
 import { emailSettings } from "../src/email.ts";
 import { workerSettings } from "../src/worker.ts";
 import { USDG } from "../src/chain.ts";
@@ -118,4 +118,8 @@ test("a config keeps the settings it was loaded from, and no spread or JSON of i
   assert.equal(json.includes("kept-out-of-copies"), false, "and so does JSON");
   assert.equal(json.includes('"env"'), false);
   assert.equal(workerSettings(config.env).maxSeconds, 600);
+  const copy = configWith(config, { dev: true });
+  assert.equal(copy.dev, true);
+  assert.equal(copy.env, env, "configWith keeps them");
+  assert.equal(Object.keys(copy).includes("env"), false, "and keeps them out of a further copy too");
 });

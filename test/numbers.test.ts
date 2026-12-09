@@ -7,7 +7,7 @@ import { Hono } from "hono";
 import { getAddress, zeroAddress, type Address, type Hash } from "viem";
 import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
-import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig } from "../src/config.ts";
 import { amountText, figures, jobOutcome, keptOf, mountNumbers, numbers, share, shippedWallets, storeHires, type Hire, type JobFacts } from "../src/numbers.ts";
 import { openStore, type Store } from "../src/store.ts";
 
@@ -102,7 +102,7 @@ after(() => {
 test("the hires export and the wallet list come from the desk's own records", async () => {
   const loaded = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_ENGAGEMENT_REGISTRY: a(0xe9), SA_TREASURY: a(0x7e), SA_REVENUE_WALLET: a(0x8e7), SA_OPERATORS: a(0x0b), SA_BLOCKED_PAYEES: a(0xd1) });
   // Spend caps in any order: the hires are priced in USDG, the till's asset, whichever cap comes first.
-  const config = { ...loaded, caps: [...loaded.caps].reverse() };
+  const config = configWith(loaded, { caps: [...loaded.caps].reverse() });
   assert.notEqual(config.caps[0]!.asset, USDG);
   store.agents.add({ agent_id: "1", wallet: a(0xa1), key_name: "agent-1", kind: "pool", status: "active" });
   store.pending.add("agent-9", a(0xa9), "pool");
