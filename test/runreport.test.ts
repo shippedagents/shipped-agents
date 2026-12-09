@@ -63,8 +63,8 @@ test("the frozen reports hold every sentence form version 1 writes", () => {
     ["an unpaid 402 by what it asked", /answered 402, asking 0\.05 USDC on Base\. Not paid\./],
     ["the 402 a payment answered", /^ {3,4}- Answered 402, asking /m],
     ["settled", /- Paid 0\.01 USDC to 0x\w+ by the exact scheme, settled on Base in transaction 0x\w+\./],
-    ["collected, none found", /- Paid 1 USDC on Base to 0x\w+; the chain shows the payment collected, and the transaction that collected it was not found\./],
-    ["collected, not where the seller said", /- Paid 0\.01 USDC to 0x\w+ by the exact scheme; Base shows the payment collected; transaction 0x\w+, which the seller named, does not show it, and no other was found\./],
+    ["collected, none identified", /- Paid 1 USDC on Base to 0x\w+; the chain shows the payment collected, and the transaction that collected it was not identified\./],
+    ["collected, the seller's word", /- Paid 0\.01 USDC to 0x\w+ by the exact scheme; Base shows the payment collected; the seller named transaction 0x\w+; the transaction that collected it was not identified\./],
     ["signed, not seen collected, the seller's word", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme, which Base had not shown collected when the report was made\. The seller named transaction 0x\w+\. The seller's answer reported “Facilitator settle failed \(402\)”\./],
     ["signed, not seen collected", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme, which Base had not shown collected when the report was made\.$/m],
     ["seen collected, not final", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme; Base showed it collected when the report was made, but not yet final\. The seller named transaction 0x\w+\./],
@@ -80,24 +80,24 @@ test("the frozen reports hold every sentence form version 1 writes", () => {
     ["a transfer", /- Paid 2 USDC on Base to 0x\w+ in transaction 0x\w+\./],
     ["a transfer not yet in a block", /- Sent a transfer of 2 USDC on Base to 0x\w+ in transaction 0x\w+, not yet in a block when the report was made\./],
     ["a transfer that failed", /- A transfer of 2 USDC on Base to 0x\w+ did not go through, so no money moved\./],
-    ["no funds", /The paying wallet held no funds on Base, so it did not pay\./],
-    ["less than the amount", /The paying wallet held less than the 0\.5 USDC the 402 asked on Base, so it did not pay\./],
-    ["less, no amount", /The paying wallet held less than the 402 asked, so it did not pay\./],
-    ["a call's cap", /The 402 asked 0\.5 USDC, more than this run pays for one call, so it did not pay\./],
-    ["a call's cap, no amount", /The 402 asked more than this run pays for one call, so it did not pay\./],
-    ["the task's cap", /The 402 asked 0\.5 USDC, more than this run had left to pay, so it did not pay\./],
-    ["the task's cap, no amount", /The 402 asked more than this run had left to pay, so it did not pay\./],
-    ["the day's cap", /The 402 asked 0\.5 USDC, more than was left to pay that day, so it did not pay\./],
-    ["the day's cap, no amount", /The 402 asked more than was left to pay that day, so it did not pay\./],
-    ["networks", /The 402 asked for payment only on networks this run does not pay on, so it did not pay\./],
-    ["tokens", /The 402 asked for payment only in tokens this run does not pay in, so it did not pay\./],
-    ["schemes", /The 402 offered only payment schemes this run does not use, so it did not pay\./],
-    ["terms", /The 402's terms could not be signed as given, so it did not pay\./],
-    ["a probe", /The run read the 402's terms without paying them\./],
-    ["a payee", /The 402 named a payee this run does not pay, so it did not pay\./],
-    ["the signer", /The 402 asked for terms this run was not set to pay, so it did not pay\./],
+    ["no funds", /The paying wallet held no funds on Base, so this run did not pay\./],
+    ["less than the amount", /The paying wallet held less than the 0\.5 USDC the 402 asked on Base, so this run did not pay\./],
+    ["less, no amount", /The paying wallet held less than the 402 asked, so this run did not pay\./],
+    ["a call's cap", /The 402 asked 0\.5 USDC, more than this run pays for one call, so this run did not pay\./],
+    ["a call's cap, no amount", /The 402 asked more than this run pays for one call, so this run did not pay\./],
+    ["the task's cap", /The 402 asked 0\.5 USDC, more than this run had left to pay, so this run did not pay\./],
+    ["the task's cap, no amount", /The 402 asked more than this run had left to pay, so this run did not pay\./],
+    ["the day's cap", /The 402 asked 0\.5 USDC, more than this run could still pay that day, so this run did not pay\./],
+    ["the day's cap, no amount", /The 402 asked more than this run could still pay that day, so this run did not pay\./],
+    ["networks", /This run pays on none of the networks the 402 offered, so it did not pay\./],
+    ["tokens", /This run pays in none of the tokens the 402 offered, so it did not pay\./],
+    ["schemes", /This run uses none of the payment schemes the 402 offered, so it did not pay\./],
+    ["terms", /This run could not sign the 402's terms as given, so it did not pay\./],
+    ["a probe", /This run read the 402's terms without paying them\./],
+    ["a payee", /The 402 named a payee this run does not pay, so this run did not pay\./],
+    ["the signer", /This run was not set to pay the terms the 402 asked, so it did not pay\./],
     ["a stop on a 402", /^Request 1, GET `https:\/\/api\.acme\.example\/1`, answered 402, asking /m],
-    ["time", /^Request 17, GET `[^`]+`, answered 200, application\/json: `\{"rows":\[\]\}`\.$/m],
+    ["time", /^Request 17, GET `[^`]+`, answered 200, application\/json: `\{"rows":\[\]\}`\. Time for this run ran out here\.$/m],
     ["robots, at the stop", /^Request 18, GET `[^`]+`, was not sent: the site's robots\.txt asks general clients to stay off `\/private`\.$/m],
     ["no answer, at the stop", /^Request 19, GET `[^`]+`, got no answer: the host name did not resolve\.$/m],
     ["a finding, at the stop", /^Request 20, GET `[^`]+`, answered 400, application\/json: `\{"error":"missing_symbol"\}`\. \*\*/m],
@@ -159,7 +159,7 @@ test("the verb follows the money: paid once it is final, signed while it was not
   const { body } = renderRun(formsRecord, formsPayments, formsPart());
   const paymentLine = (n: number) => entryOf(body, n).split("\n")[2]!;
   assert.match(paymentLine(22), /^ {4}- Paid /);
-  assert.match(paymentLine(23), /^ {4}- Paid [^\n]*; Base shows the payment collected; transaction 0x\w+, which the seller named, does not show it, and no other was found\.$/, "one sentence that says both, about the chain");
+  assert.match(paymentLine(23), /^ {4}- Paid [^\n]*; Base shows the payment collected; the seller named transaction 0x\w+; the transaction that collected it was not identified\.$/, "only what is known: a failed read is not a fact about the chain");
   assert.match(paymentLine(25), /^ {4}- Signed a payment of .*, which Base had not shown collected when the report was made\.$/);
   assert.match(paymentLine(29), /^ {4}- Signed a payment of .*; Base showed it collected when the report was made, but not yet final\./, "seen at the latest block: collected, and not yet final");
   assert.match(paymentLine(26), /^ {4}- Signed a payment of .*, so no money moved\.$/);
@@ -301,6 +301,15 @@ test("a value found in a credential's place is masked whatever its shape: the sh
   assert.ok(!line.includes("8392017465538291") && !line.includes(TX), line);
 });
 
+test("a bare field called key names files and objects, so only the kinds of key that are secrets mask", () => {
+  const steps: Step[] = [
+    ...request("https://api.acme.example/upload", true, answer(1, '{"key":"uploads/2026/12/a.pdf","private_key":"pk-9988776655443322","signing_key":"sg-1122334455667788"}')),
+    ...request("https://api.acme.example/files/uploads/2026/12/a.pdf?s=sg-1122334455667788", true, answer(2, "{}")),
+  ];
+  const line = entryOf(rendered(steps).body, 2);
+  assert.match(line, /files\/uploads\/2026\/12\/a\.pdf\?s=\[masked\]`/, line);
+});
+
 test("a page's word for a credential masks only what looks like a secret, never the name of a header or a field", () => {
   const page = "<p>Send your API key: X-Api-Key header. Your key: abcdEFGH12345678wxyz. token: short1</p>";
   const steps: Step[] = [...request("https://docs.acme.example/auth", true, answer(1, page, "text/plain")), ...request("https://api.acme.example/v1/abcdEFGH12345678wxyz", true, answer(2, "{}"))];
@@ -360,12 +369,24 @@ test("a stop alone carries its request's answer, and says each reason so it read
   const { body } = renderRun(stopsRecord, stopsPayments, stopsPart());
   assert.equal(entryOf(body, 18), "18. GET `https://docs.acme.example/private`: see “Where the run stopped”.");
   assert.equal(stopOf(body, 18), "Request 18, GET `https://docs.acme.example/private`, was not sent: the site's robots.txt asks general clients to stay off `/private`.");
-  assert.equal(stopOf(body, 3), "Request 3, GET `https://api.acme.example/3`, answered 402, asking 5 of token 0xabc. The paying wallet held less than the 402 asked, so it did not pay.");
+  assert.equal(stopOf(body, 3), "Request 3, GET `https://api.acme.example/3`, answered 402, asking 5 of token 0xabc. The paying wallet held less than the 402 asked, so this run did not pay.");
   assert.doesNotMatch(body, /the the|asked the price|on that network|The run stopped at/);
   const stopped = renderRun(record, payments, stoppedPart());
   assert.equal(stopped.body.match(/robots\.txt/g)?.length, 1, "the robots sentence once in the body");
   assert.equal(stopped.body.match(/did not answer in time/g)?.length, 1);
   assert.equal(stopped.body.match(/wallet/g)?.length, 1, "the wallet once, where the run stopped");
+});
+
+test("each stop for one of the run's own reasons says why in one sentence, once, with the run as its subject", () => {
+  const { body } = renderRun(stopsRecord, stopsPayments, stopsPart());
+  const own = ["funds", "funds", "funds", "call_cap", "call_cap", "task_cap", "task_cap", "day_cap", "day_cap", "network", "token", "scheme", "terms", "probe", "payee", "signer", "time"];
+  own.forEach((why, i) => {
+    const [, ...reasons] = stopOf(body, i + 1).split(/(?<=\.) (?=[A-Z])/);
+    assert.equal(reasons.length, 1, `${why}: one sentence after the answer`);
+    assert.match(reasons[0]!, /\b(this run|This run|The paying wallet)\b/, `${why}: ${reasons[0]}`);
+    if (why.endsWith("_cap")) assert.match(reasons[0]!, /more than this run /, `${why}: the limit is the run's, not the product's`);
+  });
+  assert.equal(body.match(/Time for this run ran out here\./g)?.length, 1);
 });
 
 test("stops follow the request order, and a finding two stops share is said once, the later stop pointing to the earlier", () => {

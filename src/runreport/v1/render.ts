@@ -62,11 +62,12 @@ function titleOf(html: string): string | null {
 }
 
 /**
- * A name a credential goes by, in any case, with or without separators, as a suffix: an API key, a token (sessionToken,
- * id_token), a secret (clientSecret), a session or its id, a password, an authorization, a bearer token, a JWT, a
- * signature, a cookie, a credential. One that starts with "public" names something meant to be seen.
+ * A name a credential goes by, in any case, with or without separators, as a suffix: a key of a kind that is one (API,
+ * secret, access, private or signing; a bare "key" names files and objects too), a token (sessionToken, id_token), a
+ * secret (clientSecret), a session or its id, a password, an authorization, a bearer token, a JWT, a signature, a
+ * cookie, a credential. One that starts with "public" names something meant to be seen.
  */
-const CREDENTIAL = /(?:key|token|secret|session|sessionid|password|passwd|pwd|auth|authorization|bearer|jwt|signature|cookie|credentials?)$/i;
+const CREDENTIAL = /(?:apikey|secretkey|accesskey|privatekey|signingkey|token|secret|session|sessionid|password|passwd|pwd|auth|authorization|bearer|jwt|signature|cookie|credentials?)$/i;
 const credential = (name: string) => !/^public/i.test(name) && CREDENTIAL.test(name.replace(/[^A-Za-z0-9]/g, ""));
 const MASKED = "[masked]";
 
@@ -273,7 +274,7 @@ function paymentText(s: Standing, p: { amount: string; to: string; chain: string
   const word = named ? ` The seller named transaction ${named}.` : "";
   if (s.state === "settled" && tx) return `Paid ${what}, settled${p.outside ? "" : ` on ${chain}`} in transaction ${tx}.${seller}`;
   if (s.state === "settled" || s.state === "used") {
-    const missing = named ? `; transaction ${named}, which the seller named, does not show it, and no other was found` : ", and the transaction that collected it was not found";
+    const missing = named ? `; the seller named transaction ${named}; the transaction that collected it was not identified` : ", and the transaction that collected it was not identified";
     return `Paid ${what}; ${on} shows the payment collected${missing}.${seller}`;
   }
   if (s.state === "expired") return `Signed a payment of ${what}, which was never collected: the authorization expired unused, so no money moved.${seller}`;
@@ -362,39 +363,43 @@ function entry(x: Exchange, paid: Paid | null, earlier: Map<string, number>, mas
 
 const nothing = (held: string | undefined) => held !== undefined && /^0(\.0*)? /.test(held);
 
-/** The desk's sentence for why the run stopped, one a kind of reason, true with or without the amount the record gives. */
+/**
+ * The desk's sentence for why the run stopped, one a kind of reason, true with or without the amount the record gives.
+ * The run's own reasons say so, with the run as their subject, so none reads as the product's doing; the product's
+ * (robots.txt, no answer) are said by the stop's own line.
+ */
 function whySentence(why: StopWhy, x: Exchange): string | null {
   const d = x.declined;
   const amount = d?.amount ? quoted(d.amount) : null;
   const chain = d?.chain ?? x.offers.find((o) => o.chain)?.chain ?? x.offers[0]?.network ?? null;
   const on = chain ? ` on ${quoted(chain)}` : "";
-  const asked = (more: string) => (amount ? `The 402 asked ${amount}, more than ${more}, so it did not pay.` : `The 402 asked more than ${more}, so it did not pay.`);
+  const over = (limit: string) => (amount ? `The 402 asked ${amount}, more than ${limit}, so this run did not pay.` : `The 402 asked more than ${limit}, so this run did not pay.`);
   switch (why) {
     case "funds":
-      if (nothing(d?.held)) return `The paying wallet held no funds${on}, so it did not pay.`;
-      return amount ? `The paying wallet held less than the ${amount} the 402 asked${on}, so it did not pay.` : `The paying wallet held less than the 402 asked${on}, so it did not pay.`;
+      if (nothing(d?.held)) return `The paying wallet held no funds${on}, so this run did not pay.`;
+      return amount ? `The paying wallet held less than the ${amount} the 402 asked${on}, so this run did not pay.` : `The paying wallet held less than the 402 asked${on}, so this run did not pay.`;
     case "network":
-      return "The 402 asked for payment only on networks this run does not pay on, so it did not pay.";
+      return "This run pays on none of the networks the 402 offered, so it did not pay.";
     case "token":
-      return "The 402 asked for payment only in tokens this run does not pay in, so it did not pay.";
+      return "This run pays in none of the tokens the 402 offered, so it did not pay.";
     case "scheme":
-      return "The 402 offered only payment schemes this run does not use, so it did not pay.";
+      return "This run uses none of the payment schemes the 402 offered, so it did not pay.";
     case "terms":
-      return "The 402's terms could not be signed as given, so it did not pay.";
+      return "This run could not sign the 402's terms as given, so it did not pay.";
     case "call_cap":
-      return asked("this run pays for one call");
+      return over("this run pays for one call");
     case "task_cap":
-      return asked("this run had left to pay");
+      return over("this run had left to pay");
     case "day_cap":
-      return asked("was left to pay that day");
+      return over("this run could still pay that day");
     case "probe":
-      return "The run read the 402's terms without paying them.";
+      return "This run read the 402's terms without paying them.";
     case "payee":
-      return "The 402 named a payee this run does not pay, so it did not pay.";
+      return "The 402 named a payee this run does not pay, so this run did not pay.";
     case "signer":
-      return "The 402 asked for terms this run was not set to pay, so it did not pay.";
+      return "This run was not set to pay the terms the 402 asked, so it did not pay.";
     case "time":
-      return null;
+      return "Time for this run ran out here.";
     case "robots":
     case "no_answer":
       return null;

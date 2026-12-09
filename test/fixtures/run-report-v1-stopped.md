@@ -2,7 +2,7 @@
 
 Request 3, GET `https://docs.acme.example/private`, was not sent: the site's robots.txt asks general clients to stay off `/private`.
 
-Request 6, POST `https://api.acme.example/v1/quote`, answered 402, asking 0.05 USDC on Base to 0x52E29e0d2Aa49bfBfC548C0A9F2196F4aa51f3ea by the exact scheme. The paying wallet held no funds on Base, so it did not pay.
+Request 6, POST `https://api.acme.example/v1/quote`, answered 402, asking 0.05 USDC on Base to 0x52E29e0d2Aa49bfBfC548C0A9F2196F4aa51f3ea by the exact scheme. The paying wallet held no funds on Base, so this run did not pay.
 
 Request 7, GET `https://api.acme.example/v1/slow`, got no answer: the product did not answer in time.
 

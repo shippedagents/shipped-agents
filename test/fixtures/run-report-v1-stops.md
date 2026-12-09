@@ -1,38 +1,38 @@
 ## Where the run stopped
 
-Request 1, GET `https://api.acme.example/1`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The paying wallet held no funds on Base, so it did not pay.
+Request 1, GET `https://api.acme.example/1`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The paying wallet held no funds on Base, so this run did not pay.
 
-Request 2, GET `https://api.acme.example/2`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The paying wallet held less than the 0.5 USDC the 402 asked on Base, so it did not pay.
+Request 2, GET `https://api.acme.example/2`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The paying wallet held less than the 0.5 USDC the 402 asked on Base, so this run did not pay.
 
-Request 3, GET `https://api.acme.example/3`, answered 402, asking 5 of token 0xabc. The paying wallet held less than the 402 asked, so it did not pay.
+Request 3, GET `https://api.acme.example/3`, answered 402, asking 5 of token 0xabc. The paying wallet held less than the 402 asked, so this run did not pay.
 
-Request 4, GET `https://api.acme.example/4`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked 0.5 USDC, more than this run pays for one call, so it did not pay.
+Request 4, GET `https://api.acme.example/4`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked 0.5 USDC, more than this run pays for one call, so this run did not pay.
 
-Request 5, GET `https://api.acme.example/5`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked more than this run pays for one call, so it did not pay.
+Request 5, GET `https://api.acme.example/5`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked more than this run pays for one call, so this run did not pay.
 
-Request 6, GET `https://api.acme.example/6`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked 0.5 USDC, more than this run had left to pay, so it did not pay.
+Request 6, GET `https://api.acme.example/6`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked 0.5 USDC, more than this run had left to pay, so this run did not pay.
 
-Request 7, GET `https://api.acme.example/7`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked more than this run had left to pay, so it did not pay.
+Request 7, GET `https://api.acme.example/7`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked more than this run had left to pay, so this run did not pay.
 
-Request 8, GET `https://api.acme.example/8`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked 0.5 USDC, more than was left to pay that day, so it did not pay.
+Request 8, GET `https://api.acme.example/8`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked 0.5 USDC, more than this run could still pay that day, so this run did not pay.
 
-Request 9, GET `https://api.acme.example/9`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked more than was left to pay that day, so it did not pay.
+Request 9, GET `https://api.acme.example/9`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked more than this run could still pay that day, so this run did not pay.
 
-Request 10, GET `https://api.acme.example/10`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked for payment only on networks this run does not pay on, so it did not pay.
+Request 10, GET `https://api.acme.example/10`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. This run pays on none of the networks the 402 offered, so it did not pay.
 
-Request 11, GET `https://api.acme.example/11`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked for payment only in tokens this run does not pay in, so it did not pay.
+Request 11, GET `https://api.acme.example/11`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. This run pays in none of the tokens the 402 offered, so it did not pay.
 
-Request 12, GET `https://api.acme.example/12`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 offered only payment schemes this run does not use, so it did not pay.
+Request 12, GET `https://api.acme.example/12`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. This run uses none of the payment schemes the 402 offered, so it did not pay.
 
-Request 13, GET `https://api.acme.example/13`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402's terms could not be signed as given, so it did not pay.
+Request 13, GET `https://api.acme.example/13`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. This run could not sign the 402's terms as given, so it did not pay.
 
-Request 14, GET `https://api.acme.example/14`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The run read the 402's terms without paying them.
+Request 14, GET `https://api.acme.example/14`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. This run read the 402's terms without paying them.
 
-Request 15, GET `https://api.acme.example/15`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 named a payee this run does not pay, so it did not pay.
+Request 15, GET `https://api.acme.example/15`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 named a payee this run does not pay, so this run did not pay.
 
-Request 16, GET `https://api.acme.example/16`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. The 402 asked for terms this run was not set to pay, so it did not pay.
+Request 16, GET `https://api.acme.example/16`, answered 402, asking 0.5 USDC on Base to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme. This run was not set to pay the terms the 402 asked, so it did not pay.
 
-Request 17, GET `https://api.acme.example/17`, answered 200, application/json: `{"rows":[]}`.
+Request 17, GET `https://api.acme.example/17`, answered 200, application/json: `{"rows":[]}`. Time for this run ran out here.
 
 Request 18, GET `https://docs.acme.example/private`, was not sent: the site's robots.txt asks general clients to stay off `/private`.
 
