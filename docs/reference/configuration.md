@@ -28,9 +28,11 @@ The **Kind** column says where a setting comes from in a release:
   `SA_REVENUE_WALLET`, `SA_TREASURY`, `SA_OPERATORS` and `SA_DATA_DIR` (on the `/data` volume) in the release file,
   keeps `SA_PORT` at 8080, and refuses `SA_DEV`, any secret, and any name the desk does not read.
 - Outside development mode the desk does not start without `SA_BLOCKED_PAYEES` among its encrypted variables: the
-  payees agents may never pay, comma-separated, or empty to block none.
+  payees agents may never pay, comma-separated. It may be empty: an agent may then pay any payee its caps allow.
 - Outside development mode the desk does not start without `SA_BLOCKED_WALLETS` among its encrypted variables: the
-  wallets it takes no work from, as client or reviewer, comma-separated, or empty to block none.
+  wallets it takes no work from, as client or reviewer, comma-separated, or empty to block none. A release sets it to
+  the EVM addresses on the US Treasury's SDN list, which `ops/blocked-wallets.ts` prints
+  ([Releasing the enclave](../release.md#build-the-blocked-wallet-list)).
 - The desk does not start with `SA_BOND_DAY` below one bond on the largest job it quotes (`SA_PRICE_JOB_MAX` times
   `SA_WORKER_BOND_BPS`): the agent could never take that job.
 - Outside development mode the desk does not start without at least one operator wallet in `SA_OPERATORS`: nobody
@@ -99,8 +101,8 @@ dollars.
 | `SA_CAPS_TOTAL` | Desk, measured | Set per desk | Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules. | `src/policy.ts` |
 | `SA_DOLLAR_ASSETS` | Desk, measured | none | Extra dollar stablecoins counted in that total, as chainId:address pairs, comma-separated. | `src/policy.ts` |
 | `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat, at most 20. | `src/config.ts`, `ops/scripted-desk.ts` |
-| `SA_BLOCKED_PAYEES` | Desk, secret | none | Payees agents may never pay, comma-separated. Never written to any output. The name BLOCKED_PAYEES, without the prefix, is read too. Outside development mode the desk does not start without it: set it empty to block none. | `src/config.ts`, `src/evidence.ts` |
-| `SA_BLOCKED_WALLETS` | Desk, secret | none | Wallets the desk takes no work from, comma-separated: refused as the client at quote, accept and payment, and as a named reviewer at quote, with nothing recorded on chain. Never written to any output. Outside development mode the desk does not start without it: set it empty to block none. | `src/config.ts`, `src/evidence.ts` |
+| `SA_BLOCKED_PAYEES` | Desk, secret | none | Payees agents may never pay, comma-separated. Never written to any output. The name BLOCKED_PAYEES, without the prefix, is read too. Outside development mode the desk does not start without it. It may be empty: an agent may then pay any payee its caps allow. | `src/config.ts`, `src/evidence.ts` |
+| `SA_BLOCKED_WALLETS` | Desk, secret | none | Wallets the desk takes no work from, comma-separated: refused as the client at quote, accept and payment, and as a named reviewer at quote, with nothing recorded on chain. Never written to any output. Outside development mode the desk does not start without it: set it empty to block none. A release sets it to the EVM addresses on the US Treasury's SDN list, which npm run -s blocked-wallets prints (ops/blocked-wallets.ts). | `src/config.ts`, `src/evidence.ts` |
 
 ### Chains agents pay on
 

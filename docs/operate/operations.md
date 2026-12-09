@@ -1533,7 +1533,7 @@ development mode only.
 | --- | --- | --- |
 | `The runtime configuration is not the measured one: …` | A setting differs from the measured compose (`<name> differs from the measured value`), is set outside it (`<name> is set but not in the measured compose`), a secret does not come from an encrypted variable (`<name> must come from an encrypted variable`), or `DSTACK_SIMULATOR_ENDPOINT` is set | Correct the release's settings, write the compose again and release it; pass secrets only as encrypted variables |
 | `SA_BLOCKED_PAYEES is not set. …` | The blocked-payee list is missing | Set it as an encrypted variable, empty to block none |
-| `SA_BLOCKED_WALLETS is not set. …` | The blocked-wallet list is missing | Set it as an encrypted variable, empty to block none |
+| `SA_BLOCKED_WALLETS is not set. …` | The blocked-wallet list is missing | Build it with `npm run -s blocked-wallets` and set it as an encrypted variable |
 | `SA_BOND_DAY is … below the … bond on the largest job …` | A day of bonds could not hold one bond on the largest job the desk quotes | Raise `SA_BOND_DAY` to at least that bond, or leave it unset |
 | `SA_OPERATORS is not set. …` | The release lists no operator wallet, so nobody could refund, back up or rotate | Set `SA_OPERATORS` in the release file and release again |
 | `SA_PUBLIC_URL is not set. …`, `SA_PUBLIC_URL is the desk's https address, …` | The release has no public address, or one that is not https | Set `SA_PUBLIC_URL` to the desk's https address |
@@ -1564,9 +1564,10 @@ development mode only.
 | `backup_stale` is raised | Read `backup: scheduled backup failed` in the log for why, fix it, and check the next one is kept. |
 
 The blocked-payee list, `SA_BLOCKED_PAYEES`, and the blocked-wallet list, `SA_BLOCKED_WALLETS`, also need a person:
-each changes only when a deployment's encrypted variables do. [Releasing the enclave](../release.md#secrets) describes
-both. Each refusal of a listed wallet is in the log as `desk: refused a wallet`, with the wallet, whether it was the
-client or the reviewer, and the step.
+each changes only when a deployment's encrypted variables do. The blocked-wallet list is the EVM addresses on the US
+Treasury's SDN list, built again at each release. [Releasing the enclave](../release.md#secrets) describes both. Each
+refusal of a listed wallet is in the log as `desk: refused a wallet`, with the wallet, whether it was the client or the
+reviewer, and the step.
 
 ## Every operator command
 

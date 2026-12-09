@@ -32,7 +32,8 @@
     "rehearse:fork": "node --disable-warning=ExperimentalWarning ops/rehearse-groups.ts",
     "smoke:desk": "node --disable-warning=ExperimentalWarning ops/smoke-desk.ts",
     "abi": "cd contracts && forge build && cd .. && node ops/abi.ts",
-    "api-docs": "node --disable-warning=ExperimentalWarning ops/api-docs.ts"
+    "api-docs": "node --disable-warning=ExperimentalWarning ops/api-docs.ts",
+    "blocked-wallets": "node --disable-warning=ExperimentalWarning ops/blocked-wallets.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.17.0",
