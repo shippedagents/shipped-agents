@@ -66,8 +66,11 @@ it("the figure is fetched only after the page has loaded and gone idle, checked 
 });
 
 it("the accessibility tree is the same with the figure and without it, and its box is hidden and takes no pointer", async () => {
+  // Both pages read one clock, so a due date picked from it is the same in each, whenever the two loads happen.
+  const at = Date.now();
   const tree = async (block: boolean) => {
     const { page, problems, context } = await world.open({ figure: true });
+    await page.clock.setFixedTime(at);
     if (block) await page.route(MODULE, (route) => route.abort());
     await fillJob(page);
     if (block) await page.waitForTimeout(3_000);
