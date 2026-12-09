@@ -195,7 +195,8 @@ const PAID_STATES: Record<string, string> = {
   refunded: "The payment went back to the wallet that paid.",
 };
 export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility">> & { notice?: string | null }) => {
-  if (task.state === "failed" && task.error) return `The task stopped: ${task.error}`;
+  // A failed job's notice says where giving it up stands: on its way, landed with the amount, or past its deadline.
+  if (task.state === "failed" && task.error) return `The task stopped: ${task.error}${task.product === "job" && task.notice ? ` ${task.notice}` : ""}`;
   // A job delivered in two steps: step one, the release and each ending say what they leave the client with. A
   // delivered job with a notice has settled and waits on a payback, which the notice describes.
   const ending = endingLine(task);

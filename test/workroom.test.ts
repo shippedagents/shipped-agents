@@ -492,7 +492,9 @@ test("after a restart, a run whose workroom this desk does not hold fails by the
   for (const product of ["run", "job"] as const) {
     const w = await world();
     const conceded: string[] = [];
-    agentIn(w, "1", { concede: async (jobId: string, reason: string) => void conceded.push(`${jobId}: ${reason}`) });
+    // The registry is read before a concede is sent: an open job holding its price and the agent's bond.
+    const job = { state: "in_progress", escrow: "11000000", amount: "10000000", workerBond: "1000000", reviewerFee: "0", deadline: Math.floor(Date.now() / 1000) + 86_400, refundableAt: Math.floor(Date.now() / 1000) + 90_000 };
+    agentIn(w, "1", { get: async () => job, concede: async (jobId: string, reason: string) => void conceded.push(`${jobId}: ${reason}`) });
     const id = taskIn(w, "1", { product, jobId: product === "job" ? "77" : null });
     w.runs.seal(id);
     w.runs.bindWorkroom(id, "c".repeat(32));

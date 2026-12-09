@@ -199,7 +199,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       return { ...base, stamp: { word: "Ended", tone: "plain" }, line: "The seat ended before its month ran out.", next: refundedPayment ? "The unused part of the month went back to the wallet that paid." : null, actor: null, who: null };
     default: {
       const why = task.error ? task.error.replace(/\s+$/, "") : "The desk gave no reason.";
-      const money = task.product === "job" ? (task.jobId ? "If the job was funded, its money goes back to the client through Shipped's registry, which holds it until the client withdraws it." : "Nothing was funded.") : refundedPayment ? "The payment went back to the wallet that paid." : task.payment ? "The payment goes back to the wallet that paid." : "Nothing was charged.";
+      const money = task.product === "job" ? (task.jobId ? (task.notice ?? "If the job was funded, its money goes back to the client through Shipped's registry, which holds it until the client withdraws it.") : "Nothing was funded.") : refundedPayment ? "The payment went back to the wallet that paid." : task.payment ? "The payment goes back to the wallet that paid." : "Nothing was charged.";
       return { ...base, live: false, stamp: { word: "Stopped", tone: "stopped" }, line: `The task stopped. ${why}`, next: money, actor: null, who: null };
     }
   }

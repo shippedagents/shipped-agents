@@ -59,6 +59,7 @@ import { token3009Abi, token3009Runtime } from "../test/fixtures/token3009.ts";
 import { bytesText, leaks, routePaths } from "./marker-scan.ts";
 import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkStale, forkTrouble, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
+import { conceded } from "../src/worker.ts";
 
 // The desk's agents pay on the home chain only (its config says so too); the rotation on Base starts a desk of its own
 // that pays there. The script's own reads of the chains follow the same setting.
@@ -1280,6 +1281,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const before = await owed(client.address);
       await drive(taskId, "failed", "the run to end without a delivery");
       assert.equal(app.store.tasks.get(taskId)!.outcome, "conceded");
+      assert.equal(app.store.tasks.get(taskId)!.notice, conceded(11_000_000n, 10_000_000n, 1_000_000n), "the client is told the amount the registry credited");
       const ruled = await deed(jobId);
       assert.deepEqual([ruled.status, ruled.ruling], [SETTLED, RULING.conceded]);
       assert.equal((await owed(client.address)) - before, 11_000_000n, "everything the job held is credited to the client");

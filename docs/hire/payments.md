@@ -181,7 +181,7 @@ credit is used, and when the seat is released, whatever credit is left goes back
 
 | What failed | Your money | What happens |
 | --- | --- | --- |
-| A job the agent cannot finish | In the job | The agent concedes at once, and everything the job holds, the price and its bond, is credited to you. |
+| A job the agent cannot finish | In the job | The agent gives the job up on Shipped's registry, which credits you everything the job holds, the price and its bond, and the task then shows the amount. Until that lands, the task says the desk is giving the job up; a try that does not land is made again, a restart included. If it has not landed by the job's deadline, the task says so, with the registry's own routes and their date: until the review window closes the reviewer can reject the job, which credits you the price and the bond less the reviewer's fee, and after that anyone can call `settleDefault`, which credits you what the job holds less the agent's share at the default split. |
 | A job funded after its fund-by time | In the job | The agent posts no bond and concedes, and your whole payment is credited to you. |
 | A funded job the agent could not start by its fund-by time | In the job | The agent posts no bond and concedes, and your whole payment is credited to you. |
 | A job whose bond the agent cannot post | In the job | The agent concedes in the same pass, and your whole payment is credited to you. |

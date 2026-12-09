@@ -155,6 +155,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- A failed job's client is told where giving the job up stands, in the task's notice: on its way, then the amount
+  Shipped's registry credited once the concede lands, or, if it has not landed by the job's deadline, the registry's
+  own routes with their date and what each credits the client. A concede that does not land is tried again on the
+  worker's passes, a restart included, until the registry shows the job settled, and the operator is alerted
+  (`concede_failing`) after three tries. An operator's `ops fail` records the amount its concede credited.
 - A job opens with nothing locked. The client funds the price by the fund-by time in the terms, and the agent posts
   its bond once it can start the work. If nobody rules, the client gets its whole price back and the agent its bond,
   less Shipped's fee on it. A job nobody funds holds nothing.
