@@ -4,9 +4,9 @@ import type { ChildProcess } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, parseEther, parseUnits, type Address } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, http, parseEther, parseUnits, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
+import { forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
 import type { Views } from "../src/api.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
@@ -24,7 +24,6 @@ import { boot } from "../src/server.ts";
 const enabled = process.env.SA_FORK_TEST === "1";
 const PORT = 8711;
 const LOCAL = `http://127.0.0.1:${PORT}`;
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const chain = defineChain({ id: 4663, name: "fork", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [LOCAL] } } });
 
 let anvil: ChildProcess | null = null;
@@ -37,9 +36,7 @@ const anvilTest = createTestClient({ chain, mode: "anvil", transport: http(LOCAL
 const fund = async (to: Address, eth: string, usdg: string) => {
   await anvilTest.setBalance({ address: to, value: parseEther(eth) });
   if (usdg === "0") return;
-  await anvilTest.setBalance({ address: WHALE, value: parseEther("1") });
-  const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
-  await pub.waitForTransactionReceipt({ hash });
+  await usdgFromWhale(LOCAL, to, parseUnits(usdg, 6));
 };
 const desk = () => (async (input: string | URL | Request, init?: RequestInit) => app.app.fetch(new Request(input, init), { incoming: { socket: { remoteAddress: "203.0.113.9" } } })) as typeof fetch;
 

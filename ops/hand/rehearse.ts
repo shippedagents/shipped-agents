@@ -15,7 +15,7 @@ import { createTestClient, createWalletClient, decodeFunctionData, defineChain, 
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEEDS, USDG } from "../../src/chain.ts";
 import { checkDelivery } from "../../src/delivery.ts";
-import { anvilBin, forkEndpoints, forkPatience, startFork } from "../anvil.ts";
+import { anvilBin, forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../anvil.ts";
 import { main as bond } from "./bond.ts";
 import { main as collect } from "./collect.ts";
 import { main as concede } from "./concede.ts";
@@ -25,7 +25,6 @@ import { main as open } from "./open.ts";
 import { main as settle } from "./settle.ts";
 import { main as status } from "./status.ts";
 
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const PRICE = "100";
 
 export async function main(args: string[] = process.argv.slice(2)) {
@@ -48,11 +47,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
       const key = generatePrivateKey();
       return [name, { account: privateKeyToAccount(key), file: keyFile(name, key) }];
     })) as Record<"worker" | "client" | "reviewer", { account: ReturnType<typeof privateKeyToAccount>; file: string }>;
-    const usdgTo = async (to: Address, amount: string) => {
-      const hash = await createWalletClient({ account: WHALE, chain, transport: http(rpc) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(amount, 6)] });
-      await reads.waitForTransactionReceipt({ hash });
-    };
-    await test.setBalance({ address: WHALE, value: parseEther("1") });
+    const usdgTo = (to: Address, amount: string) => usdgFromWhale(rpc, to, parseUnits(amount, 6));
     for (const { account } of Object.values(people)) await test.setBalance({ address: account.address, value: parseEther("0.05") });
     const as = (who: keyof typeof people) => createWalletClient({ account: people[who].account, chain, transport: http(rpc) });
     const held = (who: Address) => reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [who] });

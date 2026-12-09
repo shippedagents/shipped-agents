@@ -38,14 +38,13 @@ import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
 import { priceOf } from "../src/prices.ts";
 import { guard, NetError, type Net } from "../src/net.ts";
-import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
+import { anvilBin, forkEndpoints, forkPatience, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
 import { BASE_USDC, DOMAIN, hostOf, PLANTED, PLANTED_PRICE, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
 import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, type Paid, type PayLedger, type Terms } from "./sweep/pay.ts";
 import { lastAsked, planOf, usdc, type Plan } from "./sweep/preflight.ts";
 import { recordOf, stuckSample, summaryTable, type Report, type RunUsage, type SweepRecord } from "./sweep/record.ts";
 
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 /** What every outbound request of the agent says it is: a plain client, naming no company. */
 export const USER_AGENT = "Mozilla/5.0 (compatible; agent-sweep/1.0)";
 /** Fixed, so the two halves are the same on every machine and every day. */
@@ -299,9 +298,7 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
   const fund = async (to: Address, eth: string, usdg: string) => {
     if (eth !== "0") await test.setBalance({ address: to, value: (await pub.getBalance({ address: to })) + parseEther(eth) });
     if (usdg === "0") return;
-    await test.setBalance({ address: WHALE, value: parseEther("1") });
-    const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
-    await pub.waitForTransactionReceipt({ hash });
+    await usdgFromWhale(LOCAL, to, parseUnits(usdg, 6));
   };
 
   await portFree(port + 1, "desk");

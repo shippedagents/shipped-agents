@@ -25,7 +25,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, formatUnits, getAddress, http, parseEther, parseUnits, type Address, type Hex } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, formatUnits, getAddress, http, parseEther, parseUnits, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { signOperator } from "../src/access.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
@@ -34,7 +34,7 @@ import { serveDesk } from "../src/bin/desk.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { loadConfig } from "../src/config.ts";
 import { withDevWallet } from "./dev-wallet.ts";
-import { anvilBin, exitOnSecondSignal, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork } from "./anvil.ts";
+import { anvilBin, exitOnSecondSignal, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkTrouble, portFree, startFork, watchFork, usdgFromWhale } from "./anvil.ts";
 import { deskLog, firstCheckpoints, fundingNeeds, scriptedWork } from "./scripted.ts";
 
 /** What a hire still being recorded says once the fork is stale: the client following it may be in another terminal. */
@@ -42,7 +42,6 @@ const STALE_NOTICE = "This development desk's fork of Robinhood Chain has gone s
 
 const ROOT = join(import.meta.dirname, "..");
 const OUT = join(import.meta.dirname, "out");
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const CHECK = process.argv.includes("--check");
 const step = (message: string) => console.log(`- ${message}`);
 const bigMax = (a: bigint, b: bigint) => (a > b ? a : b);
@@ -88,9 +87,7 @@ async function ownFork() {
   const fund = async (to: Address, eth: string, usdg: string) => {
     if (eth !== "0") await test.setBalance({ address: to, value: (await pub.getBalance({ address: to })) + parseEther(eth) });
     if (usdg === "0") return;
-    await test.setBalance({ address: WHALE, value: parseEther("1") });
-    const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
-    await pub.waitForTransactionReceipt({ hash });
+    await usdgFromWhale(LOCAL, to, parseUnits(usdg, 6));
   };
 
   const deployer = privateKeyToAccount(generatePrivateKey());
