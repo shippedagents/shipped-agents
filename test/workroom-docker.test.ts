@@ -161,15 +161,55 @@ test("a container that ends under the desk's writes is a lost workroom, not a cr
   }
 });
 
-test("a destroy that hangs is cut off by its signal", async () => {
+test("a destroy that hangs is cut off by its signal and keeps the slot taken; a second destroy while one runs waits on it", async () => {
   const docker = fakeDocker(`case "$1" in run) exec cat > /dev/null ;; rm) exec sleep 60 ;; esac`);
-  const room = await dockerLauncher({ image: IMAGE, slots: 1, uidBase: 20_000, desk: DESK, docker: docker.path }).open("task");
+  const launcher = dockerLauncher({ image: IMAGE, slots: 1, uidBase: 20_000, desk: DESK, docker: docker.path });
+  const room = await launcher.open("task");
   started.push(room.input);
   await docker.settled(1);
   const began = Date.now();
-  await assert.rejects(room.destroy(AbortSignal.timeout(200)), /abort/i);
+  const first = room.destroy(AbortSignal.timeout(300));
+  const second = room.destroy();
+  await assert.rejects(first, /abort/i);
+  await assert.rejects(second, /abort/i);
   assert.ok(Date.now() - began < 5_000);
-  room.input.destroy();
+  assert.equal(docker.calls().filter((c) => c[0] === "rm").length, 1, "one removal ran for both calls");
+  await assert.rejects(launcher.open("next"), /slots are in use/, "a timed-out destroy frees nothing");
+});
+
+test("an open that fails after taking a slot keeps it until what it may have started is removed, and frees it once that works", async () => {
+  // Docker cannot be started at first, so the open fails, and the removal fails with it; a second later both work.
+  const docker = fakeDocker(`case "$1" in run) exec cat > /dev/null ;; esac`);
+  chmodSync(docker.path, 0o644);
+  const launcher = dockerLauncher({ image: IMAGE, slots: 1, uidBase: 20_000, desk: DESK, docker: docker.path });
+  await assert.rejects(launcher.open("task"), /EACCES/);
+  await assert.rejects(launcher.open("task"), /slots are in use/, "a failed open frees nothing by itself");
+  chmodSync(docker.path, 0o755);
+  for (const until = Date.now() + 10_000; Date.now() < until; ) {
+    const room = await launcher.open("task").catch(() => null);
+    if (room) {
+      started.push(room.input);
+      const rm = docker.calls().find((c) => c[0] === "rm");
+      assert.match(rm?.[2] ?? "", /^sa-workroom-[0-9a-f]{32}$/, "freed by removing the failed open's container by its name");
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.fail("the slot was not freed after its container was removed");
+});
+
+test("an open given up before it starts takes no slot; one whose container cannot be removed keeps its slot", async () => {
+  const docker = fakeDocker(`case "$1" in run) exec cat > /dev/null ;; esac`);
+  const launcher = dockerLauncher({ image: IMAGE, slots: 1, uidBase: 20_000, desk: DESK, docker: docker.path });
+  await assert.rejects(launcher.open("task", AbortSignal.abort()), /abort/i);
+  const room = await launcher.open("task");
+  started.push(room.input);
+  assert.equal(room.slot, 0);
+
+  const stuck = dockerLauncher({ image: IMAGE, slots: 1, uidBase: 20_000, desk: DESK, docker: join(dir, "no-docker-here") });
+  await assert.rejects(stuck.open("task"), /ENOENT/);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  await assert.rejects(stuck.open("task"), /slots are in use/);
 });
 
 const silent = logger({ write: () => {} });

@@ -293,8 +293,8 @@ test("a bundle has to be a list of paths and base64 contents", () => {
 const BUILTINS = ["buy", "deliver", "email", "notes", "pay", "research", "shipped"];
 const TOOLS = new Set<string>(RUNTIME_TOOLS);
 // Cards need a card seller, mail a seat with an inbox, skill_read a skill with files to open.
-const SOMETIMES = new Set(["buy_card", "card_status", "email_send", "email_reply", "email_threads", "email_read", "skill_read"]);
-const RUNTIME_SOURCE = ["tools.ts", "policy.ts", "email.ts", "buy.ts", "payments.ts", "model.ts", "skills/limits.ts", "skills/read.ts"].map((f) => readFileSync(join(BUILTIN_DIR, "..", "src", f), "utf8")).join("\n");
+const SOMETIMES = new Set(["buy_card", "card_status", "email_send", "email_reply", "email_threads", "email_read", "skill_read", "shell"]);
+const RUNTIME_SOURCE = ["tools.ts", "policy.ts", "email.ts", "buy.ts", "payments.ts", "model.ts", "skills/limits.ts", "skills/read.ts", "workroom/tool.ts"].map((f) => readFileSync(join(BUILTIN_DIR, "..", "src", f), "utf8")).join("\n");
 const CODES = new Set([...RUNTIME_SOURCE.matchAll(/(?:PolicyError|ToolError|SendRefused|CardError|PaymentError)\("([a-z_]+)"/g)].map((m) => m[1]!));
 const spend = [{ chainId: 4663, asset: USDG, perCall: "1000000", perJob: "5000000" }];
 const lookup = (...extra: Entry[]) => [file("SKILL.md", SKILL), file("shipped.json", manifest({ payees: [PAYEE], spend })), ...extra];

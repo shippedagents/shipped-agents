@@ -128,6 +128,31 @@ export function dockerLauncher({ image, slots, uidBase, desk, docker = "docker",
     return { code, out, err: err.trim() };
   }
 
+  /** Removes a container by name; one docker no longer knows is gone already. */
+  async function remove(name: string, signal?: AbortSignal) {
+    const { code, err } = await cli(["rm", "--force", name], signal);
+    if (code !== 0 && !/no such container/i.test(err)) throw new Error(err.split("\n").at(-1) || `docker rm ended with ${code}`);
+  }
+
+  /**
+   * After an open that failed, removes whatever it may have started, and frees the slot once that works. A few tries;
+   * after them the slot stays out of use until the desk restarts and boot cleanup removes the container.
+   */
+  async function reclaim(name: string, slot: number) {
+    let last: Error | null = null;
+    for (const wait of [0, 1_000, 5_000, 30_000]) {
+      await new Promise((resolve) => setTimeout(resolve, wait).unref());
+      try {
+        await remove(name, AbortSignal.timeout(20_000));
+        taken.delete(slot);
+        return;
+      } catch (error) {
+        last = error as Error;
+      }
+    }
+    log(`workroom ${name}: not removed after its open failed (${last?.message}); its slot stays out of use until the desk restarts`, "error");
+  }
+
   const launcher = {
     /**
      * The image's id, read from this machine; throws when the image is not here. The desk never pulls it, so boot
@@ -153,6 +178,7 @@ export function dockerLauncher({ image, slots, uidBase, desk, docker = "docker",
 
     /** Starts a workroom in a free slot. A build workroom runs the agent's commands; an acceptance one, the checks. */
     async open(task: string, signal?: AbortSignal, { kind = "build" }: { kind?: Kind } = {}): Promise<DockerOpened> {
+      signal?.throwIfAborted();
       const slot = Array.from({ length: slots }, (_, n) => n).find((n) => !taken.has(n));
       if (slot === undefined) throw new Error(`All ${slots} workroom slots are in use.`);
       taken.add(slot);
@@ -170,24 +196,30 @@ export function dockerLauncher({ image, slots, uidBase, desk, docker = "docker",
       try {
         await once(child, "spawn");
       } catch (error) {
-        taken.delete(slot);
+        // Docker may have started the container before the open gave up: the slot is its until it is removed.
+        void reclaim(name, slot);
         throw error;
       }
       let gone = false;
+      let destroying: Promise<void> | null = null;
       return {
         instance,
         slot,
         image: found ?? image,
         input: child.stdin,
         output: child.stdout,
-        async destroy(signal?: AbortSignal) {
-          if (gone) return;
-          const { code, err } = await cli(["rm", "--force", name], signal);
-          if (code !== 0 && !/no such container/i.test(err)) throw new Error(err.split("\n").at(-1) || `docker rm ended with ${code}`);
-          gone = true;
-          child.kill("SIGKILL");
-          // The slot's uids are free again only once no process of theirs is left, and with the container gone none is.
-          taken.delete(slot);
+        destroy(signal?: AbortSignal) {
+          if (gone) return Promise.resolve();
+          // One removal at a time: a second call while one runs waits on it.
+          destroying ??= remove(name, signal)
+            .then(() => {
+              gone = true;
+              child.kill("SIGKILL");
+              // The slot's uids are free again only once no process of theirs is left, and with the container gone none is.
+              taken.delete(slot);
+            })
+            .finally(() => (destroying = null));
+          return destroying;
         },
       };
     },

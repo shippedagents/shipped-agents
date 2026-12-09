@@ -6,11 +6,22 @@ export interface Opened extends Stream {
   /** Where the launcher runs it, for the record: its slot, and the image's id as the launcher found it. */
   slot?: number;
   image?: string;
-  /** Kills and removes the workroom, whatever its supervisor is doing. Throws when it could not; gives up once `signal` aborts. */
+  /**
+   * Kills and removes the workroom, whatever its supervisor is doing. Throws when it could not; gives up once `signal`
+   * aborts. Only its success frees the workroom's slot.
+   */
   destroy: (signal?: AbortSignal) => Promise<void>;
 }
 
-/** Starts workrooms. The launcher, not the supervisor, owns a workroom's life. */
+/**
+ * Starts workrooms. The launcher, not the supervisor, owns a workroom's life.
+ *
+ * A launcher that runs workrooms in slots, each with its own uids, frees a slot only when that slot's workroom is
+ * destroyed by its own successful destroy: never when an open is aborted or fails, never when a destroy times out or
+ * fails, never when the task ends. Until then a process of the slot's uids may still run, and the next workroom there
+ * would share them. An open that fails after taking a slot destroys what it may have started itself, and the slot is
+ * free once that succeeds.
+ */
 export interface Launcher {
   /** Gives up once `signal` aborts; a workroom it starts all the same is destroyed by the caller. */
   open: (task: string, signal?: AbortSignal) => Promise<Opened>;
@@ -70,9 +81,11 @@ interface Live {
 export interface WorkroomsOptions {
   /**
    * Waits before each retry of a destroy that failed. After the last the operator is alerted, and the tries go on at
-   * the last wait for the life of the process.
+   * the last wait until `tries` in all.
    */
   retries?: readonly number[];
+  /** The most tries to destroy one workroom, the first included (20). After them the alert stays until the desk restarts. */
+  tries?: number;
   /** How long the launcher may take to start a workroom. */
   openMs?: number;
   /** How long one try to destroy a workroom may take. */
@@ -108,12 +121,24 @@ const idle = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * waits on the launcher past its time limits, so a hung container runtime never holds up a delivery, a failure or a
  * shutdown.
  */
-export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000], openMs = 30_000, destroyMs = 20_000, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: WorkroomsOptions = {}) {
+export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000], tries: maxTries = 20, openMs = 30_000, destroyMs = 20_000, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: WorkroomsOptions = {}) {
   const live = new Map<string, Live>();
   const gone = new Map<string, Promise<Closed>>();
-  /** Workrooms the waits ran out on, for the operator, until a later try destroys them. */
-  const stranded = new Map<string, { task: string; since: number; error: string }>();
-  const attempt = (opened: Opened) => within(destroyMs, "destroying the workroom", (signal) => opened.destroy(signal));
+  /** Workrooms the waits ran out on, for the operator, until a later try destroys them or the tries run out. */
+  const stranded = new Map<string, { task: string; since: number; error: string; stopped: boolean }>();
+  /** Each workroom's destroy while it runs. One that outlived its try's limit is waited on again, never joined by another. */
+  const running = new WeakMap<Opened, Promise<void>>();
+  const attempt = (opened: Opened) =>
+    within(destroyMs, "destroying the workroom", (signal) => {
+      let one = running.get(opened);
+      if (!one) {
+        one = opened.destroy(signal).finally(() => running.delete(opened));
+        // A try that outlives its limit settles with nobody waiting; the next try sees how.
+        one.catch(() => {});
+        running.set(opened, one);
+      }
+      return one;
+    });
 
   /** The first try, awaited within its limit. When it fails, the rest go on in the background and the answer is null. */
   async function destroy(task: string, opened: Opened): Promise<Pick<Closed, "destroyed" | "tries">> {
@@ -127,9 +152,9 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
   }
 
   async function keepTrying(task: string, opened: Opened, error: Error) {
-    for (let tries = 1; ; tries++) {
+    for (let tries = 1; tries < maxTries; tries++) {
       if (tries === retries.length + 1) {
-        stranded.set(opened.instance, { task, since: now(), error: error.message.slice(0, 160) });
+        stranded.set(opened.instance, { task, since: now(), error: error.message.slice(0, 160), stopped: false });
         log(`workroom ${opened.instance}: not destroyed after ${tries} tries; trying on in the background`, "error");
       }
       await idle(retries[tries - 1] ?? retries.at(-1) ?? 30_000);
@@ -141,6 +166,8 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
         error = next as Error;
       }
     }
+    stranded.set(opened.instance, { task, since: stranded.get(opened.instance)?.since ?? now(), error: error.message.slice(0, 160), stopped: true });
+    log(`workroom ${opened.instance}: not destroyed after ${maxTries} tries; the desk stopped trying`, "error");
   }
 
   /** Takes the task's workroom out of the live ones and destroys it, closing it first when it still answers. */
@@ -225,7 +252,7 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
     },
     /** The operator's alerts: each workroom the retries' waits ran out on, until a later try destroys it. */
     alerts: () =>
-      [...stranded].map(([instance, s]) => ({ kind: "workroom_not_destroyed" as const, key: `workroom:${instance}`, detail: `The workroom ${instance} of task ${s.task} could not be destroyed (${s.error}). The desk keeps trying; remove it by hand if this stays.`, since: s.since })),
+      [...stranded].map(([instance, s]) => ({ kind: "workroom_not_destroyed" as const, key: `workroom:${instance}`, detail: `The workroom ${instance} of task ${s.task} could not be destroyed (${s.error}). ${s.stopped ? `The desk stopped after ${maxTries} tries: remove it by hand, or restart the desk, whose boot cleanup removes it.` : "The desk keeps trying; remove it by hand if this stays."}`, since: s.since })),
   };
 }
 

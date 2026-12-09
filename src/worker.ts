@@ -672,8 +672,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(cards ? { cards } : {}),
         ...(payer ? { payer } : {}),
         // A commissioned run's report goes to the product's team, so what it states is checked against its record first.
-        // A scripted desk's report is the script's, canned and labelled so: there is no model's reading to check.
-        ...(terms.product === "run" && checkReports ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())) } : {}),
+        // A scripted desk's report is the script's, canned and labelled so: there is no model's reading to check. A
+        // workroom hire's is not checked either: its own commands are in the record, and a command can print any claim
+        // it likes, so the record could back anything. Its report claims nothing about a check; what it says of the
+        // record is the record's sentence.
+        ...(terms.product === "run" && checkReports && !roomy ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())) } : {}),
       }),
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
       ...(roomy
