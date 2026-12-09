@@ -34,6 +34,16 @@ updates:
       prefix: "docker"
   # The browser jobs' image, Playwright's own (ci/playwright/Dockerfile). Its version moves with playwright-core's in
   # package.json and docs-site/package.json: CI fails while the two differ, so a bump of one waits for the other.
+  # The workroom image (deploy/workroom/Dockerfile): its Node stays on the desk's major.
+  - package-ecosystem: docker
+    directory: /deploy/workroom
+    schedule:
+      interval: weekly
+    ignore:
+      - dependency-name: "node"
+        update-types: ["version-update:semver-major"]
+    commit-message:
+      prefix: "docker"
   - package-ecosystem: docker
     directory: /ci/playwright
     schedule:

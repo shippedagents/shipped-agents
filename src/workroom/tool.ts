@@ -140,7 +140,7 @@ export function shellTool(ctx: ShellContext): ToolSpec {
     const limits = LIMITS(ctx.settings);
     try {
       const room = await rooms.open(task, { until: ctx.until(), bind: state.bind, limits });
-      ctx.record({ type: "workroom", instance: room.instance, limits });
+      ctx.record({ type: "workroom", instance: room.instance, ...rooms.about(task), limits });
       return room;
     } catch (error) {
       const instance = state.bound();

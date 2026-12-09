@@ -133,6 +133,10 @@ dollars.
 | `SA_SHELL` | Development only | `0` | 1 lets run and job hires ask for a workroom: a shell with no network, after whose first command every tool that reaches outside the desk is closed for the rest of the run. Development desks only: boot refuses it outside development mode, where /var/run/dstack.sock exists, or without a workroom launcher, and a release refuses every SA_SHELL setting. | `src/workroom/launcher.ts`, `ops/release-compose.ts` |
 | `SA_SHELL_COMMANDS` | Development only | `200` | The most commands one run may send to its workroom. | `src/workroom/launcher.ts` |
 | `SA_SHELL_MAX_SECONDS` | Development only | `7200` | The longest a workroom lives, in seconds, within its run's cutoff. | `src/workroom/launcher.ts` |
+| `SA_SHELL_LAUNCHER` | Development only | `docker` | What starts the workrooms: docker runs each as a container on this machine, with no network and its own uids. | `src/workroom/docker.ts` |
+| `SA_SHELL_IMAGE` | Development only | none | The workroom image (deploy/workroom/Dockerfile), pinned by digest: sha256:<image id>, or name@sha256:<digest>. Required with SA_SHELL=1. The desk never pulls it: boot refuses the shell when the image is not on this machine. | `src/workroom/docker.ts` |
+| `SA_SHELL_SLOTS` | Development only | `2` | How many workrooms run at once, 1 to 64. | `src/workroom/docker.ts` |
+| `SA_SHELL_UID_BASE` | Development only | `20000` | The first of the 200 uids this desk's workrooms run as: slot n runs its commands as this plus n, and its acceptance unpack as this plus 100 plus n. Two desks on one machine need bases at least 200 apart. | `src/workroom/docker.ts` |
 
 ### Work
 
@@ -266,6 +270,7 @@ dollars.
 | `DSTACK_SIMULATOR_ENDPOINT` | Tooling | none | A dstack 0.6 simulator socket for the TDX path test (docs/enclave.md). A desk in an enclave refuses to start while it is set. | `src/enclave.ts` |
 | `WEB_FAIL_SHOTS` | Tooling | none | A folder where a failing browser test leaves a screenshot of every open page. | tests |
 | `WEB_BROWSER` | Tooling | none | The engine the browser tests run in: chromium, webkit or firefox (npx playwright-core install <engine>). Chromium when unset. | tests |
+| `WORKROOM_IMAGE` | Tooling | none | The workroom image npm run test:workroom starts its containers from (deploy/workroom/Dockerfile), by its image id. Those tests need Docker, and the workroom CI job runs them. | tests |
 | `DEPLOY_RPC_URL` | Tooling | none | The RPC ops/deploy-registry.ts deploys the Engagement Registry through. SHIPPED_MAINNET_GO=yes is required on every chain but an anvil node. | `ops/deploy-registry.ts` |
 | `DEPLOYER_KEY` | Tooling, secret | none | The key ops/deploy-registry.ts deploys the Engagement Registry with. | `ops/deploy-registry.ts` |
 | `SHIPPED_MAINNET_GO` | Tooling | none | Set to yes to let ops/deploy-registry.ts deploy on a chain that is not an anvil node. | `ops/deploy-registry.ts` |

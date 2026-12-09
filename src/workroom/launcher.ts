@@ -3,6 +3,9 @@ import { connect, WorkroomLost, type Stream, type Workroom } from "./protocol.ts
 /** One workroom a launcher started: its instance id, its stream, and how to destroy it from outside. */
 export interface Opened extends Stream {
   instance: string;
+  /** Where the launcher runs it, for the record: its slot, and the image's id as the launcher found it. */
+  slot?: number;
+  image?: string;
   /** Kills and removes the workroom, whatever its supervisor is doing. Throws when it could not; gives up once `signal` aborts. */
   destroy: (signal?: AbortSignal) => Promise<void>;
 }
@@ -215,6 +218,11 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
       await Promise.all([...live.entries()].map(([task, entry]) => retire(task, entry, why)));
     },
     size: () => live.size,
+    /** Where the task's live workroom runs, as its launcher said: empty when it said nothing. */
+    about(task: string): { slot?: number; image?: string } {
+      const opened = live.get(task)?.opened;
+      return { ...(opened?.slot !== undefined ? { slot: opened.slot } : {}), ...(opened?.image ? { image: opened.image } : {}) };
+    },
     /** The operator's alerts: each workroom the retries' waits ran out on, until a later try destroys it. */
     alerts: () =>
       [...stranded].map(([instance, s]) => ({ kind: "workroom_not_destroyed" as const, key: `workroom:${instance}`, detail: `The workroom ${instance} of task ${s.task} could not be destroyed (${s.error}). The desk keeps trying; remove it by hand if this stays.`, since: s.since })),

@@ -43,7 +43,7 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.throws(with_({ settings: { SA_RPC_URL_8453: "https://base.example" } }), /SA_RPC_URL_8453 is a secret/);
   assert.throws(with_({ settings: { SA_DEV: "1" } }), /SA_DEV/);
   // A release never runs workrooms, so it names none of the shell's settings, not even to turn it off.
-  for (const [name, value] of [["SA_SHELL", "1"], ["SA_SHELL", "0"], ["SA_SHELL_COMMANDS", "50"], ["SA_SHELL_MAX_SECONDS", "600"]] as const) {
+  for (const [name, value] of [["SA_SHELL", "1"], ["SA_SHELL", "0"], ["SA_SHELL_COMMANDS", "50"], ["SA_SHELL_MAX_SECONDS", "600"], ["SA_SHELL_LAUNCHER", "docker"], ["SA_SHELL_IMAGE", `sha256:${"a".repeat(64)}`], ["SA_SHELL_SLOTS", "2"], ["SA_SHELL_UID_BASE", "20000"]] as const) {
     assert.throws(with_({ settings: { [name]: value } }), new RegExp(`^Error: ${name} has no place in a release: a release never runs workrooms\\.$`));
   }
   assert.throws(with_({ settings: { SA_TREASURY: "${SA_TREASURY}" } }), /a dollar sign/);
