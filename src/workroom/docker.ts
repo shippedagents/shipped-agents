@@ -67,6 +67,9 @@ export function runArgs({ image, desk, instance, slot, uidBase, kind }: { image:
     "--cap-drop=ALL",
     "--cap-add=SETUID",
     "--cap-add=SETGID",
+    // So the supervisor's out-of-memory score of 1000 for the job is a floor the job cannot lower: the kernel keeps a
+    // value written with this capability as the least the process and its children may set.
+    "--cap-add=SYS_RESOURCE",
     "--security-opt=no-new-privileges",
     "--pids-limit=256",
     `--memory=${MEMORY}`,

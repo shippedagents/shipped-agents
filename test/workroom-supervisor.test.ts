@@ -174,6 +174,17 @@ test("the archive: regular files and folders by name, links and pipes skipped an
   await a.room.close();
 });
 
+test("a file in /work/out its owner cannot read is left out of the archive and counted, and the archive is still sent", BOUNDED, async () => {
+  const s = await started();
+  const made = await s.room.exec("mkdir out && (umask 777 && printf a > out/masked) && printf b > out/closed && chmod 000 out/closed && printf c > out/open", 10_000);
+  assert.equal(made.exit, 0, text(made.stderr.head));
+  const kept = await archived(s.room);
+  assert.deepEqual([kept.sent, kept.entries, kept.skipped], [true, 1, 2]);
+  assert.deepEqual(entriesOf(kept.bytes).map((e) => e.name.toString()), ["open"]);
+  assert.equal(s.losses.length, 0);
+  await s.room.close();
+});
+
 /** A tar by hand: one header for `name` that claims `claimed` bytes, followed by `carried` bytes and maybe an end. */
 function handMade(name: string, claimed: number, carried: number, type = "0") {
   const h = Buffer.alloc(512);

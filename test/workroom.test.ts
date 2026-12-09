@@ -645,20 +645,40 @@ test("a destroy that hangs or fails never holds up the end of the work: the reco
     }),
   };
   const logs: string[] = [];
-  const rooms = workrooms(launcher, { retries: [5, 5, 5], destroyMs: 50, log: (text, level) => logs.push(`${level} ${text}`), now: () => 1_800_000_000 });
+  // Each wait before a retry ends only when the test lets it, so every count below is exact, however slow the machine.
+  const waits: { ms: number; go: () => void }[] = [];
+  const wait = (ms: number) => new Promise<void>((go) => waits.push({ ms, go }));
+  const next = async (ms: number) => {
+    await until(() => waits.length > 0);
+    assert.equal(waits.length, 1, "one wait at a time");
+    const w = waits.shift()!;
+    assert.equal(w.ms, ms);
+    w.go();
+  };
+  const rooms = workrooms(launcher, { retries: [1_000, 5_000, 30_000], destroyMs: 50, wait, log: (text, level) => logs.push(`${level} ${text}`), now: () => 1_800_000_000 });
   const room = await rooms.open("task-9", { until: now() + 3_600, bind: () => {}, limits: {} });
   const started = Date.now();
   assert.deepEqual(await rooms.close("task-9", "delivered"), { instance: room.instance, why: "delivered", destroyed: null, tries: 1 });
   assert.ok(Date.now() - started < 2_000, "the close waited out one try's limit and no more");
   assert.equal(aborted, 1, "the hung try was told to give up");
   mode = "fail";
-  await until(() => rooms.alerts().length > 0);
+  for (const [n, ms] of [[1, 1_000], [2, 5_000], [3, 30_000]] as const) {
+    assert.equal(tries, n, `try ${n + 1} waits for wait ${n}`);
+    assert.deepEqual(rooms.alerts(), [], "no alert while the waits last");
+    await next(ms);
+  }
+  // After the third wait's try fails, the alert is raised and the next wait begins, which nothing lets end yet.
+  await until(() => waits.length > 0);
   assert.equal(tries, 4, "the first try and one after each of the three waits");
   assert.deepEqual(rooms.alerts(), [{ kind: "workroom_not_destroyed", key: `workroom:${room.instance}`, detail: `The workroom ${room.instance} of task task-9 could not be destroyed (the daemon is gone). The desk keeps trying; remove it by hand if this stays.`, since: 1_800_000_000 }]);
-  assert.ok(logs.some((l) => l.startsWith("error ") && l.includes("not destroyed after 4 tries")));
+  assert.ok(logs.includes(`error workroom ${room.instance}: not destroyed after 4 tries; trying on in the background`));
   mode = "work";
+  await next(30_000);
   await until(() => rooms.alerts().length === 0);
-  assert.ok(logs.some((l) => l.startsWith("info ") && /destroyed after \d+ tries/.test(l)), "the try that worked clears the alert");
+  assert.equal(tries, 5, "the try after the last wait is the one that worked");
+  assert.ok(logs.includes(`info workroom ${room.instance}: destroyed after 5 tries`), "the try that worked clears the alert");
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual([tries, waits.length], [5, 0], "nothing is tried or waited for after the one that worked");
 });
 
 test("a launcher whose destroy ignores its signal gets one destroy in flight, never a new hung one each retry, and the tries stop at their bound", BOUNDED, async () => {

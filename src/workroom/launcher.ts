@@ -90,6 +90,8 @@ export interface WorkroomsOptions {
   openMs?: number;
   /** How long one try to destroy a workroom may take. */
   destroyMs?: number;
+  /** Waits out the delay before a retry. The tests pass their own, to let each retry go when they choose. */
+  wait?: (ms: number) => Promise<void>;
   log?: (text: string, level?: "info" | "warn" | "error") => void;
   now?: () => number;
 }
@@ -121,7 +123,7 @@ const idle = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
  * waits on the launcher past its time limits, so a hung container runtime never holds up a delivery, a failure or a
  * shutdown.
  */
-export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000], tries: maxTries = 20, openMs = 30_000, destroyMs = 20_000, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: WorkroomsOptions = {}) {
+export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000], tries: maxTries = 20, openMs = 30_000, destroyMs = 20_000, wait = idle, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: WorkroomsOptions = {}) {
   const live = new Map<string, Live>();
   const gone = new Map<string, Promise<Closed>>();
   /** Workrooms the waits ran out on, for the operator, until a later try destroys them or the tries run out. */
@@ -157,7 +159,7 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
         stranded.set(opened.instance, { task, since: now(), error: error.message.slice(0, 160), stopped: false });
         log(`workroom ${opened.instance}: not destroyed after ${tries} tries; trying on in the background`, "error");
       }
-      await idle(retries[tries - 1] ?? retries.at(-1) ?? 30_000);
+      await wait(retries[tries - 1] ?? retries.at(-1) ?? 30_000);
       try {
         await attempt(opened);
         if (stranded.delete(opened.instance)) log(`workroom ${opened.instance}: destroyed after ${tries + 1} tries`, "info");

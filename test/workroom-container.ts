@@ -4,13 +4,13 @@
  * machine would. The workroom CI job builds the image and runs this file with its id in WORKROOM_IMAGE; nothing
  * here runs without Docker.
  *
- *   WORKROOM_IMAGE=$(docker image inspect --format '{{.Id}}' shipped-agents-workroom) npm run test:workroom
+ *   WORKROOM_IMAGE=$(deploy/workroom/build.sh) npm run test:workroom
  */
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readdirSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { promisify } from "node:util";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
@@ -76,6 +76,15 @@ async function raw(d: Desk, kind: Kind) {
 async function processesOf(name: string, uid: number) {
   const listed = await docker("exec", name, "ps", "-eo", "uid=,pid=,stat=,args=");
   return listed.split("\n").filter((line) => line.trim().split(/\s+/)[0] === String(uid));
+}
+
+/** Whether this machine, Docker's host, runs AppArmor. */
+function apparmor() {
+  try {
+    return readFileSync("/sys/module/apparmor/parameters/enabled", "utf8").trim() === "Y";
+  } catch {
+    return false;
+  }
 }
 
 const exists = async (name: string) => (await docker("ps", "--all", "--quiet", `--filter=name=^${name}$`)).trim() !== "";
@@ -154,9 +163,16 @@ test("29: what a command leaves running is gone after the call, and the deadline
   assert.deepEqual(closed && [closed.why, closed.destroyed], ["deadline", true]);
 });
 
-test("30: a command that fills /work and then allocates is killed by the out-of-memory killer, and the supervisor answers", BOUNDED, async () => {
+test("30: a command that fills /work and then allocates is killed by the out-of-memory killer, and the supervisor answers; the job cannot lower its out-of-memory score", BOUNDED, async () => {
   const d = desk();
   const { room } = await opened(d);
+  assert.equal(text(await room.exec("cat /proc/self/oom_score_adj", 10_000)).trim(), "1000");
+  // 1000 is a floor: a job that lowered it could leave the supervisor the likelier pick.
+  await allFail(room, {
+    "its own score to 0": "echo 0 > /proc/self/oom_score_adj",
+    "its shell's score to 999": "echo 999 > /proc/$$/oom_score_adj",
+    "a child's score to 0": "sleep 30 & p=$!; echo 0 > /proc/$p/oom_score_adj; s=$?; kill $p; exit $s",
+  });
   assert.equal(text(await room.exec("cat /proc/self/oom_score_adj", 10_000)).trim(), "1000");
   const r = await room.exec("head -c 2000M /dev/zero > /work/fill && python3 -c 'b = bytes(1) * (3 << 30)'; echo \"exit $?\"", 120_000);
   assert.equal(text(r).trim(), "exit 137", `${text(r)} ${text(r, "stderr")}`);
@@ -248,15 +264,15 @@ test("33: hostile names in /work/out are archived as data, shown escaped, and no
   assert.deepEqual(readdirSync(".").sort(), before, "the desk wrote nothing by any name in the archive");
 });
 
-/** A tar by hand: one header claiming `claimed` bytes, then `carried` bytes of data. */
-function handMade(name: string, claimed: number, carried: number) {
+/** A tar by hand: one header of `type` claiming `claimed` bytes, then `carried` bytes of data. */
+function handMade(name: string, claimed: number, carried: number, type = "0") {
   const h = Buffer.alloc(512);
   h.write(name, 0, "latin1");
   h.write("0000644\0", 100, "latin1");
   h.write(`${claimed.toString(8).padStart(11, "0")}\0`, 124, "latin1");
   h.write("00000000000\0", 136, "latin1");
   h.write("        ", 148, "latin1");
-  h.write("0", 156, "latin1");
+  h.write(type, 156, "latin1");
   h.write("ustar\0", 257, "latin1");
   h.write("00", 263, "latin1");
   let sum = 0;
@@ -279,18 +295,51 @@ test("34: links, pipes and a 10 GB sparse file: links and pipes skipped and coun
   for (const [why, tar, max] of [
     ["claims more than it carries", Buffer.concat([handMade("big.bin", 1 << 20, 4096)]), 64 << 20],
     ["claims more than max", Buffer.concat([handMade("big.bin", 8192, 8192), Buffer.alloc(1024)]), 4096],
-  ] as const) await assert.rejects(acceptance.room.unpack(tar.length, sha(tar), max, [tar]), (e: WorkroomRefused) => e.code === "size", why);
+  ] as const) {
+    await assert.rejects(acceptance.room.unpack(tar.length, sha(tar), max, [tar]), (e: WorkroomRefused) => e.code === "size", why);
+    assert.equal(text(await acceptance.room.exec("test -e /work/out && echo there || echo none", 10_000)), "none\n", `${why}: a refusal leaves no folder`);
+  }
   assert.equal(acceptance.room.lost, null);
+  const hash = await raw(desk(), "acceptance");
+  const ok = Buffer.concat([handMade("ok.txt", 2, 512), Buffer.alloc(1024)]);
+  await assert.rejects(hash.room.unpack(ok.length, "0".repeat(64), 1 << 20, [ok]), (e: WorkroomRefused) => e.code === "hash");
+  assert.equal(text(await hash.room.exec("test -e /work/out && echo there || echo none", 10_000)), "none\n", "bytes of another hash leave no folder");
 });
 
-test("35: no network: curl, /dev/tcp and a DNS lookup fail, and the workroom has only lo", BOUNDED, async () => {
+test("34: unpack, as the unpack uid, skips names that would leave /work/out, absolute names and links, and writes only inside it", BOUNDED, async () => {
+  const d = desk();
+  const { room, opened: o } = await raw(d, "acceptance");
+  const tar = Buffer.concat([handMade("../escape", 3, 512), handMade("/etc/owned", 3, 512), handMade("sub/../../up", 3, 512), handMade("link", 0, 0, "2"), handMade("hard", 0, 0, "1"), handMade("ok.txt", 2, 512), Buffer.alloc(1024)]);
+  const done = await room.unpack(tar.length, sha(tar), 1 << 20, [tar]);
+  assert.deepEqual([done.entries, done.skipped], [1, 5]);
+  const { unpack } = uidsOf(d.uidBase, o.slot!);
+  const seen = text(await room.exec("ls -A /work/out; stat -c %u /work/out/ok.txt; for p in /work/escape /work/up /etc/owned /work/out/link /work/out/hard; do test -e $p && echo $p; done; true", 10_000));
+  assert.equal(seen, `ok.txt\n${unpack}\n`);
+});
+
+test("34: a file in /work/out its owner cannot read is left out of the archive and counted, and the archive is still sent", BOUNDED, async () => {
   const d = desk();
   const { room } = await opened(d);
+  const r = await room.exec("mkdir out && (umask 777 && printf a > out/masked) && printf b > out/closed && chmod 000 out/closed && printf c > out/open", 10_000);
+  assert.equal(r.exit, 0, text(r, "stderr"));
+  const bytes: Buffer[] = [];
+  const answer = await room.archive(256 << 20, (chunk) => void bytes.push(Buffer.from(chunk)));
+  assert.deepEqual([answer.sent, answer.entries, answer.skipped], [true, 1, 2]);
+  assert.equal(answer.sha256, sha(Buffer.concat(bytes)));
+  assert.equal(room.lost, null);
+});
+
+test("35: no network: bash's /dev/tcp, Python and a DNS lookup fail, the image has no curl or wget, and the workroom has only lo", BOUNDED, async () => {
+  const d = desk();
+  const { room } = await opened(d);
+  // The image carries no curl or wget, so the network is tried with what a job does have: bash, Python and the
+  // resolver.
   await allFail(room, {
-    curl: "curl -sS --max-time 5 http://1.1.1.1/",
+    "curl or wget": "command -v curl || command -v wget",
     "/dev/tcp": "exec 3<>/dev/tcp/1.1.1.1/80",
     dns: "getent hosts example.com",
-    python: "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 80), 5)\"",
+    "a Python socket": "python3 -c \"import socket; socket.create_connection(('1.1.1.1', 80), 5)\"",
+    "Python's HTTP client": "python3 -c \"import urllib.request; urllib.request.urlopen('http://1.1.1.1/', timeout=5)\"",
   });
   assert.equal(text(await room.exec("ls /sys/class/net", 10_000)).trim(), "lo");
 });
@@ -329,8 +378,13 @@ test("37: the job cannot reach its supervisor: signals, tracing, IPC and its fil
     "POSIX shared memory": "python3 -c \"from multiprocessing import shared_memory; shared_memory.SharedMemory(create=True, size=16)\"",
     "System V IPC of anyone else": "test $(cat /proc/sysvipc/shm /proc/sysvipc/msg /proc/sysvipc/sem | wc -l) -gt 3",
   });
+  // Wherever the host has AppArmor the profile has to be in force; the workroom CI job checks that its host has it.
   const confined = text(await room.exec("cat /proc/self/attr/current 2>/dev/null || true", 10_000)).trim();
-  if (confined) assert.match(confined, /^docker-default \(enforce\)$/, "docker's default AppArmor profile, where the host has AppArmor");
+  if (apparmor() || confined) assert.match(confined, /^docker-default \(enforce\)$/, "docker's default AppArmor profile");
+  // A job holds three descriptors and no other: stdin on /dev/null, stdout and stderr on the ends of socket pairs the
+  // supervisor reads (Node's piped stdio). A background sleep shows what a job's process inherits.
+  const fds = text(await room.exec("sleep 30 & p=$!; for fd in /proc/$p/fd/*; do echo \"${fd##*/} $(readlink $fd)\"; done; kill $p", 10_000));
+  assert.match(fds, /^0 \/dev\/null\n1 socket:\[\d+\]\n2 socket:\[\d+\]\n$/, fds);
   assert.equal(text(await room.exec("echo still here", 10_000)), "still here\n");
 });
 

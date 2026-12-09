@@ -1389,6 +1389,27 @@ SA_RESTORE=1 SA_DATA_DIR=./data-restored npm run desk     # with the desk's othe
 npm run cli -- ops restore desk-backup.sealed             # from a second terminal
 ```
 
+## Workrooms
+
+A development desk with `SA_SHELL=1` gives run and job hires that ask for one a workroom: a container on the desk's
+own machine, started through the `docker` command (`SA_SHELL_LAUNCHER=docker`). A release never runs workrooms; it
+refuses every `SA_SHELL` setting.
+
+- **The Docker socket is root.** The desk starts containers through it, so the desk process can do anything root can
+  on that machine, and so can anyone who takes the desk over. Run a desk with workrooms only on a development machine
+  that holds nothing else: no other services, no keys but the desk's development ones, no data you would miss.
+- **The image** is built with `deploy/workroom/build.sh`, which prints its id. Set that id as `SA_SHELL_IMAGE`. The
+  desk never pulls an image; boot refuses the shell when the image is not on the machine.
+- **Uids.** Slot n runs its commands as `SA_SHELL_UID_BASE` plus n, and an acceptance unpack as the base plus 100 plus
+  n. The desk kills a workroom's processes by these uids, so two desks on one machine need bases at least 200 apart.
+  A desk cannot see another desk's base and does not check this.
+- **Rootless Docker** keeps the same uids inside the container and maps them to the subordinate ids of the user who
+  runs Docker, so the 200 uids from the base have to fall within that user's range in `/etc/subuid`.
+- **Two desks on one machine** each label their containers with their own desk id, kept in the data folder
+  (`workroom-desk.id`). Boot removes the desk's own leftover containers and no other desk's.
+- **A workroom that cannot be destroyed** raises `workroom_not_destroyed` (see [Alerts](#alerts)); its slot takes no
+  new workroom until it is gone.
+
 ## Logs
 
 The desk writes one JSON object per line to stdout, starting with `time`, `level` and `msg`, plus `service` and the
