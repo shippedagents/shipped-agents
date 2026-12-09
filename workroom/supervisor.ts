@@ -1,8 +1,8 @@
 /**
- * The workroom's supervisor. In the workroom image it runs under tini as root with only CAP_SETUID and CAP_SETGID,
- * speaks the desk's protocol on its stdin and stdout (src/workroom/protocol.ts is the desk's side), runs each command
- * as the slot's job uid, and kills every process of that uid before it answers. It has no dependencies: the image
- * copies this one file.
+ * The workroom's supervisor. In the workroom image it runs under tini as root with only CAP_SETUID, CAP_SETGID and
+ * CAP_SYS_RESOURCE, speaks the desk's protocol on its stdin and stdout (src/workroom/protocol.ts is the desk's side),
+ * runs each command as the slot's job uid, and kills every process of that uid before it answers. It has no
+ * dependencies: the image copies this one file.
  *
  *   supervisor.ts serve --instance ID --job-uid N --unpack-uid M --kind build|acceptance
  *   supervisor.ts serve --instance ID --kind build|acceptance --plain DIR
@@ -39,10 +39,12 @@ const NODE = [process.execPath, "--disable-warning=ExperimentalWarning", SELF];
 const EXIT = { ok: 0, size: 3, malformed: 4, busy: 5 } as const;
 
 /**
- * Starts a program as `uid`, the way every job process starts: out-of-memory score 1000, set while still root so
- * every child inherits it; at most 128 processes for the uid; no supplementary groups; working directory /work; and
- * the four variables of the job's environment, with PYTHONSAFEPATH for acceptance checks. `role` is `job`, `check` or
- * `step` (the archive and unpack children, which leave /work/.tmp to the job).
+ * Starts a program as `uid`, the way every job process starts: out-of-memory score 1000, written while still root
+ * with CAP_SYS_RESOURCE, so the kernel keeps 1000 as the least the program and every child of it may set, and the
+ * out-of-memory killer takes a job process before the supervisor; the capability goes with the uid change, and
+ * no-new-privileges keeps it gone. At most 128 processes for the uid; no supplementary groups; working directory
+ * /work; and the four variables of the job's environment, with PYTHONSAFEPATH for acceptance checks. `role` is `job`,
+ * `check` or `step` (the archive and unpack children, which leave /work/.tmp to the job).
  */
 const BECOME = `
 import os, resource, sys
@@ -583,7 +585,11 @@ function header(name: Buffer, { mode, size, type }: { mode: number; size: number
   return h;
 }
 
-/** Every regular file and directory under `out`, sorted by name; links, pipes, devices and unreadable folders skipped. */
+/**
+ * Every regular file and directory under `out`, sorted by name; links, pipes, devices, unreadable folders and files
+ * their owner cannot read skipped. The archive's child runs as the job uid, which owns every file here, so a file
+ * without its owner's read bit would fail to open half way through the archive.
+ */
 function walk(out: string): { entries: Entry[]; skipped: number } | null {
   let root: Stats;
   try {
@@ -617,7 +623,7 @@ function walk(out: string): { entries: Entry[]; skipped: number } | null {
         continue;
       }
       // A hard link is a second name for the same file: neither name goes in, so the archive holds no shared data.
-      if (st.isFile() && st.nlink === 1) entries.push({ name: relName, dir: false, size: st.size, mode: st.mode & 0o111 ? 0o755 : 0o644, path });
+      if (st.isFile() && st.nlink === 1 && st.mode & 0o400) entries.push({ name: relName, dir: false, size: st.size, mode: st.mode & 0o111 ? 0o755 : 0o644, path });
       else if (st.isDirectory()) {
         entries.push({ name: Buffer.concat([relName, SLASH]), dir: true, size: 0, mode: 0o755, path });
         stack.push(relName);

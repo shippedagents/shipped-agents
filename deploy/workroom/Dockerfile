@@ -3,12 +3,13 @@
 # (src/workroom/docker.ts) with no network, a read-only root and uids of the workroom's own. Its supervisor is
 # workroom/supervisor.ts, run by Node under tini.
 #
-# The base is pinned by digest and Debian's packages by a snapshot of its archive, so one commit always builds the same
-# image. Build it from the workroom folder:
+# The base is pinned by digest and Debian's packages by a snapshot of its archive. Build it with
 #
-#   docker buildx build --platform linux/amd64 -f deploy/workroom/Dockerfile --load -t shipped-agents-workroom workroom
+#   deploy/workroom/build.sh
 #
-# and give the desk its id as SA_SHELL_IMAGE (docker image inspect --format '{{.Id}}' shipped-agents-workroom).
+# which pins BuildKit too and sets every time in the image to the commit's, so one commit always gives the same image
+# id, the one CI tests. It loads the image as shipped-agents-workroom and prints that id: give it to the desk as
+# SA_SHELL_IMAGE.
 FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
 
 # Debian's archive as it stood at this time. Moving it is how the image takes newer packages.

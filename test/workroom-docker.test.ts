@@ -48,9 +48,9 @@ const SERVES = `case "$1" in
   run) echo "the supervisor started" >&2; exec cat > /dev/null ;;
 esac`;
 
-test("a workroom container runs with no network, a read-only root, no capabilities but changing uid, and its desk's and instance's labels", () => {
+test("a workroom container runs with no network, a read-only root, no capabilities but changing uid and setting the job's out-of-memory floor, and its desk's and instance's labels", () => {
   const args = runArgs({ image: IMAGE, desk: DESK, instance: "i".repeat(32), slot: 3, uidBase: 20_000, kind: "build" });
-  for (const arg of ["--network=none", "--ipc=none", "--read-only", "--pull=never", "--cap-drop=ALL", "--cap-add=SETUID", "--cap-add=SETGID", "--security-opt=no-new-privileges", "--pids-limit=256", `--memory=${MEMORY}`, `--memory-swap=${MEMORY}`, "--cpus=2", "--log-driver=none"]) {
+  for (const arg of ["--network=none", "--ipc=none", "--read-only", "--pull=never", "--cap-drop=ALL", "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=SYS_RESOURCE", "--security-opt=no-new-privileges", "--pids-limit=256", `--memory=${MEMORY}`, `--memory-swap=${MEMORY}`, "--cpus=2", "--log-driver=none"]) {
     assert.ok(args.includes(arg), arg);
   }
   assert.ok(args.includes("--tmpfs=/work:rw,exec,nosuid,nodev,size=2g,mode=0700,uid=20003,gid=20003"));
@@ -58,7 +58,7 @@ test("a workroom container runs with no network, a read-only root, no capabiliti
   assert.ok(args.includes(`--label=${DESK_LABEL}=${DESK}`) && args.includes(`--label=${INSTANCE_LABEL}=${"i".repeat(32)}`));
   assert.deepEqual(args.slice(args.indexOf(IMAGE)), [IMAGE, "serve", "--instance", "i".repeat(32), "--job-uid", "20003", "--unpack-uid", "20103", "--kind", "build"]);
   // Nothing of the host reaches in, and nothing loosens the default seccomp and AppArmor profiles.
-  assert.equal(args.filter((a) => /^(-v|--volume|--mount|--device|--privileged|--cap-add=(?!SETUID|SETGID)|--security-opt=(?!no-new-privileges)|--env|-e|--rm)\b/.test(a)).length, 0);
+  assert.equal(args.filter((a) => /^(-v|--volume|--mount|--device|--privileged|--cap-add=(?!SETUID|SETGID|SYS_RESOURCE)|--security-opt=(?!no-new-privileges)|--env|-e|--rm)\b/.test(a)).length, 0);
   // 2 GiB for processes plus /work's 2 GiB and /in's 256 MiB, which count against the same limit.
   assert.equal(MEMORY, `${2048 + 2048 + 256}m`);
   const acceptance = runArgs({ image: IMAGE, desk: DESK, instance: "i".repeat(32), slot: 3, uidBase: 20_000, kind: "acceptance" });

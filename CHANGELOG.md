@@ -35,13 +35,16 @@ All notable changes to this project are recorded here. The format follows
   always private to its parties, and its requests carry no web search, web fetch or MCP server. Seats never get one.
   `SA_SHELL=1` is refused outside development mode, wherever `/var/run/dstack.sock` exists, and without a workroom
   launcher; a release refuses every `SA_SHELL` setting.
-- Workrooms themselves, for development desks: the workroom image (`deploy/workroom/Dockerfile`, built the same twice
-  from one commit) with its supervisor, and the `docker` launcher, which runs each workroom as a container with no
-  network, a read-only root, no capabilities but changing uid, 256 processes, 4352 MiB of memory with its folders, and
-  uids of its slot's own. `SA_SHELL_IMAGE` pins the image by digest and is never pulled: boot refuses the shell when
-  it is not on the machine. `SA_SHELL_SLOTS` sets how many run at once, `SA_SHELL_UID_BASE` the uids they run as; boot
-  removes the containers an earlier run of the same desk left, and no other desk's. The record's `workroom` line names
-  the slot and the image as found.
+- Workrooms themselves, for development desks: the workroom image (`deploy/workroom/Dockerfile`, built by
+  `deploy/workroom/build.sh`, which gives one commit the same image id on every machine and is the build CI tests) with
+  its supervisor, and the `docker` launcher, which runs each workroom as a container with no network, a read-only
+  root, no capabilities but changing uid and keeping the job's out-of-memory score at 1000, 256 processes, 4352 MiB
+  of memory with its folders, and uids of its slot's own. `SA_SHELL_IMAGE` pins the image by digest and is never
+  pulled: boot refuses the shell when it is not on the machine. `SA_SHELL_SLOTS` sets how many run at once,
+  `SA_SHELL_UID_BASE` the uids they run as; boot removes the containers an earlier run of the same desk left, and no
+  other desk's. The record's `workroom` line names the slot and the image as found. A file in the delivered folder
+  that its owner cannot read is left out of the archive and counted with the links and pipes. The launcher needs the
+  Docker socket, which is root on its machine: the operations guide says what that means for where a desk runs.
 
 - The desk: quotes, signed engagements, an x402 till that holds payments until delivery and refunds failed work, the
   HTTP API with its OpenAPI document, operator routes signed by operator wallets.
