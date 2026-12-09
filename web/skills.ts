@@ -1,7 +1,8 @@
 // A skill folder chosen in the browser, read into the entries the desk's own checker takes, checked here with that same
 // checker before anything is signed or sent, and packed into the upload bundle the desk expects.
 
-import { checkSkill, MAX_FILE, MAX_FILES, type Checked, type Entry, type Problem } from "../src/skills/check.ts";
+import type { Checked, Entry, Problem } from "../src/skills/check.ts";
+import { checker } from "./checker.ts";
 
 export interface Picked {
   path: string;
@@ -20,6 +21,7 @@ export interface Read {
 
 /** Turns a folder pick (each file's path starts with the folder's name) into checker entries. */
 export async function readPicked(files: readonly Picked[]): Promise<Read> {
+  const { MAX_FILE, MAX_FILES } = await checker();
   const tops = new Set(files.map((f) => f.path.split("/")[0]));
   const folder = tops.size === 1 && files.every((f) => f.path.includes("/")) ? [...tops][0]! : null;
   const entries: Entry[] = [];
@@ -55,8 +57,8 @@ export interface Report {
   skipped: string[];
 }
 
-export function checkPicked(read: Read): Report {
-  const checked = checkSkill(read.entries, read.folder ? { folder: read.folder } : {});
+export async function checkPicked(read: Read): Promise<Report> {
+  const checked = (await checker()).checkSkill(read.entries, read.folder ? { folder: read.folder } : {});
   const rows = new Map<string, FileFinding>();
   const row = (path: string) => {
     let r = rows.get(path);

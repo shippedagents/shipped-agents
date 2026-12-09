@@ -202,9 +202,10 @@ node ops/build-web.ts --audit      # bundle bytes by package
 ```
 
 The build is esbuild 0.28.2 bundling `web/main.tsx` (Preact 11.2.0, JSX) and `web/styles.css` with the client, viem
-and the x402 libraries, `web/figure3d/` with three.js as a module of its own, and the workroom's parts
-(`web/pages/workroom-parts.tsx`) as another. Output: `app.<hash>.js`, `styles.<hash>.css`, `figure3d.<hash>.js`,
-`workroom.<hash>.js`, the five fonts and the icon under content hashes,
+and the x402 libraries, `web/figure3d/` with three.js as a module of its own, the workroom's parts
+(`web/pages/workroom-parts.tsx`) as another, and the skill checker as a third. Output: `app.<hash>.js`,
+`styles.<hash>.css`, `figure3d.<hash>.js`, `workroom.<hash>.js`, `checker.<hash>.js`, the five fonts and the icon
+under content hashes,
 `index.html` with subresource integrity on the script and the stylesheet, a brotli and a gzip copy of each text file,
 and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
 
@@ -216,11 +217,15 @@ with the same Node.
 
 The skill checker in `src/skills/check.ts` runs in the page unchanged, through three small shims (`web/shims/`) for
 the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-state.test.ts` holds each shim to Node's
-own answers and the packed bundle to the CLI's.
+own answers and the packed bundle to the CLI's. The page fetches it the first time it checks a skill (a folder picked
+or dropped, or a catalog bundle): `checker.<hash>.js`, about 21 KB, 8 KB with brotli, loaded with its sha384 through `web/checker.ts`.
+It carries the checker's own files alone (`check.ts`, `yaml.ts`, `rules.ts`) and takes the shims, zod and the manifest's parser
+from the app, which puts them where the checker reads them as it loads (`web/checker-host.ts`): the checker builds
+schemas from them on load, so they cannot be handed over after it, as the workroom's are.
 
-The first load is the script and the stylesheet: about 1,061,400 and 40,900 bytes, 260,600 and 7,750 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,103,872 bytes, 269,312 with brotli, and fails the build past it; the
-figure and the workroom's parts load later, so they may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
+The first load is the script and the stylesheet: about 1,044,000 and 40,900 bytes, 254,600 and 7,750 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,085,440 bytes, 263,168 with brotli, and fails the build past it; the
+figure, the workroom's parts and the skill checker load later, so they may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
 in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps
 about 190 KB out of the script. Two more parts of zod are left out, with stand-ins that throw if called, which keeps

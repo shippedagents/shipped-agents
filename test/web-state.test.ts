@@ -338,10 +338,10 @@ test("skill folders: checked in the page with the desk's own checker, packed exa
   const picked = await readPicked([...files, { path: "price-notes/.DS_Store", size: 3, read: async () => new Uint8Array([1, 2, 3]) }]);
   assert.equal(picked.folder, "price-notes");
   assert.deepEqual(picked.skipped, [".DS_Store"]);
-  const report = checkPicked(picked);
+  const report = await checkPicked(picked);
   assert.equal(report.checked.ok, true, JSON.stringify(report.checked.problems));
   assert.deepEqual(bundleOf(report.entries), toBundle(entries), "the same bundle, so the same signed hash");
-  const bad = checkPicked(await readPicked([{ path: "x/run.sh", size: 2, read: async () => new TextEncoder().encode("#!") }]));
+  const bad = await checkPicked(await readPicked([{ path: "x/run.sh", size: 2, read: async () => new TextEncoder().encode("#!") }]));
   assert.equal(bad.checked.ok, false);
   assert.ok(bad.files.find((f) => f.path === "run.sh")!.problems.some((p) => /runs no code/.test(p.message) && p.rule === "file-type"));
   assert.ok(bad.files.find((f) => f.path === "SKILL.md")!.problems.length > 0, "a missing SKILL.md is listed against its own path");

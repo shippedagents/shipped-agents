@@ -160,7 +160,7 @@ export function UploadPanel({ uploads, checked, onChecked, onRemove, locked, con
       setReading(true);
       setError(null);
       try {
-        onChecked(checkPicked(await readPicked(await walkDropped(items[0]!))));
+        onChecked(await checkPicked(await readPicked(await walkDropped(items[0]!))));
       } catch (err) {
         setError(err);
       } finally {
@@ -312,7 +312,7 @@ export function AfterSign({ seat, holder, staged, uploads, secrets, unread, onUp
         onUploaded(u.name, "refused", "Its files were not kept across a reload. Upload the folder from the seat console's Skills tab.");
         continue;
       }
-      if (readBundle(bundle).hash?.toLowerCase() !== u.hash.toLowerCase()) {
+      if ((await readBundle(bundle)).hash?.toLowerCase() !== u.hash.toLowerCase()) {
         onUploaded(u.name, "refused", "The files kept in this tab are not the ones checked here. Upload the folder again from the seat console's Skills tab.");
         continue;
       }
