@@ -10,7 +10,7 @@ import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
 
-export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "workroom_not_destroyed";
+export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed";
 
 /** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
 export interface Alert {
@@ -73,7 +73,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   /** The backup schedule: stale once its newest backup is older than twice `every`. */
   backups?: { every: number; dir: string; newest: () => number | null };
   /** The worker's alerts about jobs (src/worker.ts): agents short of gas for a job's next step, clients paid back or owed. */
-  jobs?: () => { kind: "job_made_good" | "funding"; key: string; detail: string; since: number }[];
+  jobs?: () => { kind: "job_made_good" | "funding" | "concede_failing" | "delivery_stuck"; key: string; detail: string; since: number }[];
   /** Workrooms that could not be destroyed (src/workroom/launcher.ts), each until an operator removes it. */
   workrooms?: () => { kind: "workroom_not_destroyed"; key: string; detail: string; since: number }[];
   /** The operator's pause (src/pause.ts), raised for as long as it lasts so it cannot be forgotten. */

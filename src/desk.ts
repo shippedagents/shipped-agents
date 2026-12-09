@@ -23,7 +23,8 @@ import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
-import { workerSettings } from "./worker.ts";
+import { hasDelivery } from "./runs.ts";
+import { sent, workerSettings } from "./worker.ts";
 import { shellSettings } from "./workroom/launcher.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -907,6 +908,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       await failOpening(task, reason);
       return store.tasks.get(taskId)!;
     }
+    // The task fails only once the concede is sent; the worker tells the client the amount once its block is final.
     if (task.job_id) {
       const agent = pool.get(task.agent_id)!;
       await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason.slice(0, 200))).catch((error: Error) => {
@@ -918,7 +920,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       await holdings.end(task.agent_id, { reason, grace: true });
       return store.tasks.get(taskId)!;
     }
-    store.tasks.move(taskId, task.state, "failed", { error: reason });
+    store.tasks.move(taskId, task.state, "failed", { error: reason, ...(task.job_id ? { notice: sent(hasDelivery(store.db, taskId)), attempts: 0, next_at: 0 } : {}) });
     await failed(store.tasks.get(taskId)!, reason);
     await endEngagement(store.tasks.get(taskId)!);
     return store.tasks.get(taskId)!;

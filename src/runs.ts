@@ -71,6 +71,12 @@ const now = () => Math.floor(Date.now() / 1000);
  * Checkpoints, deliveries and interim evidence for runs. The conversation holds the client's brief and everything the
  * agent read, so it is sealed with the enclave's key; the label binds each blob to its task and column.
  */
+/** Whether a task's run recorded a delivery, read without opening it: the desk's operator commands need no sealer. */
+export function hasDelivery(db: DatabaseSync, taskId: string): boolean {
+  db.exec(SCHEMA);
+  return (db.prepare("select delivered_at from runs where task_id = ?").get(taskId) as { delivered_at: number | null } | undefined)?.delivered_at != null;
+}
+
 export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publicUrl: string }) {
   db.exec(SCHEMA);
   // A run that has used a workroom is sealed for good, and names the one workroom it may use.

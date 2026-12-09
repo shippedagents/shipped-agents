@@ -430,6 +430,8 @@ export function openStore(dataDir: string) {
       unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */
       openOutcomes: () => all<TaskRow>("select * from tasks where product = 'job' and job_id is not null and outcome is null and state in ('delivered', 'paid') order by created_at"),
+      /** Failed jobs the registry has not shown settled yet: the agent's concede is still to land. */
+      unconceded: () => all<TaskRow>("select * from tasks where state = 'failed' and product = 'job' and job_id is not null and outcome is null order by created_at"),
       /** Failed tasks whose engagement is on chain and not ended yet. */
       unended: () => all<TaskRow>("select * from tasks where state = 'failed' and parent is null and engagement_id is not null and engagement_ended_at is null order by created_at"),
       counts: () => all<{ product: Product; state: TaskState; n: number }>("select product, state, count(*) as n from tasks group by product, state"),

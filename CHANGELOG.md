@@ -155,6 +155,16 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- A failed job's client is told where giving the job up stands, in the task's notice: on its way, sent, then the amount
+  Shipped's registry credited once a block no reorganisation can change shows it, read from the job as it settled; or,
+  if it has not gone through by the job's deadline, the other ways the money comes back, when, what each returns, and
+  the job's page on Shipped where they are. One concede is in flight at a time; one that does not go through is tried
+  again on the worker's passes, a restart included, until the safe block shows the job settled, and the operator is
+  alerted (`concede_failing`) after three tries. An unmined transaction from the agent that holds the concede up is
+  named in the alert, and after ten minutes replaced at the same nonce with a quarter more in fees, at most three times.
+  A job whose agent delivered and whose report could not be sent is tried again until its deadline, with the operator
+  alerted (`delivery_stuck`) from the first miss, and only then given up, with a notice that says the work was finished
+  and its report did not go out. An operator's `ops fail` leaves the amount to the same reading.
 - A job opens with nothing locked. The client funds the price by the fund-by time in the terms, and the agent posts
   its bond once it can start the work. If nobody rules, the client gets its whole price back and the agent its bond,
   less Shipped's fee on it. A job nobody funds holds nothing.
