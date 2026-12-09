@@ -136,7 +136,7 @@ test("the release settings are every name the desk reads but SA_DEV, the shell's
   assert.deepEqual(desk, [...SETTINGS].sort());
 });
 
-test("every setting the desk does not start without is passed by the documented first deploy or named in the release file", () => {
+test("every setting the desk does not start without is passed by the documented deploys or named in the release file", () => {
   const environment = measuredEnvironment(renderCompose(template, release), SERVICE)!;
   const secrets = [...environment].filter(([, value]) => value.startsWith("${")).map(([name]) => name);
   const filled: Record<string, string> = { SA_ANTHROPIC_API_KEY: "sk-test", SA_RPC_URL: "https://rpc.example", SA_RPC_URL_8453: "https://base.example" };
@@ -156,9 +156,19 @@ test("every setting the desk does not start without is passed by the documented 
   });
   assert.ok(["SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS", "SA_OPERATORS", "SA_PUBLIC_URL", "SA_PRICE_RUN", "SA_INVITE_ONLY"].every((name) => required.includes(name)), `the desk's own refusals are found: ${required.join(", ")}`);
   const page = readFileSync(join(root, "docs", "release.md"), "utf8");
-  const first = /```sh\n\s*(phala deploy -c deploy\/releases\/<release>\/docker-compose\.yml -n shipped-agents[\s\S]*?)```/.exec(page)![1]!;
-  const passed = new Set([...first.matchAll(/-e ([A-Z0-9_]+)=/g)].map((m) => m[1]!));
-  for (const name of secrets) assert.ok(passed.has(name), `the compose reads ${name}, and the documented first deploy does not pass it`);
+  // Phala replaces a CVM's encrypted variables as a set, so each release's prepare passes every one again, as the first
+  // deploy does, and neither runs without the blocked-wallet list the release built.
+  const commands = {
+    "first deploy": /```sh\n\s*(phala deploy -c deploy\/releases\/<release>\/docker-compose\.yml -n shipped-agents[\s\S]*?)```/,
+    "release's prepare": /```sh\n(phala deploy --cvm-id <id> -c deploy\/releases\/<release>\/docker-compose\.yml[\s\S]*?)```/,
+  };
+  for (const [which, pattern] of Object.entries(commands)) {
+    const command = pattern.exec(page)![1]!;
+    const passed = new Set([...command.matchAll(/-e ([A-Z0-9_]+)=/g)].map((m) => m[1]!));
+    for (const name of secrets) assert.ok(passed.has(name), `the compose reads ${name}, and the documented ${which} does not pass it`);
+    assert.match(command, /-e SA_BLOCKED_WALLETS="\$\{blocked:\?\}"/, `the documented ${which} runs without the blocked-wallet list`);
+    assert.match(command, /--prepare-only\s*$/, which);
+  }
   const example = JSON.parse(readFileSync(join(root, "deploy", "release.example.json"), "utf8")) as Release;
   const compose = page.slice(page.indexOf("### Write the release compose"));
   // The template writes some settings itself, such as the proxies the desk trusts: no release file names those.

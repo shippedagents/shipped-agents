@@ -1,0 +1,146 @@
+<?xml version="1.0" standalone="yes"?>
+<sdnList xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML">
+  <publshInformation>
+    <Publish_Date>12/08/2026</Publish_Date>
+    <Record_Count>5</Record_Count>
+  </publshInformation>
+  <sdnEntry>
+    <uid>9000001</uid>
+    <lastName>EXAMPLE SHIPPING LINES</lastName>
+    <sdnType>Entity</sdnType>
+    <programList>
+      <program>CYBER2</program>
+    </programList>
+    <addressList>
+      <address>
+        <uid>9100001</uid>
+        <city>Example City</city>
+        <country>Exampleland</country>
+      </address>
+    </addressList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>9000002</uid>
+    <firstName>Alex</firstName>
+    <lastName>EXAMPLE</lastName>
+    <sdnType>Individual</sdnType>
+    <programList>
+      <program>CYBER2</program>
+    </programList>
+    <idList>
+      <id>
+        <uid>9200001</uid>
+        <idType>Passport</idType>
+        <idNumber>X0000001</idNumber>
+        <idCountry>Exampleland</idCountry>
+        <expirationDate>01 Jan 2030</expirationDate>
+      </id>
+      <id>
+        <uid>9200002</uid>
+        <idType>Digital Currency Address - ETH</idType>
+        <idNumber>0xa11ce0000000000000000000000000000000a11c</idNumber>
+      </id>
+      <id>
+        <uid>9200003</uid>
+        <idType>Digital Currency Address - USDT</idType>
+        <idNumber>0xA11CE0000000000000000000000000000000A11C</idNumber>
+      </id>
+      <id>
+        <uid>9200004</uid>
+        <idType>Digital Currency Address - XBT</idType>
+        <idNumber>bc1qexampleexampleexampleexampleexample00</idNumber>
+      </id>
+      <id>
+        <uid>9200005</uid>
+        <idType>Digital Currency Address - ETH</idType>
+        <idNumber>0xa11ce000000000000000000000000000000a11</idNumber>
+      </id>
+    </idList>
+    <akaList>
+      <aka>
+        <uid>9300001</uid>
+        <type>a.k.a.</type>
+        <category>strong</category>
+        <lastName>EXAMPLE</lastName>
+        <firstName>Alexander</firstName>
+      </aka>
+    </akaList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>9000003</uid>
+    <lastName>EXAMPLE EXCHANGE &amp; CO.</lastName>
+    <sdnType>Entity</sdnType>
+    <programList>
+      <program>CYBER2</program>
+      <program>RUSSIA-EO14024</program>
+    </programList>
+    <idList>
+      <id>
+        <uid>9200006</uid>
+        <idType>Digital Currency Address - ARB</idType>
+        <idNumber>0xb0b0000000000000000000000000000000000b0b</idNumber>
+      </id>
+      <id>
+        <uid>9200007</uid>
+        <idType>Digital Currency Address - BSC</idType>
+        <idNumber>0xb0B0000000000000000000000000000000000B0B</idNumber>
+      </id>
+      <id>
+        <uid>9200008</uid>
+        <idType>Digital Currency Address - USDC</idType>
+        <idNumber>0xc0ffee000000000000000000000000000c0ffee0</idNumber>
+      </id>
+      <id>
+        <uid>9200009</uid>
+        <idType>Digital Currency Address - TRX</idType>
+        <idNumber>TExampleExampleExampleExampleExam1</idNumber>
+      </id>
+      <id>
+        <uid>9200010</uid>
+        <idType>Digital Currency Address - XMR</idType>
+        <idNumber>4ExampleExampleExampleExampleExampleExampleExampleExampleExampleExampleExampleExampleExample00</idNumber>
+      </id>
+    </idList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>9000004</uid>
+    <lastName>EXAMPLE MIXER</lastName>
+    <sdnType>Entity</sdnType>
+    <programList>
+      <program>CYBER2</program>
+    </programList>
+    <idList>
+      <id>
+        <uid>9200011</uid>
+        <idType>Digital Currency Address - ETC</idType>
+        <idNumber>0xd00d000000000000000000000000000000000d0d</idNumber>
+      </id>
+      <id>
+        <uid>9200012</uid>
+        <idType>Digital Currency Address - ETH</idType>
+        <idNumber>0xe5CA1a7e00000000000000000000000000000e5C</idNumber>
+      </id>
+      <id>
+        <uid>9200013</uid>
+        <idType>Digital Currency Address - ETH</idType>
+        <idNumber>0xA11ce0000000000000000000000000000000a11c</idNumber>
+      </id>
+    </idList>
+    <remarks>(Linked To: EXAMPLE EXCHANGE &amp; CO.)</remarks>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>9000005</uid>
+    <lastName>EXAMPLE STAR</lastName>
+    <sdnType>Vessel</sdnType>
+    <programList>
+      <program>CYBER2</program>
+    </programList>
+    <idList>
+      <id>
+        <uid>9200014</uid>
+        <idType>Vessel Registration Identification</idType>
+        <idNumber>IMO 0000001</idNumber>
+      </id>
+    </idList>
+  </sdnEntry>
+</sdnList>

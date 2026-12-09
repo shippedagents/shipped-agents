@@ -146,6 +146,12 @@ All notable changes to this project are recorded here. The format follows
   reason, and the web app offers **Ask again**.
 - The fork tooling tries each public Robinhood Chain endpoint, and when all of them refuse the machine, keeps trying
   for up to `FORK_RETRY_SECONDS` (eight minutes by default) before it stops with one line.
+- `npm run -s blocked-wallets` (`ops/blocked-wallets.ts`) prints the value of `SA_BLOCKED_WALLETS` for a release: every
+  EVM address on the US Treasury's SDN list, from the `SDN.XML` file OFAC's Sanctions List Service publishes, under
+  whichever asset it is listed, checksummed, once each and sorted. stderr gives the count, the list's publication date
+  and the file's sha256. A failed download, a file in another format or missing an entry, and a list with no EVM
+  address stop it with a non-zero exit and nothing on stdout; `--file` reads a downloaded copy. The release steps build
+  the list at each release and pass it with the other encrypted variables.
 
 ### Changed
 

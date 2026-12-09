@@ -22,7 +22,7 @@ The **operator** is whoever runs the deployment: the Phala Cloud workspace, the 
 | Step | Who | What |
 | --- | --- | --- |
 | One-time setup | operator, Safe | the Safe on Base; the `DstackApp` deployment (one transaction); the Phala account and the CVM; DNS for the desk's domain; a scoped Cloudflare token |
-| Each release | operator, Safe | the image push, by digest (operator); `addComposeHash(<hash>)` on `DstackApp` (Safe); `phala deploy --commit` (operator) |
+| Each release | operator, Safe | the image push, by digest, and the blocked-wallet list (operator); `addComposeHash(<hash>)` on `DstackApp` (Safe); `phala deploy --commit` (operator) |
 | After a release | Safe | optionally `removeComposeHash(<old hash>)`, which ends rollback to it |
 | Key epoch rotation | Safe, operator | `addComposeHashAtEpoch(N+1, <hash>)`, then `advanceAppEpoch(N)` (Safe); a CVM restart (operator) |
 | Wallet rotation | operator | `ops rotate`, and the gas it spends: up to five transactions from the agent's wallets and one from the desk |
@@ -72,22 +72,25 @@ These values are secret, so they reach the CVM as encrypted variables, outside t
 | `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` | the mail provider's key and webhook secret; empty when the desk has no mail |
 | `SA_ALERT_WEBHOOK_SECRET` | the secret, at least 32 characters, that signs each event sent to `SA_ALERT_WEBHOOK_URL`; empty when no alert webhook is set ([Alerts](operate/operations.md#the-alert-webhook)) |
 | `SA_BLOCKED_PAYEES` | the payees agents may never pay |
-| `SA_BLOCKED_WALLETS` | the wallets the desk takes no work from |
+| `SA_BLOCKED_WALLETS` | the wallets the desk takes no work from: the EVM addresses on the US Treasury's SDN list |
 | `CLOUDFLARE_API_TOKEN` | `dstack-ingress`'s token for the DNS challenge |
 
-Every deployment sets `SA_BLOCKED_PAYEES`, a comma-separated list of addresses agents may never pay, or empty to block
-none. An agent's payment to one of them is refused before anything is signed (`payee_not_allowed`), a skill that names
-one as a payee is not loaded or installed, and the catalog refuses a product that names one. Outside development mode
-the setting is required: the release compose stops the whole app when the encrypted variable is not set at all, and
-the desk refuses to start without it. The list is never written to the compose file, the logs or any public output.
+Every deployment sets `SA_BLOCKED_PAYEES`, a comma-separated list of addresses agents may never pay. It may be empty: an
+agent may then pay any payee its caps allow. An agent's payment to one of them is refused before anything is signed
+(`payee_not_allowed`), a skill that names one as a payee is not loaded or installed, and the catalog refuses a product
+that names one. Outside development mode the setting is required: the release compose stops the whole app when the
+encrypted variable is not set at all, and the desk refuses to start without it. The list is never written to the compose
+file, the logs or any public output.
 
-Every deployment also sets `SA_BLOCKED_WALLETS`, a comma-separated list of wallets the desk takes no work from, or
-empty to block none. A client on it is refused at quote, at accept and before a run's or a seat's payment is taken, and
-a reviewer a job names is refused at quote, each with `403 wallet_refused` and "This desk does not take work from this
-wallet" (or "reviewed by this wallet"), before anything is recorded on chain or charged. The answer names no list and
-no reason. The desk's log records each refusal as `desk: refused a wallet` with the wallet, its role and the step,
-and never prints the list. It is required outside development mode, as the payee list is, and changes only with the
-deployment's encrypted variables.
+Every deployment also sets `SA_BLOCKED_WALLETS`, a comma-separated list of wallets the desk takes no work from. A
+release sets it to every EVM address on the US Treasury's list of Specially Designated Nationals and Blocked Persons
+(the SDN list, which OFAC, the Treasury's Office of Foreign Assets Control, publishes), built again at each release
+([Build the blocked-wallet list](#build-the-blocked-wallet-list)). A client on it is refused at quote, at accept and
+before a run's or a seat's payment is taken, and a reviewer a job names is refused at quote, each with
+`403 wallet_refused` and "This desk does not take work from this wallet" (or "reviewed by this wallet"), before
+anything is recorded on chain or charged. The answer names no list and no reason. The desk's log records each refusal
+as `desk: refused a wallet` with the wallet, its role and the step, and never prints the list. It is required outside
+development mode, as the payee list is, and changes only with the deployment's encrypted variables.
 
 No other encrypted variable may be added. The measured compose admits the secrets in this table and nothing else, each
 only on the line of its own name, and the desk refuses to boot on a compose that admits more
@@ -106,22 +109,24 @@ key service.
 1. **Safe on Base.** The app contract lives on Base, whatever chain the agents work on, so the Safe that owns it is
    on Base too. Do not transfer the app contract to an address nobody controls: the CVM would be frozen on its current
    code.
-2. **CVM on the on-chain KMS.** Deploy the first release (below) with:
+2. **CVM on the on-chain KMS.** Build the blocked-wallet list in the same shell
+   ([Build the blocked-wallet list](#build-the-blocked-wallet-list)), then deploy the first release (below) with:
 
    ```sh
    phala deploy -c deploy/releases/<release>/docker-compose.yml -n shipped-agents \
      --kms base --image dstack-0.6.5 -t tdx.medium --node <node> \
      --no-public-logs --no-public-sysinfo --no-pre-launch-script \
      -e SA_ANTHROPIC_API_KEY=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
-     -e SA_ALERT_WEBHOOK_SECRET= -e SA_BLOCKED_PAYEES=... -e SA_BLOCKED_WALLETS=... -e CLOUDFLARE_API_TOKEN=... \
-     --prepare-only
+     -e SA_ALERT_WEBHOOK_SECRET= -e SA_BLOCKED_PAYEES=... -e SA_BLOCKED_WALLETS="${blocked:?}" \
+     -e CLOUDFLARE_API_TOKEN=... --prepare-only
    ```
 
    The mail secrets and `SA_ALERT_WEBHOOK_SECRET` are passed empty when the desk has no mail or no alert webhook.
-   `SA_BLOCKED_PAYEES` and `SA_BLOCKED_WALLETS` are passed every time, empty to block none: if either is not set at
-   all, the compose stops and the desk does not start. The first release starts closed, with `SA_PAUSED` set to `1`
-   in its release file, and invite only, with `SA_INVITE_ONLY` set to `1`
-   ([Write the release compose](#write-the-release-compose)).
+   `SA_BLOCKED_PAYEES` and `SA_BLOCKED_WALLETS` are passed every time: if either is not set at all, the compose stops
+   and the desk does not start. `SA_BLOCKED_PAYEES` may be empty, and an agent may then pay any payee its caps allow.
+   `SA_BLOCKED_WALLETS` is the list just built: written as `"${blocked:?}"`, it stops the command before it runs when
+   `blocked` is empty or unset. The first release starts closed, with `SA_PAUSED` set to `1` in its release file, and
+   invite only, with `SA_INVITE_ONLY` set to `1` ([Write the release compose](#write-the-release-compose)).
 
    - `--kms base`: key release is governed by the app's own `DstackApp` on Base, not by Phala's backend.
    - `--image dstack-0.6.5`: the code needs dstack's v1 guest API (0.6.0 or later), and 0.6.5 is the image both
@@ -239,14 +244,47 @@ Three optional settings decide how a release opens and which jobs it takes:
 Spaces and double quotes are allowed, so JSON settings such as `SA_CAPS` and `SA_LIMITS` can be released; a value that
 holds a double quote is written single-quoted. Commit the release file and the generated compose.
 
+### Build the blocked-wallet list
+
+```sh
+blocked=$(npm run -s blocked-wallets)
+```
+
+`ops/blocked-wallets.ts` downloads `SDN.XML`, the SDN list as OFAC publishes it through its Sanctions List Service at
+`https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML` (the older address under
+`www.treasury.gov/ofac/downloads` redirects there). It takes every digital currency address on the list that is an EVM
+address, whichever asset OFAC files it under (ETH, USDT, USDC, ARB, BSC, ETC and others), since a wallet's key gives it
+the same address on every EVM chain. It prints them checksummed, once each and sorted, comma-separated: the value
+`SA_BLOCKED_WALLETS` takes. The list goes into the shell variable `blocked` and from there into the CVM's encrypted
+variables. It is not written to the release file, the compose or the repository.
+
+On stderr it says how many addresses it found, the publication date the file gives, and the file's sha256:
+
+```text
+127 addresses from the SDN list published 12/08/2026.
+sha256 cd4d46bc9ffb5a989591ab870a7ffb2a76bab840d8d4d8e7a471a63a475ac3c8  https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML
+```
+
+Compare the sha256 with the one the [SDN List page](https://sanctionslist.ofac.treas.gov/Home/SdnList) of the Sanctions
+List Service shows for `SDN.XML`. The script prints nothing on stdout and exits non-zero, with one sentence saying why,
+when the download fails, when the file is not in the format it reads or does not hold the number of entries its header
+counts, and when the list has no EVM address. A digital currency address that starts with `0x` but is not an EVM address
+is left out, and stderr names it. To read a copy downloaded before, run `npm run -s blocked-wallets -- --file SDN.XML`.
+
 ### Approve the compose hash
 
 ```sh
-phala deploy --cvm-id <id> -c deploy/releases/<release>/docker-compose.yml --prepare-only
+phala deploy --cvm-id <id> -c deploy/releases/<release>/docker-compose.yml \
+  -e SA_ANTHROPIC_API_KEY=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
+  -e SA_ALERT_WEBHOOK_SECRET= -e SA_BLOCKED_PAYEES=... -e SA_BLOCKED_WALLETS="${blocked:?}" \
+  -e CLOUDFLARE_API_TOKEN=... --prepare-only
 ```
 
-It prints the compose hash (sha256 of the `app-compose.json` Phala will boot) and a commit token valid for 14 days.
-Save the hash as `deploy/releases/<release>/compose-hash.txt` and commit it. The Safe then calls
+Phala replaces a CVM's encrypted variables as a set, so the command passes every one, as the first deploy does, with the
+blocked-wallet list just built. They reach the CVM with the new compose at the commit below.
+
+The command prints the compose hash (sha256 of the `app-compose.json` Phala will boot) and a commit token valid for 14
+days. Save the hash as `deploy/releases/<release>/compose-hash.txt` and commit it. The Safe then calls
 `addComposeHash(0x<hash>)` on the app's `DstackApp` (on Base, address = app id). Until it does, the KMS gives the new
 code no keys.
 
