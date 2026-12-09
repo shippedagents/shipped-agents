@@ -129,8 +129,9 @@ function read(text: string): Read {
 }
 
 // Labels, in folded text: English, German, French, Spanish, Italian, Portuguese and Dutch.
+const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 // Longest first, so the label read is the whole of it (cvv2, not cvv).
-const words = (list: string[]) => [...list].sort((a, b) => b.length - a.length).map((w) => w.replace(/[/.]/g, "\\$&").replace(/ /g, String.raw`[\s_.'\-]*`)).join("|");
+const words = (list: string[]) => [...list].sort((a, b) => b.length - a.length).map((w) => escaped(w).replace(/ /g, String.raw`[\s_.'\-]*`)).join("|");
 const label = (list: string[], whole: boolean) => new RegExp(String.raw`(?<![a-z])(?:${words(list)})${whole ? "(?![a-z])" : ""}`, "g");
 const EXPIRY_LABEL = label(
   [
@@ -252,10 +253,8 @@ function labelled(text: string, at: number, labels: RegExp, reach: number, digit
   labels.lastIndex = 0;
   for (let hit = labels.exec(window); hit; hit = labels.exec(window)) end = hit.index + hit[0].length;
   if (end < 0) return false;
-  return digits || !/[0-9]/.test(window.slice(end).replace(/<[^<>]*>/g, ""));
+  return digits || !window.slice(end).split(/<[^<>]*>/).some((part) => /[0-9]/.test(part));
 }
-
-const escaped = (text: string) => text.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
 
 /** One card's details as found in a read text, its patterns made once. */
 function finder({ id, secret }: KnownCard) {
