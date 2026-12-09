@@ -32,9 +32,13 @@ RUN rm -f /etc/apt/sources.list.d/debian.sources \
  && find / -xdev -depth -name __pycache__ -type d -exec rm -rf {} + \
  && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn-* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 
-COPY --chmod=0644 supervisor.ts /opt/workroom/supervisor.ts
+COPY supervisor.ts /opt/workroom/supervisor.ts
 
-# Last: no file keeps a setuid or setgid bit, so no program in the image runs as anyone but its caller.
-RUN find / -xdev -perm /6000 -type f -exec chmod a-s {} +
+# The supervisor runs as root without CAP_DAC_OVERRIDE, so its folder needs its x bit like anyone's: modes are set here
+# rather than by COPY --chmod, which gives the folders it makes the file's mode. Last, no file keeps a setuid or setgid
+# bit, so no program in the image runs as anyone but its caller.
+RUN chmod 0755 /opt/workroom \
+ && chmod 0644 /opt/workroom/supervisor.ts \
+ && find / -xdev -perm /6000 -type f -exec chmod a-s {} +
 
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/node", "--disable-warning=ExperimentalWarning", "/opt/workroom/supervisor.ts"]
