@@ -177,6 +177,35 @@ test("a stream up to 32 KiB is kept whole; a longer one keeps its first and last
   }
 });
 
+test("frames that arrive in many small reads are joined once each: the desk copies output in proportion to its size", BOUNDED, async () => {
+  const { p, room } = await opened();
+  const { result, id } = await execOpen(room, p);
+  const frames = 8;
+  const bytes = frame("O", Buffer.alloc(FRAME_MAX, 0x61));
+  const concat = Buffer.concat;
+  let joined = 0;
+  Buffer.concat = (list, total) => {
+    const out = concat(list, total);
+    joined += out.length;
+    return out;
+  };
+  try {
+    for (let n = 0; n < frames; n++) {
+      // One read each, as a pipe delivers them.
+      for (let at = 0; at < bytes.length; at += 64 << 10) {
+        p.send(bytes.subarray(at, at + (64 << 10)));
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    }
+  } finally {
+    Buffer.concat = concat;
+  }
+  p.answer(exited(id, { stdout: frames * FRAME_MAX, stderr: 0 }));
+  const r = await result;
+  assert.equal(r.stdout.bytes, frames * FRAME_MAX);
+  assert.ok(joined <= 1.1 * frames * FRAME_MAX, `the desk joined ${(joined / FRAME_MAX).toFixed(1)} MiB to read ${frames} MiB`);
+});
+
 test("more than 64 MiB on one stream loses the workroom: the supervisor should have killed the command there", BOUNDED, async () => {
   const { p, room, losses } = await opened();
   const { result } = await execOpen(room, p);

@@ -438,19 +438,40 @@ test("a job still unfunded when its run could no longer start is closed with not
 test("a pass waits for at most four of one agent's closings however many are due, and the next passes take the rest", async () => {
   const w = await world();
   const now = Math.floor(Date.now() / 1000);
-  const SEND = 100;
+  // Each closing is held until the test lets it go, so what one pass waits for is counted rather than timed.
+  const held: (() => void)[] = [];
   const conceded: string[] = [];
-  agentIn(w, "1", { get: async () => ({ state: "awaiting_funds", escrow: "0", deadline: now + 600 }), concede: async (id: string) => {
-    await new Promise((r) => setTimeout(r, SEND));
-    conceded.push(id);
-  } });
+  let holding = true;
+  let fifthStarted = () => {};
+  const fifth = new Promise<void>((resolve) => (fifthStarted = resolve));
+  agentIn(w, "1", {
+    get: async () => ({ state: "awaiting_funds", escrow: "0", deadline: now + 600 }),
+    concede: (id: string) =>
+      new Promise<void>((resolve) => {
+        const send = () => {
+          conceded.push(id);
+          resolve();
+        };
+        if (!holding) return send();
+        held.push(send);
+        if (held.length > FUNDING_PER_PASS) fifthStarted();
+      }),
+  });
   for (let i = 0; i < 30; i++) taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: String(200 + i), deadline: now + 600, bond: 1_000_000n });
   const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") });
-  const started = Date.now();
-  await worker.tick();
-  const took = Date.now() - started;
+  let passed = false;
+  const ticked = worker.tick().then(() => void (passed = true));
+  for (let i = 1; i <= FUNDING_PER_PASS; i++) {
+    await until(() => held.length >= i);
+    assert.equal(held.length, i, "one closing at a time");
+    assert.equal(passed, false, `the pass waits for closing ${i}`);
+    held[i - 1]!();
+  }
+  await Promise.race([ticked, fifth]);
+  assert.equal(held.length, FUNDING_PER_PASS, "the pass ends without starting a fifth closing");
+  await ticked;
   assert.equal(conceded.length, FUNDING_PER_PASS);
-  assert.ok(took < (FUNDING_PER_PASS + 2) * SEND, `one pass took ${took} ms for ${FUNDING_PER_PASS} sends of ${SEND} ms`);
+  holding = false;
   for (let pass = 0; conceded.length < 30 && pass < 10; pass++) await worker.tick();
   assert.equal(new Set(conceded).size, 30, "every job is closed, a few on each pass");
   assert.equal(w.store.tasks.inState("awaiting_funds").length, 0);

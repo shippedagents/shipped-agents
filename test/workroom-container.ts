@@ -28,6 +28,9 @@ const now = () => Math.floor(Date.now() / 1000);
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 const text = (r: Exited, stream: "stdout" | "stderr" = "stdout") => r[stream].head.toString("utf8");
 setFlagsFromString("--expose-gc");
+// So a collection frees dead buffers before it returns. V8 sweeps them on another thread by default, and a reading taken
+// right after gc() could count tens of MiB already dead.
+setFlagsFromString("--no-concurrent-array-buffer-sweeping");
 const gc = runInNewContext("gc") as () => void;
 
 interface Desk {

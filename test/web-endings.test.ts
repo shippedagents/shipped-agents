@@ -144,7 +144,7 @@ const UNDELIVERED: Shown[] = [
   { name: "stopped", set: { state: "failed", outcome: null, error: "The run failed 3 times: the model did not answer." }, stamp: "Stopped", line: "The task stopped. The run failed 3 times: the model did not answer." },
 ];
 
-async function check(page: Page, taskId: string, shown: Shown) {
+async function check(page: Page, settled: () => Promise<void>, taskId: string, shown: Shown) {
   for (const size of WIDTHS) {
     const at = `${shown.name} at ${size.width} px`;
     await page.setViewportSize(size);
@@ -158,6 +158,10 @@ async function check(page: Page, taskId: string, shown: Shown) {
     else assert.match(line, shown.line, at);
     assert.ok(await lede.isVisible(), `${at}: the line is on the screen`);
     assert.deepEqual(await overflow(page), [], `${at}: the task page fits`);
+    // A refund's section reads Shipped's registry once the wallet is back on the page. Leaving before that read starts
+    // has WebKit refuse it as the page goes, with a console error, so the page is read to the end as a person would.
+    if (shown.set.state === "refunded" || shown.set.state === "failed") await page.getByText(/^Shipped's (job )?registry holds /).waitFor({ timeout: 20_000 });
+    await settled();
     if (!shown.report) continue;
     await page.goto(`${DESK}/tasks/${taskId}/report`);
     if ("button" in shown.report) {
@@ -172,25 +176,26 @@ async function check(page: Page, taskId: string, shown: Shown) {
       await page.evaluate(`document.querySelector(".page-head .lede").textContent = "${"0".repeat(400)}"`);
       assert.deepEqual(await overflow(page), [], `${at}: a value with no place to break still fits`);
     }
+    await settled();
   }
 }
 
 test("every state sentence a job's client meets, on the task page and the report page, at 1440 and 390 px", { skip: browser ? false : MISSING, timeout: 300_000 }, async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();
-  const { page, problems, context } = await world.open({ wallet: client });
+  const { page, problems, context, settled } = await world.open({ wallet: client });
   const delivered = await jobOf(client, reviewer, true);
   await page.goto(`${DESK}/tasks/${delivered}`);
   await page.getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(page);
   for (const shown of DELIVERED) {
     setTask(delivered, shown.set);
-    await check(page, delivered, shown);
+    await check(page, settled, delivered, shown);
   }
   const open = await jobOf(client, reviewer, false);
   for (const shown of UNDELIVERED) {
     setTask(open, shown.set);
-    await check(page, open, shown);
+    await check(page, settled, open, shown);
   }
   assert.deepEqual(problems, []);
   await context.close();

@@ -232,17 +232,26 @@ export function connect(stream: Stream, instance: string, { onLost = () => {}, i
   }
 
   (async () => {
-    let chunks: Buffer[] = [];
+    const chunks: Buffer[] = [];
     let held = 0;
+    // The first n bytes held, joining only the chunks they span. Joining everything held to read a 5-byte header
+    // copied a frame's bytes once for every chunk it arrived in: a 1 MiB frame in 64 KiB reads made 8 MiB of garbage.
+    const peek = (n: number) => {
+      if (chunks[0]!.length < n) {
+        let spans = 0;
+        for (let joined = 0; joined < n; spans++) joined += chunks[spans]!.length;
+        chunks.splice(0, spans, Buffer.concat(chunks.slice(0, spans)));
+      }
+      return chunks[0]!.subarray(0, n);
+    };
     const take = (n: number) => {
-      const all = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks);
-      const out = all.subarray(0, n);
-      const rest = all.subarray(n);
-      chunks = rest.length ? [rest] : [];
-      held = rest.length;
+      const out = peek(n);
+      const rest = chunks[0]!.subarray(n);
+      if (rest.length) chunks[0] = rest;
+      else chunks.shift();
+      held -= n;
       return out;
     };
-    const peek = (n: number) => (chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks)).subarray(0, n);
     try {
       for await (const chunk of stream.output as AsyncIterable<Buffer>) {
         if (lost || closed) return;
