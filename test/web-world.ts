@@ -220,6 +220,22 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
     if (figure) await page.addInitScript(`try { localStorage.setItem("sa:figure:software", "draw"); } catch {}`);
     const problems: string[] = [];
     page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
+    // What the page still has on the way. WebKit refuses a request a page starts while it is being left, with a console
+    // error, so a test leaves a page only once it has settled, as a person reads a page that has finished loading.
+    let inflight = 0;
+    let moved = Date.now();
+    page.on("request", () => void (inflight++, (moved = Date.now())));
+    const ended = () => void (inflight--, (moved = Date.now()));
+    page.on("requestfinished", ended);
+    page.on("requestfailed", ended);
+    /** Resolves once the page has had nothing on the way for `quiet` ms. */
+    const settled = async (quiet = 500) => {
+      const until = Date.now() + 20_000;
+      while (inflight > 0 || Date.now() - moved < quiet) {
+        if (Date.now() > until) throw new Error(`The page still had ${inflight} requests on the way after 20 seconds.`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    };
     // The browser logs every non-2xx response; a 402 before an x402 payment and a 404 for evidence a dev desk lacks are expected.
     page.on("console", (message) => {
       const text = message.text();
@@ -255,7 +271,7 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
       await route.fulfill({ status: response.status, headers: { "content-type": "application/json", "access-control-allow-origin": "*" }, body: Buffer.from(await response.arrayBuffer()) });
     });
     if (wallet) await walletFor(page, wallet);
-    return { page, context, problems };
+    return { page, context, problems, settled };
   }
 
   /** A wallet holding `usdgUnits` of USDG and gas, on the desk's chain unless `chainId` says otherwise. */
