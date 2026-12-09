@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { cardScrubber, NUMBER_GLUE, type KnownCard } from "../src/card-scrub.ts";
+import { ASIDE_MAX, cardScrubber, GROUP_GAP, LABEL_REACH, NEAR, type KnownCard } from "../src/card-scrub.ts";
 
 // Ids with no digit in them, so a leak check can read every digit left in the text as the card's.
 const card: KnownCard = {
@@ -9,7 +9,16 @@ const card: KnownCard = {
 };
 const amex: KnownCard = { id: "card_fedcbafedcbafedc", secret: { number: "378282246310005", expMonth: "03", expYear: "2029", cvv: "4410", billing: null } };
 const scrub = cardScrubber([card, amex]) as (value: unknown) => string;
+const M = (field: string, id = card.id) => `[card:${id}:${field}]`;
 const digitsOf = (text: string) => text.replace(/[^0-9]/g, "");
+const parses = (text: string) => {
+  try {
+    JSON.parse(text);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 /** How a server may send text back. Each has the decoder that reads the scrubbed text back for the check. */
 const html = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
@@ -18,6 +27,7 @@ const unhtml = (text: string) => text.replace(/&#(\d+);/g, (_, d: string) => Str
 const ENCODINGS: [string, (text: string) => string, (text: string) => string][] = [
   ["as sent", (t) => t, (t) => t],
   ["URL-encoded", encodeURIComponent, decodeURIComponent],
+  ["URL-encoded twice", (t) => encodeURIComponent(encodeURIComponent(t)), (t) => decodeURIComponent(decodeURIComponent(t))],
   ["form-encoded", (t) => encodeURIComponent(t).replace(/%20/g, "+"), (t) => decodeURIComponent(t.replace(/\+/g, " "))],
   ["JSON-escaped", (t) => JSON.stringify(t), (t) => JSON.parse(t) as string],
   ["JSON inside JSON", (t) => JSON.stringify({ body: JSON.stringify({ text: t }) }), (t) => (JSON.parse((JSON.parse(t) as { body: string }).body) as { text: string }).text],
@@ -25,25 +35,35 @@ const ENCODINGS: [string, (text: string) => string, (text: string) => string][] 
   ["HTML entities", entities, unhtml],
   ["non-breaking spaces", (t) => t.replace(/ /g, "&nbsp;"), unhtml],
   ["base64", (t) => Buffer.from(t).toString("base64"), (t) => t],
+  ["base64 wrapped at 76", (t) => Buffer.from(t).toString("base64").replace(/(.{76})/g, "$1\r\n"), (t) => t],
+  ["base64url", (t) => Buffer.from(t).toString("base64url"), (t) => t],
+  ["hex", (t) => Buffer.from(t).toString("hex"), (t) => t],
 ];
 
-/** Each detail in the spellings a merchant uses, and what must not be left of it. */
+const NUMBER = (left: string) => digitsOf(left).includes("4111111111111111");
+/** Each detail in the spellings a merchant uses, in the context that makes it the card's, and what must not be left. */
 const CASES: [string, string, (left: string) => boolean][] = [
-  ...["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111", "4111 111111 111111", "41 11 11 11 11 11 11 11", "4111.1111.1111.1111", "4111/1111/1111/1111", "4111_1111_1111_1111", "<b>4111</b> <b>1111</b> <b>1111</b> <b>1111</b>", "4<span>1</span>1<span>1</span>111111111111", "4111\u00a01111\u00a01111\u00a01111", "4111\u20091111\u20091111\u20091111", "Card number: 4111-1111-1111-1111."].map(
-    (text) => ["number", text, (left: string) => digitsOf(left).includes("4111111111111111")] as [string, string, (left: string) => boolean],
-  ),
+  ...[
+    "4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111", "4111 111111 111111", "41 11 11 11 11 11 11 11", "4111.1111.1111.1111", "4111/1111/1111/1111", "4111_1111_1111_1111",
+    "<b>4111</b> <b>1111</b> <b>1111</b> <b>1111</b>", "4<span>1</span>1<span>1</span>111111111111", "4111 1111 1111 1111", "4111 1111 1111 1111", "Card number: 4111-1111-1111-1111.",
+  ].map((text) => ["number", text, NUMBER] as [string, string, (left: string) => boolean]),
   ["number, 4-6-5", "3782 822463 10005", (left) => digitsOf(left).includes("378282246310005")],
-  ...["12/27", "12/2027", "12-27", "12-2027", "2027-12", "2027/12", "December 2027", "Dec 2027", "dec. 2027", "Dec '27", "Dec/2027", "exp 1227", "Expires: 12 27", "valid thru 12/27", '{"exp_month":"12","exp_year":"2027"}', '{"exp_year":2027,"exp_month":12}', "exp_month=12&exp_year=2027", '<input name="cc-exp-month" value="12"><input name="cc-exp-year" value="2027">'].map(
-    (text) => ["expiry", text, (left: string) => /12|27|dec/i.test(left)] as [string, string, (left: string) => boolean],
+  ...["12/27", "12/2027", "12-27", "12-2027", "2027-12", "2027/12", "December 2027", "Dec 2027", "dec. 2027", "Dec '27", "Dec/2027", "1227", "12 27"].flatMap((form) =>
+    [`valid thru ${form}`, `Card 4111111111111111, ${form}`].map((text) => [`expiry ${form}`, text, (left: string) => /12|27|dec/i.test(left) || NUMBER(left)] as [string, string, (left: string) => boolean]),
   ),
-  ...["cvv: 737", "CVC=737", "cvv2 737", '"security_code":"737"', "Security Code 737", "card verification value: 737", "CID 737", "<label>CVV</label>\n  <input type=\"text\" maxlength=\"4\" name=\"cvc\" value=\"737\">", "4111 1111 1111 1111 12/27 737", "737 for 4111111111111111"].map(
+  ...['{"exp_month":"12","exp_year":"2027"}', '{"exp_year":2027,"exp_month":12}', "exp_month=12&exp_year=2027", '<input name="cc-exp-month" value="12"><input name="cc-exp-year" value="2027">'].map(
+    (text) => ["expiry fields", text, (left: string) => /12|27/.test(left)] as [string, string, (left: string) => boolean],
+  ),
+  ...["cvv: 737", "CVC=737", "cvv2 737", '"security_code":"737"', "Security Code 737", "card verification value: 737", "CID 737", '<label>CVV</label>\n  <input type="text" maxlength="4" name="cvc" value="737">', "4111 1111 1111 1111 12/27 737", "737 for 4111111111111111"].map(
     (text) => ["code", text, (left: string) => /737|4111/.test(left)] as [string, string, (left: string) => boolean],
   ),
   ["code, four digits", "CID: 4410", (left) => left.includes("4410")],
-  ...Object.values(card.secret.billing!).map((value) => [`billing ${value}`, `Billed to ${value.toUpperCase()}.`, (left: string) => left.toLowerCase().includes(value.toLowerCase())] as [string, string, (left: string) => boolean]),
+  ...Object.values(card.secret.billing!).flatMap((value) =>
+    [`Billed to ${value.toUpperCase()}.`, `4111111111111111 / ${value}`].map((text) => [`billing ${value}`, text, (left: string) => left.toLowerCase().includes(value.toLowerCase()) || NUMBER(left)] as [string, string, (left: string) => boolean]),
+  ),
 ];
 
-test("each detail of a card, in each of its spellings and each encoding, is replaced with the card's marker", () => {
+test("each detail of a card, in each of its spellings, each encoding and its context, is replaced with the card's marker", () => {
   const missed: string[] = [];
   for (const [what, text, leaks] of CASES) {
     for (const [encoding, encode, decode] of ENCODINGS) {
@@ -61,80 +81,192 @@ test("each detail of a card, in each of its spellings and each encoding, is repl
   assert.deepEqual(missed, []);
 });
 
-test("a scrubbed JSON answer still parses, raw or inside a tool result, a detail in a bare number turning into a quoted marker", () => {
-  const answer = JSON.stringify({ charged: true, card: { number: "4111 1111 1111 1111", exp_month: 12, exp_year: 2027, cvv: 737 }, billing: { name: "Jane Q Doe", zip: 91723 }, id: 1764000000, amount: 41.11 });
-  const once = JSON.parse(scrub(answer)) as Record<string, Record<string, unknown>>;
-  assert.deepEqual(once.card, { number: "[card:card_abcdefabcdefabcd:number]", exp_month: "[card:card_abcdefabcdefabcd:exp_month]", exp_year: "[card:card_abcdefabcdefabcd:exp_year]", cvv: "[card:card_abcdefabcdefabcd:cvv]" });
-  assert.deepEqual(once.billing, { name: "[card:card_abcdefabcdefabcd:billing_name]", zip: "[card:card_abcdefabcdefabcd:billing_zip]" });
-  assert.deepEqual([once.id, once.amount, once.charged], [1764000000, 41.11, true], "the rest untouched");
-  // As the model reads it: the tool result serialized, the answer a string inside it.
-  const result = JSON.parse(scrub(JSON.stringify({ status: 200, body: answer }))) as { body: string };
-  assert.deepEqual(JSON.parse(result.body), once);
-  assert.deepEqual(scrub({ status: 200, body: answer, headers: { "x-card": "4111111111111111" } }), { status: 200, body: JSON.stringify(once), headers: { "x-card": "[card:card_abcdefabcdefabcd:number]" } }, "strings inside objects, keys and values");
+test("a number split across fields is found over the whole result: an object's fields, an array, form inputs, quotes and letters between its groups", () => {
+  const split: [string, unknown, string | unknown][] = [
+    ["an object's fields", { n1: "4111", n2: "1111", n3: "1111", n4: "1111" }, { n1: M("number") }],
+    ["an array of strings", ["4111", "1111", "1111", "1111"], [M("number")]],
+    ["an array of numbers", [4111, 1111, 1111, 1111], [M("number")]],
+    ["fields of a nested object", { card: { pan: { a: "4111", b: "1111" }, rest: { c: "1111", d: "1111" } }, ok: true }, { card: { pan: { a: M("number") } }, ok: true }],
+    ["HTML inputs", '<input value="4111"><input value="1111"><input value="1111"><input value="1111">', `<input value="${M("number")}">`],
+    ["HTML inputs with numbered names and lengths", '<input name="cc1" maxlength="4" value="4111"><input name="cc2" maxlength="4" value="1111"><input name="cc3" maxlength="4" value="1111"><input name="cc4" maxlength="4" value="1111">', `<input name="cc1" maxlength="4" value="${M("number")}">`],
+    ["a form's inputs with all their attributes", [1, 2, 3, 4].map((n) => `<input type="tel" inputmode="numeric" name="cardnumber${n}" id="cc-${n}" maxlength="4" autocomplete="cc-number" value="${n === 1 ? 4111 : 1111}">`).join(""), `<input type="tel" inputmode="numeric" name="cardnumber1" id="cc-1" maxlength="4" autocomplete="cc-number" value="${M("number")}">`],
+    ["quotes", '4111"1111"1111"1111', M("number")],
+    ["letters", "4111x1111y1111z1111", M("number")],
+    ["a JSON string of the object", JSON.stringify({ n1: "4111", n2: "1111", n3: "1111", n4: "1111" }), JSON.stringify({ n1: M("number") })],
+  ];
+  for (const [what, value, expected] of split) assert.deepEqual(scrub(value), expected, what);
+  // A result's fields are read together: a later field may hold the rest of the number. The result stays an object.
+  assert.deepEqual(scrub({ status: 200, headers: { "x-first": "4111 1111" }, body: "and 1111 1111" }), { status: 200, headers: M("number"), body: M("number") });
 });
 
-test("ordinary numbers, dates, ids, amounts and the last four digits are left as they are", () => {
+test("the number is read past Unicode digits, soft hyphens, zero-width and direction marks, and percent-encoding twice", () => {
+  const forms = [
+    "４１１１ １１１１ １１１１ １１１１",
+    "٤١١١ ١١١١ ١١١١ ١١١١",
+    "४१११११११११११११११",
+    "\u{1d7d2}\u{1d7cf}\u{1d7cf}\u{1d7cf}1111\u{1d7cf}\u{1d7cf}\u{1d7cf}\u{1d7cf}1111",
+    "4111­1111­1111­1111",
+    "41­11111111111111",
+    "4111​1111‌1111‍1111",
+    "‭4111 1111 1111 1111‬",
+    "4‎1‏1⁦1⁩111111111111",
+    "4111&shy;1111&#8203;1111&#x200E;1111",
+    "card=4111%25201111%25201111%25201111",
+    "%2534%2531%2531%2531%2531%2531%2531%2531%2531%2531%2531%2531%2531%2531%2531%2531",
+  ];
+  for (const text of forms) {
+    const out = scrub(text);
+    assert.ok(out.includes(M("number")) && !NUMBER(out), `${JSON.stringify(text)}: ${JSON.stringify(out)}`);
+  }
+  const wrapped = Buffer.from(`Receipt\nCard: 4111 1111 1111 1111, exp 12/27, Jane Q Doe\n${"Thanks for your order. ".repeat(8)}`).toString("base64").replace(/(.{76})/g, "$1\n");
+  assert.equal(scrub(`<pre>\n${wrapped}\n</pre>`), `<pre>\n${M("number")}\n</pre>`, "line-wrapped base64");
+});
+
+test("expiry, code and billing values go in the card's context: near its number, or after a label in any of seven languages", () => {
+  const near = scrub(`4111 1111 1111 1111 Jane Q Doe 12/27 737 Covina, California 91723 United States${" ".repeat(NEAR)}California 737 12/27`);
+  assert.equal(near.slice(0, near.indexOf("    ")), `${M("number")} ${M("billing_name")} ${M("expiry")} ${M("cvv")} ${M("billing_city")}, ${M("billing_state")} ${M("billing_zip")} ${M("billing_country")}`);
+  assert.equal(near.slice(-20), "California 737 12/27", "past NEAR they are left");
+  const labelled: [string, string][] = [
+    ["Expiry: Dec 2027, CVV 737", `Expiry: ${M("expiry")}, CVV ${M("cvv")}`],
+    ["Ablaufdatum: Dezember 2027, Prüfnummer 737", `Ablaufdatum: ${M("expiry")}, Prüfnummer ${M("cvv")}`],
+    ["Gültig bis 12/27. Kartenprüfnummer: 737", `Gültig bis ${M("expiry")}. Kartenprüfnummer: ${M("cvv")}`],
+    ["Date d'expiration : déc. 2027, cryptogramme visuel 737", `Date d'expiration : ${M("expiry")}, cryptogramme visuel ${M("cvv")}`],
+    ["Fecha de caducidad: diciembre de 2027; código de seguridad: 737", `Fecha de caducidad: ${M("expiry")}; código de seguridad: ${M("cvv")}`],
+    ["Scadenza: dicembre 2027, codice di sicurezza 737", `Scadenza: ${M("expiry")}, codice di sicurezza ${M("cvv")}`],
+    ["Validade: dezembro de 2027, código de segurança 737", `Validade: ${M("expiry")}, código de segurança ${M("cvv")}`],
+    ["Vervaldatum: december 2027, beveiligingscode 737", `Vervaldatum: ${M("expiry")}, beveiligingscode ${M("cvv")}`],
+    ["Rechnungsadresse: Jane Q Doe, 440 N Barranca Avenue, COVINA", `Rechnungsadresse: ${M("billing_name")}, ${M("billing_line1")}, ${M("billing_city")}`],
+    ["Adresse de facturation : 440 N Barranca Avenue, Covina, California", `Adresse de facturation : ${M("billing_line1")}, ${M("billing_city")}, ${M("billing_state")}`],
+    ["Dirección de facturación: Covina, California 91723", `Dirección de facturación: ${M("billing_city")}, ${M("billing_state")} ${M("billing_zip")}`],
+    ["Indirizzo di fatturazione: Covina", `Indirizzo di fatturazione: ${M("billing_city")}`],
+    ["Endereço de cobrança: Covina, United States", `Endereço de cobrança: ${M("billing_city")}, ${M("billing_country")}`],
+    ["Factuuradres: Covina", `Factuuradres: ${M("billing_city")}`],
+    ['{"billingAddress":{"city":"Covina","postalCode":"91723"}}', JSON.stringify({ billingAddress: { city: M("billing_city"), postalCode: M("billing_zip") } })],
+    ["Cardholder: JANE Q DOE", `Cardholder: ${M("billing_name")}`],
+  ];
+  for (const [text, expected] of labelled) assert.equal(scrub(text), expected, text);
+  // A billing value is matched with its diacritics folded, whichever side has them.
+  const accented = cardScrubber([{ id: "card_aaaaaaaaaaaaaaaa", secret: { ...card.secret, billing: { name: "José Müller", city: "Zürich" } } }]) as (value: unknown) => string;
+  assert.equal(accented("Titular: JOSE MULLER, Zurich"), "Titular: [card:card_aaaaaaaaaaaaaaaa:billing_name], [card:card_aaaaaaaaaaaaaaaa:billing_city]");
+  assert.equal(accented("Billing: José Müller, ZÜRICH"), "Billing: [card:card_aaaaaaaaaaaaaaaa:billing_name], [card:card_aaaaaaaaaaaaaaaa:billing_city]");
+  assert.equal(accented("Flights from Zürich, booked by José Müller."), "Flights from Zürich, booked by José Müller.", "without a label, left");
+  // A marker an earlier scrub left stands where the number was.
+  assert.equal(scrub(`Paid with ${M("number")}, expiring 12/27, code 737`), `Paid with ${M("number")}, expiring ${M("expiry")}, code ${M("cvv")}`);
+});
+
+test("a city, a state, a country, a name, a date or a code on its own is left, wherever it is", () => {
+  const kept = [
+    "Shipping to Covina, California, United States on 12/27.",
+    "Our office in Covina, California opens December 2027; the 737 leaves at 12:27.",
+    "Weather for 91723: sunny. Jane Q Doe wrote a review.",
+    "Dezember 2027, décembre 2027, diciembre de 2027, dicembre 2027, dezembro de 2027, december 2027",
+    "2027-12, 12/2027, 12-27, Dec '27",
+    "Order total 737.00, code 737",
+    "Your card ending in 1111 was charged.",
+    "California",
+    "United States",
+    `Billing questions? Write to us any time.${" ".repeat(LABEL_REACH.billing)}Covina`,
+    `CVV is the code on the back of the card, and we never store it. ${"x".repeat(LABEL_REACH.code)} 737`,
+    "cvv 1234 737",
+    "Expires 1 Dec 2027 at noon",
+  ];
+  for (const text of kept) assert.equal(scrub(text), text, text);
+  assert.deepEqual(scrub({ store: { city: "Covina", state: "California", country: "United States", opened: "2027-12" }, code: 737 }), { store: { city: "Covina", state: "California", country: "United States", opened: "2027-12" }, code: 737 });
+});
+
+test("ordinary numbers, ids, amounts, near misses and the last four digits are left as they are", () => {
   const kept = [
     "Order 1764000000123456 placed",
     "id 41111111111111112",
     "ref 341111111111111111",
     "4111 1111 1111 11112",
+    "4111 1111 1111 111",
+    "4111 1111 1111 1112",
+    "4111 1111 7 1111 1111",
+    "4111 orders, 1111 items, 1111 users and 111 days",
     "Total $4,111.11, or 4111.11 USD",
     "created 2027-12-31T23:59:59Z, due 2027/12/05",
-    "Due 12/27/2026; sent 05/12/27",
-    "Version 12.27, $12.27",
-    "pages 1227 to 1300, 12 items in 2027",
-    "export 1227 rows",
     "Card ending in 1111, **** **** **** 1111, •••• 1111",
-    "Call 737 4111, room 737",
     "timestamps 1764000000, 1764000737, 1700000000000",
-    "Authorization transactions_list_identifier",
-    JSON.stringify(Array.from({ length: 50 }, (_, i) => ({ id: 1000 + i, ts: 1764000000 + i, cents: 4111 + i }))),
+    JSON.stringify(Array.from({ length: 50 }, (_, i) => ({ id: 1000 + i, ts: 1764000000 + i, cents: 4111 + i, qty: 1 }))),
+    JSON.stringify({ a: 4111, b: 1111, c: 1111, d: 1112 }),
     "Covinas, Covinaville and Jane Q Doerr",
+    `sha256 ${"a".repeat(64)}`,
+    Array(16).fill("4").join(" v1 v2 v3 v4 v5 "),
   ];
   for (const text of kept) assert.equal(scrub(text), text, text);
-  assert.equal(scrub("A cvv field is somewhere, and far from it, after a long stretch of text with nothing in it at all, the code 737."), "A cvv field is somewhere, and far from it, after a long stretch of text with nothing in it at all, the code 737.", "a code far from its label is not taken for one");
-  assert.equal(scrub("cvv 1234 737"), "cvv 1234 737", "nor one with another number between");
 });
 
-test("between two digits of the number, at most four separators", () => {
-  const glue = (n: number) => [..."4111111111111111"].join(" ".repeat(n));
-  assert.equal(NUMBER_GLUE, 4);
-  assert.match(scrub(glue(NUMBER_GLUE)), /^\[card:card_abcdefabcdefabcd:number\]$/);
-  assert.equal(scrub(glue(NUMBER_GLUE + 1)), glue(NUMBER_GLUE + 1));
-  assert.equal(scrub("4111 1111 1111 111x1"), "4111 1111 1111 111x1", "a letter is no separator");
+test(`at most ${GROUP_GAP} characters and ${ASIDE_MAX} groups of digits aside between two groups of the number`, () => {
+  const named = (n: number) => `4111 ${Array.from({ length: n }, (_, i) => `f${i}`).join(" ")} 1111 1111 1111`;
+  assert.equal(scrub(named(ASIDE_MAX)), M("number"));
+  assert.equal(scrub(named(ASIDE_MAX + 1)), named(ASIDE_MAX + 1));
+  const apart = (n: number) => `4111${"-".repeat(n)}1111 1111 1111`;
+  assert.equal(scrub(apart(GROUP_GAP)), M("number"));
+  assert.equal(scrub(apart(GROUP_GAP + 1)), apart(GROUP_GAP + 1));
+  const tagged = (n: number) => `4111<span class="${"x".repeat(n - 22)}"></span>1111 1111 1111`;
+  assert.equal(scrub(tagged(GROUP_GAP)), M("number"), "tags count as characters");
+  assert.equal(scrub(tagged(GROUP_GAP + 1)), tagged(GROUP_GAP + 1));
 });
 
-test("a code beside the number or the expiry needs no label, and base64 is read at any offset", () => {
-  assert.equal(scrub("4111111111111111 737"), "[card:card_abcdefabcdefabcd:number] [card:card_abcdefabcdefabcd:cvv]");
-  assert.equal(scrub("737 | 12/27"), "[card:card_abcdefabcdefabcd:cvv] | [card:card_abcdefabcdefabcd:expiry]");
-  for (const prefix of ["", "a", "ab", "abc"]) {
-    const blob = Buffer.from(`${prefix}{"pan":"4111 1111 1111 1111"}`).toString("base64");
-    assert.equal(scrub(`token=${blob}&x=1`), "token=[card:card_abcdefabcdefabcd:number]&x=1", prefix);
+test("scrubbed JSON still parses: a detail in a number's place becomes a quoted marker, and a number across values takes the smallest value around it", () => {
+  assert.equal(scrub("[4111111111111111]"), `["${M("number")}"]`);
+  assert.equal(scrub('{"pan": 4111111111111111, "cvc": 737}'), `{"pan": "${M("number")}", "cvc": "${M("cvv")}"}`);
+  assert.equal(scrub('{"card":[4111,1111,1111,1111],"ok":true}'), `{"card":["${M("number")}"],"ok":true}`);
+  // A number running from one value into another: the object that holds both goes.
+  assert.equal(scrub('{"a":{"x":4111,"y":[1111],"z":"1111 1111"},"c":1}'), `{"a":"${M("number")}","c":1}`);
+  assert.equal(scrub('{"k":"x","4111":"1111 1111 1111"}'), `{"k":"x","4111":"${M("number")}"}`, "never the whole text");
+  assert.equal(scrub('[4111, "1111 1111", 1111, 5]'), `["${M("number")}", 5]`);
+  assert.equal(scrub('[4111, "1111 1111", "1111", 5]'), `["${M("number")}", "${M("number")}", "${M("number")}", 5]`);
+  const answer = JSON.stringify({ charged: true, card: { number: "4111 1111 1111 1111", exp_month: 12, exp_year: 2027, cvv: 737 }, billing: { name: "Jane Q Doe", zip: 91723 }, id: 1764000000, amount: 41.11 });
+  const once = JSON.parse(scrub(answer)) as Record<string, Record<string, unknown>>;
+  assert.deepEqual(once.card, { number: M("number"), exp_month: M("exp_month"), exp_year: M("exp_year"), cvv: M("cvv") });
+  assert.deepEqual(once.billing, { name: M("billing_name"), zip: M("billing_zip") });
+  assert.deepEqual([once.id, once.amount, once.charged], [1764000000, 41.11, true], "the rest untouched");
+  // As the model reads it: the tool result serialised, the answer a string inside it.
+  const result = JSON.parse(scrub(JSON.stringify({ status: 200, body: answer }))) as { body: string };
+  assert.deepEqual(JSON.parse(result.body), once);
+  for (const text of ['[4111, 1111, 1111, 1111, 737, "12/27"]', '{"n":[4111111111111111],"cvc":[737],"exp":[12,2027]}', '"[4111111111111111]"', '{"a":"x, 4111111111111111, y"}', JSON.stringify({ body: "[4111, 1111, 1111, 1111]" }), '[{"v":4111},{"v":1111},{"v":1111},{"v":1111}]']) {
+    const out = scrub(text);
+    assert.ok(parses(out) && !NUMBER(out), `${text}: ${out}`);
   }
-  const url = Buffer.from("Jane Q Doe, Covina").toString("base64url");
-  assert.match(scrub(`https://shop.test/r/${url}`), /^https:\/\/shop\.test\/r\/\[card:card_abcdefabcdefabcd:billing_name\]$/);
+  assert.equal(scrub(4111111111111111), M("number"), "a bare number value");
 });
 
-test("every card known is scrubbed, each with its own marker; a billing value that is the seller's own name is not", () => {
-  const seller = cardScrubber([{ id: "card_aaaaaaaaaaaaaaaa", secret: { ...card.secret, billing: { name: "Laso Finance", city: "Covina" } } }], { skip: ["Laso Finance"] }) as (value: unknown) => string;
-  assert.equal(seller("Laso Finance, Covina"), "Laso Finance, [card:card_aaaaaaaaaaaaaaaa:billing_city]");
-  assert.equal(scrub("4111111111111111 and 378282246310005"), "[card:card_abcdefabcdefabcd:number] and [card:card_fedcbafedcbafedc:number]");
+test("every card known is scrubbed with its own marker, and a scrubbed text scrubs to itself", () => {
+  assert.equal(scrub("4111111111111111 and 378282246310005"), `${M("number")} and ${M("number", amex.id)}`);
+  const once = scrub("Card 4111 1111 1111 1111, exp 12/27, cvv 737, Jane Q Doe");
+  assert.equal(scrub(once), once);
   assert.equal(cardScrubber([])("4111111111111111"), "4111111111111111");
 });
 
 test("a 100,000-character answer is scrubbed of five cards in well under a second", () => {
   const five = [1, 2, 3, 4, 5].map((i) => ({ id: `card_${"abcdef"[i]!.repeat(16)}`, secret: { number: `4${String(i).repeat(15)}`, expMonth: String(i).padStart(2, "0"), expYear: `20${30 + i}`, cvv: `${600 + i}`, billing: { name: `Jane Doe the ${"First Second Third Fourth Fifth".split(" ")[i - 1]}`, line_1: `${400 + i} N Barranca Avenue`, city: "Covina", zip: `9172${i}` } } }));
   const many = cardScrubber(five) as (value: unknown) => string;
-  const prose = "The quick brown fox jumps over 12 lazy dogs on 2026-12-05 at 17:00, order 98765432101234, total 41.11 USD. ".repeat(1000).slice(0, 99_900);
+  const prose = "The quick brown fox jumps over 12 lazy dogs on 2026-12-05 at 17:00, order 98765432101234, total 41.11 USD. ".repeat(1000).slice(0, 100_000);
   const json = JSON.stringify(Array.from({ length: 1200 }, (_, i) => ({ id: i, ts: 1764000000 + i, amount: 4111.11 + i, sku: `SKU-${i}-AB`, note: "Product name here" }))).slice(0, 100_000);
-  const tags = "<div class=\"row\"><span>Item</span><span>12</span><span>2027</span></div>".repeat(1500).slice(0, 100_000);
+  const tags = '<div class="row"><span>Item</span><span>12</span><span>2027</span></div>'.repeat(1500).slice(0, 100_000);
   const encoded = Buffer.from(prose).toString("base64").slice(0, 100_000);
-  for (const text of [prose, json, tags, encoded]) {
+  const time = (text: string) => {
     const started = performance.now();
-    assert.ok(many(text) === text, "nothing to scrub");
-    assert.ok(performance.now() - started < 1_000, `${Math.round(performance.now() - started)} ms`);
+    const out = many(text);
+    return { out, ms: performance.now() - started };
+  };
+  // Digits in names may stand between groups: a near miss among many of them still fails fast.
+  const names = ` 4 ${"x11 ".repeat(30)}`.repeat(1000).slice(0, 100_000);
+  for (const text of [prose, json, tags, encoded, names]) {
+    const { out, ms } = time(text);
+    assert.ok(out === text, "nothing to scrub");
+    assert.ok(ms < 1_000, `${Math.round(ms)} ms`);
   }
-  const leaky = `${prose} 4222222222222222, cvv 602, Feb 2032, Jane Doe the Second`;
-  assert.equal(many(leaky).slice(prose.length), " [card:card_cccccccccccccccc:number], cvv [card:card_cccccccccccccccc:cvv], [card:card_cccccccccccccccc:expiry], [card:card_cccccccccccccccc:billing_name]");
+  const blocks = five.map((c, i) => ` ${c.secret.number.replace(/(\d{4})/g, "$1 ").trim()}, cvv ${600 + i + 1}, ${["Jan", "Feb", "Mar", "Apr", "May"][i]} ${c.secret.expYear}, ${c.secret.billing.name} `);
+  const step = Math.floor(prose.length / 5);
+  const leaky = blocks.map((b, i) => prose.slice(i * step, (i + 1) * step - b.length) + b).join("");
+  assert.equal(leaky.length, 100_000);
+  const { out, ms } = time(leaky);
+  assert.ok(ms < 1_000, `${Math.round(ms)} ms`);
+  for (const c of five) {
+    for (const field of ["number", "cvv", "expiry", "billing_name"]) assert.ok(out.includes(`[card:${c.id}:${field}]`), `${c.id} ${field}`);
+    assert.ok(!out.includes(c.secret.number.slice(0, 4) + " " + c.secret.number.slice(4, 8)), c.id);
+  }
 });

@@ -110,12 +110,34 @@ every page, API response and email the agent reads, and what it writes back.
 
 What the model never sees is a seat's secrets. A skill names a secret by reference in a request header, the runtime
 fills in the value on the way out, and scrubs it from every response, work log and delivery ([MCP connectors and secrets
-by reference](../products/connectors.md)). A prepaid card the agent buys is used the same way, by reference. If a
-merchant sends any of the card's details back, at checkout or in any later answer, the runtime removes them before the
-agent reads the answer and before it reaches the work log, the delivery or the report. That covers the number in any
-grouping, the expiry, the security code where it is labelled or next to the number, and the billing name and address,
-whether sent as plain text or encoded. The last four digits are not removed: merchants print them, and they are how one
-card is told from another.
+by reference](../products/connectors.md)). A prepaid card the agent buys is used the same way, by reference.
+
+When a merchant sends a card's details back, at checkout or in any later answer, the runtime replaces them with a
+marker that names the card and the field, such as `[card:card_…:number]`. It does so before the agent reads the answer
+and before the answer reaches the work log, the delivery or the report, for every card the agent holds for you:
+
+- **The number** is removed wherever it appears in a result. It is found by its digits in order, in groups with at
+  most 128 characters between them. Those characters may be anything but digits, apart from up to four runs of digits
+  that are part of a field's name or a tag's attribute (`n2`, `maxlength="4"`), so a number split across form fields
+  or JSON fields is found too. It is found as plain text, URL-encoded once or twice, JSON- or HTML-escaped, in other digit
+  forms such as full-width digits, with invisible characters between its digits, and inside base64 or hex that decodes
+  to text.
+- **The expiry, the security code and each billing value** (name, address lines, city, state, postcode, country) are
+  removed only in the card's context: within 512 characters of the number, or right after a label that names them,
+  such as "CVV", "expiry", "billing address" or "cardholder", in English, German, French, Spanish, Italian, Portuguese
+  or Dutch. A city, a country, a date or a three-digit number on its own is left as it is.
+
+An answer that was valid JSON is still valid JSON after the markers go in. This applies to work done from the first
+release after version 0.1.0 (a desk states its version in its agent card). Work logs and reports written before then
+are hash-chained, so they are not changed.
+
+Three things are not covered:
+
+- **A merchant's file in binary or compressed form**, such as a PDF receipt or a gzip download, even when it arrives
+  as base64.
+- **A workroom hire's command output and delivered files.** A hire with a workroom is offered no card tools, and its
+  record keeps what its commands print unchanged, beside the hash that lets you check it.
+- **The last four digits.** Merchants print them, and they are how one card is told from another.
 
 ## What leaves the enclave
 

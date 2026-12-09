@@ -11,6 +11,7 @@ import { canonical } from "@shippedcalls/sdk";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import type { Agent } from "../src/agents.ts";
+import type { CardDesk, CardSecret } from "../src/buy.ts";
 import { USDG } from "../src/chain.ts";
 import { configWith, DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave } from "../src/enclave.ts";
@@ -29,14 +30,14 @@ import { openRuns } from "../src/runs.ts";
 import { boot } from "../src/server.ts";
 import { openStore, type TaskRow } from "../src/store.ts";
 import type { ToolSpec } from "../src/tools.ts";
-import { transcript as openTranscript } from "../src/transcript.ts";
+import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { createWorker, workerSettings, type SkillSet } from "../src/worker.ts";
 import { workroomFiles, type WorkroomFiles } from "../src/workroom/files.ts";
 import { CHECKS_RESERVE, EVIDENCE, stoppedWhile } from "../src/workroom/wording.ts";
 import { shellSettings, workrooms, type Launcher, type WorkroomsOptions } from "../src/workroom/launcher.ts";
 import { WorkroomLost } from "../src/workroom/protocol.ts";
 import { classify, CLOSED_WHEN_SEALED, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, OUTBOUND_CLOSED, sealing, shellTool, SHOWN_MAX, viewOf } from "../src/workroom/tool.ts";
-import { context, fakeChains, hirer as client, publicDns, seller } from "./tool-world.ts";
+import { context, fakeChains, heldCard, hirer as client, publicDns, seller } from "./tool-world.ts";
 import { fakeLauncher, type Command } from "./workroom-fake.ts";
 
 /** A test waits on its workroom's events; one that never comes fails it here instead of hanging the suite. */
@@ -92,9 +93,10 @@ interface WorkerOptions {
   seen?: string[];
   env?: Record<string, string>;
   clock?: () => number;
+  cards?: CardDesk;
 }
 
-function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLauncher(), rooms: roomOptions = {}, skills, seen = [], env = {}, clock }: WorkerOptions = {}) {
+function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLauncher(), rooms: roomOptions = {}, skills, seen = [], env = {}, clock, cards }: WorkerOptions = {}) {
   const shellDir = mkdtempSync(join(tmpdir(), "sa-shell-"));
   dirs.push(shellDir);
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(shell ? { SA_SHELL: "1", SA_SHELL_DIR: shellDir } : {}), ...env });
@@ -121,6 +123,7 @@ function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLaunc
     workrooms: rooms,
     files,
     ...(clock ? { clock } : {}),
+    ...(cards ? { cards } : {}),
   });
   return { worker, logs, rooms, seen, files };
 }
@@ -357,6 +360,45 @@ test("a workroom hire's requests carry no web search, web fetch or MCP server fr
     assert.equal((request as { mcp_servers?: unknown[] }).mcp_servers, undefined);
     assert.doesNotMatch(JSON.stringify(request.tools), /mcp_toolset/);
   }
+});
+
+const SECRET: CardSecret = { number: "4111111111111111", expMonth: "12", expYear: "2027", cvv: "737", billing: { name: "Jane Q Doe", city: "Covina" } };
+
+test("a workroom hire is offered no card tools from its first request, though its agent holds a card for the client; the same job without one is", BOUNDED, async () => {
+  const sent: Record<string, MessageCreateParamsBase[]> = {};
+  for (const workroom of [false, true]) {
+    const w = await world();
+    agentIn(w, "1", { get: async () => ({ state: "in_progress" }), deliver: async () => ({ tx: { hash: "0x" } }), evidence: async () => ({ tx: { hash: "0x" } }) });
+    taskIn(w, "1", { product: "job", jobId: "77", workroom });
+    const card = heldCard(w, "1", client, SECRET);
+    const m = model((n) => (n === 0 && workroom ? [use("shell", { command: "ls /in" })] : [deliver()]));
+    await workerIn(w, m.driver, { cards: card.desk }).worker.tick();
+    sent[String(workroom)] = m.requests;
+  }
+  const cardTools = (request: MessageCreateParamsBase) => toolNames(request).filter((n) => n === "buy_card" || n === "card_status");
+  assert.deepEqual(cardTools(sent.false![0]!), ["buy_card", "card_status"]);
+  assert.ok(sent.true!.length >= 2);
+  for (const request of sent.true!) assert.deepEqual(cardTools(request), []);
+});
+
+test("the card scrubber leaves a workroom's results alone: a card number a command prints stays in the record as printed, and every hash still verifies", BOUNDED, async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  const card = heldCard(w, "1", client, SECRET);
+  const printed = Buffer.from("Card 4111 1111 1111 1111, exp 12/27, cvv 737, Jane Q Doe, Covina\n");
+  const m = model((n) => (n === 0 ? [use("shell", { command: "cat /in/receipt.txt" })] : [deliver()]));
+  await workerIn(w, m.driver, { cards: card.desk, launcher: fakeLauncher({ run: () => ({ stdout: printed }) }) }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const report = JSON.parse(task.report!) as { transcript: { type: string; name?: string; output?: { stdout: { head: string; headSha256: string; sha256: string } } }[] };
+  for (const lines of [linesOf(w, id), report.transcript]) {
+    const stdout = lines.find((l) => l.type === "tool_result" && l.name === "shell")!.output!.stdout as { head: string; headSha256: string; sha256: string };
+    assert.deepEqual(Buffer.from(stdout.head, "base64"), printed);
+    assert.deepEqual([sha(Buffer.from(stdout.head, "base64")), stdout.sha256], [stdout.headSha256, sha(printed)]);
+  }
+  assert.equal(verifyLines(report.transcript as never), null, "the work log still chains");
 });
 
 test("a seat never gets the shell, with the shell on and terms that would otherwise ask for it", BOUNDED, async () => {

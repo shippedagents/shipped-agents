@@ -25,8 +25,8 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { createWorker, FUNDING_PER_PASS, paybackOf, payoutOf, runPrompt, workerSettings, type SkillSource } from "../src/worker.ts";
-import { publicDns, shownOn } from "./tool-world.ts";
-import { cardDesk, cardSettings, type CardRecord, type CardSecret } from "../src/buy.ts";
+import { heldCard, publicDns, shownOn } from "./tool-world.ts";
+import type { CardSecret } from "../src/buy.ts";
 import { envelopeOf } from "../src/envelope.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
@@ -1509,20 +1509,12 @@ test("a seat's run pays only what is left of the month's allowance, and a job's 
 });
 
 /** A ready card held for `agentId` and the test's client, sealed in the world's data folder as the card desk keeps it. */
-function heldCard(w: World, agentId: string, secret: CardSecret) {
-  const id = "card_00112233aabbccdd";
-  const record: CardRecord = { id, seller: "laso", sellerCardId: "laso_1", agentId, client, scope: "task:earlier", ledgerSeq: 1, merchant: "Acme Cloud", host: "api.merchant.test", purpose: "Hosting", face: "10000000000000000000", balance: "10000000000000000000", balanceAt: 0, status: "ready", last4: secret.number.slice(-4), expires: `${secret.expMonth}/${secret.expYear}`, uses: 0, createdAt: Math.floor(Date.now() / 1000), note: null };
-  mkdirSync(join(w.dir, "cards"), { recursive: true });
-  writeFileSync(join(w.dir, "cards", `${id}.sealed`), w.enclave.sealer.seal(Buffer.from(JSON.stringify({ record, secret })), `card:${id}`));
-  return { id, desk: cardDesk({ account: privateKeyToAccount(generatePrivateKey()), chains: w.chains as never, dataDir: w.dir, sealer: w.enclave.sealer, settings: cardSettings({ SA_CARD_SELLER: "laso" }) }) };
-}
-
 test("a card used in one call and echoed back in a later one is in none of the task's record: the model's view, the work log, the delivery, the released report and its public envelope", async () => {
   const w = await world();
   agentIn(w, "7");
   const id = taskIn(w, "7");
   const secret: CardSecret = { number: "4111111111111111", expMonth: "12", expYear: "2027", cvv: "737", billing: { name: "Jane Q Doe", line_1: "440 N Barranca Avenue", city: "Covina", state: "CA", zip: "91723", country: "US" } };
-  const card = heldCard(w, "7", secret);
+  const card = heldCard(w, "7", client, secret);
   const leaks = ["4111111111111111", "4111 1111 1111 1111", "4111%201111%201111%201111", "12/27", "12%2F27", "December 2027", "cvv: 737", "Jane Q Doe", "Jane%20Q%20Doe", "440 N Barranca Avenue", "Covina", "91723", Buffer.from("4111 1111 1111 1111").toString("base64")];
   const echo = leaks.join(" | ");
   const transport = async (request: Request) => {

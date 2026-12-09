@@ -526,8 +526,8 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
 
     /**
      * Scrubs the details of every card that ever became usable for one agent and client from whatever the task records
-     * or shows: answers, errors, tool results, its work log and its delivery. It takes in a card bought mid-task the
-     * next time it runs. A billing value that is only the seller's own name is left: the desk names the seller itself.
+     * or shows: answers, errors, tool results, its work log and its delivery (src/card-scrub.ts says what and where).
+     * It takes in a card bought mid-task the next time it runs.
      */
     scrubber(who: { agentId: string; client: Address }) {
       let known = "";
@@ -540,7 +540,7 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
             const secret = secrets.get(c.id) ?? read(c.id).secret;
             if (secret) secrets.set(c.id, secret);
             return secret ? [{ id: c.id, secret }] : [];
-          }), { skip: [shop.name] });
+          }));
           known = ids;
         }
         return scrub(value);

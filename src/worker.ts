@@ -31,7 +31,7 @@ import { outcomeOf, type Outcome, type Store, type TaskRow } from "./store.ts";
 import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable, WorkroomPart } from "./envelope.ts";
-import type { CheckRecord, Line } from "./lines.ts";
+import type { CheckRecord, Line, Step } from "./lines.ts";
 import { checksKey, shellSettings, type ShellSettings, type Workrooms } from "./workroom/launcher.ts";
 import type { WorkroomFiles } from "./workroom/files.ts";
 import { WorkroomLost, WorkroomRefused, type Workroom } from "./workroom/protocol.ts";
@@ -208,15 +208,25 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
   // Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now.
   const scrubberOf = (task: TaskRow) => (task.product === "seat" ? secretsOf(task.agent_id) : null);
+  const cardScrubOf = (task: TaskRow) => cards?.scrubber({ agentId: task.agent_id, client: getAddress(task.client) }) ?? identity;
   /**
    * Everything a task records or shows goes through this: a seat's secrets, then the details of every card its agent
-   * holds for the client, whichever call of the task, or of an earlier one, used them.
+   * holds for the client, whichever call of the task, or of an earlier one, used them. Never a workroom's results: the
+   * record keeps a command's output beside its sha256, and a rewrite would break the check.
    */
   const scrubOf = (task: TaskRow, secrets = scrubberOf(task)) => {
-    const card = cards?.scrubber({ agentId: task.agent_id, client: getAddress(task.client) }) ?? identity;
-    return (value: unknown) => card(secrets ? secrets.redact(value) : value);
+    const card = cardScrubOf(task);
+    return (value: unknown, tool?: string) => {
+      const kept = secrets ? secrets.redact(value) : value;
+      return tool === "shell" ? kept : card(kept);
+    };
   };
-  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: scrubOf(task, secrets), onRecover: (message) => log(`task ${task.id}: ${message}`, "warn") });
+  const WORKROOM_LINES = new Set(["workroom", "archive", "checks", "workroom_closed"]);
+  const ofWorkroom = (step: Step) => WORKROOM_LINES.has(step.type) || ((step.type === "tool_call" || step.type === "tool_result") && step.name === "shell");
+  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => {
+    const scrub = scrubOf(task, secrets);
+    return openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: (step) => scrub(step, ofWorkroom(step as Step) ? "shell" : undefined), onRecover: (message) => log(`task ${task.id}: ${message}`, "warn") });
+  };
 
   /**
    * A seat's stored secret values, for scrubbing, and its MCP tokens. A token read during the run joins the scrubbed
@@ -845,7 +855,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         notice: (text: string) => void store.tasks.update(task.id, { notice: text }),
         chains,
         vault,
-        ...(cards ? { cards } : {}),
+        // A workroom hire is offered no card tools, as it is offered no server-side tool: its record keeps what its
+        // commands print as bytes beside their hash, which a scrub could not touch.
+        ...(cards && !roomy ? { cards } : {}),
+        scrub: cardScrubOf(task),
         ...(payer ? { payer } : {}),
         // A commissioned run's report goes to the product's team, so what it states is checked against its record first.
         // A scripted desk's report is the script's, canned and labelled so: there is no model's reading to check. A

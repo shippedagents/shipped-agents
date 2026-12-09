@@ -214,17 +214,19 @@ test("a card is used by reference toward its merchant only, and comes back redac
 /** Each detail of the card the mock issues, in the spellings a merchant may send it back in. */
 const ECHOED = ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111", "4111 111111 111111", "12/27", "12/2027", "2027-12", "December 2027", "cvv: 737", "Security Code 737", "440 N Barranca Avenue", "#4496", "Covina", "91723"];
 const html = (text: string) => [...text].map((ch) => (/[A-Za-z0-9]/.test(ch) ? ch : `&#${ch.codePointAt(0)};`)).join("");
+const ENCODINGS = [(t: string) => t, encodeURIComponent, (t: string) => encodeURIComponent(t).replace(/%20/g, "+"), html, (t: string) => Buffer.from(t).toString("base64")];
 /** The same, as sent, URL-encoded, form-encoded, as HTML entities and in base64: none of them may come back. */
-const LEAKS = ECHOED.flatMap((text) => [text, encodeURIComponent(text), encodeURIComponent(text).replace(/%20/g, "+"), html(text), Buffer.from(text).toString("base64")]);
+const LEAKS = ECHOED.flatMap((text) => ENCODINGS.map((encode) => encode(text)));
 const leaksIn = (text: string) => [...new Set(LEAKS.filter((leak) => text.toLowerCase().includes(leak.toLowerCase())))];
-const echo = LEAKS.join(" | ");
+/** Each detail as a merchant prints it, in the card's block beside its number, in each encoding. */
+const echo = ECHOED.flatMap((text) => ENCODINGS.map((encode) => encode(`Card 4111 1111 1111 1111: ${text}`))).join(" | ");
 
 test("a card used in one call and echoed in a later one, by any host, in an answer, a redirect, an error or a 402, comes back scrubbed", async () => {
   const laso = mockLaso({
     merchant: (request) => {
       const path = new URL(request.url).pathname;
       if (path === "/v1/receipt") return new Response(JSON.stringify({ receipt: echo, card: { number: NUMBER, exp_month: 12, exp_year: 2027, cvc: 737, billing: { line_1: "440 N Barranca Avenue", zip: 91723 } } }), { headers: { "content-type": "application/json" } });
-      if (path === "/v1/redirect") return new Response(null, { status: 302, headers: { location: `https://api.merchant.test/v1/done?card=${encodeURIComponent(LEAKS.filter((l) => /^[\x21-\x7e]+$/.test(l)).join(","))}` } });
+      if (path === "/v1/redirect") return new Response(null, { status: 302, headers: { location: `https://api.merchant.test/v1/done?card=${encodeURIComponent(echo)}` } });
       if (path === "/v1/broken") throw new Error(`upstream refused card ${echo}`);
       if (path === "/v1/paid") {
         // A 402 the agent does not pay: no skill of its lists this payee, so the 402 itself is the answer it reads.

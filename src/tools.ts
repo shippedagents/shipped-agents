@@ -112,6 +112,11 @@ export interface ToolContext {
   vault?: Pick<Vault, "reveal">;
   /** The desk's card buyer; without it there is no buy_card. */
   cards?: CardDesk;
+  /**
+   * The task's card scrubber, for a task offered no card tools too (a workroom hire): a card the agent holds for the
+   * client from another task is scrubbed from what its calls bring back all the same. The card desk's own otherwise.
+   */
+  scrub?: (value: unknown) => unknown;
   /** Tells the client something about how the task runs, in words the client reads. */
   notice?: (text: string) => void;
   payer?: Payer;
@@ -251,7 +256,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   const registry = (ctx.chains ?? chainsOf(ctx.reads))?.registry ?? chainRegistry();
   const who = { agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client };
   // Every card the agent holds for this client, whichever call opened it, is scrubbed from what any call brings back.
-  const cardScrub = ctx.cards?.scrubber(who) ?? ((value: unknown) => value);
+  const cardScrub = ctx.scrub ?? ctx.cards?.scrubber(who) ?? ((value: unknown) => value);
 
   const writers = new Map<number, WalletClient | null>();
   /** The clients of a chain, or null when it is not connected. */
