@@ -8,8 +8,9 @@
 import { formatUnits, type Hash } from "viem";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
-import type { Line, Step } from "../../src/lines.ts";
+import type { Line } from "../../src/lines.ts";
 import { usageOf } from "../../src/prices.ts";
+import { exchangesOf, type Exchange } from "../../src/exchanges.ts";
 import { checkReport, evidenceOf, type Evidence } from "../../src/reportcheck.ts";
 import { BASE, chainName, chainRegistry, USDC_BASE } from "../../src/chains.ts";
 import { amountOf } from "../sweep.ts";
@@ -105,55 +106,7 @@ export function accountFor(starts: readonly StartRun[], ledger: readonly Paid[])
 export const paymentsOf = (placed: readonly Placed[]): (Payment & { start: number; attempt: string | null })[] =>
   placed.map((p) => ({ mark: p.desk?.mark ?? "commissioned", product: p.desk?.product ?? null, chainId: BASE, amount: p.entry.amount, asset: USDC_BASE, to: p.entry.payee, via: p.desk?.via ?? null, purpose: p.desk?.purpose ?? "", tx: p.entry.tx, status: p.entry.status, start: p.start, attempt: p.attempt }));
 
-/** One request a start made and what came back, read from its transcript. */
-export interface Exchange {
-  n: number;
-  method: string;
-  url: string;
-  /** The product's answer; 402 for a payment the run did not make. Null when nothing came back. */
-  status: number | null;
-  contentType: string | null;
-  body: string | null;
-  paid: { amount: string; to: string; status: string; tx: string | null } | null;
-  /** Why the run did not pay what a 402 asked. */
-  refused: string | null;
-  asked: string[];
-  /** The code of a request that got no answer from the product. */
-  error: string | null;
-  detail: string | null;
-}
-
-type Output = { status?: unknown; contentType?: unknown; body?: unknown; paid?: { amount?: string; to?: string; status?: string; tx?: string | null } | null; refused?: unknown; asked?: string[]; error?: unknown; detail?: unknown; answer?: { status?: number; body?: string | null; contentType?: string | null } };
-
-export function exchangesOf(lines: readonly (Step | Line)[]): Exchange[] {
-  const calls = new Map<string, { method: string; url: string }>();
-  const out: Exchange[] = [];
-  for (const line of lines) {
-    if (line.type === "tool_call" && line.name === "http_request") {
-      const input = (line.input ?? {}) as { method?: string; url?: string };
-      calls.set(line.id, { method: (input.method ?? "GET").toUpperCase(), url: input.url ?? "" });
-    }
-    if (line.type !== "tool_result" || line.name !== "http_request") continue;
-    const call = calls.get(line.id);
-    if (!call) continue;
-    const o = (line.output ?? {}) as Output;
-    const waiting = !line.ok && o.error === "waiting_for_funds";
-    const text = (v: unknown) => (typeof v === "string" ? v : null);
-    out.push({
-      n: out.length + 1,
-      ...call,
-      status: line.ok ? (typeof o.status === "number" ? o.status : null) : waiting ? 402 : null,
-      contentType: line.ok ? text(o.contentType) : (o.answer?.contentType ?? null),
-      body: line.ok ? text(o.body) : (o.answer?.body ?? null),
-      paid: line.ok && o.paid ? { amount: String(o.paid.amount ?? ""), to: String(o.paid.to ?? ""), status: String(o.paid.status ?? ""), tx: o.paid.tx ?? null } : null,
-      refused: line.ok ? text(o.refused) : null,
-      asked: o.asked ?? [],
-      error: line.ok ? null : String(o.error ?? "error"),
-      detail: line.ok ? null : text(o.detail),
-    });
-  }
-  return out;
-}
+export { exchangesOf, type Exchange } from "../../src/exchanges.ts";
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 

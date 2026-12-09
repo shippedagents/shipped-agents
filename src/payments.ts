@@ -314,19 +314,24 @@ export const offerKey = (offer: Offer) => canonical({ scheme: offer.scheme, netw
  * nothing.
  */
 export function shapeProblem(offer: Offer, pinned: (chainId: number, asset: Address) => (Domain & { symbol: string }) | null): string | null {
-  if (offer.scheme !== "exact") return `the ${offer.scheme} scheme is not accepted, only exact`;
+  return shapeOf(offer, pinned)?.why ?? null;
+}
+
+/** Why an offer cannot be signed, as one of the kinds a report can name: its scheme, its network, its token, or its terms. */
+export function shapeOf(offer: Offer, pinned: (chainId: number, asset: Address) => (Domain & { symbol: string }) | null): { kind: "scheme" | "network" | "token" | "terms"; why: string } | null {
+  if (offer.scheme !== "exact") return { kind: "scheme", why: `the ${offer.scheme} scheme is not accepted, only exact` };
   const chainId = chainOfOffer(offer);
-  if (chainId === null) return `${offer.network} is not a network the agent pays on`;
-  if (!isAddress(offer.asset) || !isAddress(offer.payTo)) return "it names no valid asset or payee";
+  if (chainId === null) return { kind: "network", why: `${offer.network} is not a network the agent pays on` };
+  if (!isAddress(offer.asset) || !isAddress(offer.payTo)) return { kind: "terms", why: "it names no valid asset or payee" };
   const method = offer.extra?.assetTransferMethod;
-  if (method !== undefined && method !== "eip3009") return `it asks for a ${String(method)} transfer, which can grant an allowance; only EIP-3009 authorizations are signed`;
+  if (method !== undefined && method !== "eip3009") return { kind: "terms", why: `it asks for a ${String(method)} transfer, which can grant an allowance; only EIP-3009 authorizations are signed` };
   const flow = offer.extra?.paymentFlow;
-  if (flow !== undefined && flow !== "authorization") return `the ${String(flow)} payment flow is not accepted`;
+  if (flow !== undefined && flow !== "authorization") return { kind: "terms", why: `the ${String(flow)} payment flow is not accepted` };
   const domain = pinned(chainId, getAddress(offer.asset));
-  if (!domain) return `${offer.asset} on chain ${chainId} is not an asset the agent may pay in`;
-  if (offer.extra?.name !== domain.name || offer.extra?.version !== domain.version) return `it names a signing domain other than ${domain.symbol}'s own`;
-  if (typeof offer.amount !== "string" || !/^\d+$/.test(offer.amount) || BigInt(offer.amount) === 0n) return "it asks for no valid amount";
-  if (!(Number.isInteger(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0)) return "it names no valid time for the authorization";
+  if (!domain) return { kind: "token", why: `${offer.asset} on chain ${chainId} is not an asset the agent may pay in` };
+  if (offer.extra?.name !== domain.name || offer.extra?.version !== domain.version) return { kind: "terms", why: `it names a signing domain other than ${domain.symbol}'s own` };
+  if (typeof offer.amount !== "string" || !/^\d+$/.test(offer.amount) || BigInt(offer.amount) === 0n) return { kind: "terms", why: "it asks for no valid amount" };
+  if (!(Number.isInteger(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0)) return { kind: "terms", why: "it names no valid time for the authorization" };
   return null;
 }
 
@@ -406,7 +411,15 @@ export interface Bought {
   detail: string | null;
   /** Every offer the seller's 402 made, whether or not one was paid: what the call was asked to pay. */
   offers: Offer[];
-  /** The seller's 402 itself when nothing was paid, so what it said beside its terms can be read. */
+  /** The offer the payment took, when one was made. */
+  taken?: Offer | null;
+  /** The 402's own terms as its PAYMENT-REQUIRED header gave them, decoded, and the 402 itself, when a payment was made. */
+  required?: unknown;
+  /** Why the payment could not be signed, when it was refused there. */
+  unsigned?: string | null;
+  /** Why the seller said the payment failed, when it said so. */
+  reason?: string | null;
+  /** The seller's 402 itself, so what it said beside its terms can be read, paid or not. */
   answer?: Response | null;
 }
 
@@ -428,11 +441,13 @@ const UNSENT = ["bad_url", "blocked_host", "blocked_address", "dns_failed", "bud
 export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<Bought> {
   const signerOn = (chainId: number) => b.accountOn?.(chainId) ?? b.account;
   let entry: Authorized | null = null;
+  let taken: Offer | null = null;
   let refused: string | null = null;
   let offered: Offer[] | null = null;
   let order: string[] = [];
   let unsigned: string | null = null;
   let answer: Response | null = null;
+  let required: unknown = null;
   const passed: string[] = [];
   // @x402/core drops offers on networks and schemes nothing is registered for before any policy sees them, so the
   // seller's full list is read here to explain a refusal, and ranked here, where reading a balance can wait.
@@ -442,7 +457,8 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
     const header = res.status === 402 && !offered ? res.headers.get("PAYMENT-REQUIRED") : null;
     if (header) {
       try {
-        offered = ((decodePaymentRequiredHeader(header) as unknown as { accepts?: Offer[] }).accepts ?? []).filter((o) => o && typeof o === "object");
+        required = decodePaymentRequiredHeader(header);
+        offered = ((required as { accepts?: Offer[] }).accepts ?? []).filter((o) => o && typeof o === "object");
       } catch {
         offered = [];
       }
@@ -488,6 +504,7 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
       const why = b.refusal(r as Offer);
       if (why) throw new PaymentError("offer_refused", `The seller's offer cannot be paid: ${why}.`);
       entry = b.authorize(r as Offer);
+      taken = r as Offer;
     } catch (error) {
       refused = (error as Error).message;
       return { abort: true as const, reason: refused };
@@ -525,7 +542,7 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
       throw new PaymentError((error as NetError).code, `${(error as Error).message} The signed payment was never sent, so nothing was paid.`);
     }
     if (refused) return { res: null, entry: null, refused, detail: null, offers: (offered as Offer[] | null) ?? [], answer };
-    if (unsigned) return { res: null, entry: null, refused: `${sentence(unsigned)}. Nothing was paid.`, detail: null, offers: (offered as Offer[] | null) ?? [], answer };
+    if (unsigned) return { res: null, entry: null, refused: `${sentence(unsigned)}. Nothing was paid.`, detail: null, offers: (offered as Offer[] | null) ?? [], answer, unsigned };
     const seen = offered as Offer[] | null;
     const reasons = seen ? seen.map((o) => `${label(o)}: ${b.refusal(o) ?? "payable, but the payment could not be signed"}`) : passed;
     if (reasons.length) return { res: null, entry: null, refused: `None of the seller's offers can be paid: ${reasons.join("; ")}.`, detail: null, offers: (offered as Offer[] | null) ?? [], answer };
@@ -550,7 +567,8 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   const sent = b.book.status(paying.seq).sent;
   if (hash && sameNetwork && sent && "authorization" in sent && !sent.tx) b.book.sent(paying.seq, { authorization: sent.authorization, tx: hash });
   const outcome = await resolved(paying);
-  if (b.book.status(paying.seq).status === "settled") return { res, entry: paying, refused, detail: "Settled.", offers: (offered as Offer[] | null) ?? [] };
+  const took = { taken: taken as Offer | null, required, answer: answer as Response | null, reason: settled && !settled.success && settled.errorReason && settled.errorReason !== "settlement_pending" ? String(settled.errorReason).slice(0, 120) : null };
+  if (b.book.status(paying.seq).status === "settled") return { res, entry: paying, refused, detail: "Settled.", offers: (offered as Offer[] | null) ?? [], ...took };
   const detail = settled?.success ? `The seller reports it settled, and the chain does not show it yet. ${outcome.detail}` : settled?.errorReason === "settlement_pending" ? `The seller is still settling. ${outcome.detail}` : settled ? `The seller reports the payment failed (${String(settled.errorReason ?? "no reason").slice(0, 80)}). ${outcome.detail}` : `The seller did not say whether it settled. ${outcome.detail}`;
-  return { res, entry: paying, refused, detail, offers: (offered as Offer[] | null) ?? [] };
+  return { res, entry: paying, refused, detail, offers: (offered as Offer[] | null) ?? [], ...took };
 }

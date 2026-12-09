@@ -185,7 +185,7 @@ export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcr
     }
   }
   transcript.add({ type: "tool_result", id, name: spec.name, ok: result.ok, output: result.output });
-  return result.ok && spec.view ? { ok: true, output: spec.view(result.output) } : result;
+  return spec.view ? { ok: result.ok, output: spec.view(result.output) } : result;
 }
 
 export const toolsFor = (specs: ToolSpec[], research: boolean): BetaToolUnion[] => [
@@ -508,7 +508,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     async function recovered(use: { id: string; name: string; input: unknown }) {
       const logged = run.transcript.lines().findLast((l) => l.type === "tool_result" && l.id === use.id);
       const spec = specs.get(use.name);
-      if (logged && logged.type === "tool_result") return reply(logged.ok && spec?.view ? spec.view(logged.output) : logged.output, !logged.ok);
+      if (logged && logged.type === "tool_result") return reply(spec?.view ? spec.view(logged.output) : logged.output, !logged.ok);
       const parsed = spec?.input.safeParse(use.input);
       let output: unknown = { interrupted: true, note: "This call was cut off by a restart and was not repeated. It may or may not have taken effect: check before doing it again." };
       if (spec?.recover && parsed?.success) {

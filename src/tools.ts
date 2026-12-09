@@ -7,14 +7,15 @@ import { canonical, type JobsClient } from "@shippedcalls/sdk";
 import { cardView, injectCards, type CardDesk } from "./buy.ts";
 import { chainsOf, confirm, on, SendError, shortOfGas, submit, type Chains } from "./chain.ts";
 import { spending } from "./gas.ts";
-import { chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
+import { assetOf, chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
+import { numbered, type Declined, type Offered } from "./exchanges.ts";
 import { SHIPPED_API } from "./indexer.ts";
 import { DAY, type Authorized, type Ledger } from "./ledger.ts";
 import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
 import { guard, type Net } from "./net.ts";
 import type { Notebook } from "./notes.ts";
-import { chainOfOffer, offerKey, payFetch, resolve, shapeProblem, type Offer } from "./payments.ts";
+import { chainOfOffer, offerKey, payFetch, resolve, shapeOf, type Offer } from "./payments.ts";
 import { blocks, checkPayee, format, NATIVE, PAYEE_NOT_ALLOWED, PolicyError, ruleFor, usd, type AssetRule } from "./policy.ts";
 import type { Policy } from "./policy.ts";
 import { injectSecrets, type Vault } from "./secrets.ts";
@@ -136,7 +137,7 @@ export interface ToolSpec {
    * reports what the ledger, the chain or the notebook show; it never runs the call again.
    */
   recover?: (input: never, call: Call) => Promise<unknown>;
-  /** What the model reads of a result the transcript keeps whole, such as a command's raw output; the result itself by default. */
+  /** What the model reads of a result the transcript keeps whole, ok or failed; the result itself by default. */
   view?: (output: unknown) => unknown;
 }
 
@@ -155,7 +156,14 @@ export class ToolError extends Error {
 const MAX_TEXT = 100_000;
 const MAX_INTERIM = 5;
 
-const tool = <S extends z.ZodObject>(spec: { name: string; description: string; input: S; run: (input: z.infer<S>, call?: Call) => Promise<unknown>; recover?: (input: z.infer<S>, call: Call) => Promise<unknown> }): ToolSpec => spec as unknown as ToolSpec;
+const tool = <S extends z.ZodObject>(spec: { name: string; description: string; input: S; run: (input: z.infer<S>, call?: Call) => Promise<unknown>; recover?: (input: z.infer<S>, call: Call) => Promise<unknown>; view?: (output: unknown) => unknown }): ToolSpec => spec as unknown as ToolSpec;
+
+/** What the model reads of an `http_request` result, ok or not: all of it but the record's own fields. */
+export function httpView(output: unknown): unknown {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return output;
+  const { challenge: _challenge, offers: _offers, sent: _sent, ...seen } = output as Record<string, unknown>;
+  return seen;
+}
 
 const amount = z.string().regex(/^\d+(\.\d+)?$/, "a decimal amount such as 1.50");
 const iso = (unix: number) => new Date(unix * 1000).toISOString();
@@ -211,6 +219,23 @@ function requestsMade(lines: readonly Line[], skillFor: (input: { url?: unknown;
   }
   return made;
 }
+
+/** Which of a report's kinds of reason a refused payment's error is. */
+function capKind(error: unknown): Declined["kind"] {
+  const code = String((error as { code?: unknown }).code ?? "");
+  const message = String((error as Error).message ?? "");
+  if (code === "over_payment_cap" || code === "over_total_payment_cap") return "call_cap";
+  if (code === "over_job_cap" || code === "over_total_job_cap") return "task_cap";
+  if (code === "over_day_cap" || code === "over_total_day_cap") return "day_cap";
+  // A skill's caps share one code; its message says which.
+  if (code === "over_skill_cap") return /left for today/.test(message) ? "day_cap" : /left for this task/.test(message) ? "task_cap" : "call_cap";
+  if (code === "payee_not_allowed" || code === "bad_payee" || code === "payee_not_declared") return "payee";
+  if (code === "asset_not_allowed" || code === "spend_not_declared") return "token";
+  return "terms";
+}
+
+/** The kinds of reason a 402 goes unpaid, the run's own first: those say most about why this run did not pay. */
+const DECLINED_ORDER: Declined["kind"][] = ["probe", "call_cap", "task_cap", "day_cap", "payee", "token", "scheme", "network", "terms"];
 
 export function buildTools(ctx: ToolContext): ToolSpec[] {
   const { config, policy, book, account } = ctx;
@@ -309,25 +334,26 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   type Paying = Omit<Payment, "chainId" | "to" | "asset" | "value"> & { maxPay: string | null };
   const paymentOf = (offer: Offer, opts: Paying): Payment => ({ ...opts, chainId: chainOfOffer(offer)!, to: getAddress(offer.payTo), asset: getAddress(offer.asset), value: BigInt(offer.amount) });
 
-  /** Why an offer cannot be paid now: its shape, the chain, maxPay, the skill's limits and the caps. */
-  const refusalFor = (opts: Paying) => (offer: Offer): string | null => {
-    const shape = shapeProblem(offer, pinned);
+  /** Why an offer cannot be paid now, and what kind of reason that is: its shape, the chain, maxPay, the skill's limits and the caps. */
+  const declineOf = (opts: Paying) => (offer: Offer): { kind: Declined["kind"]; why: string } | null => {
+    const shape = shapeOf(offer, pinned);
     if (shape) return shape;
     const p = paymentOf(offer, opts);
-    if (!readsFor(p.chainId)) return `the runtime has no connection to ${nameOf(p.chainId)}`;
+    if (!readsFor(p.chainId)) return { kind: "network", why: `the runtime has no connection to ${nameOf(p.chainId)}` };
     const rule = ruleFor(policy, p.chainId, p.asset)!;
     if (opts.maxPay !== null) {
       // Offers are in whole units, so one is within the cap exactly when it is within the cap cut to whole units.
       const cap = unitsOf(opts.maxPay, rule.decimals).units;
-      if (p.value > cap) return `it asks for ${format(p.value, rule)}, more than the ${format(cap, rule)} maxPay you set`;
+      if (p.value > cap) return { kind: "probe", why: `it asks for ${format(p.value, rule)}, more than the ${format(cap, rule)} maxPay you set` };
     }
     try {
       authorize(p, true);
     } catch (error) {
-      return sentence((error as Error).message);
+      return { kind: capKind(error), why: sentence((error as Error).message) };
     }
     return null;
   };
+  const refusalFor = (opts: Paying) => (offer: Offer): string | null => declineOf(opts)(offer)?.why ?? null;
 
   /**
    * Offers the wallet holds enough for come first, then the cheapest in dollars (whole tokens for anything else), then
@@ -356,6 +382,24 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     return rule && value !== null ? `${format(value, rule)} on ${nameOf(chainId!)}` : `${String(offer.amount)} of ${String(offer.asset)} on ${String(offer.network)}`;
   };
 
+  /** An offer as the record keeps it: the seller's terms, with the amount in the token's own unit where the desk knows the token. */
+  const offered = (offer: Offer): Offered => {
+    const chainId = chainOfOffer(offer);
+    const asset = String(offer.asset);
+    const units = String(offer.amount);
+    const token = chainId !== null && isAddress(asset) ? (ruleFor(policy, chainId, getAddress(asset)) ?? assetOf(registry, chainId, getAddress(asset))) : undefined;
+    return {
+      amount: token && /^\d+$/.test(units) ? format(BigInt(units), token) : null,
+      units,
+      asset,
+      network: String(offer.network),
+      chain: chainId !== null && specOf(registry, chainId) ? nameOf(chainId) : null,
+      payTo: blocks(policy, String(offer.payTo)) ? null : String(offer.payTo),
+      scheme: String(offer.scheme),
+      maxTimeoutSeconds: typeof offer.maxTimeoutSeconds === "number" ? offer.maxTimeoutSeconds : null,
+    };
+  };
+
   /**
    * One request, paying at most once over x402 if the server asks. Every payment goes through the ledger first. Offers
    * the wallet can cover rank first, so when the one chosen is one it cannot, none can be paid now: the call waits for
@@ -364,6 +408,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   async function paidFetch(url: URL, init: RequestInit, opts: Paying) {
     const short = new Map<string, bigint>();
     let waiting = null as ToolError | null;
+    let wanting: Declined | null = null;
     const bought = await payFetch(url, init, {
       account,
       accountOn: walletOn,
@@ -379,6 +424,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         if (held === undefined) return authorize(paymentOf(offer, opts))!;
         const rule = ruleFor(policy, chainOfOffer(offer)!, getAddress(offer.asset))!;
         waiting = waitingForFunds(format(BigInt(offer.amount), rule), format(held, rule));
+        wanting = { kind: "funds", amount: format(BigInt(offer.amount), rule), chain: nameOf(chainOfOffer(offer)!), held: format(held, rule) };
         throw waiting;
       },
       describe,
@@ -388,20 +434,42 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     // A blocked payee is never named back, and a 402 that offered one is not shown: its body may name it.
     const hidden = bought.offers.some((o) => blocks(policy, String(o.payTo)));
     const asked = bought.offers.map((o) => `${describe(o)} to ${blocks(policy, String(o.payTo)) ? "a payee that is not allowed" : o.payTo} (scheme ${o.scheme}, network ${o.network}, asset ${o.asset}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
+    const terms = asked.length ? { asked, offers: bought.offers.map(offered) } : {};
     const answer = hidden ? null : (bought.answer ?? null);
     // A payment waiting for funds still came back a 402: what it asked and what it said go with the wait.
-    if (waiting) throw new ToolError(waiting.code, waiting.message, { asked, ...(answer ? { answer: await answerOf(answer) } : {}) });
-    // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
-    const res = bought.res ?? answer;
-    if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, asked };
-    let paid: Record<string, unknown> | null = null;
-    if (bought.entry) {
-      const rule = ruleFor(policy, bought.entry.chainId, bought.entry.asset)!;
-      const status = book.status(bought.entry.seq);
-      paid = { amount: format(BigInt(bought.entry.amount), rule), chain: nameOf(bought.entry.chainId), to: bought.entry.to, mark: bought.entry.mark, status: status.status, tx: status.tx, detail: bought.detail };
+    if (waiting) throw new ToolError(waiting.code, waiting.message, { ...terms, declined: wanting, ...(answer ? { answer: await answerOf(answer) } : {}) });
+    if (!bought.entry) {
+      // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
+      const declined = declinedOf(bought, opts);
+      const res = bought.res ?? answer;
+      if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, ...terms, ...(declined ? { declined } : {}) };
+      return { ...(await answerOf(res)), paid: null, refused: bought.refused, ...terms, ...(declined ? { declined } : {}) };
     }
-    return { ...(await answerOf(res)), paid, refused: bought.refused, ...(asked.length ? { asked } : {}) };
+    const rule = ruleFor(policy, bought.entry.chainId, bought.entry.asset)!;
+    const status = book.status(bought.entry.seq);
+    const paid = { amount: format(BigInt(bought.entry.amount), rule), chain: nameOf(bought.entry.chainId), to: bought.entry.to, mark: bought.entry.mark, status: status.status, tx: status.tx, detail: bought.detail, scheme: bought.taken?.scheme ?? null, asset: bought.entry.asset, units: String(bought.entry.amount), reason: bought.reason };
+    // The 402 the payment answered, as the product sent it, so what a report says of it can be checked.
+    const challenge = answer ? { required: bought.required ?? null, ...(await answerOf(answer)) } : null;
+    return { ...(await answerOf(bought.res!)), paid, refused: bought.refused, ...terms, ...(challenge ? { challenge } : {}) };
   }
+
+  /** Why a 402 went unpaid when the wallet could have paid it: the key's refusal, or the reason that says most of the offers'. */
+  function declinedOf(bought: Awaited<ReturnType<typeof payFetch>>, opts: Paying): Declined | null {
+    const judged = bought.offers.map((o) => ({ o, why: declineOf(opts)(o) }));
+    const of = (o: Offer, kind: Declined["kind"]): Declined => ({ kind, ...offerAmount(o) });
+    if (bought.unsigned) {
+      const tried = judged.find((j) => j.why === null);
+      return tried ? of(tried.o, "signer") : null;
+    }
+    if (!judged.length || judged.some((j) => j.why === null)) return null;
+    const first = DECLINED_ORDER.map((kind) => judged.find((j) => j.why!.kind === kind)).find(Boolean)!;
+    return of(first.o, first.why!.kind);
+  }
+
+  const offerAmount = (o: Offer) => {
+    const { amount, chain } = offered(o);
+    return { amount, chain };
+  };
 
   /** A response as the model reads it: text in full up to the cut, an HTML page lean, anything else by its size. */
   async function answerOf(res: Response) {
@@ -410,13 +478,16 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     const textual = !type || TEXTUAL.test(type);
     const decoded = textual ? new TextDecoder().decode(bytes) : null;
     const text = decoded !== null && type && /html/i.test(type) ? leanHtml(decoded) : decoded;
+    const truncated = net.truncated(res) || (text !== null && text.length > MAX_TEXT);
     return {
       status: res.status,
       location: res.headers.get("location"),
       contentType: type,
       body: text === null ? null : text.slice(0, MAX_TEXT),
-      ...(text === null ? { note: `${bytes.length} bytes of ${type}, not shown.` } : text !== decoded ? { note: "The page's scripts, styles, inline images and comments were left out." } : {}),
-      truncated: net.truncated(res) || (text !== null && text.length > MAX_TEXT),
+      ...(text === null ? { note: `${net.truncated(res) ? "At least " : ""}${bytes.length} bytes of ${type}, not shown.` } : text !== decoded ? { note: "The page's scripts, styles, inline images and comments were left out." } : {}),
+      truncated,
+      // How long the answer is, as served, when only its first part is kept: a fact about the answer a report can state.
+      ...(truncated && decoded !== null ? { length: { characters: decoded.length, whole: !net.truncated(res) } } : {}),
     };
   }
 
@@ -460,6 +531,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     const found = typeof url === "string" && URL.canParse(url) ? declaring(new URL(url).host) : [];
     return found.length === 1 ? found[0]!.name : null;
   });
+  // Requests that reached the product so far, as a run's report numbers them; a restart counts on from the transcript.
+  let requests = (ctx.history ?? []).filter((l) => l.type === "tool_result" && l.name === "http_request" && numbered(l.ok, l.output)).length;
   const lookup = (skill: string, name: string) => (ctx.seat && ctx.vault ? ctx.vault.reveal(ctx.seat, skill, name) : null);
   const defaultChain = transferChains.includes(home) ? home : transferChains[0];
   const transferSymbols = [...new Set(transferable.map(symbolOf))];
@@ -538,13 +611,28 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         }
         for (const id of cards.used) ctx.cards?.used(id);
         const headers = Object.fromEntries(Object.entries(secrets.headers).filter(([name]) => !/^x-forwarded-/i.test(name)));
+        // The headers that left, each with the value the agent wrote: its {{secret:…}} and {{card:…}} references, never
+        // what filled them. A value a redactor would have to find again is never written down.
+        const wrote = new Map(Object.entries(input.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
+        const sent = { headers: Object.fromEntries(Object.keys(headers).map((name) => [name, wrote.get(name) ?? ""])) };
+        let answered: Record<string, unknown>;
         try {
-          return redact(await paidFetch(url, { method: input.method, headers, body: cards.body ?? undefined }, { skill, purpose: input.purpose, maxPay: input.maxPay ?? null, viaOwnHost, call: call?.id ?? null }));
+          answered = redact(await paidFetch(url, { method: input.method, headers, body: cards.body ?? undefined }, { skill, purpose: input.purpose, maxPay: input.maxPay ?? null, viaOwnHost, call: call?.id ?? null })) as Record<string, unknown>;
         } catch (error) {
-          throw scrubbed(error, redact);
+          const failed = scrubbed(error, redact);
+          if (!numbered(false, { error: failed.code, detail: failed.message })) throw failed;
+          throw new ToolError(failed.code, failed.message, { ...failed.data, request: ++requests, sent });
         }
+        return { request: ++requests, ...answered, sent };
       },
-      recover: async (_input, call) => paymentAfterRestart(call),
+      // A call a restart cut off after it paid reached the product: its 402 came back. It is numbered like any other.
+      recover: async (_input, call) => {
+        const after = await paymentAfterRestart(call);
+        return after.paid ? { request: ++requests, ...after } : after;
+      },
+      // The record keeps the 402 a payment answered, every offer and the headers sent; the model reads the answer it
+      // paid for, the payment and the request's number.
+      view: httpView,
     }),
     tool({
       name: "wallet_status",

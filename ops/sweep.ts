@@ -246,27 +246,32 @@ export function certificates(dir: string): { ca: string; key: string; cert: stri
  */
 export function sweepNet(ca: string): () => Net {
   const resolve = async (host: string) => (host.endsWith(`.${DOMAIN}`) ? [{ address: "127.0.0.1", family: 4 }] : lookup(host, { all: true, verbatim: true }));
-  return () => {
-    const net = guard({ resolve, allow: (address) => address === "127.0.0.1", ca: [...rootCertificates, ca].join("\n") });
-    const robots = new Map<string, Promise<string[]>>();
-    const kept = async (url: URL) => {
-      if (url.pathname === "/robots.txt") return true;
-      let rules = robots.get(url.origin);
-      if (!rules) {
-        rules = net.fetch(`${url.origin}/robots.txt`, { headers: { "user-agent": USER_AGENT } }).then((res) => (res.ok ? res.text() : ""), () => "").then(disallowed);
-        robots.set(url.origin, rules);
-      }
-      return !(await rules).some((rule) => url.pathname.startsWith(rule));
-    };
-    const withAgent = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (!(await kept(url))) throw new NetError("blocked_host", `${url.origin}/robots.txt asks general clients to stay off ${url.pathname}, so the request was not sent.`);
-      const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
-      if (!headers.has("user-agent")) headers.set("user-agent", USER_AGENT);
-      return net.fetch(input, { ...init, headers });
-    }) as typeof fetch;
-    return { ...net, fetch: withAgent };
+  return () => keptToRobots(guard({ resolve, allow: (address) => address === "127.0.0.1", ca: [...rootCertificates, ca].join("\n") }));
+}
+
+/**
+ * A net that reads each site's robots.txt once and keeps to it on every request, with a user agent on every request
+ * that sets none: a path the file asks general clients to stay off is refused before anything is sent.
+ */
+export function keptToRobots(net: Net): Net {
+  const robots = new Map<string, Promise<string[]>>();
+  const kept = async (url: URL) => {
+    if (url.pathname === "/robots.txt") return true;
+    let rules = robots.get(url.origin);
+    if (!rules) {
+      rules = net.fetch(`${url.origin}/robots.txt`, { headers: { "user-agent": USER_AGENT } }).then((res) => (res.ok ? res.text() : ""), () => "").then(disallowed);
+      robots.set(url.origin, rules);
+    }
+    return !(await rules).some((rule) => url.pathname.startsWith(rule));
   };
+  const withAgent = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (!(await kept(url))) throw new NetError("blocked_host", `${url.origin}/robots.txt asks general clients to stay off ${url.pathname}, so the request was not sent.`);
+    const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
+    if (!headers.has("user-agent")) headers.set("user-agent", USER_AGENT);
+    return net.fetch(input, { ...init, headers });
+  }) as typeof fetch;
+  return { ...net, fetch: withAgent };
 }
 
 /** What a panel's start sets that a sweep's run takes from the product: its files' name, brief, caps and payees. */
