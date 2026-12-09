@@ -182,21 +182,26 @@ export interface UsageTotal {
 
 const dollars = (nanos: number) => (nanos / 1e9).toFixed(6);
 
-/** Token usage per turn, for metering: `usageFor` a task, `usageForAgent` since a unix time, `usageBetween` two. */
+/**
+ * Token usage per turn, for metering: `usageFor` a task, `usageForAgent` since a unix time, `usageBetween` two. A turn
+ * charged at an estimate, because the model's usage could not be read, counts in every total but a seat's bill:
+ * `usageBetween`, which bills a seat's holder, leaves it out.
+ */
 export function openUsage(db: DatabaseSync) {
   db.exec(SCHEMA);
+  if (!(db.prepare("pragma table_info(run_usage)").all() as { name: string }[]).some((c) => c.name === "estimated")) db.exec("alter table run_usage add column estimated integer not null default 0");
   const total = (where: string, ...args: (string | number)[]): UsageTotal => {
     const r = db.prepare(`select count(*) as turns, coalesce(sum(input), 0) as input, coalesce(sum(output), 0) as output, coalesce(sum(cache_read), 0) as cache_read, coalesce(sum(cache_write_5m + cache_write_1h), 0) as cache_write, coalesce(sum(web_searches), 0) as web_searches, coalesce(sum(web_fetches), 0) as web_fetches, coalesce(sum(cost_nanos), 0) as cost from run_usage where ${where}`).get(...args) as Record<string, number>;
     return { turns: r.turns!, input: r.input!, output: r.output!, cacheRead: r.cache_read!, cacheWrite: r.cache_write!, webSearches: r.web_searches!, webFetches: r.web_fetches!, costUsd: dollars(r.cost!), costNanos: r.cost! };
   };
   return {
     record(taskId: string, agentId: string, turn: number, usage: TurnUsage, at = now()) {
-      db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos);
+      db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos, estimated) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos, usage.estimated ? 1 : 0);
     },
     usageFor: (taskId: string) => total("task_id = ?", taskId),
     usageForAgent: (agentId: string, since: number) => total("agent_id = ? and at >= ?", agentId, since),
     /** From `from` up to but not including `to`, summed in one query so the cost is not rounded twice. */
-    usageBetween: (agentId: string, from: number, to: number) => total("agent_id = ? and at >= ? and at < ?", agentId, from, to),
+    usageBetween: (agentId: string, from: number, to: number) => total("agent_id = ? and at >= ? and at < ? and estimated = 0", agentId, from, to),
     turnsFor: (taskId: string) => db.prepare("select * from run_usage where task_id = ? order by turn").all(taskId),
   };
 }

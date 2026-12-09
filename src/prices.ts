@@ -1,13 +1,14 @@
 // What the model's use costs, at Anthropic's prices: one place, so a run's turns and a brief's review are metered alike.
-import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { Note } from "./log.ts";
 
 type Prices = { input: number; output: number; cacheRead: number; write5m: number; write1h: number };
 
 /**
- * Prices in dollars per million tokens, from Anthropic's model table (2026-11-03). A model missing here, such as a
- * fallback that is not listed, is charged the table's highest price for each kind of token, and the log names it once.
- * Cache reads and writes follow the model's own multipliers where the table states them.
+ * Prices in dollars per million tokens, from Anthropic's model table (2026-11-03). An id that is a listed name with a
+ * date after it, such as claude-opus-5-5-20261103, has that name's prices. A model that matches no listed name, such as
+ * a fallback that is not listed, is charged the table's highest price for each kind of token, and the log names it
+ * once. Cache reads and writes follow the model's own multipliers where the table states them.
  */
 const PRICES: Record<string, Prices> = {
   "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, write5m: 5, write1h: 8 },
@@ -20,8 +21,19 @@ const PRICES: Record<string, Prices> = {
 const KINDS = ["input", "output", "cacheRead", "write5m", "write1h"] as const;
 const HIGHEST = Object.fromEntries(KINDS.map((kind) => [kind, Math.max(...Object.values(PRICES).map((p) => p[kind]))])) as Prices;
 
-/** A model's prices, or null when the table does not list it. */
-export const priceOf = (model: string) => PRICES[model] ?? null;
+const DATED = /^(\d{8}|\d{4}-\d{2}-\d{2})$/;
+
+/** A model's prices, its own or those of the longest listed name it adds a date to, or null when it matches none. */
+export function priceOf(model: string): Prices | null {
+  if (PRICES[model]) return PRICES[model];
+  const name = Object.keys(PRICES).filter((listed) => model.startsWith(`${listed}-`) && DATED.test(model.slice(listed.length + 1))).sort((a, b) => b.length - a.length)[0];
+  return name ? PRICES[name]! : null;
+}
+
+/** The largest context window Anthropic documents for any model: no step of a request reads more. */
+const CONTEXT_WINDOW = 1_000_000;
+/** The iterations the server's tool loop runs in one request before it pauses: Anthropic's documented default. */
+const SERVER_LOOP = 10;
 
 export interface TurnUsage {
   model: string;
@@ -34,6 +46,8 @@ export interface TurnUsage {
   webFetches: number;
   /** Nanodollars, so sums stay exact integers. */
   costNanos: number;
+  /** Charged at an estimate, because the response's own counts could not be read. */
+  estimated?: true;
 }
 
 /** A response whose usage cannot be metered: it gives a count that is not a whole number of zero or more. */
@@ -47,8 +61,24 @@ export const past = (used: number, limit: number, reaching = false) => !(Number.
 
 const named = new Set<string>();
 
+/** Every count a response's usage gives, by path, so a count the desk does not price can be named. */
+const PRICED = new Set([
+  ...["", "iterations[]."].flatMap((at) => ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation.ephemeral_5m_input_tokens", "cache_creation.ephemeral_1h_input_tokens"].map((field) => `${at}${field}`)),
+  "server_tool_use.web_search_requests",
+  "server_tool_use.web_fetch_requests",
+  // Part of output_tokens, which is priced whole.
+  "output_tokens_details.thinking_tokens",
+]);
+
+function countsIn(value: unknown, path: string, out: string[]): string[] {
+  if (typeof value === "number") out.push(path);
+  else if (Array.isArray(value)) for (const item of value) countsIn(item, `${path}[]`, out);
+  else if (value && typeof value === "object") for (const [key, item] of Object.entries(value)) countsIn(item, path ? `${path}.${key}` : key, out);
+  return out;
+}
+
 /** A count from the response: 0 when it is absent, refused unless it is a whole number of zero or more. */
-function counted(value: unknown, field: string): number {
+export function counted(value: unknown, field: string): number {
   const n = value ?? 0;
   if (typeof n === "number" && Number.isSafeInteger(n) && n >= 0) return n;
   throw new Unmetered(`The model's response gives ${field} as ${typeof n === "number" ? String(n) : JSON.stringify(n)}, which is not a whole number of zero or more, so its use cannot be metered.`);
@@ -63,6 +93,11 @@ const costOf = (price: Prices, p: Pick<TurnUsage, (typeof KINDS)[number]>) => Ma
  */
 export function usageOf(message: BetaMessage, requested: string, note?: Note): TurnUsage {
   const u = message.usage;
+  for (const path of countsIn(u, "", [])) {
+    if (PRICED.has(path) || !note || named.has(`usage.${path}`)) continue;
+    named.add(`usage.${path}`);
+    note(`prices: the model's usage gives usage.${path}, a count the desk does not price, so it counts for nothing`, "warn");
+  }
   const iterations = u.iterations?.length ? u.iterations : null;
   const parts = (iterations ?? [u]).map((it, i) => {
     const at = iterations ? `usage.iterations[${i}].` : "usage.";
@@ -88,7 +123,7 @@ export function usageOf(message: BetaMessage, requested: string, note?: Note): T
     costNanos: 0,
   };
   for (const p of parts) {
-    const listed = PRICES[p.model];
+    const listed = priceOf(p.model);
     if (!listed && note && KINDS.some((kind) => p[kind] > 0) && !named.has(p.model)) {
       named.add(p.model);
       note(`prices: ${p.model} is not in the price table, so its use is charged at the table's highest price for each kind of token`, "warn");
@@ -101,24 +136,48 @@ export function usageOf(message: BetaMessage, requested: string, note?: Note): T
   return used;
 }
 
+/** The tokens the model read on the response's last step: its input, cache reads and cache writes. */
+export function contextOf(message: BetaMessage): number {
+  const u = message.usage.iterations?.at(-1) ?? message.usage;
+  return counted(u.input_tokens, "input_tokens") + counted(u.cache_read_input_tokens, "cache_read_input_tokens") + counted(u.cache_creation_input_tokens, "cache_creation_input_tokens");
+}
+
 /**
- * What a response is charged when its own counts cannot be read: for each sampling iteration it lists, or one when it
- * lists none, `input` tokens at the table's highest input-side price and `output` tokens at its highest output price,
- * with `searches` and `fetches` server tool requests. Callers pass a high estimate of what their request could read and
- * write.
+ * What a response is charged when its own counts cannot be read: a bound on what `params` could read and write, at the
+ * table's highest prices, every input token at its highest input-side price. The request runs in steps: one, plus one
+ * for each search and fetch it allows, and at least the server loop's 10 iterations when the server runs tools for it
+ * (search, fetch, code or MCP servers), or the iterations the response lists when there are more; plus one when it may
+ * compact. Each step reads the request (its size in bytes, or the compaction trigger when larger) and what the server
+ * adds: up to max_content_tokens for each fetch, and the whole context window for a search, code, an MCP call or a
+ * fetch without that limit, as no documented limit bounds them; no step reads more than the window. Each step writes
+ * up to max_tokens. Outside the bound: a request the API ran past its documented loop limit or context window, one with
+ * more tokens than bytes, and the per-use fee of a server tool given no max_uses.
  */
-export function worstUsage(message: BetaMessage, requested: string, { input, output, searches = 0, fetches = 0 }: { input: number; output: number; searches?: number; fetches?: number }): TurnUsage {
-  const iterations = Array.isArray(message.usage?.iterations) ? Math.max(1, message.usage.iterations.length) : 1;
+export function worstUsage(message: BetaMessage, requested: string, params: MessageCreateParamsBase, compactAt = 0): TurnUsage {
+  const tools = (params.tools ?? []) as { type?: string; max_uses?: number | null; max_content_tokens?: number | null }[];
+  const of = (kind: string) => tools.filter((tool) => tool.type?.startsWith(kind));
+  const allowed = (kind: string) => of(kind).reduce((n, tool) => n + (tool.max_uses ?? 0), 0);
+  const searches = allowed("web_search");
+  const fetches = allowed("web_fetch");
+  const fetchBound = of("web_fetch").every((tool) => tool.max_content_tokens) ? Math.max(0, ...of("web_fetch").map((tool) => tool.max_content_tokens!)) : CONTEXT_WINDOW;
+  const mcp = (params.mcp_servers?.length ?? 0) > 0;
+  const open = mcp || of("web_search").length > 0 || of("code_execution").length > 0 || (fetchBound === CONTEXT_WINDOW && of("web_fetch").length > 0);
+  const serverRuns = mcp || of("web_search").length + of("web_fetch").length + of("code_execution").length > 0;
+  const compacts = params.context_management?.edits?.some((edit) => edit.type.startsWith("compact")) ?? false;
+  const listed = Array.isArray(message.usage?.iterations) ? message.usage.iterations.length : 0;
+  const steps = Math.max(listed, 1 + searches + fetches, serverRuns ? SERVER_LOOP : 1) + (compacts ? 1 : 0);
+  const read = Math.min(CONTEXT_WINDOW, Math.max(Buffer.byteLength(JSON.stringify(params)), compactAt) + fetches * fetchBound + (open ? CONTEXT_WINDOW : 0));
   const inputPrice = Math.max(HIGHEST.input, HIGHEST.write5m, HIGHEST.write1h);
   return {
     model: message.model || requested,
-    input: iterations * input,
-    output: iterations * output,
+    input: steps * read,
+    output: steps * params.max_tokens,
     cacheRead: 0,
     write5m: 0,
     write1h: 0,
     webSearches: searches,
     webFetches: fetches,
-    costNanos: Math.round(iterations * (input * inputPrice + output * HIGHEST.output) * 1000),
+    costNanos: Math.round(steps * (read * inputPrice + params.max_tokens * HIGHEST.output) * 1000),
+    estimated: true,
   };
 }

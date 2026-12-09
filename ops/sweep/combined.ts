@@ -489,8 +489,8 @@ export async function disagreementsOf({ api, model, results, starts, spend }: { 
         spend(usageOf(message, model).costNanos);
       } catch (error) {
         if (!(error instanceof Unmetered)) throw error;
-        // Counted at the most the call could cost before the panel stops: its size in bytes as input, all of max_tokens out.
-        spend(worstUsage(message, model, { input: Buffer.byteLength(JSON.stringify(params)), output: params.max_tokens }).costNanos);
+        // Counted at a bound on what the call could cost before the panel stops.
+        spend(worstUsage(message, model, params).costNanos);
         throw error;
       }
     }

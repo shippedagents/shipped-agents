@@ -255,6 +255,18 @@ export const FUNDING_PER_PASS = 4;
  * tokens are read from it per request, and every value in it is scrubbed from transcripts, checkpoints and
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
+/**
+ * Why a run stopped on usage the desk could not measure, with what happens to the money on that path: a paid run's
+ * refund line is added by the desk, a job's money goes back through Shipped's registry when the agent concedes it, and
+ * a seat's holder is not billed for the turn charged at an estimate.
+ */
+export function unmeasured(task: Pick<TaskRow, "product" | "parent">): string {
+  const stopped = "The run stopped because the model service reported usage the desk could not measure.";
+  if (task.product === "job") return `${stopped} Nothing was delivered. Your whole payment is credited back to you on Shipped's job registry; withdraw it from there.`;
+  if (task.product === "seat" && task.parent) return `${stopped} Nothing was delivered, and the usage it could not measure is not billed to your seat.`;
+  return `${stopped} Nothing was delivered.`;
+}
+
 export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
   const now = clock;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
@@ -1028,7 +1040,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       budget: "The run used its model budget and did not deliver when asked to.",
       end_turn: "The model stopped without delivering.",
       delivered: "The run ended without a delivery.",
-      unmetered: "A model response gave a token count that is not a whole number of zero or more, so the run stopped. That turn is charged the most it could have used.",
+      unmetered: unmeasured(task),
     };
     return reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
   }

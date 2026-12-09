@@ -24,7 +24,7 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { CONCEDING, conceded, createWorker, finishing, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, SENT, sent, workerSettings, type SkillSource } from "../src/worker.ts";
+import { CONCEDING, conceded, createWorker, finishing, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, SENT, sent, unmeasured, workerSettings, type SkillSource } from "../src/worker.ts";
 import { openRuns } from "../src/runs.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { heldCard, publicDns, shownOn } from "./tool-world.ts";
@@ -1440,7 +1440,7 @@ test("a restart between turns resumes the conversation, and the usage of every t
   assert.equal(worker.usageForAgent("1", 0).turns, 2);
 });
 
-test("a turn whose usage cannot be metered fails the run with that reason, metered at the most the turn could use", async () => {
+test("a turn whose usage cannot be metered fails the run with a plain reason, metered at a bound on what its request could use", async () => {
   const w = await world();
   agentIn(w, "1");
   const id = taskIn(w, "1");
@@ -1449,12 +1449,23 @@ test("a turn whose usage cannot be metered fails the run with that reason, meter
   await worker.tick();
   const task = w.store.tasks.get(id)!;
   assert.equal(task.state, "failed");
-  assert.match(task.error!, /A model response gave a token count that is not a whole number of zero or more, so the run stopped\. That turn is charged the most it could have used\./);
+  assert.equal(task.error, "The run stopped because the model service reported usage the desk could not measure. Nothing was delivered.");
   assert.equal(odd.requests.length, 1, "no turn after it");
-  const input = Math.max(150_000, Buffer.byteLength(JSON.stringify(odd.requests[0])));
+  // A commissioned run has no server tools: one step and the compaction step, each reading the compaction trigger
+  // (more than the request's bytes) and writing all of max_tokens.
   const output = odd.requests[0]!.max_tokens;
   const usage = worker.usageFor(id);
-  assert.deepEqual([usage.turns, usage.input, usage.cacheRead, usage.output, usage.costNanos], [1, input, 0, output, (input * 16 + output * 40) * 1000]);
+  assert.deepEqual([usage.turns, usage.input, usage.cacheRead, usage.output, usage.costNanos], [1, 2 * 150_000, 0, 2 * output, 2 * (150_000 * 16 + output * 40) * 1000]);
+});
+
+test("the reason a client reads for a run stopped on usage the desk could not measure says what happens to the money on its path", () => {
+  const stopped = "The run stopped because the model service reported usage the desk could not measure.";
+  // A paid run: the desk adds the refund line, with the amount and the wallet it goes back to.
+  assert.equal(unmeasured({ product: "run", parent: null }), `${stopped} Nothing was delivered.`);
+  // A job: the agent concedes it, and the registry credits everything it holds to the client.
+  assert.equal(unmeasured({ product: "job", parent: null }), `${stopped} Nothing was delivered. Your whole payment is credited back to you on Shipped's job registry; withdraw it from there.`);
+  // A seat's message: nothing is refunded, and the turn charged at an estimate is left off the seat's bill.
+  assert.equal(unmeasured({ product: "seat", parent: "seat-task" }), `${stopped} Nothing was delivered, and the usage it could not measure is not billed to your seat.`);
 });
 
 test("a restart in the middle of a payment tells the model what the chain says, and never pays again", async () => {

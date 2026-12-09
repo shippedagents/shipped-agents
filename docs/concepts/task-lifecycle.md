@@ -103,12 +103,13 @@ deadline the agent could take, and nothing is recorded.
 At 80% of the time to its cutoff, or of any part of its budget, the agent is told to wrap up. When the budget runs out,
 or two minutes before the cutoff, it is told to deliver what it has, and only a delivery is accepted from then on. A run
 that ends without one fails with the reason, such as "The run used its model budget and did not deliver when asked to."
-A model response whose token counts are not whole numbers of zero or more cannot be metered: the run stops there, and
-that turn is charged the most it could have used. Work is resumable: a run cut off by a restart continues from its last
-checkpoint, and a tool call it was making is never repeated ([The spend policy](spend-policy.md#the-ledger)). A
-transcript whose last line a crash cut short is repaired when it is opened again, and the run resumes. A model reply
-that hit the output limit has its tool calls refused with `cut_off`, after a restart too, since their input may be
-incomplete. Between failed attempts the worker waits longer each time.
+A model response whose token counts are not whole numbers of zero or more cannot be metered: the run stops there, with
+"The run stopped because the model service reported usage the desk could not measure.", and the turn is charged a bound
+on what its request could use, which a seat's holder is not billed for. Work is resumable: a run cut off by a restart
+continues from its last checkpoint, and a tool call it was making is never repeated
+([The spend policy](spend-policy.md#the-ledger)). A transcript whose last line a crash cut short is repaired when it is
+opened again, and the run resumes. A model reply that hit the output limit has its tool calls refused with `cut_off`,
+after a restart too, since their input may be incomplete. Between failed attempts the worker waits longer each time.
 
 ## When a step fails
 

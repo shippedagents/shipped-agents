@@ -6,7 +6,7 @@ import type { Config } from "./config.ts";
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
 import type { Note } from "./log.ts";
-import { past, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
+import { contextOf, past, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
 import type { ToolSpec } from "./tools.ts";
 import type { Transcript } from "./transcript.ts";
@@ -159,9 +159,6 @@ function bounded(text: string): string {
   return `${head}\n[The runtime cut ${(text.length - head.length - end.length).toLocaleString("en")} characters out of this result here: the model reads at most ${RESULT_MAX.toLocaleString("en")} characters of one result. Ask for less at a time, such as a page or fewer fields.]\n${end}`;
 }
 
-/** The most server tool requests named `kind` one request allows, from its tools' max_uses. */
-const uses = (params: MessageCreateParamsBase, kind: string) => (params.tools ?? []).reduce((n, tool) => n + ("name" in tool && tool.name === kind && "max_uses" in tool ? (tool.max_uses ?? 0) : 0), 0);
-
 const ENDINGS: Record<Outcome["stop"], string> = {
   delivered: "The agent delivered the result.",
   end_turn: "The model stopped without delivering, after it was asked to deliver.",
@@ -169,7 +166,7 @@ const ENDINGS: Record<Outcome["stop"], string> = {
   deadline: "The run reached its cutoff before a delivery.",
   aborted: "The runtime stopped. The run resumes from its checkpoint.",
   refusal: "The model declined to continue.",
-  unmetered: "A model response gave a token count that is not a whole number of zero or more, so the run stopped. That turn is charged the most it could have used.",
+  unmetered: "The run stopped because the model service reported usage the desk could not measure.",
 };
 
 let calls = 0;
@@ -220,13 +217,6 @@ function freeze(run: Run, meter: boolean): FrozenRequest {
 const fresh = (run: Run, now: number, meter: boolean): RunState => ({ version: 1, messages: [{ role: "user", content: run.prompt }], started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: now, request: freeze(run, meter), dropped: [] });
 
 const count = (n: number) => n.toLocaleString("en");
-
-/** The tokens the model read on one turn: its last iteration's, when the server ran more than one. */
-function contextOf(message: BetaMessage): number {
-  const u = message.usage.iterations?.at(-1) ?? message.usage;
-  const created = "cache_creation_input_tokens" in u ? (u.cache_creation_input_tokens ?? 0) : 0;
-  return u.input_tokens + (u.cache_read_input_tokens ?? 0) + created;
-}
 
 /** An assistant turn the server paused in the middle of its own tool use; sending it back resumes it. */
 const pausedOn = (message: BetaMessageParam) => Array.isArray(message.content) && ["server_tool_use", "mcp_tool_use"].includes((message.content.at(-1) as { type?: string } | undefined)?.type ?? "");
@@ -285,6 +275,14 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     const specs = new Map(run.tools.map((spec) => [spec.name, spec]));
     const limits = run.limits;
     const state = run.checkpoint?.load() ?? fresh(run, now(), settings.meter === true);
+    // A saved count that is not a whole number, such as the null JSON keeps for a NaN, stops the run before the model is
+    // asked again: counting on from 0 would let it run past its limits. Counts an older checkpoint lacks start at 0.
+    for (const key of ["input", "output", "cacheRead", "costNanos"] as const) {
+      const n = state[key];
+      if ((n === undefined && (key === "cacheRead" || key === "costNanos")) || (Number.isSafeInteger(n) && n! >= 0)) continue;
+      run.log?.(`the run's saved ${key} is ${JSON.stringify(n)}, not a count, so the run stopped`, "error");
+      return { text: "", stop: "unmetered", refusal: null };
+    }
     // A checkpoint written before requests were frozen: freeze what this process would send.
     state.request ??= freeze(run, settings.meter === true);
     state.dropped ??= [];
@@ -360,18 +358,17 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       let unmetered: Unmetered | null = null;
       try {
         used = usageOf(message, settings.model, run.log);
+        state.context = contextOf(message);
       } catch (error) {
         if (!(error instanceof Unmetered)) throw error;
-        // Charged before the run stops, high rather than low: for each iteration, the request's size in bytes or the
-        // compaction trigger, whichever is larger, and all of max_tokens, with every server tool use the request allows.
+        // Charged a bound on what the request could use before the run stops, so every total that reads it stays one.
         unmetered = error;
-        used = worstUsage(message, settings.model, { input: Math.max(settings.compactAt, Buffer.byteLength(JSON.stringify(params))), output: params.max_tokens, searches: uses(params, "web_search"), fetches: uses(params, "web_fetch") });
+        used = worstUsage(message, settings.model, params, settings.compactAt);
       }
       state.input += used.input + used.cacheRead + used.write5m + used.write1h;
       state.output += used.output;
       state.cacheRead = (state.cacheRead ?? 0) + used.cacheRead;
       state.costNanos = (state.costNanos ?? 0) + used.costNanos;
-      state.context = contextOf(message);
       // Thinking blocks are signed and go back byte for byte; everything else loses any secret value it carries.
       const content = message.content.map((b) => (b.type === "thinking" || b.type === "redacted_thinking" ? b : (scrub(b) as BetaContentBlock)));
       state.messages.push({ role: "assistant", content: content as BetaMessageParam["content"] } as BetaMessageParam);

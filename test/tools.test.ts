@@ -294,6 +294,10 @@ test("time_left reads the run's clock and budget", async () => {
   assert.equal(left.deadline, new Date((at + 7_200) * 1000).toISOString());
   const late = context({ budget: () => budget, now: () => at + 5_500 });
   assert.match(String(output(await late.call("time_left", {})).advice), /Wrap up now/);
+  // A count a checkpoint holds as null, as JSON keeps a NaN, leaves nothing of its part of the budget.
+  const unread = JSON.parse(JSON.stringify({ ...budget, input: { used: Number.NaN, limit: 4_000_000 } })) as Budget;
+  const none = output(await context({ budget: () => unread, now: () => at }).call("time_left", {}));
+  assert.deepEqual([none.inputTokensLeft, none.outputTokensLeft], [0, 199_500]);
 });
 
 test("job_evidence posts on the task's own job, at most five times, and survives a restart", async () => {

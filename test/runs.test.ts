@@ -35,6 +35,18 @@ test("usage between two times counts from the first up to the second, and rounds
   assert.equal(subtracted, 0, "two rounded totals lose what one exact sum keeps");
 });
 
+test("a turn charged at an estimate counts in a task's and an agent's totals, and stays off a seat's bill", () => {
+  const db = new DatabaseSync(":memory:");
+  // A store from before the estimate was marked gets the column, and its turns count as measured.
+  db.exec("create table run_usage (task_id text not null, agent_id text not null, turn integer not null, at integer not null, model text not null, input integer not null, output integer not null, cache_read integer not null, cache_write_5m integer not null, cache_write_1h integer not null, web_searches integer not null, web_fetches integer not null, cost_nanos integer not null, primary key (task_id, turn))");
+  db.prepare("insert into run_usage values ('t1', '7', 1, 100, 'claude-opus-5-5', 100, 10, 0, 0, 0, 0, 0, 400)").run();
+  const usage = openUsage(db);
+  usage.record("t1", "7", 2, { ...turn(9_000), estimated: true }, 110);
+  assert.equal(usage.usageFor("t1").costNanos, 9_400, "the operator's accounts read the estimate");
+  assert.equal(usage.usageForAgent("7", 0).costNanos, 9_400);
+  assert.deepEqual([usage.usageBetween("7", 0, 200).turns, usage.usageBetween("7", 0, 200).costNanos], [1, 400], "a seat's bill reads the measured turn alone");
+});
+
 test("forget removes a task's sealed checkpoint, delivery and evidence, and nothing of other tasks", () => {
   const db = new DatabaseSync(":memory:");
   const runs = openRuns(db, SEALER, { publicUrl: "https://desk.example" });

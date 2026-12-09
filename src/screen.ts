@@ -534,9 +534,9 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
             used = usageOf(message, settings.model, (line, level) => log(`screen: ${line}`, level));
           } catch (error) {
             if (!(error instanceof Unmetered)) throw error;
-            // Charged the most the review could use: the request's size in bytes as its input, more than the tokens it holds.
+            // Charged a bound on what the review could use, before it is asked again.
             unmetered = error;
-            used = worstUsage(message, settings.model, { input: Buffer.byteLength(JSON.stringify(params)), output: params.max_tokens });
+            used = worstUsage(message, settings.model, params);
           }
           db.prepare("insert into screen_usage (at, model, input, output, cost_nanos) values (?, ?, ?, ?, ?)").run(now(), used.model, used.input + used.cacheRead + used.write5m + used.write1h, used.output, used.costNanos);
           if (unmetered) throw unmetered;

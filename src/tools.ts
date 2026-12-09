@@ -242,6 +242,9 @@ function capKind(error: unknown): Declined["kind"] {
 /** The kinds of reason a 402 goes unpaid, the run's own first: those say most about why this run did not pay. */
 const DECLINED_ORDER: Declined["kind"][] = ["probe", "call_cap", "task_cap", "day_cap", "payee", "token", "scheme", "network", "terms"];
 
+/** What is left of a part of the budget; a count that is not a number leaves nothing, never the whole of it. */
+const remaining = ({ used, limit }: { used: number; limit: number }) => (Number.isFinite(used) ? Math.max(0, limit - used) : 0);
+
 export function buildTools(ctx: ToolContext): ToolSpec[] {
   const { config, policy, book, account } = ctx;
   const self = account.address;
@@ -702,9 +705,9 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
           cutoffAt: iso(b.cutoff),
           secondsLeft: Math.max(0, left),
           wrapUpAt: iso(b.wrapUpAt),
-          turnsLeft: Math.max(0, b.turns.limit - b.turns.used),
-          inputTokensLeft: Math.max(0, b.input.limit - b.input.used),
-          outputTokensLeft: Math.max(0, b.output.limit - b.output.used),
+          turnsLeft: remaining(b.turns),
+          inputTokensLeft: remaining(b.input),
+          outputTokensLeft: remaining(b.output),
           advice: at >= b.wrapUpAt ? "Wrap up now: deliver what you have." : left < 600 ? "Less than ten minutes left: finish the current step and deliver." : "There is time; keep an eye on it.",
         };
       },
