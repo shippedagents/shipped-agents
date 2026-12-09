@@ -233,36 +233,51 @@ interface Group {
 }
 
 const TAG = /<[!/]?[a-z][^<>]{0,2000}>/g;
-const VALUE_ATTRIBUTE = /(?<![a-z_-])value\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'>]+)/g;
+const ATTRIBUTE = /([a-z_:][-a-z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/g;
 const KEYED = /"([^"\\]{1,80})"\s*:\s*"?$/;
 const CARD_FIELD = /card|pan|num|cc|digit|part|karte|carte|tarjeta|carta|cartao|kaart|nummer|numero/;
 
-/** The text's runs of digits. Digits inside a tag are left out, but for those of a `value` attribute. */
-function groupsOf(text: string): Group[] {
+/**
+ * The text's runs of digits, as the runs a number is read across in document order (text outside tags and `value`
+ * attributes) and the runs of each other attribute's value, where a number is read whole (`data-pan`, `title`,
+ * `aria-label`, `content`). Digits in a tag's or an attribute's name are not read, and an attribute's value is no
+ * part of the document's order, so `id="cc-num-2"` or `maxlength="4"` between a form's inputs neither breaks nor
+ * joins a number read across them.
+ */
+function groupsOf(text: string): Group[][] {
   const inTag = new Uint8Array(text.length);
-  const values: { start: number; end: number }[] = [];
+  const values: { start: number; end: number; flow: boolean }[] = [];
   for (const tag of text.matchAll(TAG)) {
     inTag.fill(1, tag.index, tag.index + tag[0].length);
-    for (const v of tag[0].matchAll(VALUE_ATTRIBUTE)) values.push({ start: tag.index + v.index, end: tag.index + v.index + v[0].length });
+    for (const a of tag[0].slice(1).matchAll(ATTRIBUTE)) {
+      const value = a[2] ?? a[3] ?? a[4] ?? "";
+      const start = tag.index + 1 + a.index + a[0].length - value.length - (a[4] === undefined ? 1 : 0);
+      values.push({ start, end: start + value.length, flow: a[1] === "value" });
+    }
   }
   const outside = new Int32Array(text.length + 1);
   for (let i = 0; i < text.length; i++) outside[i + 1] = outside[i]! + (inTag[i] ? 0 : 1);
-  const groups: Group[] = [];
+  const flow: Group[] = [];
+  const attributes = new Map<number, Group[]>();
   let value = 0;
   for (const g of text.matchAll(/[0-9]+/g)) {
     const start = g.index;
     const end = start + g[0].length;
+    const word = /[a-z_]/.test(text[start - 1] ?? "") || /[a-z_]/.test(text[end] ?? "");
     if (inTag[start]) {
       while (value < values.length && values[value]!.end <= start) value++;
-      if (!(value < values.length && values[value]!.start < start)) continue;
+      const within = values[value];
+      if (!within || within.start > start) continue;
+      if (within.flow) flow.push({ start, end, digits: g[0], aside: word, field: null, at: outside[start]!, till: outside[end]! });
+      else attributes.set(value, [...(attributes.get(value) ?? []), { start, end, digits: g[0], aside: word, field: null, at: start, till: end }]);
+      continue;
     }
-    const word = /[a-z_]/.test(text[start - 1] ?? "") || /[a-z_]/.test(text[end] ?? "");
     const key = KEYED.exec(text.slice(Math.max(0, start - 90), start))?.[1];
     const whole = key !== undefined && /^"?\s*(?:[,}\]]|$)/.test(text.slice(end, end + 4));
     const field = whole ? key.replace(/[0-9]+/g, "") : null;
-    groups.push({ start, end, digits: g[0], aside: word || (field !== null && !CARD_FIELD.test(field)), field, at: outside[start]!, till: outside[end]! });
+    flow.push({ start, end, digits: g[0], aside: word || (field !== null && !CARD_FIELD.test(field)), field, at: outside[start]!, till: outside[end]! });
   }
-  return groups;
+  return [flow, ...attributes.values()];
 }
 
 /** Whether two JSON fields may hold parts of one number: named alike (part1, part2), or both named for a card. */
@@ -362,7 +377,7 @@ function finder({ id, secret }: KnownCard) {
   };
   return {
     id,
-    numbers: (groups: readonly Group[]) => numbersIn(groups, secret.number),
+    numbers: (groups: readonly Group[][]) => groups.flatMap((runs) => numbersIn(runs, secret.number)),
     /**
      * The expiry, code and billing values in `text` that are the card's. `anchors` are where its number is (or a
      * marker left for it, or an encoded run that holds it); `near` marks one that stands for the whole text.

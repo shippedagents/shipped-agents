@@ -98,12 +98,19 @@ test("a number split across fields is found over the whole result: an object's f
     ["a form's state, a length beside each part", { part1: "4111", len1: 4, part2: "1111", len2: 4, part3: "1111", len3: 4, part4: "1111", len4: 4 }, { part1: M("number"), len4: 4 }],
     ["the same, its parts in an array of objects", PARTS.map((part) => ({ part, len: 4 })), [{ part: M("number"), len: 4 }]],
     ["parts as values with their lengths", { parts: PARTS.map((value) => ({ value, maxLength: 4, valid: true })) }, { parts: [{ value: M("number"), maxLength: 4, valid: true }] }],
+    ["a data attribute", '<div class="card" data-pan="4111111111111111">', `<div class="card" data-pan="${M("number")}">`],
+    ["a title", '<span title="4111 1111 1111 1111">\u2022\u2022\u2022\u2022 1111</span>', `<span title="${M("number")}">\u2022\u2022\u2022\u2022 1111</span>`],
+    ["a label for screen readers", '<button aria-label="Card 4111 1111 1111 1111">Pay</button>', `<button aria-label="Card ${M("number")}">Pay</button>`],
+    ["a meta tag's content", "<meta name='card' content='4111-1111-1111-1111'>", `<meta name='card' content='${M("number")}'>`],
     ["fields named for a card", { cardNumberFirst: "4111", cardNumberSecond: "1111", cardNumberThird: "1111", cardNumberFourth: "1111" }, { cardNumberFirst: M("number") }],
     ["quotes", '4111"1111"1111"1111', M("number")],
     ["letters", "4111x1111y1111z1111", M("number")],
     ["a JSON string of the object", JSON.stringify({ n1: "4111", n2: "1111", n3: "1111", n4: "1111" }), JSON.stringify({ n1: M("number") })],
   ];
   for (const [what, value, expected] of split) assert.deepEqual(scrub(value), expected, what);
+  // Digits in other attributes are no part of a number read across a form: a 4 in maxlength is never one of its digits.
+  const fours = cardScrubber([{ id: "card_aaaaaaaaaaaaaaaa", secret: { ...card.secret, number: "4444444444444444" } }]) as (value: unknown) => string;
+  assert.equal(fours(["4444", "4444", "4444", "4444"].map((v, i) => ccPart(i + 1, v)).join("")), ccPart(1, "[card:card_aaaaaaaaaaaaaaaa:number]"));
   // A result's fields are read together: a later field may hold the rest of the number. The result stays an object.
   assert.deepEqual(scrub({ status: 200, headers: { "x-first": "4111 1111" }, body: "and 1111 1111" }), { status: 200, headers: M("number"), body: M("number") });
 });

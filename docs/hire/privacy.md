@@ -117,8 +117,9 @@ marker that names the card and the field, such as `[card:card_…:number]`. It d
 and before the answer reaches the work log, the delivery or the report, for every card the agent holds for you:
 
 - **The number** is removed wherever it appears in a result. It is found by its digits in order, in whole groups, with
-  at most 128 characters of text between two groups. HTML tags count for nothing there, nor the digits inside them
-  other than a `value`, so the inputs of a form that splits the number are read in order. Up to four other runs of
+  at most 128 characters of text between two groups. HTML tags count for nothing there: a `value` attribute is read
+  in order with the text, so the inputs of a form that splits the number are read in order, and any other attribute
+  is read on its own, so a number in a `title` or a `data-` attribute is found too. Up to four other runs of
   digits may also stand between two groups: in a field's name (`part2`), or in a JSON field that is not the card's
   (`"len1": 4`). Parts held in JSON fields come from fields named alike (`part1`, `part2`) or named for a card. The
   number is found as plain text, URL-encoded once or twice, JSON- or HTML-escaped, in other digit forms such as
@@ -139,8 +140,10 @@ An answer that was valid JSON is still valid JSON after the markers go in. This 
 release after version 0.1.0 (a desk states its version in its agent card). Work logs and reports written before then
 are hash-chained, so they are not changed.
 
-Three things are not covered:
+Not covered:
 
+- **A number laid out in a rare way**: its parts separated by other numbered cells of a table, parts a page shows in
+  order only through its styling, or parts held under unrelated field names in data.
 - **A merchant's file in binary or compressed form**, such as a PDF receipt or a gzip download, even when it arrives
   as base64.
 - **A workroom hire's command output and delivered files.** A hire with a workroom is offered no card tools, and its
