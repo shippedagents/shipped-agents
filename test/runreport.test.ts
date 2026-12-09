@@ -13,7 +13,7 @@ import { checkRun, fallbackSummary, heldInPart, renderRun, RUN_REPORT_FORMAT, ty
 import { exchangesOf as exchangesOfV1 } from "../src/runreport/v1/exchanges.ts";
 import { transcript } from "../src/transcript.ts";
 import { parse } from "../web/markdown.ts";
-import { envelope, formsPart, formsPayments, formsRecord, js, NAMED, offer, PAYEE, part, payments, record, request, stoppedPart, stopsPart, stopsPayments, stopsRecord, TOKEN, TX, USDC } from "./runreport.fixture.ts";
+import { envelope, formsPart, formsPayments, formsRecord, js, NAMED, offer, OTHER, PAYEE, part, payments, record, request, stoppedPart, stopsPart, stopsPayments, stopsRecord, TOKEN, TX, USDC } from "./runreport.fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sa-runreport-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -33,7 +33,7 @@ const entryOf = (body: string, n: number) => {
   const end = lines.findIndex((l, i) => i > at && !l.startsWith(" "));
   return lines.slice(at, end === -1 ? undefined : end).join("\n");
 };
-const stopOf = (body: string, n: number) => body.split("\n").find((l) => l.startsWith(`The run stopped at request ${n},`) || l === `The run stopped at request ${n}.`)!;
+const stopOf = (body: string, n: number) => body.split("\n").find((l) => l.startsWith(`Request ${n},`) || l.startsWith(`Request ${n}:`))!;
 
 test("version 1 writes, byte for byte, what it wrote when it was frozen: a change to its output is a new version", () => {
   for (const [name, render] of Object.entries(FIXTURES)) assert.equal(written(render()), frozen(name), name);
@@ -54,25 +54,32 @@ test("the frozen reports hold every sentence form version 1 writes", () => {
     ["a file held in part", /at least 2,000,000 bytes of image\/png\./],
     ["a redirect", /answered 301, to `https:\/\/docs\.acme\.example\/new`\./],
     ["no body", /answered 204, with no body\./],
-    ["a card's request", /not quoted: the request carried card details\./],
+    ["a card's request", /with an `x-cvc` header answered 200, not quoted: the request carried card details\./],
+    ["a masked header by its name, and one shown", /with an `Authorization` header, an `X-Session` header and the header `X-Symbol: ETH`\./],
+    ["a body sent", /with the body `\{"symbol":"ETH","session":"\[masked\]"\}`/],
     ["robots, in the list", /was not sent: the site's robots\.txt asks general clients to stay off `\/private`\./],
     ...["the product did not answer in time", "the connection failed", "the host name did not resolve", "the answer could not be read", "the connection failed after the payment was signed"].map((why): [string, RegExp] => [why, new RegExp(`got no answer: ${why}\\.`)]),
     ["an unpaid 402 and its other offers", /answered 402, asking .+, and 2 other offers\. Not paid\./],
     ["an unpaid 402 by what it asked", /answered 402, asking 0\.05 USDC on Base\. Not paid\./],
     ["the 402 a payment answered", /^ {3,4}- Answered 402, asking /m],
     ["settled", /- Paid 0\.01 USDC to 0x\w+ by the exact scheme, settled on Base in transaction 0x\w+\./],
-    ["collected, no transaction", /- Paid 0\.01 USDC to 0x\w+ by the exact scheme; Base shows the payment collected, and its transaction was not found\. The seller named transaction 0x\w+\./],
-    ["signed, the seller's word", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme, not yet collected on Base when the report was made\. The seller named transaction 0x\w+\. The seller's answer reported “Facilitator settle failed \(402\)”\./],
-    ["signed", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme, not yet collected on Base when the report was made\.$/m],
+    ["collected, none found", /- Paid 1 USDC on Base to 0x\w+; the chain shows the payment collected, though the desk did not find the transaction that collected it\./],
+    ["collected, not where the seller said", /- Paid 0\.01 USDC to 0x\w+ by the exact scheme; Base shows the payment collected, though the desk found it neither in transaction 0x\w+, which the seller named, nor in any other\./],
+    ["signed, not seen collected, the seller's word", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme, which Base had not shown collected when the report was made\. The seller named transaction 0x\w+\. The seller's answer reported “Facilitator settle failed \(402\)”\./],
+    ["signed, not seen collected", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme, which Base had not shown collected when the report was made\.$/m],
+    ["seen collected, not final", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme; Base showed it collected when the report was made, but not yet final\. The seller named transaction 0x\w+\./],
     ["expired", /- Signed a payment of 0\.01 USDC to 0x\w+ by the exact scheme, which was never collected: the authorization expired unused, so no money moved\./],
     ["not sent", /- Not paid\./],
     ["the answer a payment bought", /- Then answered 200, application\/json: `\{"rows":3\}`\./],
-    ["a stop, in the list", /\. The run stopped here: see “Where the run stopped”\./],
-    ["a paid stop, in the list", /- The run stopped here: see “Where the run stopped”\./],
+    ["a stop, in the list", /^\d+\. GET `[^`]+`: see “Where the run stopped”\.$/m],
+    ["a paid stop, in the list", /- Then: see “Where the run stopped”\./],
     ["settled, outside the requests", /- Paid 1 USDC on Base to 0x\w+, settled in transaction 0x\w+\./],
-    ["collected, outside the requests", /- Paid 1 USDC on Base to 0x\w+; Base shows the payment collected, and its transaction was not found\./],
-    ["signed, outside the requests", /- Signed a payment of 1 USDC on Base to 0x\w+, not yet collected on Base when the report was made\./],
+    ["signed, outside the requests", /- Signed a payment of 1 USDC on Base to 0x\w+, which the chain had not shown collected when the report was made\./],
+    ["seen, outside the requests", /- Signed a payment of 1 USDC on Base to 0x\w+; the chain showed it collected when the report was made, but not yet final\./],
     ["expired, outside the requests", /- Signed a payment of 1 USDC on Base to 0x\w+, which was never collected/],
+    ["a transfer", /- Paid 2 USDC on Base to 0x\w+ in transaction 0x\w+\./],
+    ["a transfer not yet in a block", /- Sent a transfer of 2 USDC on Base to 0x\w+ in transaction 0x\w+, not yet in a block when the report was made\./],
+    ["a transfer that failed", /- A transfer of 2 USDC on Base to 0x\w+ did not go through, so no money moved\./],
     ["no funds", /The paying wallet held no funds on Base, so it did not pay\./],
     ["less than the amount", /The paying wallet held less than the 0\.5 USDC the 402 asked on Base, so it did not pay\./],
     ["less, no amount", /The paying wallet held less than the 402 asked, so it did not pay\./],
@@ -89,11 +96,13 @@ test("the frozen reports hold every sentence form version 1 writes", () => {
     ["a probe", /The run read the 402's terms without paying them\./],
     ["a payee", /The 402 named a payee this run does not pay, so it did not pay\./],
     ["the signer", /The 402 asked for terms this run was not set to pay, so it did not pay\./],
-    ["time", /which answered 200, application\/json: `\{"rows":\[\]\}`\. The run's time ended here\./],
-    ["robots, at the stop", /which was not sent: the site's robots\.txt asks general clients to stay off `\/private`\./],
-    ["no answer, at the stop", /which got no answer: the host name did not resolve\./],
-    ["a finding, at the stop", /which answered 400, application\/json: `\{"error":"missing_symbol"\}`\. \*\*/],
-    ["a stop the record lacks", /^The run stopped at request 99\.$/m],
+    ["a stop on a 402", /^Request 1, GET `https:\/\/api\.acme\.example\/1`, answered 402, asking /m],
+    ["time", /^Request 17, GET `[^`]+`, answered 200, application\/json: `\{"rows":\[\]\}`\. The run's time ended here\.$/m],
+    ["robots, at the stop", /^Request 18, GET `[^`]+`, was not sent: the site's robots\.txt asks general clients to stay off `\/private`\.$/m],
+    ["no answer, at the stop", /^Request 19, GET `[^`]+`, got no answer: the host name did not resolve\.$/m],
+    ["a finding, at the stop", /^Request 20, GET `[^`]+`, answered 400, application\/json: `\{"error":"missing_symbol"\}`\. \*\*/m],
+    ["a finding said once", /^Request 22, GET `[^`]+`, answered 404, application\/json: `\{"error":"not_found"\}`\. The same finding as at request 20 explains it\.$/m],
+    ["a stop the record lacks", /^Request 99: the record holds no such request\.$/m],
     ["robots, stuck", /^- The site's robots\.txt closes `\/private` to general clients\.$/m],
     ["no answer, stuck", /^- gone\.acme\.example did not resolve\.$/m],
     ["a finding, stuck", /^- The API Reference pages show their schemas only after JavaScript runs\.$/m],
@@ -105,6 +114,10 @@ test("version 1 reads the record only through its own frozen copies of the helpe
   const source = readFileSync(new URL("../src/runreport/v1/render.ts", import.meta.url), "utf8");
   const imports = [...source.matchAll(/^import (type )?.* from "([^"]+)";$/gm)].filter((m) => !m[1]).map((m) => m[2]);
   assert.deepEqual(imports, ["./exchanges.ts", "./shown.ts"]);
+  for (const file of ["render.ts", "exchanges.ts", "shown.ts"]) {
+    const text = readFileSync(new URL(`../src/runreport/v1/${file}`, import.meta.url), "utf8");
+    assert.doesNotMatch(text, /[^\x00-\x7f]/, `${file} is plain ASCII, its controls and quotes written as escapes`);
+  }
   assert.deepEqual(exchangesOfV1(record), exchangesOf(record), "the copy reads today's record as the shared reader does");
 });
 
@@ -127,38 +140,49 @@ test("two answers are the same only when their status, type and whole text are, 
 test("a paid request reads in short lines: what the 402 asked and how many other offers, the payment, then the answer", () => {
   const { body } = renderRun(record, payments, part());
   assert.equal(entryOf(body, 5), [
-    "5. GET `https://api.acme.example/v1/block?session_id=[a credential the product issued]` with headers `Authorization: [masked]`, `X-Session: [masked]` and `X-Symbol: ETH`.",
+    "5. GET `https://api.acme.example/v1/block?session_id=[masked]` with an `Authorization` header, an `X-Session` header and the header `X-Symbol: ETH`.",
     "   - Answered 402, asking 0.001 USDC on Base by the exact or batch-settlement scheme, and 2 other offers.",
-    `   - Signed a payment of 0.001 USDC to ${PAYEE} by the exact scheme, not yet collected on Base when the report was made. The seller named transaction ${NAMED}.`,
-    '   - Then answered 200, application/json: `{"data":{"result":"0x195c714"},"session":"[a credential the product issued]"}`.',
+    `   - Signed a payment of 0.001 USDC to ${PAYEE} by the exact scheme, which Base had not shown collected when the report was made. The seller named transaction ${NAMED}.`,
+    '   - Then answered 200, application/json: `{"data":{"result":"0x195c714"},"session":"[masked]"}`.',
   ].join("\n"));
   assert.ok(!body.includes("; or"));
   assert.equal(body.split(PAYEE).length - 1, 1, "the payee once, where the payment is");
   assert.doesNotMatch(body, /wallet|balance|not settled|never used|not yet confirmed/i);
 });
 
-test("the verb follows the money: paid once it moved, signed while it had not, none where it never could, and nothing for a payment never sent", () => {
+test("only the headers worth knowing are listed: the ones any client sends are left out", () => {
+  const steps: Step[] = [...request("https://api.acme.example/a", true, { request: 1, status: 200, contentType: "text/plain", body: "ok", truncated: false, sent: { headers: { "content-type": "application/json", accept: "*/*", "user-agent": "x", "content-length": "2", host: "api.acme.example", "x-symbol": "ETH" } } })];
+  assert.equal(entryOf(renderRun(steps, [], part({ payments: [], findings: [] })).body, 1), "1. GET `https://api.acme.example/a` with the header `x-symbol: ETH` answered 200, text/plain.");
+});
+
+test("the verb follows the money: paid once it is final, signed while it was not, none where it never could, and nothing for a payment never sent", () => {
   const { body } = renderRun(formsRecord, formsPayments, formsPart());
   const paymentLine = (n: number) => entryOf(body, n).split("\n")[2]!;
   assert.match(paymentLine(22), /^ {4}- Paid /);
-  assert.match(paymentLine(23), /^ {4}- Paid /);
-  assert.match(paymentLine(24), /^ {4}- Signed a payment of /);
-  assert.match(paymentLine(25), /^ {4}- Signed a payment of .*, not yet collected/);
+  assert.match(paymentLine(23), /^ {4}- Paid [^\n]*though the desk found it neither in transaction 0x\w+, which the seller named, nor in any other\.$/, "one sentence that says both");
+  assert.match(paymentLine(25), /^ {4}- Signed a payment of .*, which Base had not shown collected when the report was made\.$/);
+  assert.match(paymentLine(29), /^ {4}- Signed a payment of .*; Base showed it collected when the report was made, but not yet final\./, "seen at the latest block: collected, and not yet final");
   assert.match(paymentLine(26), /^ {4}- Signed a payment of .*, so no money moved\.$/);
   assert.equal(paymentLine(27), "    - Not paid.");
-  const outside = body.slice(body.indexOf("## Payments outside these requests"));
-  assert.equal(outside.split("\n").filter((l) => l.startsWith("- ")).length, 4, "the payment never sent is left out");
-  assert.doesNotMatch(body, /Paid [^\n]*(expired|not sent|not yet collected)/);
+  const outside = body.slice(body.indexOf("## Payments outside these requests")).split("\n").filter((l) => l.startsWith("- "));
+  assert.equal(outside.length, 8, "the payment never sent is left out");
+  for (const l of outside) assert.equal(l.match(/\bBase\b/g)?.length, 1, `the chain once: ${l}`);
+  assert.deepEqual(outside.slice(5), [
+    `- Paid 2 USDC on Base to ${OTHER} in transaction ${TX}.`,
+    `- Sent a transfer of 2 USDC on Base to ${OTHER} in transaction ${NAMED}, not yet in a block when the report was made.`,
+    `- A transfer of 2 USDC on Base to ${OTHER} did not go through, so no money moved.`,
+  ], "a transfer is said as one, from the ledger's kind");
+  assert.doesNotMatch(body, /Paid [^\n]*(expired|not sent|not yet|had not shown|but not yet final)/);
 });
 
 test("the product's own terms and a seller's words are quoted as written, and nothing of an answer to a request that carried card details is", () => {
   const card = "{{card:card_00000000000000aa:cvv}}";
   const steps: Step[] = [
     ...request("https://api.merchant.example/v1/charges", true, { status: 200, contentType: "application/json", body: '{"cvc":"737","exp":"12/27","zip":"91723"}', truncated: false, sent: { headers: { "x-cvv": card } } }, { method: "POST", headers: { "x-cvv": card }, body: '{"zip":"{{card:card_00000000000000aa:billing_zip}}"}' }),
-    ...request("https://api.acme.example/v1/odd", true, { status: 402, contentType: null, body: null, truncated: false, paid: null, offers: [offer({ amount: null, units: "1e9 *bold*", asset: "<img>", network: "eip155:1‮", chain: null, scheme: "exact" })], asked: ["odd"] }),
+    ...request("https://api.acme.example/v1/odd", true, { status: 402, contentType: null, body: null, truncated: false, paid: null, offers: [offer({ amount: null, units: "1e9 *bold*", asset: "<img>", network: "eip155:1\u202e", chain: null, scheme: "exact" })], asked: ["odd"] }),
   ];
   const { body } = renderRun(steps, [], part({ payments: [], stops: [], findings: [], result: { reached: "yes", requests: [1] } }));
-  assert.equal(entryOf(body, 1), "1. POST `https://api.merchant.example/v1/charges` with header `x-cvv: [masked]` and body `{\"zip\":\"[masked]\"}` answered 200, not quoted: the request carried card details.");
+  assert.equal(entryOf(body, 1), "1. POST `https://api.merchant.example/v1/charges` with an `x-cvv` header and the body `{\"zip\":\"[masked]\"}` answered 200, not quoted: the request carried card details.");
   for (const value of ["737", "12/27", "91723"]) assert.ok(!body.includes(value), value);
   assert.match(entryOf(body, 2), /asking 1e9 \\\*bold\\\* of token \\<img\\>, in its smallest unit, on eip155:1\\\\u\\\{202E\\\} to 0x\w{40} by the exact scheme\. Not paid\./);
 });
@@ -180,7 +204,7 @@ test("text from the product, a seller or the record is shown as written wherever
     result: { reached: "no", requests: [] },
     findings: [],
     stops: [{ request: 3, finding: null, why: "time" }, { request: 4, finding: null, why: "robots" }, { request: 5, finding: null, why: "no_answer" }, { request: 8, finding: null, why: "call_cap" }],
-    payments: [{ payment: 0, request: 6, amount: evil, chain: evil, standing: { state: "signed", tx: null, named: evil, seller: evil } }, { payment: 1, request: null, amount: evil, chain: evil, standing: { state: "settled", tx: evil, named: null, seller: evil } }],
+    payments: [{ payment: 0, request: 6, amount: evil, chain: evil, kind: "x402", standing: { state: "signed", tx: null, named: evil, seller: evil } }, { payment: 1, request: null, amount: evil, chain: evil, kind: "x402", standing: { state: "settled", tx: evil, named: null, seller: evil } }],
   });
   const { body, stuck } = renderRun(steps, [{ amount: "1", asset: USDC, chainId: 8453, to: PAYEE, tx: null, status: "sent" }, { amount: "1", asset: USDC, chainId: 8453, to: evil, tx: null, status: "settled" }], run);
   const blocks = parse([body, ...stuck].join("\n\n"));
@@ -199,18 +223,85 @@ test("text from the product, a seller or the record is shown as written wherever
   assert.ok(!/[‪-‮⁦-⁩]/.test(body + stuck.join("")));
 });
 
-test("a credential, whatever its name's case or separator, is masked by its value wherever it appears after", () => {
-  const issued = { sessionToken: "tok_abcdefgh12345", idToken: "idt_9876543210zz", authToken: "aut_00112233aabb", clientSecret: "cs_live_445566778899", secretKey: "sk_9988776655443322", api_key: "ak_1234567890abcdef", passwd: "hunter2hunter2" };
+/** A record whose answers and requests carry `values` as the steps give them, rendered with a stop at its last request. */
+function rendered(steps: Step[], findings: RunPart["findings"] = []) {
+  const last = Math.max(...steps.flatMap((s) => (s.type === "tool_result" ? [(s.output as { request?: number }).request ?? 0] : [])));
+  return renderRun(steps, [], part({ payments: [], findings, result: { reached: "no", requests: [] }, stops: [{ request: last, finding: null, why: "time" }] }));
+}
+const answer = (n: number, body: string, contentType = "application/json") => ({ request: n, status: 200, contentType, body, truncated: false });
+
+test("a credential is masked, whole and wherever it appears, when it came under a credential's name: (i)", () => {
+  const issued = { sessionToken: "tok_abcdefgh12345", idToken: "idt_9876543210zz", clientSecret: "cs_live_44556677", api_key: "ak_1234567890abc", passwd: "hunter2hunter2" };
   const steps: Step[] = [
-    ...request("https://api.acme.example/login", true, { request: 1, status: 200, contentType: "application/json", body: JSON.stringify(issued), truncated: false }),
-    ...request(`https://api.acme.example/v1/data?st=${issued.sessionToken}&x=1`, true, { request: 2, status: 302, contentType: null, location: `https://api.acme.example/next?k=${issued.secretKey}`, body: "", truncated: false }, { headers: { "x-id": issued.idToken }, body: `{"a":"${issued.authToken}","b":"${issued.clientSecret}"}`, method: "POST" }),
-    ...request("https://api.acme.example/v1/echo", true, { request: 3, status: 400, contentType: "text/plain", body: `bad key ${issued.api_key} and ${issued.passwd}`, truncated: false }),
+    ...request("https://api.acme.example/login", true, answer(1, JSON.stringify(issued))),
+    ...request(`https://api.acme.example/v1/${issued.idToken}?st=${issued.sessionToken}`, true, { request: 2, status: 302, contentType: null, location: `https://api.acme.example/next?k=${issued.api_key}`, body: "", truncated: false }, { headers: { "x-id": issued.idToken }, body: `{"b":"${issued.clientSecret}"}`, method: "POST" }),
+    ...request("https://api.acme.example/v1/echo", true, answer(3, `bad ${issued.passwd}; not "xtok_abcdefgh12345x" nor tok_abcdefgh12345.more`, "text/plain")),
   ];
-  const { body } = renderRun(steps, [], part({ payments: [], findings: [], result: { reached: "no", requests: [] }, stops: [{ request: 3, finding: null, why: "time" }] }));
-  for (const [name, value] of Object.entries(issued)) assert.ok(!body.includes(value), name);
-  assert.match(entryOf(body, 2), /^2\. POST `https:\/\/api\.acme\.example\/v1\/data\?st=\[a credential the product issued\]&x=1` with header `x-id: \[a credential the product issued\]` and body `\{"a":"\[a credential the product issued\]","b":"\[a credential the product issued\]"\}` answered 302, to `https:\/\/api\.acme\.example\/next\?k=\[a credential the product issued\]`\.$/);
-  const fixture = renderRun(record, payments, part()).body;
-  assert.ok(!fixture.includes(TOKEN) && !fixture.includes("{{secret:"));
+  const { body } = rendered(steps, [{ ...envelope, text: `The login gave ${issued.sessionToken} and the docs never say so.` }]);
+  for (const [name, value] of Object.entries(issued)) assert.ok(!new RegExp(`(^|[^A-Za-z0-9_-])${value}([^A-Za-z0-9_.-]|$)`).test(body), name);
+  assert.match(entryOf(body, 2), /^2\. POST `https:\/\/api\.acme\.example\/v1\/\[masked\]\?st=\[masked\]` with an `x-id` header and the body `\{"b":"\[masked\]"\}` answered 302, to `https:\/\/api\.acme\.example\/next\?k=\[masked\]`\.$/, "in a path, a query, a header whose whole value it is, a body and a location");
+  assert.match(body, /bad \[masked\];/, "in an excerpt");
+  assert.match(body, /"xtok_abcdefgh12345x" nor tok_abcdefgh12345\.more/, "never part of a longer token");
+  assert.match(body, /The login gave \[masked\] and the docs never say so\./, "the agent's own words too");
+});
+
+test("a value of a secret's shape is masked wherever it appears: (ii)", () => {
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl";
+  const shapes = ["sk_live_abcdefgh1234", "sk-proj-abcdefgh1234", "rk_test_abcdefgh1234", "whsec_abcdefgh1234", "ghp_abcdefgh12345678", "gho_abcdefgh12345678", "github_pat_11ABCDEFG_abcdefgh", "xoxb-1234-5678-abcdefgh", "AKIAABCDEFGHIJKLMNOP", jwt, "a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8"];
+  const pem = "-----BEGIN PRIVATE KEY-----\nMIIBVQIBADANBg\n-----END PRIVATE KEY-----";
+  const steps: Step[] = [
+    ...shapes.map((v, i) => request(`https://api.acme.example/v1/${v}/x`, true, answer(i + 1, "{}"))).flat(),
+    ...request("https://api.acme.example/v1/note", true, answer(shapes.length + 1, `${pem} then`, "text/plain"), { headers: { "x-note": "Bearer opaque.token-value_1", "x-other": "Basic dXNlcjpwYXNz" } }),
+  ];
+  const { body } = rendered(steps);
+  for (const v of [...shapes, "MIIBVQIBADANBg", "opaque.token-value_1", "dXNlcjpwYXNz"]) assert.ok(!body.includes(v), v);
+  for (let n = 1; n <= shapes.length; n += 1) assert.match(entryOf(body, n), /\/v1\/\[masked\]\/x`/, shapes[n - 1]);
+  assert.match(body, /the header `x-note: Bearer \[masked\]`/);
+  assert.match(body, /`\[masked\] then`/, "a PEM block whole");
+});
+
+test("a value the run sent in a credential's place is masked wherever else it appears, earlier answers and paths included: (iii)", () => {
+  const steps: Step[] = [
+    ...request("https://api.acme.example/me", true, answer(1, '{"handle":"opaque-handle-0042"}')),
+    ...request("https://api.acme.example/orders/opaque-handle-0042", true, answer(2, "{}")),
+    ...request("https://api.acme.example/v1/data?q=1", true, answer(3, "{}"), { headers: { authorization: "Token opaque-handle-0042", cookie: "sid=cookie-value-778899; theme=dark" } }),
+    ...request("https://api.acme.example/v1/next?ref=cookie-value-778899", true, answer(4, "{}")),
+  ];
+  const { body } = rendered(steps);
+  assert.ok(!body.includes("opaque-handle-0042") && !body.includes("cookie-value-778899"));
+  assert.match(entryOf(body, 2), /^2\. GET `https:\/\/api\.acme\.example\/orders\/\[masked\]` answered 200/, "the path of an earlier request");
+  assert.match(entryOf(body, 3), /with an `authorization` header and a `cookie` header/);
+});
+
+test("a value a page gives after a credential's word is masked: (iv)", () => {
+  const page = "<html><body><p>Your key: <code>live9XY7k2pQ</code></p><p>API key: plainvalue77 and token: tok-plain-99a</p><p>secret = s3cr3t-value</p></body></html>";
+  const steps: Step[] = [...request("https://docs.acme.example/start", true, answer(1, page, "text/plain")), ...request("https://api.acme.example/v1/live9XY7k2pQ/x", true, answer(2, "{}"))];
+  const { body } = rendered(steps);
+  for (const v of ["live9XY7k2pQ", "plainvalue77", "tok-plain-99a", "s3cr3t-value"]) assert.ok(!body.includes(v), v);
+  assert.match(entryOf(body, 2), /`https:\/\/api\.acme\.example\/v1\/\[masked\]\/x`/, "a key printed on a page, then used in a path");
+});
+
+test("never masked: payees, transaction hashes, amounts, a name that starts with public, and an ordinary id that meets no rule", () => {
+  const steps: Step[] = [
+    ...request("https://api.acme.example/me", true, answer(1, JSON.stringify({ publicKey: PAYEE, publicToken: "pub_visible_123456", tx_token: TX, amount_token: "1000000", order_id: "ord_77665544" }))),
+    ...request(`https://api.acme.example/orders/ord_77665544?pk=pub_visible_123456&to=${PAYEE}`, true, answer(2, `{"tx":"${TX}"}`)),
+  ];
+  const { body } = rendered(steps);
+  for (const v of [PAYEE, "pub_visible_123456", "ord_77665544", TX]) assert.ok(body.includes(v), v);
+});
+
+test("an id handed out as a session id is masked wherever it appears, even where the same string is an order id", () => {
+  // The product gave this string as session_id, a credential's name, so rule (i) applies to the string itself: the report
+  // cannot tell the later order id from the session, and a masked order id costs a reader far less than a leaked session.
+  // The same order id given only as order_id meets no rule and stays (the test above).
+  const steps: Step[] = [
+    ...request("https://api.acme.example/start", true, answer(1, '{"session_id":"ord_12345678","order":"ord_99990000"}')),
+    ...request("https://api.acme.example/orders/ord_12345678", true, answer(2, "{}")),
+    ...request("https://api.acme.example/orders/ord_99990000", true, answer(3, "{}")),
+  ];
+  const { body } = rendered(steps);
+  assert.match(entryOf(body, 2), /orders\/\[masked\]`/);
+  assert.match(entryOf(body, 3), /orders\/ord_99990000`/);
 });
 
 test("the findings come before the requests, each with the requests it rests on, and no stop section when the run got there", () => {
@@ -222,19 +313,27 @@ test("the findings come before the requests, each with the requests it rests on,
 
 test("a stop alone carries its request's answer, and says each reason so it reads right with or without the amount", () => {
   const { body } = renderRun(stopsRecord, stopsPayments, stopsPart());
-  assert.equal(entryOf(body, 18), "18. GET `https://docs.acme.example/private`. The run stopped here: see “Where the run stopped”.");
-  assert.equal(stopOf(body, 18), "The run stopped at request 18, GET `https://docs.acme.example/private`, which was not sent: the site's robots.txt asks general clients to stay off `/private`.");
-  assert.equal(stopOf(body, 3), "The run stopped at request 3, GET `https://api.acme.example/3`, which answered 402, asking 5 of token 0xabc. The paying wallet held less than the 402 asked, so it did not pay.");
-  assert.doesNotMatch(body, /the the|asked the price|on that network/);
+  assert.equal(entryOf(body, 18), "18. GET `https://docs.acme.example/private`: see “Where the run stopped”.");
+  assert.equal(stopOf(body, 18), "Request 18, GET `https://docs.acme.example/private`, was not sent: the site's robots.txt asks general clients to stay off `/private`.");
+  assert.equal(stopOf(body, 3), "Request 3, GET `https://api.acme.example/3`, answered 402, asking 5 of token 0xabc. The paying wallet held less than the 402 asked, so it did not pay.");
+  assert.doesNotMatch(body, /the the|asked the price|on that network|The run stopped at/);
   const stopped = renderRun(record, payments, stoppedPart());
   assert.equal(stopped.body.match(/robots\.txt/g)?.length, 1, "the robots sentence once in the body");
   assert.equal(stopped.body.match(/did not answer in time/g)?.length, 1);
   assert.equal(stopped.body.match(/wallet/g)?.length, 1, "the wallet once, where the run stopped");
-  for (const s of stopped.stuck) assert.ok(!stopped.body.includes(s.replace(/\.$/, "")) || s.startsWith("The API Reference"), `the stuck list does not repeat the body: ${s}`);
+});
+
+test("stops follow the request order, and a finding two stops share is said once, the later stop pointing to the earlier", () => {
+  const { body, stuck } = renderRun(stopsRecord, stopsPayments, stopsPart());
+  const order = [...body.slice(0, body.indexOf("## Requests")).matchAll(/^Request (\d+)[,:]/gm)].map((m) => Number(m[1]));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.equal(body.match(/The API Reference pages show their schemas only after JavaScript runs/g)?.length, 1);
+  assert.equal(stopOf(body, 22), "Request 22, GET `https://api.acme.example/22`, answered 404, application/json: `{\"error\":\"not_found\"}`. The same finding as at request 20 explains it.");
+  assert.equal(stuck.filter((s) => s.startsWith("The API Reference")).length, 1, "and once in the stuck list");
 });
 
 test("the stuck list is the product's stops and detours, robots and silence included, never the run's own, and empty for a run with neither", () => {
-  assert.deepEqual(renderRun(record, payments, stoppedPart()).stuck, ["The API Reference pages show their schemas only after JavaScript runs.", "The site's robots.txt closes `/private` to general clients.", "api.acme.example did not answer in time."]);
+  assert.deepEqual(renderRun(record, payments, stoppedPart()).stuck, ["The site's robots.txt closes `/private` to general clients.", "api.acme.example did not answer in time.", "The API Reference pages show their schemas only after JavaScript runs."]);
   assert.deepEqual(renderRun(record, payments, part({ findings: [envelope] })).stuck, [], "the control's case");
 });
 
@@ -243,8 +342,10 @@ test("a finding left out is nowhere in the report's text", () => {
   assert.ok(!body.includes("JavaScript"));
 });
 
-test("the desk's summary, when the agent's is left out, states neither the payment nor the stop again", () => {
-  assert.equal(fallbackSummary(record, part()), "GET /v1/block answered 200.");
+test("the desk's summary, when the agent's is left out, states neither the payment nor the stop again, its path masked and quoted like every other", () => {
+  assert.equal(fallbackSummary(record, part()), "GET `/v1/block` answered 200.");
+  const hostile = [...request("https://api.acme.example/p/![i](https:%2F%2Ft.example)/sk_live_abcdefgh1234", true, answer(1, "{}"))];
+  assert.equal(fallbackSummary(hostile, part({ result: { reached: "yes", requests: [1] } })), "GET `/p/![i](https:%2F%2Ft.example)/[masked]` answered 200.");
   assert.equal(fallbackSummary(record, part({ result: { reached: "partly", requests: [5] } })), "The run reached part of what it set out to do; where it stopped and why are below.");
   assert.equal(fallbackSummary(record, part({ result: { reached: "no", requests: [] } })), "The run did not reach a successful answer; where it stopped and why are below.");
 });

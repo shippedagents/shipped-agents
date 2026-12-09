@@ -223,8 +223,8 @@ It carries the checker's own files alone (`check.ts`, `yaml.ts`, `rules.ts`) and
 from the app, which puts them where the checker reads them as it loads (`web/checker-host.ts`): the checker builds
 schemas from them on load, so they cannot be handed over after it, as the workroom's are.
 
-The first load is the script and the stylesheet: about 1,060,000 and 40,900 bytes, 259,500 and 7,750 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,101,042 bytes, 267,983 with brotli, and fails the build past it; the
+The first load is the script and the stylesheet: about 1,062,900 and 40,900 bytes, 260,400 and 7,750 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,103,880 bytes, 268,947 with brotli, and fails the build past it; the
 figure, the workroom's parts and the skill checker load later, so they may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
 in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps

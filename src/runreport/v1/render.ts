@@ -1,6 +1,7 @@
 // Version 1 of a commissioned run's report, as the desk writes it from the run's record and a reader re-renders it to
 // check it. What it writes never changes: a change is a new version. It reads the record only through its own frozen
-// copies of the helpers it needs, so an edit elsewhere cannot change its output. No Node-only import.
+// copies of the helpers it needs, so an edit elsewhere cannot change its output. Plain ASCII, so no editor can change a
+// character it writes unseen. No Node-only import.
 import type { Line, Step } from "../../lines.ts";
 import type { Finding, PaymentLike, RunPart, Standing, Stop, StopWhy } from "../../runreport.ts";
 import { exchangesOf, type Exchange, type Offered } from "./exchanges.ts";
@@ -10,6 +11,8 @@ type Lines = readonly (Step | Line)[];
 type Mask = (text: string) => string;
 type Paid = { payment: PaymentLike; at: RunPart["payments"][number] };
 
+const OPEN = "\u201c";
+const CLOSE = "\u201d";
 const thousands = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 const list = (items: readonly string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
@@ -17,6 +20,7 @@ const requestsOf = (ns: readonly number[]) => `${ns.length === 1 ? "Request" : "
 const sentence = (text: string) => (/[.!?]$/.test(text.trim()) ? text.trim() : `${text.trim()}.`);
 const same = (a: string | null | undefined, b: string | null | undefined) => Boolean(a && b && a.toLowerCase() === b.toLowerCase());
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const SEE = `see ${OPEN}Where the run stopped${CLOSE}`;
 
 /** A code span that holds `text` exactly: its fence is longer than any run of backticks inside it. */
 function code(text: string) {
@@ -29,8 +33,8 @@ function code(text: string) {
 /**
  * Text from the product, a seller or the record, into Markdown that shows it as written, on one line: as prose, with
  * every character Markdown or HTML reads as markup escaped, and no bare address left to become a link; as code, in a
- * span nothing in it can close. Controls that
- * move a cursor or reorder a line are written out either way. Every such text in the report goes through here.
+ * span nothing in it can close. Controls that move a cursor or reorder a line are written out either way. Every such
+ * text in the report goes through here.
  */
 export function quoted(text: string, as: "prose" | "code" = "prose"): string {
   const plain = shown(flat(text));
@@ -39,7 +43,7 @@ export function quoted(text: string, as: "prose" | "code" = "prose"): string {
   return plain.replace(/[\\`*_{}[\]<>#|~&@]/g, (c) => `\\${c}`).replace(/\b(https?|ftp|mailto):/gi, "$1\\:").replace(/\bwww\./gi, "www\\.");
 }
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", mdash: "—", ndash: "–", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", middot: "·" };
+const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: "\u00a0", mdash: "\u2014", ndash: "\u2013", hellip: "\u2026", rsquo: "\u2019", lsquo: "\u2018", rdquo: "\u201d", ldquo: "\u201c", middot: "\u00b7" };
 const decode = (html: string) =>
   html.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, ref: string) => {
     if (ref[0] !== "#") return ENTITIES[ref.toLowerCase()] ?? whole;
@@ -60,18 +64,48 @@ function titleOf(html: string): string | null {
 /**
  * A name a credential goes by, in any case, with or without separators, as a suffix: an API key, a token (sessionToken,
  * id_token), a secret (clientSecret), a session or its id, a password, an authorization, a bearer token, a JWT, a
- * signature, a cookie, a credential.
+ * signature, a cookie, a credential. One that starts with "public" names something meant to be seen.
  */
 const CREDENTIAL = /(?:key|token|secret|session|sessionid|password|passwd|pwd|auth|authorization|bearer|jwt|signature|cookie|credentials?)$/i;
-const credential = (name: string) => CREDENTIAL.test(name.replace(/[^A-Za-z0-9]/g, ""));
-const ISSUED = "[a credential the product issued]";
+const credential = (name: string) => !/^public/i.test(name) && CREDENTIAL.test(name.replace(/[^A-Za-z0-9]/g, ""));
 const MASKED = "[masked]";
 
+/** Values that are never masked: an address, a transaction hash, an amount. */
+const plain = (value: string) => /^0x[0-9a-f]{40}$|^0x[0-9a-f]{64}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$/i.test(value) || /^\d+(\.\d+)?$/.test(value);
+
+/** A secret by its shape alone: a known key prefix, a JWT, a PEM block, or 32 or more mixed letters and digits. */
+const SHAPES = [
+  /(?:sk|rk)[_-][A-Za-z0-9_-]{8,}/g,
+  /whsec_[A-Za-z0-9_-]{8,}/g,
+  /gh[op]_[A-Za-z0-9]{8,}/g,
+  /github_pat_[A-Za-z0-9_]{8,}/g,
+  /xox[a-z]-[A-Za-z0-9-]{8,}/g,
+  /AKIA[0-9A-Z]{16}/g,
+  /eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g,
+  /-----BEGIN [A-Z ]+-----[\s\S]*?-----END [A-Z ]+-----/g,
+  /[A-Za-z0-9]{32,}/g,
+];
+const longMixed = (token: string) => /^[A-Za-z0-9]{32,}$/.test(token);
+/** Whatever follows Bearer or Basic. */
+const SCHEMED = /\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=-]{8,})/gi;
+/** A value a page gives after a credential's word: "Your key: X", "API key: X", "token: X", "secret: X". */
+const AFTER_WORD = /\b(?:api[ _-]?key|secret[ _-]?key|access[ _-]?key|key|access[ _-]?token|token|client[ _-]?secret|secret|password|passcode)\b\s*[:=]\s*["'`]?([A-Za-z0-9._~+/=-]{8,})/gi;
+
+/** A character that, beside a value, makes it part of a longer token; a dot only between two such characters. */
+const TOKEN = /[A-Za-z0-9_-]/;
+const joins = (text: string, i: number, step: -1 | 1) => {
+  const c = text[i];
+  if (c === undefined) return false;
+  if (TOKEN.test(c)) return true;
+  return c === "." && TOKEN.test(text[i + step] ?? "");
+};
+const whole = (text: string, start: number, end: number) => !joins(text, start - 1, -1) && !joins(text, end, 1);
+
 /** Every value given under a credential's name in `text`: JSON fields, and query, form and cookie pairs. */
-function credentialsIn(text: string): string[] {
+function named(text: string): string[] {
   const found: string[] = [];
   for (const m of text.matchAll(/"([^"\\]{1,80})"\s*:\s*"([^"\\]{8,})"/g)) if (credential(m[1]!)) found.push(m[2]!);
-  for (const m of text.matchAll(/([A-Za-z0-9_.-]{1,80})=([^&\s"';,]{8,})/g)) {
+  for (const m of text.matchAll(/([A-Za-z0-9_.-]{1,80})=([^&\s"';,<>]{8,})/g)) {
     if (!credential(m[1]!)) continue;
     found.push(m[2]!);
     try {
@@ -80,24 +114,64 @@ function credentialsIn(text: string): string[] {
       // A value that is not percent-encoded is masked as it stands.
     }
   }
-  return found.filter((v) => !/^https?:\/\//i.test(v) && !/\{\{/.test(v));
+  return found;
+}
+
+/** What the run sent in a credential's place: Authorization, Proxy-Authorization and Cookie, and any credential's name. */
+function sent(x: Exchange): string[] {
+  const found: string[] = [];
+  for (const [name, value] of Object.entries(x.headers)) {
+    if (/^(proxy-)?authorization$/i.test(name)) found.push(value.replace(/^\s*[A-Za-z]+\s+/, ""), value);
+    else if (/^cookie$/i.test(name)) found.push(...value.split(";").map((p) => p.split("=").slice(1).join("=").trim()));
+    else if (credential(name)) found.push(value);
+  }
+  return [...found, ...named(x.url), ...(x.sent ? named(x.sent) : [])];
 }
 
 /**
- * What hides credentials in the report: the tool's placeholders, and every value once given under a credential's name,
- * wherever it appears after (a header, a query, a body, a location, an excerpt). One the product gave is called so; one
- * only the run sent is masked.
+ * What hides credentials in the team's text, the agent's included, with one label for all: any value, whole and never
+ * inside a longer token, that (i) appeared under a credential's name, (ii) has a secret's shape, (iii) the run sent in
+ * a credential's place, or (iv) a page gave after a credential's word; and the tool's placeholders. Never an address, a
+ * transaction hash, an amount or a payee.
  */
-function maskerOf(exchanges: readonly Exchange[]): Mask {
-  const issued = new Set<string>();
-  const sent = new Set<string>();
+export function maskerOf(exchanges: readonly Exchange[]): Mask {
+  const payees = new Set(exchanges.flatMap((x) => [x.paid?.to ?? "", ...x.offers.map((o) => o.payTo ?? "")]).filter(Boolean).map((p) => p.toLowerCase()));
+  const keep = (v: string) => v.length >= 8 && !/\{\{/.test(v) && !plain(v) && !payees.has(v.toLowerCase());
+  const values = new Set<string>();
   for (const x of exchanges) {
-    for (const text of [x.body, x.challenge?.body, x.location]) if (text) for (const v of credentialsIn(text)) issued.add(v);
-    for (const text of [x.url, x.sent]) if (text) for (const v of credentialsIn(text)) sent.add(v);
-    for (const [name, value] of Object.entries(x.headers)) if (credential(name) && value.length >= 8 && !/\{\{/.test(value)) sent.add(value.replace(/^(bearer|basic|token)\s+/i, ""));
+    for (const text of [x.body, x.challenge?.body, x.location]) {
+      if (!text) continue;
+      for (const v of named(text)) values.add(v);
+      for (const m of text.replace(/<[^>]+>/g, " ").matchAll(AFTER_WORD)) values.add(m[1]!);
+    }
+    for (const v of sent(x)) values.add(v);
   }
-  const values = [...new Set([...issued, ...sent])].sort((a, b) => b.length - a.length);
-  return (text) => values.reduce((t, v) => t.split(v).join(issued.has(v) ? ISSUED : MASKED), text).replace(/\{\{(?:secret|card):[^}]*\}\}/g, MASKED);
+  const known = [...values].filter(keep).sort((a, b) => b.length - a.length);
+  return (text) => {
+    const ranges: [number, number][] = [];
+    const free = (start: number, end: number) => ranges.every(([s, e]) => end <= s || start >= e);
+    const take = (start: number, end: number) => {
+      if (end > start && whole(text, start, end) && free(start, end)) ranges.push([start, end]);
+    };
+    for (const m of text.matchAll(/\{\{(?:secret|card):[^}]*\}\}/g)) ranges.push([m.index!, m.index! + m[0].length]);
+    for (const v of known) for (let at = text.indexOf(v); at !== -1; at = text.indexOf(v, at + 1)) take(at, at + v.length);
+    for (const m of text.matchAll(SCHEMED)) if (keep(m[1]!)) take(m.index! + m[0].length - m[1]!.length, m.index! + m[0].length);
+    for (const shape of SHAPES) {
+      for (const m of text.matchAll(shape)) {
+        const v = m[0];
+        if (longMixed(v) && (!/[A-Za-z]/.test(v) || !/\d/.test(v) || plain(v) || text.slice(m.index! - 2, m.index!).toLowerCase() === "0x")) continue;
+        if (keep(v)) take(m.index!, m.index! + v.length);
+      }
+    }
+    ranges.sort((a, b) => a[0] - b[0]);
+    let out = "";
+    let at = 0;
+    for (const [s, e] of ranges) {
+      out += text.slice(at, s) + MASKED;
+      at = e;
+    }
+    return out + text.slice(at);
+  };
 }
 
 /** An answer held only in part: its length as served, a plain fact about it. */
@@ -106,7 +180,7 @@ const heldLength = (x: Exchange) => (x.length ? `${x.length.whole ? "" : "more t
 /** An excerpt of an answer: the whole of a short one, else its first 300 code points. */
 function excerptOf(x: Exchange, mask: Mask): string {
   const points = [...flat(mask(x.body ?? ""))];
-  return quoted(points.length <= 600 && !x.truncated ? points.join("") : `${points.slice(0, 300).join("")}…`, "code");
+  return quoted(points.length <= 600 && !x.truncated ? points.join("") : `${points.slice(0, 300).join("")}\u2026`, "code");
 }
 
 /**
@@ -138,7 +212,7 @@ function answered(x: Exchange, earlier: Map<string, number>, excerpt: boolean, m
   const size = x.truncated ? heldLength(x) : null;
   if (isHtml(x)) {
     const title = titleOf(x.body);
-    return `${status}, ${title ? `the page “${quoted(mask(title))}”` : "an HTML page"}${size ? `, ${size}` : ""}`;
+    return `${status}, ${title ? `the page ${OPEN}${quoted(mask(title))}${CLOSE}` : "an HTML page"}${size ? `, ${size}` : ""}`;
   }
   const what = [status, x.contentType ? quoted(x.contentType) : null, size].filter(Boolean).join(", ");
   return excerpt ? `${what}: ${excerptOf(x, mask)}` : what;
@@ -177,20 +251,33 @@ function askedText(x: Exchange, paidTo: string | null): string {
 }
 
 /**
- * A payment, as its state has it: "Paid" only once the money moved (settled, or used with no transaction found);
- * "Signed a payment" while the chain had not shown it used, with the transaction the seller named as its word; and,
- * once its authorization expired unused, that no money moved. A payment never sent is not written at all.
+ * A payment, as what became of its money: "Paid" only once a block no reorganisation will change shows it; a signed
+ * payment the chain had not shown collected, or showed collected and not yet final, says which; once its authorization
+ * expired unused, that no money moved. A plain transfer is said as one. A payment never sent is not written at all. The
+ * chain is named once.
  */
-function paymentText(s: Standing, p: { amount: string; to: string; chain: string; scheme: string | null; onChain: boolean }): string | null {
-  const chain = quoted(p.chain);
-  const what = `${quoted(p.amount)}${p.onChain ? ` on ${chain}` : ""} to ${quoted(p.to)}${p.scheme ? ` by the ${quoted(p.scheme)} scheme` : ""}`;
-  const named = s.named ? ` The seller named transaction ${quoted(s.named)}.` : "";
-  const seller = s.seller ? ` The seller's answer reported “${quoted(s.seller)}”.` : "";
+function paymentText(s: Standing, p: { amount: string; to: string; chain: string; scheme: string | null; outside: boolean; transfer: boolean }): string | null {
   if (s.state === "unsent") return null;
-  if (s.state === "settled" && s.tx) return `Paid ${what}, settled${p.onChain ? "" : ` on ${chain}`} in transaction ${quoted(s.tx)}.${seller}`;
-  if (s.state === "settled" || s.state === "used") return `Paid ${what}; ${chain} shows the payment collected, and its transaction was not found.${named}${seller}`;
+  const chain = quoted(p.chain);
+  const what = `${quoted(p.amount)}${p.outside ? ` on ${chain}` : ""} to ${quoted(p.to)}${p.scheme ? ` by the ${quoted(p.scheme)} scheme` : ""}`;
+  const on = p.outside ? "the chain" : chain;
+  const tx = s.tx ? quoted(s.tx) : null;
+  const seller = s.seller ? ` The seller's answer reported ${OPEN}${quoted(s.seller)}${CLOSE}.` : "";
+  if (p.transfer) {
+    if (s.state === "settled" || s.state === "used") return `Paid ${what}${tx ? ` in transaction ${tx}` : ""}.`;
+    if (s.state === "expired") return `A transfer of ${what} did not go through, so no money moved.`;
+    return `Sent a transfer of ${what}${tx ? ` in transaction ${tx}` : ""}, not yet in a block when the report was made.`;
+  }
+  const named = s.named ? quoted(s.named) : null;
+  const word = named ? ` The seller named transaction ${named}.` : "";
+  if (s.state === "settled" && tx) return `Paid ${what}, settled${p.outside ? "" : ` on ${chain}`} in transaction ${tx}.${seller}`;
+  if (s.state === "settled" || s.state === "used") {
+    const missing = named ? `though the desk found it neither in transaction ${named}, which the seller named, nor in any other` : "though the desk did not find the transaction that collected it";
+    return `Paid ${what}; ${on} shows the payment collected, ${missing}.${seller}`;
+  }
   if (s.state === "expired") return `Signed a payment of ${what}, which was never collected: the authorization expired unused, so no money moved.${seller}`;
-  return `Signed a payment of ${what}, not yet collected on ${chain} when the report was made.${named}${seller}`;
+  if (s.state === "seen") return `Signed a payment of ${what}; ${on} showed it collected when the report was made, but not yet final.${word}${seller}`;
+  return `Signed a payment of ${what}, which ${on} had not shown collected when the report was made.${word}${seller}`;
 }
 
 const NO_ANSWER: Record<string, string> = {
@@ -223,23 +310,35 @@ const hostOf = (url: string) => {
   }
 };
 
-/** A request as it was sent: method, address, the headers the run set, and its body. */
-function headOf(x: Exchange, mask: Mask): string {
-  // By name, so the line is the same whatever order the record's JSON keeps its keys in.
+/** Headers any client sends, which tell a newcomer nothing: left out of the request lines. */
+const ROUTINE = /^(content-type|content-length|accept|accept-encoding|accept-language|user-agent|host|connection)$/i;
+const article = (name: string) => (/^[aeiou]|^x-/i.test(name) ? "an" : "a");
+
+/** What a request sent: the headers worth knowing, a masked one by its name alone, and its body. */
+function sentOf(x: Exchange, mask: Mask): string[] {
   const headers = Object.entries(x.headers)
-    .filter(([name]) => !/^(user-agent|accept|accept-encoding)$/i.test(name))
+    .filter(([name]) => !ROUTINE.test(name))
+    // By name, so the line is the same whatever order the record's JSON keeps its keys in.
     .sort(([a], [b]) => (a.toLowerCase() < b.toLowerCase() ? -1 : a.toLowerCase() > b.toLowerCase() ? 1 : 0))
-    .map(([name, value]) => quoted(`${name}: ${credential(name) ? MASKED : mask(value)}`, "code"));
-  const body = x.sent === null ? null : x.sent.length <= 300 ? `body ${quoted(mask(x.sent), "code")}` : `a body of ${thousands(x.sent.length)} characters`;
-  const sent = [headers.length ? `${headers.length === 1 ? "header" : "headers"} ${list(headers)}` : null, body].filter(Boolean);
-  return `${quoted(x.method)} ${quoted(mask(x.url), "code")}${sent.length ? ` with ${sent.join(" and ")}` : ""}`;
+    .map(([name, value]) => {
+      const shown = /^((proxy-)?authorization|cookie)$/i.test(name) || credential(name) ? MASKED : mask(value);
+      return shown === MASKED ? `${article(name)} ${quoted(name, "code")} header` : `the header ${quoted(`${name}: ${shown}`, "code")}`;
+    });
+  const body = x.sent === null ? [] : [x.sent.length <= 300 ? `the body ${quoted(mask(x.sent), "code")}` : `a body of ${thousands(x.sent.length)} characters`];
+  return [...headers, ...body];
+}
+
+/** A request as it was sent: method, address, and what it carried. */
+function headOf(x: Exchange, mask: Mask): string {
+  const sent = sentOf(x, mask);
+  return `${quoted(x.method)} ${quoted(mask(x.url), "code")}${sent.length ? ` with ${list(sent)}` : ""}`;
 }
 
 /** The payment a request made, from its run part, or as its result recorded it when the part has none. */
 function paymentOf(x: Exchange, paid: Paid | null): string | null {
   if (!x.paid) return null;
   const standing: Standing = paid?.at.standing ?? { state: "signed", tx: null, named: x.paid.tx, seller: x.paid.reason ?? null };
-  return paymentText(standing, { amount: paid?.at.amount ?? x.paid.amount, to: x.paid.to, chain: paid?.at.chain ?? x.paid.chain, scheme: x.paid.scheme ?? null, onChain: false });
+  return paymentText(standing, { amount: paid?.at.amount ?? x.paid.amount, to: x.paid.to, chain: paid?.at.chain ?? x.paid.chain, scheme: x.paid.scheme ?? null, outside: false, transfer: false });
 }
 
 /**
@@ -252,7 +351,7 @@ function entry(x: Exchange, paid: Paid | null, earlier: Map<string, number>, mas
   const sub = (lines: string[]) => [head + ".", ...lines.map((l) => `${indent}- ${l}`)].join("\n");
   const payment = paymentOf(x, paid);
   const asked = x.paid ? `Answered 402, asking ${askedText(x, payment ? x.paid.to : null)}.` : null;
-  if (stopped) return payment ? sub([asked!, payment, "The run stopped here: see “Where the run stopped”."]) : `${head}. The run stopped here: see “Where the run stopped”.`;
+  if (stopped) return payment ? sub([asked!, payment, `Then: ${SEE}.`]) : `${head}: ${SEE}.`;
   if (x.error === "blocked_host") return `${head} was not sent: the site's robots.txt asks general clients to stay off ${quoted(mask(pathOf(x.url)), "code")}.`;
   if (x.status === null) return `${head} got no answer: ${NO_ANSWER[x.error ?? ""] ?? "the connection failed"}.`;
   if (x.paid) return sub([asked!, payment ?? "Not paid.", `Then answered ${answered(x, earlier, true, mask)}.`]);
@@ -301,36 +400,45 @@ function whySentence(why: StopWhy, x: Exchange): string | null {
   }
 }
 
-const findingText = (f: Finding) => `**${sentence(f.title)}** ${sentence(f.text)} *${requestsOf(f.requests)}${f.detour ? "; the run had to go around this" : ""}.*`;
+/** A finding the agent wrote, masked like everything else in the team's text. */
+const findingText = (f: Finding, mask: Mask) => `**${sentence(mask(f.title))}** ${sentence(mask(f.text))} *${requestsOf(f.requests)}${f.detour ? "; the run had to go around this" : ""}.*`;
+const sameFinding = (a: Finding, b: Finding) => a.title === b.title && a.text === b.text;
 
-/** Where the run stopped: the request, its answer, then the finding that explains it or the desk's reason. */
-function stopText(stop: Stop, x: Exchange | undefined, mask: Mask): string {
-  if (!x) return `The run stopped at request ${stop.request}.`;
-  const where = `The run stopped at request ${stop.request}, ${quoted(x.method)} ${quoted(mask(x.url), "code")}`;
+/** Where the run stopped at a request: its answer, then the finding that explains it, said once, or the desk's reason. */
+function stopText(stop: Stop, x: Exchange | undefined, mask: Mask, earlier: { request: number; finding: Finding }[]): string {
+  if (!x) return `Request ${stop.request}: the record holds no such request.`;
+  const where = `Request ${stop.request}, ${quoted(x.method)} ${quoted(mask(x.url), "code")},`;
   const at =
     x.error === "blocked_host"
-      ? `${where}, which was not sent: the site's robots.txt asks general clients to stay off ${quoted(mask(pathOf(x.url)), "code")}.`
+      ? `${where} was not sent: the site's robots.txt asks general clients to stay off ${quoted(mask(pathOf(x.url)), "code")}.`
       : x.status === null
-        ? `${where}, which got no answer: ${NO_ANSWER[x.error ?? ""] ?? "the connection failed"}.`
+        ? `${where} got no answer: ${NO_ANSWER[x.error ?? ""] ?? "the connection failed"}.`
         : x.status === 402 && !x.paid
-          ? `${where}, which answered 402, asking ${askedText(x, null)}.`
-          : `${where}, which answered ${answered(x, new Map(), true, mask)}.`;
-  if (stop.finding) return `${at} ${findingText(stop.finding)}`;
+          ? `${where} answered 402, asking ${askedText(x, null)}.`
+          : `${where} answered ${answered(x, new Map(), true, mask)}.`;
+  if (stop.finding) {
+    const before = earlier.find((e) => sameFinding(e.finding, stop.finding!));
+    if (before) return `${at} The same finding as at request ${before.request} explains it.`;
+    earlier.push({ request: stop.request, finding: stop.finding });
+    return `${at} ${findingText(stop.finding, mask)}`;
+  }
   const why = stop.why ? whySentence(stop.why, x) : null;
   return why ? `${at} ${why}` : at;
 }
 
-/** The deliverable's stuck list: where the product stopped the run or made it go around something, never the run's own stops. */
-function stuckOf(part: RunPart, byRequest: Map<number, Exchange>, mask: Mask): string[] {
-  const product = part.stops.flatMap((s) => {
-    if (s.finding) return [sentence(s.finding.title)];
-    const x = byRequest.get(s.request);
+const byRequest = (a: Stop, b: Stop) => a.request - b.request;
+
+/** The deliverable's stuck list: where the product stopped the run or made it go around something, each once, never the run's own stops. */
+function stuckOf(part: RunPart, exchanges: Map<number, Exchange>, mask: Mask): string[] {
+  const product = [...part.stops].sort(byRequest).flatMap((s) => {
+    if (s.finding) return [sentence(mask(s.finding.title))];
+    const x = exchanges.get(s.request);
     if (!x) return [];
     if (s.why === "robots") return [`The site's robots.txt closes ${quoted(mask(pathOf(x.url)), "code")} to general clients.`];
     if (s.why === "no_answer") return [`${quoted(hostOf(x.url))} ${HOST_SILENT[x.error ?? ""] ?? "could not be reached"}.`];
     return [];
   });
-  return [...product, ...part.findings.filter((f) => f.detour).map((f) => sentence(f.title))];
+  return [...new Set([...product, ...part.findings.filter((f) => f.detour).map((f) => sentence(mask(f.title)))])];
 }
 
 /** Where the run stopped, the findings, then every request in order, and the payments no request made. */
@@ -338,21 +446,24 @@ export function renderV1(record: Lines, payments: readonly PaymentLike[], part: 
   const all = exchangesOf(record);
   const mask = maskerOf(all);
   const exchanges = all.filter((x) => x.request !== null);
-  const byRequest = new Map(exchanges.map((x) => [x.request!, x]));
+  const numbered = new Map(exchanges.map((x) => [x.request!, x]));
   const paidAt = new Map(part.payments.filter((p) => p.request !== null && payments[p.payment]).map((p) => [p.request!, { payment: payments[p.payment]!, at: p }]));
   const stopsShown = part.result.reached !== "yes" && part.stops.length > 0;
   const stoppedAt = new Set(stopsShown ? part.stops.map((s) => s.request) : []);
   const parts: string[] = [];
-  if (stopsShown) parts.push("## Where the run stopped", "", ...part.stops.flatMap((s) => [stopText(s, byRequest.get(s.request), mask), ""]));
-  if (part.findings.length) parts.push("## Findings", "", ...part.findings.map((f, i) => `${i + 1}. ${findingText(f)}`), "");
+  if (stopsShown) {
+    const said: { request: number; finding: Finding }[] = [];
+    parts.push("## Where the run stopped", "", ...[...part.stops].sort(byRequest).flatMap((s) => [stopText(s, numbered.get(s.request), mask, said), ""]));
+  }
+  if (part.findings.length) parts.push("## Findings", "", ...part.findings.map((f, i) => `${i + 1}. ${findingText(f, mask)}`), "");
   parts.push("## Requests, in order", "");
   const earlier = new Map<string, number>();
   if (exchanges.length) parts.push(...exchanges.map((x) => entry(x, paidAt.get(x.request!) ?? null, earlier, mask, stoppedAt.has(x.request!))));
   else parts.push("The run made no request to the product.");
-  const loose = part.payments
+  const outside = part.payments
     .filter((p) => p.request === null && payments[p.payment])
-    .map((p) => paymentText(p.standing, { amount: p.amount, to: payments[p.payment]!.to, chain: p.chain, scheme: null, onChain: true }))
+    .map((p) => paymentText(p.standing, { amount: p.amount, to: payments[p.payment]!.to, chain: p.chain, scheme: null, outside: true, transfer: p.kind === "transfer" }))
     .filter((t): t is string => t !== null);
-  if (loose.length) parts.push("", "## Payments outside these requests", "", ...loose.map((t) => `- ${t}`));
-  return { body: parts.join("\n").trim(), stuck: stuckOf(part, byRequest, mask) };
+  if (outside.length) parts.push("", "## Payments outside these requests", "", ...outside.map((t) => `- ${t}`));
+  return { body: parts.join("\n").trim(), stuck: stuckOf(part, numbered, mask) };
 }

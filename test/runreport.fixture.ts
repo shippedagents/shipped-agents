@@ -66,7 +66,7 @@ export const part = (over: Partial<RunPart> = {}): RunPart => ({
   result: { reached: "yes", requests: [5] },
   stops: [],
   findings: [js, envelope],
-  payments: [{ payment: 0, request: 5, amount: "0.001 USDC", chain: "Base", standing: signed }],
+  payments: [{ payment: 0, request: 5, amount: "0.001 USDC", chain: "Base", kind: "x402", standing: signed }],
   withheld: [],
   check: { sentBack: false, code: "passed", reading: { readings: 1, model: "m", outcome: "passed", why: null }, summary: "written" },
   ...over,
@@ -108,6 +108,7 @@ export const formsRecord: Step[] = [
   ...request("https://api.acme.example/v1/expired", true, paidAt(26)),
   ...request("https://api.acme.example/v1/unsent", true, paidAt(27)),
   ...request("https://api.acme.example/v1/unlisted", true, paidAt(28, { tx: NAMED })),
+  ...request("https://api.acme.example/v1/seen", true, paidAt(29, { tx: NAMED })),
 ];
 
 const standing = (state: Standing["state"], over: Partial<Standing> = {}): Standing => ({ state, tx: null, named: null, seller: null, ...over });
@@ -125,6 +126,11 @@ export const formsPayments: PaymentLike[] = [
   { amount: "1000000", asset: USDC, chainId: 8453, to: OTHER, tx: null, status: "sent" },
   { amount: "1000000", asset: USDC, chainId: 8453, to: OTHER, tx: null, status: "failed" },
   { amount: "1000000", asset: USDC, chainId: 8453, to: OTHER, tx: null, status: "failed" },
+  ledgered("sent", NAMED),
+  { amount: "1000000", asset: USDC, chainId: 8453, to: OTHER, tx: null, status: "sent" },
+  { amount: "2000000", asset: USDC, chainId: 8453, to: OTHER, tx: TX, status: "settled" },
+  { amount: "2000000", asset: USDC, chainId: 8453, to: OTHER, tx: NAMED, status: "sent" },
+  { amount: "2000000", asset: USDC, chainId: 8453, to: OTHER, tx: NAMED, status: "failed" },
 ];
 
 export const formsPart = (over: Partial<RunPart> = {}): RunPart =>
@@ -132,17 +138,22 @@ export const formsPart = (over: Partial<RunPart> = {}): RunPart =>
     findings: [],
     result: { reached: "yes", requests: [22] },
     payments: [
-      { payment: 0, request: 22, amount: "0.01 USDC", chain: "Base", standing: standing("settled", { tx: TX }) },
-      { payment: 1, request: 23, amount: "0.01 USDC", chain: "Base", standing: standing("used", { named: NAMED }) },
-      { payment: 2, request: 24, amount: "0.01 USDC", chain: "Base", standing: standing("signed", { named: NAMED, seller: "Facilitator settle failed (402)" }) },
-      { payment: 3, request: 25, amount: "0.01 USDC", chain: "Base", standing: standing("signed") },
-      { payment: 4, request: 26, amount: "0.01 USDC", chain: "Base", standing: standing("expired") },
-      { payment: 5, request: 27, amount: "0.01 USDC", chain: "Base", standing: standing("unsent") },
-      { payment: 6, request: null, amount: "1 USDC", chain: "Base", standing: standing("settled", { tx: TX }) },
-      { payment: 7, request: null, amount: "1 USDC", chain: "Base", standing: standing("used") },
-      { payment: 8, request: null, amount: "1 USDC", chain: "Base", standing: standing("signed") },
-      { payment: 9, request: null, amount: "1 USDC", chain: "Base", standing: standing("expired") },
-      { payment: 10, request: null, amount: "1 USDC", chain: "Base", standing: standing("unsent") },
+      { payment: 0, request: 22, amount: "0.01 USDC", chain: "Base", kind: "x402", standing: standing("settled", { tx: TX }) },
+      { payment: 1, request: 23, amount: "0.01 USDC", chain: "Base", kind: "x402", standing: standing("used", { named: NAMED }) },
+      { payment: 2, request: 24, amount: "0.01 USDC", chain: "Base", kind: "x402", standing: standing("signed", { named: NAMED, seller: "Facilitator settle failed (402)" }) },
+      { payment: 3, request: 25, amount: "0.01 USDC", chain: "Base", kind: "x402", standing: standing("signed") },
+      { payment: 4, request: 26, amount: "0.01 USDC", chain: "Base", kind: "x402", standing: standing("expired") },
+      { payment: 5, request: 27, amount: "0.01 USDC", chain: "Base", kind: "x402", standing: standing("unsent") },
+      { payment: 6, request: null, amount: "1 USDC", chain: "Base", kind: "x402", standing: standing("settled", { tx: TX }) },
+      { payment: 7, request: null, amount: "1 USDC", chain: "Base", kind: "x402", standing: standing("used") },
+      { payment: 8, request: null, amount: "1 USDC", chain: "Base", kind: "x402", standing: standing("signed") },
+      { payment: 9, request: null, amount: "1 USDC", chain: "Base", kind: "x402", standing: standing("expired") },
+      { payment: 10, request: null, amount: "1 USDC", chain: "Base", kind: "x402", standing: standing("unsent") },
+      { payment: 11, request: 29, amount: "0.01 USDC", chain: "Base", kind: "x402", standing: standing("seen", { named: NAMED }) },
+      { payment: 12, request: null, amount: "1 USDC", chain: "Base", kind: "x402", standing: standing("seen") },
+      { payment: 13, request: null, amount: "2 USDC", chain: "Base", kind: "transfer", standing: standing("settled", { tx: TX }) },
+      { payment: 14, request: null, amount: "2 USDC", chain: "Base", kind: "transfer", standing: standing("signed", { tx: NAMED }) },
+      { payment: 15, request: null, amount: "2 USDC", chain: "Base", kind: "transfer", standing: standing("expired", { tx: NAMED }) },
     ],
     ...over,
   });
@@ -172,6 +183,7 @@ export const stopsRecord: Step[] = [
   ...request("https://gone.acme.example/", false, { request: 19, error: "dns_failed", detail: "" }),
   ...request("https://api.acme.example/20", true, { request: 20, status: 400, contentType: "application/json", body: '{"error":"missing_symbol"}', truncated: false }),
   ...request("https://api.acme.example/21", true, paidAt(21, { tx: NAMED })),
+  ...request("https://api.acme.example/22", true, { request: 22, status: 404, contentType: "application/json", body: '{"error":"not_found"}', truncated: false }),
 ];
 
 const whys = ["funds", "funds", "funds", "call_cap", "call_cap", "task_cap", "task_cap", "day_cap", "day_cap", "network", "token", "scheme", "terms", "probe", "payee", "signer", "time", "robots", "no_answer"] as const;
@@ -180,8 +192,8 @@ export const stopsPart = (over: Partial<RunPart> = {}): RunPart =>
   part({
     result: { reached: "no", requests: [] },
     findings: [],
-    payments: [{ payment: 0, request: 21, amount: "0.01 USDC", chain: "Base", standing: standing("signed", { named: NAMED }) }],
-    stops: [...whys.map((why, i) => ({ request: i + 1, finding: null, why })), { request: 20, finding: js, why: null }, { request: 21, finding: envelope, why: null }, { request: 99, finding: null, why: null }],
+    payments: [{ payment: 0, request: 21, amount: "0.01 USDC", chain: "Base", kind: "x402", standing: standing("signed", { named: NAMED }) }],
+    stops: [{ request: 99, finding: null, why: null }, { request: 22, finding: js, why: null }, ...whys.map((why, i) => ({ request: i + 1, finding: null, why })), { request: 20, finding: js, why: null }, { request: 21, finding: envelope, why: null }],
     ...over,
   });
 

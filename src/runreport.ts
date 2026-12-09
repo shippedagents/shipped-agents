@@ -7,7 +7,7 @@
 import { exchangesOf } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import { exchangesOf as exchangesOfV1 } from "./runreport/v1/exchanges.ts";
-import { renderV1 } from "./runreport/v1/render.ts";
+import { maskerOf, quoted, renderV1 } from "./runreport/v1/render.ts";
 
 /** The renderer version this module writes. What a version writes never changes: a change is a new version. */
 export const RUN_REPORT_FORMAT = "shipped-agents/run-report/v1";
@@ -37,10 +37,14 @@ export interface Stop {
   why: StopWhy | null;
 }
 
-/** How a payment stood when the report was made, read from its authorization's state on its chain. */
+/**
+ * How a payment stood when the report was made, read from its authorization's state on its chain: settled, or used
+ * with no transaction found (both final); seen used at the latest block and not yet final; signed and not seen used;
+ * expired unused; never sent. A plain transfer is settled, signed (sent, not yet in a block) or expired (failed).
+ */
 export interface Standing {
-  state: "settled" | "used" | "signed" | "expired" | "unsent";
-  /** The transaction the chain shows using the authorization. */
+  state: "settled" | "used" | "seen" | "signed" | "expired" | "unsent";
+  /** The transaction the chain shows using the authorization, or a transfer's own. */
   tx: string | null;
   /** The transaction the seller named, when it named one. */
   named: string | null;
@@ -55,8 +59,11 @@ export interface RunPart {
   stops: Stop[];
   /** The findings the report shows: the stops' findings and those left out are not among them. */
   findings: Finding[];
-  /** Each of the deliverable's payments, by its place there: the request it paid for, how the desk writes it, how it stood. */
-  payments: { payment: number; request: number | null; amount: string; chain: string; standing: Standing }[];
+  /**
+   * Each of the deliverable's payments, by its place there: the request it paid for, how the desk writes it, how it
+   * stood, and whether it was a signed authorization or a plain transfer, as the ledger has it.
+   */
+  payments: { payment: number; request: number | null; amount: string; chain: string; kind: "x402" | "transfer"; standing: Standing }[];
   /** Findings left out of the report after it came back once, whole, with why and the passage that showed it. */
   withheld: { finding: Finding; why: string; passage: { request: number; text: string } | null }[];
   /** How the desk checked the report before it took it. */
@@ -100,11 +107,17 @@ export function renderRun(record: Lines, payments: readonly PaymentLike[], part:
   return version.render(record, payments, part);
 }
 
-/** The summary the desk writes from the record when the agent's is left out: neither the payment nor the stop again. */
+/** What masks credentials in the team's text, the agent's summary and findings included, as the report masks them. */
+export const maskerFor = (record: Lines) => maskerOf(exchangesOfV1(record));
+
+/**
+ * The summary the desk writes from the record when the agent's is left out: neither the payment nor the stop again.
+ * It goes on the public envelope, so its path is masked and quoted like every other.
+ */
 export function fallbackSummary(record: Lines, part: Pick<RunPart, "result">): string {
   if (part.result.reached === "partly") return "The run reached part of what it set out to do; where it stopped and why are below.";
   const x = part.result.reached === "yes" ? exchangesOf(record).find((e) => e.request === part.result.requests.at(-1)) : undefined;
-  if (x && x.status !== null) return `${x.method} ${pathOf(x.url)} answered ${x.status}.`;
+  if (x && x.status !== null) return `${quoted(x.method)} ${quoted(maskerFor(record)(pathOf(x.url)), "code")} answered ${x.status}.`;
   return "The run did not reach a successful answer; where it stopped and why are below.";
 }
 
@@ -112,7 +125,7 @@ export function fallbackSummary(record: Lines, part: Pick<RunPart, "result">): s
 export const heldInPart = (record: Lines) => exchangesOf(record).filter((x) => x.request !== null && x.truncated).map((x) => x.request!);
 
 /** The ledger status a payment's standing belongs with. */
-const STATUSES: Record<Standing["state"], string[]> = { settled: ["settled"], used: ["used"], signed: ["sent", "pending"], expired: ["failed"], unsent: ["failed"] };
+const STATUSES: Record<Standing["state"], string[]> = { settled: ["settled"], used: ["used"], seen: ["sent"], signed: ["sent", "pending"], expired: ["failed"], unsent: ["failed"] };
 
 /**
  * Whether the desk's parts of a run's report (its request list, payments and stops) say what its record holds: its
