@@ -217,6 +217,8 @@ test("an x402 payment pending on Base is resolved against Base after a restart, 
   await assert.rejects(submitAuthorization(4663, USDC_BASE, shop.seen[0]!), /invalid signature/, "the same name, version and address on another chain is another domain");
   const tx = await submitAuthorization(BASE, USDC_BASE, shop.seen[0]!);
   await assert.rejects(submitAuthorization(BASE, USDC_BASE, shop.seen[0]!), /authorization is used/);
+  assert.equal((await resolve(chains.reads, book, entry, account.address)).status, "sent", "used at the latest block, and not yet at the node's safe block");
+  await base.test.mine({ blocks: 64 });
   const settled = await resolve(chains.reads, book, entry, account.address);
   assert.deepEqual([settled.status, settled.tx], ["settled", tx]);
   assert.equal(await balanceOf(BASE, USDC_BASE, getAddress(seller)) >= 2_000_000n, true);
@@ -239,6 +241,7 @@ test("a card paid on Base by the card wallet is resolved with the card wallet as
   const signature = (await signer.signTypedData({ domain: { name: "USD Coin", version: "2", chainId: BASE, verifyingContract: USDC_BASE }, types: { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] }, primaryType: "TransferWithAuthorization", message } as never)) as Hex;
   book.sent(entry.seq, { authorization: { nonce, validBefore: now + 300 } });
   const tx = await submitAuthorization(BASE, USDC_BASE, { signature, authorization: { from: wallet.address, to: getAddress(seller), value: "10000000", validAfter: "0", validBefore: String(now + 300), nonce } });
+  await base.test.mine({ blocks: 64 });
   const settled = await resolve(chains.reads as PublicClient, book, entry, agent.address);
   assert.deepEqual([settled.status, settled.tx, book.status(entry.seq).tx], ["settled", tx, tx], settled.detail);
   book.close();

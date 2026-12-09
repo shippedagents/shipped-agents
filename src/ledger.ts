@@ -48,9 +48,14 @@ export interface CardRef {
 
 /**
  * What left the enclave for a payment: a transaction (with its nonce, so a restart can tell whether it can still land),
- * or an EIP-3009 authorization a seller submits (with the seller's transaction once it names one).
+ * or an EIP-3009 authorization a seller submits (with the seller's transaction once it names one). `used`: the chain
+ * shows the authorization used; `seen` at the latest block, which a reorganisation can still undo (the payment stays
+ * `sent`), or `final` at a block no reorganisation will change, with no transaction found (the payment is `used`).
+ * `from`: the block the search for the transaction starts at, found once. `by`: the block that made a use final, which
+ * its transaction is at or below. `seenIn`: the transaction a use only the latest block shows was found in, which a
+ * reorganisation may drop; never delivered or published. `tx` is only ever the transaction the seller named.
  */
-export type Sent = { tx: Hash; nonce?: number } | { authorization: { nonce: Hash; validBefore: number }; tx?: Hash };
+export type Sent = { tx: Hash; nonce?: number } | { authorization: { nonce: Hash; validBefore: number }; tx?: Hash; used?: "seen" | "final"; from?: number; by?: number; seenIn?: Hash };
 
 type Body =
   | ({ type: "authorized" } & Omit<Authorization, "amount"> & { amount: string })
@@ -60,7 +65,8 @@ type Body =
 
 export type Entry = Body & { seq: number; at: number; prev: Hash; hash: Hash };
 export type Authorized = Entry & { type: "authorized" };
-export type Status = "pending" | "sent" | "settled" | "failed";
+/** `used`: a block no reorganisation will change shows a signed authorization used, so the money moved, and no transaction that used it is found. */
+export type Status = "pending" | "sent" | "used" | "settled" | "failed";
 
 /** Caps are counted over a rolling day, so spending the full cap either side of midnight is not possible. */
 export const DAY = 86_400;
@@ -299,7 +305,8 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     const left = sent ? sentOf(sent) : null;
     if (end?.type === "settled") return { status: "settled", tx: end.tx, sent: left, reason: null };
     if (end?.type === "failed") return { status: "failed", tx: left?.tx ?? null, sent: left, reason: end.reason };
-    return { status: sent ? "sent" : "pending", tx: left?.tx ?? null, sent: left, reason: null };
+    // A use only the latest block shows can still be undone, so it stays `sent` until it is final.
+    return { status: left && "authorization" in left && left.used === "final" ? "used" : sent ? "sent" : "pending", tx: left?.tx ?? null, sent: left, reason: null };
   }
 
   return {

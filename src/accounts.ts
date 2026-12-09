@@ -313,7 +313,7 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
         const taskId = e.scope.startsWith("task:") ? e.scope.slice(5) : null;
         const info = { chainId: e.chainId, ...assetInfo(e.chainId, e.asset, e.card?.decimals) };
         const base = { taskId, agentId: e.agentId, ...info, units: BigInt(e.amount), at: e.at };
-        if (e.kind === "payment" && e.status !== "failed") add({ ...base, item: e.status === "settled" ? "spend" : "spend_open", label: e.mark ?? "unmarked" });
+        if (e.kind === "payment" && e.status !== "failed") add({ ...base, item: e.status === "settled" || e.status === "used" ? "spend" : "spend_open", label: e.mark ?? "unmarked" });
         if (e.status !== "settled") continue;
         if (e.kind === "bond") {
           add({ ...base, item: "bond_locked", label: "" });

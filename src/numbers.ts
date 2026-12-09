@@ -179,7 +179,8 @@ export function figures({ hires, jobs, payments, excluded }: { hires: readonly H
 
   const fees = sumBy(paid.map(({ hire, kept }) => ({ chainId: hire.price.chainId, asset: hire.price.asset, amount: kept })));
 
-  const settled = payments.filter((p) => p.kind === "payment" && p.status === "settled");
+  // A payment used at a block no reorganisation will change moved its money for good, though no transaction is found.
+  const settled = payments.filter((p) => p.kind === "payment" && (p.status === "settled" || p.status === "used"));
   const byLabel = (mark: Mark) => sumBy(settled.filter((p) => p.label === mark && (mark !== "earned" || !(p.client && shipped.has(lower(p.client))))).map((p) => ({ chainId: p.chainId, asset: p.asset, amount: BigInt(p.amount) })));
   const labels = { earned: byLabel("earned"), commissioned: byLabel("commissioned") };
   const amounts = (list: Amount[]) => (list.length ? list.map(amountText).join("; ") : "None yet");

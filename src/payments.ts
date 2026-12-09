@@ -5,7 +5,6 @@ import { decodePaymentResponseHeader, wrapFetchWithPayment, x402Client } from "@
 import { ExactEvmScheme } from "@x402/evm/exact/client";
 import { on, type Chains } from "./chain.ts";
 import type { Domain } from "./chains.ts";
-import { ranges } from "./indexer.ts";
 import { MAX_AUTHORIZATION_SECONDS, type Authorized, type Ledger, type Status } from "./ledger.ts";
 import { NetError, type Net } from "./net.ts";
 
@@ -21,6 +20,66 @@ export interface Resolution {
   /** One sentence for the model or an operator: what happened, and for an open payment what it waits on. */
   detail: string;
 }
+
+const USED = "The seller used the signed authorization, at a block no reorganisation will change, and the transaction it was used in is not found. It counts against the caps; do not pay for the same thing again.";
+const SEEN = "The latest block shows the seller used the signed authorization; until a block no reorganisation will change shows it, it can still be undone. It counts against the caps; do not pay for the same thing again.";
+
+type Block = { number: bigint; timestamp: bigint };
+/** A chain's latest block and the newest one no reorganisation will change, for one pass over its open payments. */
+export type Heads = (reads: Pick<PublicClient, "getBlock">, chainId: number) => Promise<{ latest: Block; safe: Block }>;
+
+/** Reads each chain's latest and safe blocks once, shared by every payment one pass resolves; a failed read is tried again. */
+export function passHeads(): Heads {
+  const read = new Map<number, Promise<{ latest: Block; safe: Block }>>();
+  return (reads, chainId) => {
+    let heads = read.get(chainId);
+    if (!heads) {
+      heads = (async () => {
+        const latest = await reads.getBlock({ blockTag: "latest" });
+        return { latest, safe: await safeBlock(reads, latest) };
+      })();
+      read.set(chainId, heads);
+      heads.catch(() => read.delete(chainId));
+    }
+    return heads;
+  };
+}
+
+/**
+ * Which final uses with no transaction found a pass searches for again: at most `perPass` a pass, each waiting longer
+ * after each search that finds nothing (from `baseMs`, doubling, up to `maxMs`), so many of them cannot make a pass slow
+ * or rate-limited. Keyed by any string that names the payment.
+ */
+export function usedSearches({ perPass = 8, baseMs = 60_000, maxMs = 3_600_000, now = Date.now }: { perPass?: number; baseMs?: number; maxMs?: number; now?: () => number } = {}) {
+  const misses = new Map<string, { tries: number; next: number }>();
+  return {
+    /** A pass's gate: whether the payment is searched for this pass. */
+    pass() {
+      let left = perPass;
+      return (key: string) => {
+        const missed = misses.get(key);
+        if (left <= 0 || (missed && now() < missed.next)) return false;
+        left -= 1;
+        return true;
+      };
+    },
+    /** What the search found: a transaction ends the retries, nothing waits longer before the next. */
+    searched(key: string, found: boolean) {
+      if (found) return void misses.delete(key);
+      const tries = (misses.get(key)?.tries ?? 0) + 1;
+      misses.set(key, { tries, next: now() + Math.min(baseMs * 2 ** (tries - 1), maxMs) });
+    },
+  };
+}
+
+const canonicalSent = (sent: object) => JSON.stringify(Object.entries(sent).sort(([a], [b]) => (a < b ? -1 : 1)));
+
+/**
+ * How far behind the latest block history counts as settled where a node serves no usable `safe` block: a time, since a
+ * count of blocks is minutes on one chain and hours on another. Base's and Robinhood Chain's public endpoints serve
+ * `safe`, about 30 to 100 s and 490 s behind the latest.
+ */
+export const REORG_SECONDS = 900;
 
 /** The reads client for the chain a payment was made on. A client of another chain is never used in its place. */
 function readsOf(source: PublicClient | Chains, entry: Authorized): PublicClient {
@@ -40,7 +99,7 @@ function readsOf(source: PublicClient | Chains, entry: Authorized): PublicClient
  *
  * Only call this for payments nothing in this process is still sending: after a restart, or for a finished task.
  */
-export async function resolve(source: PublicClient | Chains, ledger: Ledger, entry: Authorized, agent: Address, now = Math.floor(Date.now() / 1000)): Promise<Resolution> {
+export async function resolve(source: PublicClient | Chains, ledger: Ledger, entry: Authorized, agent: Address, { heads = passHeads() }: { heads?: Heads } = {}): Promise<Resolution> {
   // Two callers may resolve the same payment at once (a resumed run and the periodic sweep): whoever writes second
   // finds it closed and leaves it.
   const open = () => ["pending", "sent"].includes(ledger.status(entry.seq).status);
@@ -79,44 +138,136 @@ export async function resolve(source: PublicClient | Chains, ledger: Ledger, ent
     return { status: "sent", tx: sent.tx, detail: `Sent in ${sent.tx}, not mined yet. It may still land, so it counts against the caps; do not pay for the same thing again.` };
   }
 
+  // The authorization's own state decides, and only a block no reorganisation will change makes an outcome final: used
+  // there is final at once, however long the authorization would have stayed valid; unused there fails only once that
+  // block is at or past its expiry (EIP-3009 takes it only before validBefore). A use the latest block shows and the
+  // safe one not yet is seen: it counts, it is read again on every pass, and a reorganisation can still undo it.
   const { nonce, validBefore } = sent.authorization;
-  const used = await reads.readContract({ address: entry.asset, abi: authorizationAbi, functionName: "authorizationState", args: [payer, nonce] });
-  if (used) {
-    const tx = await usedIn(reads, entry, payer, nonce, sent.tx ?? null);
-    if (!tx) return { status: "sent", tx: null, detail: "The seller used the signed authorization, and the transaction it was used in is not found yet. It counts against the caps; do not pay for the same thing again." };
-    settle(tx);
-    return { status: "settled", tx, detail: `Paid in ${tx}.` };
+  // Where the search for the transaction starts is found once, by time, and kept with the payment.
+  let from = sent.from === undefined ? null : BigInt(sent.from);
+  const start = async () => (from ??= await blockAt(reads, BigInt(entry.at - CLOCK_MARGIN), (await heads(reads, entry.chainId)).latest.number));
+  // A log search the endpoint refuses decides nothing. `sent.tx` is only ever the transaction the seller named.
+  const findUse = (upTo: bigint) => usedIn(reads, entry, payer, nonce, sent.tx ?? null, upTo, start).catch(() => null);
+
+  if (known.status === "used") {
+    // Final, and no transaction found when it became so: searched for again, up to the block that made it final, and
+    // settled once found. A refused search leaves it as it was, for the next try.
+    const upTo = sent.by !== undefined ? BigInt(sent.by) : (await heads(reads, entry.chainId)).safe.number;
+    const found = await findUse(upTo);
+    if (found && ledger.status(entry.seq).status === "used") {
+      ledger.settle(entry.seq, found.tx);
+      return { status: "settled", tx: found.tx, detail: `Paid in ${found.tx}.` };
+    }
+    return { status: "used", tx: null, detail: USED };
   }
-  if (now > validBefore) {
+
+  const { latest, safe } = await heads(reads, entry.chainId);
+  const state = (blockNumber: bigint) => reads.readContract({ address: entry.asset, abi: authorizationAbi, functionName: "authorizationState", args: [payer, nonce], blockNumber });
+  // The ledger's own fields are rewritten here; the seller's named transaction (`tx`) and the authorization never are.
+  const mark = (change: { used: "seen" | "final" | null; seenIn?: Hash; by?: bigint }) => {
+    if (!open()) return;
+    const { used: _used, from: _from, seenIn: _seenIn, by: _by, ...rest } = sent;
+    const next = {
+      ...rest,
+      ...(change.used ? { used: change.used } : {}),
+      ...(change.seenIn ? { seenIn: change.seenIn } : {}),
+      ...(change.by !== undefined ? { by: Number(change.by) } : {}),
+      ...(from !== null ? { from: Number(from) } : {}),
+    };
+    if (canonicalSent(next) !== canonicalSent(sent)) ledger.sent(entry.seq, next);
+  };
+  if (await state(safe.number)) {
+    const found = await findUse(safe.number);
+    if (found) {
+      settle(found.tx);
+      return { status: "settled", tx: found.tx, detail: `Paid in ${found.tx}.` };
+    }
+    mark({ used: "final", by: safe.number });
+    return { status: "used", tx: null, detail: USED };
+  }
+  if (await state(latest.number)) {
+    // A transaction only the latest block shows may yet be dropped: it is kept apart, and never delivered or published.
+    const found = await findUse(latest.number);
+    mark({ used: "seen", ...(found ? { seenIn: found.tx } : {}) });
+    return { status: "sent", tx: sent.tx ?? null, detail: SEEN };
+  }
+  if (safe.timestamp >= BigInt(validBefore)) {
     fail("the signed authorization expired unused");
     return { status: "failed", tx: null, detail: "Not paid: the seller never used the signed authorization, and it has expired." };
   }
+  // Unused at both: a use seen on an earlier pass was undone by a reorganisation.
+  mark({ used: null });
   return { status: "sent", tx: sent.tx ?? null, detail: `Signed and handed to the seller, not used yet. It can be used until ${new Date(validBefore * 1000).toISOString()}, so it counts against the caps until then; do not pay for the same thing again.` };
 }
 
 /**
- * The transaction a used authorization was used in: the one the seller named when its receipt logs the use, or else
- * the one a search of the blocks since the payment was recorded finds. Null when neither shows it.
+ * The newest block no reorganisation will change: the node's `safe` block, unless it serves none or names one at or
+ * past the latest, which no node behind the chain can vouch for; then the first block at or after REORG_SECONDS before
+ * the latest's time.
  */
-async function usedIn(reads: PublicClient, entry: Authorized, payer: Address, nonce: Hash, named: Hash | null): Promise<Hash | null> {
+export async function safeBlock(reads: Pick<PublicClient, "getBlock">, latest: { number: bigint; timestamp: bigint }): Promise<{ number: bigint; timestamp: bigint }> {
+  const safe = await reads.getBlock({ blockTag: "safe" }).catch(() => null);
+  if (safe && safe.number < latest.number) return safe;
+  const at = await blockAt(reads, latest.timestamp - BigInt(REORG_SECONDS), latest.number);
+  return reads.getBlock({ blockNumber: at });
+}
+
+/**
+ * The transaction a used authorization was used in, at or below block `upTo`: the one the seller named when its receipt
+ * logs the use there, or else the one a search of the blocks from `start` finds. Null when neither shows it.
+ */
+async function usedIn(reads: PublicClient, entry: Authorized, payer: Address, nonce: Hash, named: Hash | null, upTo: bigint, start: () => Promise<bigint>): Promise<{ tx: Hash; block: bigint } | null> {
   if (named) {
     const receipt = await reads.getTransactionReceipt({ hash: named }).catch((error) => (error instanceof TransactionReceiptNotFoundError ? null : Promise.reject(error)));
     const logged = receipt?.status === "success" && parseEventLogs({ abi: [authorizationUsed], logs: receipt.logs, args: { authorizer: payer, nonce } }).some((log) => getAddress(log.address) === getAddress(entry.asset));
-    if (logged) return named;
+    if (logged && receipt.blockNumber <= upTo) return { tx: named, block: receipt.blockNumber };
   }
-  // The client caches the block number for a few seconds; a use mined just now would be past it.
-  const latest = await reads.getBlockNumber({ cacheTime: 0 });
-  const since = await blockAt(reads, BigInt(entry.at - CLOCK_MARGIN), latest);
-  let found: Hash | null = null;
-  await ranges({ retries: 2 }).walk(since, latest, (from, to) => reads.getLogs({ address: entry.asset, event: authorizationUsed, args: { authorizer: payer, nonce }, fromBlock: from, toBlock: to }), (_from, _to, logs) => {
-    found = logs[0]?.transactionHash ?? null;
-    return found === null;
-  });
-  return found;
+  const found = await firstLog(await start(), upTo, (from, to) => reads.getLogs({ address: entry.asset, event: authorizationUsed, args: { authorizer: payer, nonce }, fromBlock: from, toBlock: to }));
+  return found ? { tx: found.transactionHash, block: found.blockNumber } : null;
+}
+
+/** An endpoint's answer that it is busy, not that the span is too wide: waited out, the span kept. */
+const THROTTLED = /\b429\b|rate.?limit|too many requests|throttl|exceeded.*(quota|capacity)|try again later/i;
+
+/**
+ * The first log `read` finds between two blocks, in spans halved after each refusal, down to a single block, and
+ * doubled again after a run of answers. Endpoints cap a log query's span at limits of their own; only a single block
+ * refused gives up, with the error. An endpoint that says it is busy is waited out, longer each time, and given up on
+ * after `patience` waits in a row.
+ */
+export async function firstLog<T>(from: bigint, to: bigint, read: (from: bigint, to: bigint) => Promise<readonly T[]>, { start = 2_000n, patience = 5, backoffMs = 500, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms)) }: { start?: bigint; patience?: number; backoffMs?: number; sleep?: (ms: number) => Promise<unknown> } = {}): Promise<T | null> {
+  let span = start;
+  let streak = 0;
+  let busy = 0;
+  for (let at = from; at <= to; ) {
+    const end = at + span - 1n < to ? at + span - 1n : to;
+    let logs: readonly T[];
+    try {
+      logs = await read(at, end);
+    } catch (error) {
+      if (THROTTLED.test((error as Error).message ?? String(error))) {
+        if (++busy > patience) throw error;
+        await sleep(Math.min(30_000, backoffMs * 2 ** (busy - 1)));
+        continue;
+      }
+      if (span === 1n) throw error;
+      span = span / 2n > 0n ? span / 2n : 1n;
+      streak = 0;
+      continue;
+    }
+    busy = 0;
+    if (logs[0] !== undefined) return logs[0];
+    at = end + 1n;
+    if (++streak >= 4 && span < start) {
+      span = span * 2n < start ? span * 2n : start;
+      streak = 0;
+    }
+  }
+  return null;
 }
 
 /** The first block at or after `time`, up to `latest`. */
-export async function blockAt(reads: PublicClient, time: bigint, latest: bigint): Promise<bigint> {
+export async function blockAt(reads: Pick<PublicClient, "getBlock">, time: bigint, latest: bigint): Promise<bigint> {
   let lo = 0n;
   let hi = latest;
   while (lo < hi) {
@@ -357,7 +508,7 @@ export async function payFetch(url: URL, init: RequestInit, b: Buyer): Promise<B
   const unreadable = { detail: "The chain could not be read just now, so it counts against the caps until it can be." };
   const resolved = (paying: Authorized) => {
     const reads = b.reads(paying.chainId);
-    return reads ? resolve(reads, b.book, paying, signerOn(paying.chainId).address, b.now()).catch(() => unreadable) : Promise.resolve(unreadable);
+    return reads ? resolve(reads, b.book, paying, signerOn(paying.chainId).address).catch(() => unreadable) : Promise.resolve(unreadable);
   };
 
   let res: Response;

@@ -434,7 +434,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     if (!entry) return { interrupted: true, paid: null, note: "This call was cut off by a restart before any payment was authorized, and it was not repeated. The request may or may not have reached the server; repeat it only if repeating is harmless." };
     const reads = readsFor(entry.chainId);
     const known = book.status(entry.seq);
-    const outcome = reads ? await resolve(reads, book, entry, walletOn(entry.chainId).address, now()) : { status: known.status, tx: known.tx, detail: `${nameOf(entry.chainId)} is not connected now, so the payment stays open and counts against the caps.` };
+    const outcome = reads ? await resolve(reads, book, entry, walletOn(entry.chainId).address) : { status: known.status, tx: known.tx, detail: `${nameOf(entry.chainId)} is not connected now, so the payment stays open and counts against the caps.` };
     return { interrupted: true, paid: { amount: amountOf(entry), chain: nameOf(entry.chainId), to: entry.to, status: outcome.status, tx: outcome.tx, detail: outcome.detail }, note: "This call was cut off by a restart and was not repeated. Its response is lost." };
   }
 

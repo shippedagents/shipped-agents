@@ -67,6 +67,15 @@ test("each figure follows its method and leaves out wallets Shipped Agents runs"
   for (const f of Object.values(out)) assert.ok(f.method.length > 40 && !f.method.includes("—"), f.id);
 });
 
+test("a payment the chain shows used counts toward the payments by label, as a settled one does", () => {
+  const payments = [
+    { kind: "payment" as const, status: "used" as const, label: "earned" as const, client: getAddress("0x00000000000000000000000000000000000000a1"), chainId: 4663, asset: USDG, amount: "1500000" },
+    { kind: "payment" as const, status: "sent" as const, label: "earned" as const, client: getAddress("0x00000000000000000000000000000000000000a1"), chainId: 4663, asset: USDG, amount: "9000000" },
+  ];
+  const out = Object.fromEntries(figures({ hires: [], jobs: new Map(), payments, excluded: [] }).map((f) => [f.id, f]));
+  assert.deepEqual((out.payments_by_label!.value as Record<string, { amount: string }[]>).earned!.map((x) => x.amount), ["1500000"]);
+});
+
 test("shares, empty figures, a job's outcome and kept share, and amounts by chain read as the numbers page shows them", () => {
   assert.equal(share(2, 3), 66.6);
   assert.equal(share(1, 3), 33.3);

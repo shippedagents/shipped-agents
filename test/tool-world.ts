@@ -89,7 +89,7 @@ export function settleOnChain(chainId: number, tx: Hash, seen: Pick<Seen, "requi
  * What a fake chain shows of used authorizations: those sellers settled on it, in their transactions, and the nonces
  * in `used`, each in a transaction of its own. Every block was mined now.
  */
-export function shownOn(chainId: number, used: Set<string>) {
+export function shownOn(chainId: number, used: Set<string>, chainTime: () => number = () => Math.floor(Date.now() / 1000)) {
   const useOf = (payer: Address, nonce: string) => {
     const settled = settlements.get(chainId)?.get(nonce.toLowerCase());
     if (settled && settled.payer === getAddress(payer)) return { tx: settled.tx, asset: settled.asset };
@@ -109,7 +109,10 @@ export function shownOn(chainId: number, used: Set<string>) {
       const logs = [...(settlements.get(chainId) ?? [])].filter(([, s]) => s.tx.toLowerCase() === hash.toLowerCase()).map(([nonce, s]) => log(s.asset, s.payer, nonce, s.tx));
       return logs.length ? { transactionHash: hash, status: "0x1", logs, blockNumber: "0x1", blockHash: zeroHash, transactionIndex: "0x0", type: "0x2" } : null;
     },
-    block: (number: Hex) => ({ number, hash: keccak256(number), timestamp: numberToHex(Math.floor(Date.now() / 1000)), transactions: [] }),
+    block: (tag: Hex | "latest" | "safe") => {
+      const number = tag === "latest" ? "0x10" : tag === "safe" ? "0x8" : tag;
+      return { number, hash: keccak256(number), timestamp: numberToHex(chainTime()), transactions: [] };
+    },
   };
 }
 
@@ -117,9 +120,9 @@ export function shownOn(chainId: number, used: Set<string>) {
  * A chain that answers the reads payments are resolved with: `authorizationState` and its logs as `shownOn` shows them,
  * every token balance `balance` (or what `balances` says for a token, by lowercase address), nothing else mined.
  */
-export function fakeChain(used: Set<string>, { chainId = 4663, balance = 10n ** 30n, balances = new Map<string, bigint>() }: { chainId?: number; balance?: bigint; balances?: Map<string, bigint> } = {}) {
+export function fakeChain(used: Set<string>, { chainId = 4663, balance = 10n ** 30n, balances = new Map<string, bigint>(), chainTime }: { chainId?: number; balance?: bigint; balances?: Map<string, bigint>; chainTime?: () => number } = {}) {
   const abi = parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)", "function balanceOf(address owner) view returns (uint256)"]);
-  const shown = shownOn(chainId, used);
+  const shown = shownOn(chainId, used, chainTime);
   return custom({
     async request({ method, params }: { method: string; params?: unknown }) {
       if (method === "eth_chainId") return `0x${chainId.toString(16)}`;
@@ -152,16 +155,18 @@ export interface WorldOptions {
   homeBalances?: Map<string, bigint>;
   rules?: AssetRule[];
   env?: NodeJS.ProcessEnv;
+  /** The time the fake chains' blocks carry; now by default. */
+  chainTime?: () => number;
   book?: Ledger;
   dir?: string;
 }
 
 /** Hand-built clients for the home chain and any others, each answered by a fake chain. */
-export function fakeChains(used: Set<string>, options: Pick<WorldOptions, "chains" | "homeBalance" | "homeBalances" | "env"> = {}): Chains {
+export function fakeChains(used: Set<string>, options: Pick<WorldOptions, "chains" | "homeBalance" | "homeBalances" | "env" | "chainTime"> = {}): Chains {
   const registry = chainRegistry(options.env ?? {});
   const make = (id: number, balance?: bigint, balances?: Map<string, bigint>): Network => {
     const chain = chainOf(id, ["http://127.0.0.1:1"], registry);
-    return { spec: specOf(registry, id) ?? null, chain, urls: [], reads: createPublicClient({ chain, transport: fakeChain(used, { chainId: id, balance, balances }) }) as PublicClient, writer: (account) => createWalletClient({ account, chain, transport: http("http://127.0.0.1:1") }) };
+    return { spec: specOf(registry, id) ?? null, chain, urls: [], reads: createPublicClient({ chain, transport: fakeChain(used, { chainId: id, balance, balances, chainTime: options.chainTime }) }) as PublicClient, writer: (account) => createWalletClient({ account, chain, transport: http("http://127.0.0.1:1") }) };
   };
   const home = make(4663, options.homeBalance, options.homeBalances);
   const networks = new Map<number, Network>([[4663, home]]);

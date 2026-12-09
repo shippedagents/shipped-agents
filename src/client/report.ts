@@ -256,7 +256,8 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
   }
 
   const settled = d.payments.filter((p) => p.status === "settled" && p.tx);
-  for (const p of d.payments.filter((p) => p.status !== "settled" && p.status !== "failed")) warnings.push(`A payment of ${p.amount} to ${p.to} was still ${p.status} when the report was made.`);
+  const standing: Record<string, string> = { used: "collected: the chain showed its authorization used, and no transaction that used it was found", sent: "signed and handed to the seller, and not shown used", pending: "authorized and not yet signed" };
+  for (const p of d.payments.filter((p) => p.status !== "settled" && p.status !== "failed")) warnings.push(`A payment of ${p.amount} to ${p.to} was ${standing[p.status] ?? `still ${p.status}`} when the report was made.`);
   const elsewhere = settled.filter((p) => p.chainId !== chainId);
   if (elsewhere.length) notChecked.push({ name: "other_chains", detail: `${elsewhere.length} settled ${elsewhere.length === 1 ? "payment is" : "payments are"} on chain ${[...new Set(elsewhere.map((p) => p.chainId))].join(", ")}, which this check does not read. To check them against the agent's public ledger, run npm run cli -- verify ledger ${d.agentId} in a checkout of the repository.` });
   const here = settled.filter((p) => p.chainId === chainId);

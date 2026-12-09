@@ -105,12 +105,15 @@ test("a seller's word that it settled is checked against the chain, and the chai
 
 test("a seller that says the payment failed cannot free the cap before its authorization expires", async () => {
   const failedClaim = mockSeller([offer({ amount: "2000000", maxTimeoutSeconds: 60 })], { success: false, errorReason: "invalid_payload", transaction: "", network: "eip155:4663" });
-  const { call, book, ctx } = context({}, { seller: failedClaim });
+  let ahead = 0;
+  const { call, book, ctx } = context({}, { seller: failedClaim, chainTime: () => Math.floor(Date.now() / 1000) + ahead });
   const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Liar", skill: "acme-data" });
   assert.match(String((output(result).paid as { detail: string }).detail), /reports the payment failed.*until/s);
   assert.equal(book.payments()[0]!.status, "sent");
   const { resolve } = await import("../src/payments.ts");
-  const later = await resolve(ctx.reads, book, book.payments()[0]!, ctx.account.address, Math.floor(Date.now() / 1000) + 120);
+  assert.equal((await resolve(ctx.reads, book, book.payments()[0]!, ctx.account.address)).status, "sent", "the chain is not past its expiry yet");
+  ahead = 120;
+  const later = await resolve(ctx.reads, book, book.payments()[0]!, ctx.account.address);
   assert.equal(later.status, "failed");
   assert.match(later.detail, /expired/);
 });
