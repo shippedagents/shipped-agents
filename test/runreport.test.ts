@@ -310,6 +310,18 @@ test("a bare field called key names files and objects, so only the kinds of key 
   assert.match(line, /files\/uploads\/2026\/12\/a\.pdf\?s=\[masked\]`/, line);
 });
 
+test("a field named just token keeps a contract's address visible; one named for an access token, or holding a JWT, is masked", () => {
+  const usdc = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
+  const mint = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+  const jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJlLXZhbHVl";
+  const line = (body: string, url: string) => entryOf(rendered([...request("https://api.acme.example/a", true, answer(1, body)), ...request(url, true, answer(2, "{}"))]).body, 2);
+  assert.match(line(`{"token":"${usdc}"}`, `https://api.acme.example/price?asset=${usdc}`), new RegExp(`asset=${usdc}\``));
+  assert.match(line(`{"token":"${mint}"}`, `https://api.acme.example/price?asset=${mint}`), new RegExp(`asset=${mint}\``));
+  assert.match(line(`{"access_token":"${usdc}"}`, `https://api.acme.example/price?asset=${usdc}`), /asset=\[masked\]`/);
+  assert.match(line(`{"token":"${jwt}"}`, `https://api.acme.example/me?t=${jwt}`), /t=\[masked\]`/);
+  assert.match(line('{"token":"opaque-session-778899"}', "https://api.acme.example/me?t=opaque-session-778899"), /t=\[masked\]`/, "a bare token that is no address is still masked");
+});
+
 test("a page's word for a credential masks only what looks like a secret, never the name of a header or a field", () => {
   const page = "<p>Send your API key: X-Api-Key header. Your key: abcdEFGH12345678wxyz. token: short1</p>";
   const steps: Step[] = [...request("https://docs.acme.example/auth", true, answer(1, page, "text/plain")), ...request("https://api.acme.example/v1/abcdEFGH12345678wxyz", true, answer(2, "{}"))];

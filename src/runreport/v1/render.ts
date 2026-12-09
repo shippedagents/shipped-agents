@@ -71,6 +71,8 @@ const CREDENTIAL = /(?:apikey|secretkey|accesskey|privatekey|signingkey|token|se
 const credential = (name: string) => !/^public/i.test(name) && CREDENTIAL.test(name.replace(/[^A-Za-z0-9]/g, ""));
 const MASKED = "[masked]";
 
+/** An address: 0x and 40 hex digits, or base58 of 32 to 44 characters. */
+const ADDRESS = /^0x[0-9a-f]{40}$|^[1-9A-HJ-NP-Za-km-z]{32,44}$/i;
 /** What a secret's shape never catches: an address, a transaction hash, an amount. */
 const plain = (value: string) => /^0x[0-9a-f]{40}$|^0x[0-9a-f]{64}$|^[0-9a-f]{40}$|^[0-9a-f]{64}$/i.test(value) || /^\d+(\.\d+)?$/.test(value);
 
@@ -103,12 +105,15 @@ const joins = (text: string, i: number, step: -1 | 1) => {
 };
 const whole = (text: string, start: number, end: number) => !joins(text, start - 1, -1) && !joins(text, end, 1);
 
-/** Every value given under a credential's name in `text`: JSON fields, and query, form and cookie pairs. */
-function named(text: string): string[] {
+/**
+ * Every value given under a credential's name in `text`: JSON fields, and query, form and cookie pairs. `spared` says
+ * which values a name leaves visible after all.
+ */
+function named(text: string, spared: (name: string, value: string) => boolean = () => false): string[] {
   const found: string[] = [];
-  for (const m of text.matchAll(/"([^"\\]{1,80})"\s*:\s*"([^"\\]{8,})"/g)) if (credential(m[1]!)) found.push(m[2]!);
+  for (const m of text.matchAll(/"([^"\\]{1,80})"\s*:\s*"([^"\\]{8,})"/g)) if (credential(m[1]!) && !spared(m[1]!, m[2]!)) found.push(m[2]!);
   for (const m of text.matchAll(/([A-Za-z0-9_.-]{1,80})=([^&\s"';,<>]{8,})/g)) {
-    if (!credential(m[1]!)) continue;
+    if (!credential(m[1]!) || spared(m[1]!, m[2]!)) continue;
     found.push(m[2]!);
     try {
       found.push(decodeURIComponent(m[2]!));
@@ -138,6 +143,9 @@ function sent(x: Exchange): string[] {
  */
 export function maskerOf(exchanges: readonly Exchange[]): Mask {
   const payees = new Set(exchanges.flatMap((x) => [x.paid?.to ?? "", ...x.offers.map((o) => o.payTo ?? "")]).filter(Boolean).map((p) => p.toLowerCase()));
+  const assets = new Set(exchanges.flatMap((x) => x.offers.map((o) => o.asset.toLowerCase())));
+  // A field named just "token", as products name the asset they ask for, keeps an address: its contract, not a secret.
+  const asset = (name: string, value: string) => name.toLowerCase() === "token" && (ADDRESS.test(value) || assets.has(value.toLowerCase()) || payees.has(value.toLowerCase()));
   // A value found in a credential's place is masked whatever its shape; only the shape rule spares addresses and amounts.
   const keep = (v: string) => v.length >= 8 && !/\{\{/.test(v) && !payees.has(v.toLowerCase());
   const shaped = (v: string) => keep(v) && !plain(v);
@@ -146,7 +154,7 @@ export function maskerOf(exchanges: readonly Exchange[]): Mask {
   for (const x of exchanges) {
     for (const text of [x.body, x.challenge?.body, x.location]) {
       if (!text) continue;
-      for (const v of named(text)) values.add(v);
+      for (const v of named(text, asset)) values.add(v);
       for (const m of text.replace(/<[^>]+>/g, " ").matchAll(AFTER_WORD)) {
         const v = m[1]!.replace(/[.,;:!?]+$/, "");
         if (secretLike(v)) values.add(v);
