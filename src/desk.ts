@@ -23,7 +23,8 @@ import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
-import { SENT, workerSettings } from "./worker.ts";
+import { hasDelivery } from "./runs.ts";
+import { sent, workerSettings } from "./worker.ts";
 import { shellSettings } from "./workroom/launcher.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -919,7 +920,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       await holdings.end(task.agent_id, { reason, grace: true });
       return store.tasks.get(taskId)!;
     }
-    store.tasks.move(taskId, task.state, "failed", { error: reason, ...(task.job_id ? { notice: SENT, attempts: 0, next_at: 0 } : {}) });
+    store.tasks.move(taskId, task.state, "failed", { error: reason, ...(task.job_id ? { notice: sent(hasDelivery(store.db, taskId)), attempts: 0, next_at: 0 } : {}) });
     await failed(store.tasks.get(taskId)!, reason);
     await endEngagement(store.tasks.get(taskId)!);
     return store.tasks.get(taskId)!;

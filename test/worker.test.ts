@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, hexToBigInt, http, keccak256, numberToHex, pad, parseAbi, RawContractError, toEventSelector, toFunctionSelector, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, getAddress, hexToBigInt, http, keccak256, numberToHex, pad, parseAbi, parseTransaction, RawContractError, toEventSelector, toFunctionSelector, zeroAddress, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
 import { gasFee, type Agent } from "../src/agents.ts";
@@ -24,7 +24,7 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { CONCEDING, conceded, createWorker, finishing, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, SENT, workerSettings, type SkillSource } from "../src/worker.ts";
+import { CONCEDING, conceded, createWorker, finishing, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, SENT, sent, workerSettings, type SkillSource } from "../src/worker.ts";
 import { openRuns } from "../src/runs.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { heldCard, publicDns, shownOn } from "./tool-world.ts";
@@ -52,6 +52,9 @@ let ethHeld = 10n ** 18n;
 const estimated = 5_284_717n;
 /** Transactions every wallet has sent that are not in a block yet. */
 let pendingTxs = 0;
+/** Transactions the fake chain holds unmined, by hash, and the raw transactions sent to it. */
+const unmined = new Map<Hash, { from: Address; nonce: number; to: Address; input: Hex; gas: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }>();
+const broadcast: Hex[] = [];
 const balanceOfAbi = parseAbi(["function balanceOf(address) view returns (uint256)"]);
 /** Bond transactions the fake chain shows as `Funded` logs, by job id. */
 const bonds = new Map<string, { from: Address; tx: Hash }>();
@@ -103,6 +106,15 @@ function fakeChain(used: Set<string>): Chains {
         return shown.receipt(hash);
       }
       if (method === "eth_getTransactionCount") return numberToHex((params as [Address, string])[1] === "pending" ? pendingTxs : 0);
+      if (method === "eth_getTransactionByHash") {
+        const tx = unmined.get((params as [Hash])[0]);
+        if (!tx) return null;
+        return { hash: (params as [Hash])[0], from: tx.from, to: tx.to, nonce: numberToHex(tx.nonce), input: tx.input, value: "0x0", gas: numberToHex(tx.gas), maxFeePerGas: numberToHex(tx.maxFeePerGas), maxPriorityFeePerGas: numberToHex(tx.maxPriorityFeePerGas), type: "0x2", chainId: numberToHex(4663), accessList: [], blockHash: null, blockNumber: null, transactionIndex: null, v: "0x0", r: "0x1", s: "0x1", yParity: "0x0" };
+      }
+      if (method === "eth_sendRawTransaction") {
+        broadcast.push((params as [Hex])[0]);
+        return keccak256((params as [Hex])[0]);
+      }
       if (method === "eth_getBalance") return `0x${ethHeld.toString(16)}`;
       if (method === "eth_gasPrice") return "0x3b9aca00";
       if (method === "eth_estimateGas") return numberToHex(estimated);
@@ -550,7 +562,7 @@ test("while a transaction from the agent is pending no other concede is sent, an
       await worker.tick();
     }
     assert.equal(sent, 0, "one in flight at a time");
-    assert.ok(logs.some((l) => l.includes(`task ${id}: job 49 not given up yet (try 3): a transaction from the agent is still pending, so no other is sent`)));
+    assert.ok(logs.some((l) => l.includes(`task ${id}: job 49 not given up yet (try 3): a transaction from the agent at nonce 0, not one this desk signed, is still pending, so no other is sent`)));
     assert.equal(worker.jobAlerts().find((a) => a.kind === "concede_failing")?.key, `concede:${id}`);
     pendingTxs = 0;
     due_(w, id);
@@ -578,7 +590,7 @@ test("a concede still not through at the job's deadline tells the client, in pla
   await worker.tick();
   const told = w.store.tasks.get(id)!.notice!;
   assert.equal(told, overdue({ held: 11_000_000n, deadline: now - 60, refundableAt: now + 3 * 86_400, reviewerFee: 250_000n, defaultBps: 909, page: "https://app.shipped.bond/bonds/42" }));
-  assert.equal(told, `The agent could not finish the job, and giving it up on Shipped's job registry had not gone through by the job's deadline, ${formatTime(now - 60)}. The desk keeps trying; when it goes through, the registry returns 11 USDG to you, everything the job holds. Until ${formatTime(now + 3 * 86_400)}, the job's reviewer can also reject it, which returns 10.75 USDG to you; after that, anyone can settle it at its default split, which returns 10.0001 USDG to you. Both are buttons on the job's page on Shipped, https://app.shipped.bond/bonds/42: Reject, for the reviewer's wallet, and Settle the job, for any wallet.`);
+  assert.equal(told, `The agent could not finish the job, and giving it up on Shipped's job registry had not gone through by the job's deadline, ${formatTime(now - 60)}. The desk keeps trying; when it goes through, the registry returns 11 USDG to you, everything the job holds. Until ${formatTime(now + 3 * 86_400)}, the job's reviewer can also reject it, which returns 10.75 USDG to you; after that, anyone can settle it at its default split, which returns 10.0001 USDG to you. Both are buttons on the job's page on Shipped, https://app.shipped.bond/bonds/42: Reject the work, for the reviewer's wallet, and Settle the job, for any wallet.`);
   assert.doesNotMatch(told, /settleDefault/);
   deeds.delete("42");
 });
@@ -605,7 +617,8 @@ test("a job whose agent delivered keeps trying to send its report until the dead
   w.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify({ ...JSON.parse(quote.terms), deadline: now - 1 }), quote.id);
   await workerIn(w, ending).worker.tick();
   task = w.store.tasks.get(id)!;
-  assert.deepEqual([task.state, task.notice], ["failed", SENT]);
+  assert.deepEqual([task.state, task.notice], ["failed", sent(true)]);
+  assert.doesNotMatch(task.notice!, /could not finish/, "the agent finished; the report is what did not go out");
   assert.match(task.error!, /^The agent finished the work, but its report and evidence could not be sent before the job's deadline: /);
   assert.deepEqual(conceded_, ["43"]);
 });
@@ -630,6 +643,91 @@ test("a delivered job whose report goes out on a later try is delivered with the
   assert.notEqual(task.state, "working");
   assert.equal(task.notice, null, "the client is not told the report is still to come");
   assert.equal(next.jobAlerts().find((a) => a.kind === "delivery_stuck"), undefined);
+});
+
+test("a delivery whose evidence is still pending at the job's deadline stays delivered when it mines: the job is never given up", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const conceded_: string[] = [];
+  let mined = false;
+  const evidence: string[] = [];
+  agentIn(w, "1", {
+    get: async () => holding(now, { state: "in_review" }),
+    concede: async (jobId: string) => void conceded_.push(jobId),
+    // Sent before the deadline, and no receipt until after it.
+    evidence: async (jobId: string) => {
+      evidence.push(jobId);
+      if (!mined) throw new CallsError("The transaction was sent and no receipt came in time.", "receipt_unknown");
+      return { id: jobId, tx: { hash: `0x${"e1".repeat(32)}` } };
+    },
+  });
+  const id = taskIn(w, "1", { product: "job", jobId: "52", deadline: now + 86_400, bond: 1_000_000n });
+  openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" }).deliver(id, { summary: "Done.", body: "# Result", stuck: [] } as never);
+  pendingTxs = 1;
+  try {
+    await workerIn(w, ending).worker.tick();
+    assert.equal(w.store.tasks.get(id)!.state, "delivered");
+    // The deadline passes with the evidence still pending, on as many passes as a run is tried.
+    const quote = w.store.quotes.get(w.store.tasks.get(id)!.quote_id)!;
+    w.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify({ ...JSON.parse(quote.terms), deadline: now - 1 }), quote.id);
+    for (let i = 0; i < 4; i++) await workerIn(w, ending).worker.tick();
+    mined = true;
+    pendingTxs = 0;
+    await workerIn(w, ending).worker.tick();
+  } finally {
+    pendingTxs = 0;
+  }
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.outcome, conceded_], ["delivered", null, []], "delivered work is never given up");
+  assert.ok(!task.notice || !/could not finish/.test(task.notice));
+  assert.ok(evidence.length >= 2, "the evidence was tried again until it went out");
+});
+
+test("a concede held up by the agent's stuck transaction names it, replaces it at the same nonce with a higher fee after ten minutes, at most three times", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  let sent_ = 0;
+  const agent = agentIn(w, "1", { get: async () => holding(now), concede: async (id: string) => (sent_++, { id, tx: { hash: `0x${"c5".repeat(32)}` } }) });
+  // Another task's evidence, at the agent's lowest unmined nonce, sent a minute ago.
+  const stuckTx: Hash = `0x${"5a".repeat(32)}`;
+  unmined.set(stuckTx, { from: agent.account.address, nonce: 0, to: DEEDS, input: "0x1234", gas: 90_000n, maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 0n });
+  const rows = [{ chain_id: 4663, tx: stuckTx, wallet: agent.account.address.toLowerCase(), nonce: 0, purpose: "evidence", task_id: "t-other", agent_id: "1", state: "sent", at: now - 60 }];
+  // The gas book, as the meter fills it: every version the desk signs at the nonce is booked as it is signed.
+  const gas = { settled: () => {}, versions: () => [...rows, ...broadcast.map((raw) => ({ ...rows[0]!, tx: keccak256(raw), at: Math.floor(Date.now() / 1000) }))] } as never;
+  const id = taskIn(w, "1", { product: "job", jobId: "53", deadline: now + 86_400, bond: 1_000_000n });
+  pendingTxs = 1;
+  broadcast.length = 0;
+  try {
+    const { worker, logs } = workerIn(w, ending, { gas });
+    await worker.tick();
+    assert.ok(logs.some((l) => l.includes(`task ${id}: job 53 not given up yet (try 1): transaction ${stuckTx} at nonce 0, an evidence send for task t-other, has waited 1 minute unmined, so no other is sent`)));
+    assert.equal(broadcast.length, 0, "not replaced before it has waited ten minutes");
+
+    rows[0]!.at = now - 700;
+    for (let i = 0; i < 2; i++) {
+      due_(w, id);
+      await worker.tick();
+    }
+    assert.equal(broadcast.length, 1, "replaced once its newest version had waited ten minutes, and not again at once");
+    const replaced = parseTransaction(broadcast[0]!);
+    assert.deepEqual([replaced.nonce, replaced.to && getAddress(replaced.to), replaced.data, replaced.maxFeePerGas], [0, DEEDS, "0x1234", 1_250_000_001n], "the same transaction at the same nonce, a quarter more in fees");
+    const alert = worker.jobAlerts().find((a) => a.kind === "concede_failing")!;
+    assert.match(alert.detail, new RegExp(`waits on the agent's transaction at nonce 0, an evidence send for task t-other, ${keccak256(broadcast[0]!)}, unmined for 12 minutes`), "named by its newest version");
+    assert.match(alert.detail, /at most 3 times \(1 so far\)/);
+
+    // Three replacements on, none mined: the desk stops raising the fee, and says so.
+    for (let n = 1; n <= 2; n++) rows.push({ ...rows[0]!, tx: `0x${String(n).repeat(64)}`, at: now - 700 });
+    broadcast.length = 0;
+    rows.push({ ...rows[0]!, tx: `0x${"3".repeat(64)}`, at: now - 700 });
+    due_(w, id);
+    await worker.tick();
+    assert.equal(broadcast.length, 0);
+    assert.match(worker.jobAlerts().find((a) => a.kind === "concede_failing")!.detail, /has replaced it 3 times, each with a quarter more in fees, and raises it no further/);
+    assert.equal(sent_, 0, "no concede while it waits");
+  } finally {
+    pendingTxs = 0;
+    unmined.clear();
+  }
 });
 
 test("the client is told the amount a concede credited, and nothing moved when the job held nothing", () => {

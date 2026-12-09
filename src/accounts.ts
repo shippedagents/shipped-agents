@@ -142,6 +142,10 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
   return {
     meter,
     reconcile,
+    /** Every version this process signed at a wallet's nonce, oldest first: what a stuck nonce holds and since when. */
+    versions(chainId: number, wallet: Address, nonce: number): GasRow[] {
+      return all<GasRow>("select * from gas where chain_id = ? and wallet = ? and nonce = ? order by at, rowid", chainId, wallet.toLowerCase(), nonce);
+    },
     /** The registry's split of a settled job, as the agent sweeps it: what it paid, every fee it took, the bond back. */
     settled(row: { taskId: string; jobId: string; price: bigint; bond: bigint; credit: bigint; revenue: bigint; bondBack: bigint; reviewerFee: bigint; registryFee: bigint; bondFee: bigint }) {
       run(

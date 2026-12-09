@@ -480,11 +480,36 @@ export const shortOfGas = (error: unknown) =>
 /** The same transaction at the same nonce for a quarter more in fees: the node replaces the stuck one with it. */
 async function reprice(known: Signed): Promise<Hex> {
   const { r: _r, s: _s, v: _v, yParity: _y, ...tx } = parseTransaction(known.raw) as TransactionSerializable & { r?: Hex; s?: Hex; v?: bigint; yParity?: number };
+  return known.account.signTransaction(bumped(tx));
+}
+
+function bumped(tx: TransactionSerializable): TransactionSerializable {
   const up = (value: bigint) => (value * 5n) / 4n + 1n;
-  const bumped = "maxFeePerGas" in tx && tx.maxFeePerGas !== undefined
+  return ("maxFeePerGas" in tx && tx.maxFeePerGas !== undefined
     ? { ...tx, maxFeePerGas: up(tx.maxFeePerGas), maxPriorityFeePerGas: up(tx.maxPriorityFeePerGas ?? 0n) }
-    : { ...tx, gasPrice: up(("gasPrice" in tx ? tx.gasPrice : undefined) ?? 0n) };
-  return known.account.signTransaction(bumped as TransactionSerializable);
+    : { ...tx, gasPrice: up(("gasPrice" in tx ? tx.gasPrice : undefined) ?? 0n) }) as TransactionSerializable;
+}
+
+/**
+ * Replaces a transaction that waits unmined with the same transaction at the same nonce for a quarter more in fees, as
+ * `confirm` does while a sender still waits on it: from the version this process signed, or, after a restart, from the
+ * transaction as the node holds it, signed again with `account`. Returns the new version's hash once the node took it.
+ */
+export async function replace(reads: PublicClient, account: LocalAccount, hash: Hash): Promise<Hash> {
+  const known = signed.get(hash);
+  let raw: Hex;
+  if (known) raw = await reprice(known);
+  else {
+    const tx = await getTransaction(reads, { hash });
+    if (tx.blockNumber !== null) throw new SendError("unknown", hash, `Transaction ${hash} is mined already.`);
+    if (tx.from.toLowerCase() !== account.address.toLowerCase()) throw new SendError("unknown", hash, `Transaction ${hash} is not from ${account.address}.`);
+    const fees = tx.maxFeePerGas !== undefined ? { type: "eip1559" as const, maxFeePerGas: tx.maxFeePerGas, maxPriorityFeePerGas: tx.maxPriorityFeePerGas ?? 0n } : { type: "legacy" as const, gasPrice: tx.gasPrice ?? 0n };
+    raw = await account.signTransaction(bumped({ chainId: tx.chainId ?? reads.chain?.id ?? CHAIN_ID, nonce: tx.nonce, to: tx.to, value: tx.value, data: tx.input, gas: tx.gas, ...(tx.accessList?.length ? { accessList: tx.accessList } : {}), ...fees } as TransactionSerializable));
+  }
+  const next = keccak256(raw);
+  meter?.repriced(known?.chainId ?? reads.chain?.id ?? CHAIN_ID, next, hash);
+  await sendRawTransaction(reads, { serializedTransaction: raw });
+  return next;
 }
 
 /**
