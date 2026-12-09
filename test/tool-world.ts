@@ -1,9 +1,10 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, getAddress, http, keccak256, numberToHex, parseAbi, toEventSelector, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { decodePaymentSignatureHeader, encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
+import { cardDesk, cardSettings, type CardRecord, type CardSecret } from "../src/buy.ts";
 import { chainOf, USDG, type Chains, type Network } from "../src/chain.ts";
 import { BASE, chainRegistry, specOf, USDC_BASE } from "../src/chains.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
@@ -229,4 +230,13 @@ export function onDisk(dir: string, value: string): string[] {
   };
   walk(dir);
   return hits;
+}
+
+/** A card the agent bought for `client` in an earlier task, sealed in the desk's data as the card desk keeps one, and that desk. */
+export function heldCard(w: { dir: string; chains: unknown; enclave: { sealer: Parameters<typeof cardDesk>[0]["sealer"] } }, agentId: string, client: Address, secret: CardSecret) {
+  const id = "card_00112233aabbccdd";
+  const record: CardRecord = { id, seller: "laso", sellerCardId: "laso_1", agentId, client, scope: "task:earlier", ledgerSeq: 1, merchant: "Acme Cloud", host: "api.merchant.test", purpose: "Hosting", face: "10000000000000000000", balance: "10000000000000000000", balanceAt: 0, status: "ready", last4: secret.number.slice(-4), expires: `${secret.expMonth}/${secret.expYear}`, uses: 0, createdAt: Math.floor(Date.now() / 1000), note: null };
+  mkdirSync(join(w.dir, "cards"), { recursive: true });
+  writeFileSync(join(w.dir, "cards", `${id}.sealed`), w.enclave.sealer.seal(Buffer.from(JSON.stringify({ record, secret })), `card:${id}`));
+  return { id, desk: cardDesk({ account: privateKeyToAccount(generatePrivateKey()), chains: w.chains as never, dataDir: w.dir, sealer: w.enclave.sealer, settings: cardSettings({ SA_CARD_SELLER: "laso" }) }) };
 }

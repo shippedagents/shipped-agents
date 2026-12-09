@@ -44,10 +44,10 @@ export interface Run {
   research: boolean;
   mcp?: McpSetup;
   /**
-   * Replaces stored secret values in everything the run keeps: tool results before the model reads them, the model's
-   * replies before they are checkpointed. The transcript is given its own.
+   * Replaces stored secret values in everything the run keeps: tool results before the model reads them, named by the
+   * tool that gave them, and the model's replies before they are checkpointed. The transcript is given its own.
    */
-  redact?: (value: unknown) => unknown;
+  redact?: (value: unknown, tool?: string) => unknown;
   /** Where the conversation is saved after every turn; a run with a saved state resumes from it. */
   checkpoint?: Checkpoint;
   limits?: RunLimits;
@@ -273,7 +273,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     const now = run.now ?? (() => Math.floor(Date.now() / 1000));
     const scrub = run.redact ?? ((value: unknown) => value);
     // Cut after scrubbing, so a secret is never split where the scrubber cannot recognise it.
-    const reply = (output: unknown, isError: boolean) => ({ content: bounded(scrub(JSON.stringify(output)) as string), isError });
+    const reply = (output: unknown, isError: boolean, tool: string) => ({ content: bounded(scrub(JSON.stringify(output), tool) as string), isError });
     const specs = new Map(run.tools.map((spec) => [spec.name, spec]));
     const limits = run.limits;
     const state = run.checkpoint?.load() ?? fresh(run, now(), settings.meter === true);
@@ -494,21 +494,21 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const spec = specs.get(use.name);
       const refuse = (error: string, detail: string) => {
         run.transcript.add({ type: "tool_result", id: use.id, name: use.name, ok: false, output: { error, detail } });
-        return reply({ error, detail }, true);
+        return reply({ error, detail }, true, use.name);
       };
       if (state.truncated) return refuse("cut_off", "Your reply hit the output limit, so this call's input was cut off and it was not run. Make the call smaller (split long bodies across notes, for example) and call again.");
       if (!spec) return refuse("unknown_tool", `There is no tool called ${use.name} in this task. Use one of the tools you were given.`);
       if (delivered() && use.name !== "deliver") return refuse("delivered", "This task is delivered. Stop now.");
       if (final() && use.name !== "deliver") return refuse("budget_exhausted", ONLY_DELIVER);
       const { ok, output } = await invoke(spec, use.input, run.transcript, use.id);
-      return reply(output, !ok);
+      return reply(output, !ok, use.name);
     }
 
     /** A call the last process started and never saw finish: what the transcript or the tool can tell, never a rerun. */
     async function recovered(use: { id: string; name: string; input: unknown }) {
       const logged = run.transcript.lines().findLast((l) => l.type === "tool_result" && l.id === use.id);
       const spec = specs.get(use.name);
-      if (logged && logged.type === "tool_result") return reply(spec?.view ? spec.view(logged.output) : logged.output, !logged.ok);
+      if (logged && logged.type === "tool_result") return reply(spec?.view ? spec.view(logged.output) : logged.output, !logged.ok, use.name);
       const parsed = spec?.input.safeParse(use.input);
       let output: unknown = { interrupted: true, note: "This call was cut off by a restart and was not repeated. It may or may not have taken effect: check before doing it again." };
       if (spec?.recover && parsed?.success) {
@@ -519,7 +519,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         }
       }
       run.transcript.add({ type: "tool_result", id: use.id, name: use.name, ok: true, output });
-      return reply(output, false);
+      return reply(output, false, use.name);
     }
 
     /** Which server an MCP result came from: its call is in the same reply, or in a paused one before it. */

@@ -112,6 +112,11 @@ export interface ToolContext {
   vault?: Pick<Vault, "reveal">;
   /** The desk's card buyer; without it there is no buy_card. */
   cards?: CardDesk;
+  /**
+   * The task's card scrubber, for a task offered no card tools too (a workroom hire): a card the agent holds for the
+   * client from another task is scrubbed from what its calls bring back all the same. The card desk's own otherwise.
+   */
+  scrub?: (value: unknown) => unknown;
   /** Tells the client something about how the task runs, in words the client reads. */
   notice?: (text: string) => void;
   payer?: Payer;
@@ -250,6 +255,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   const home = config.chainId;
   const registry = (ctx.chains ?? chainsOf(ctx.reads))?.registry ?? chainRegistry();
   const who = { agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client };
+  // Every card the agent holds for this client, whichever call opened it, is scrubbed from what any call brings back.
+  const cardScrub = ctx.scrub ?? ctx.cards?.scrubber(who) ?? ((value: unknown) => value);
 
   const writers = new Map<number, WalletClient | null>();
   /** The clients of a chain, or null when it is not connected. */
@@ -604,7 +611,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         if (!declared) throw new PolicyError("host_not_declared", `${url.host} is not declared by any active skill. Call only the hosts your skills list${ctx.ownHosts.length ? ` or the product's own site (${ctx.ownHosts.join(", ")})` : ""}; for other public pages use web search or fetch, if available, or report this as a place you got stuck.`);
         const cards = injectCards({ url: url.href, headers: input.headers ?? {}, body: input.body ?? null }, (id) => ctx.cards?.open(id, who) ?? null);
         const secrets = injectSecrets({ url: url.href, headers: cards.headers, body: cards.body }, skill ? { name: skill.name, hosts: skill.hosts, secrets: skill.secrets ?? [] } : null, lookup);
-        const redact = (value: unknown) => cards.redact(secrets.redact(value));
+        const redact = (value: unknown) => cardScrub(secrets.redact(value));
         if (skill) {
           checkRequests(limited(skill), made.get(skill.name) ?? 0);
           made.set(skill.name, (made.get(skill.name) ?? 0) + 1);

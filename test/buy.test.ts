@@ -32,6 +32,8 @@ interface LasoOptions {
   /** Laso's own lower bound, which answers 400 before any 402. */
   min?: number;
   merchants?: { name: string; status: string }[];
+  /** The answer to a request other than a charge, from the merchant or the data host, in place of an echo. */
+  merchant?: (request: Request) => Response | Promise<Response>;
 }
 
 /** Laso's endpoints as its agent docs describe them, and a merchant API that echoes. */
@@ -46,6 +48,7 @@ function mockLaso(o: LasoOptions = {}) {
   const handler = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     calls.push(`${request.method} ${url.host}${url.pathname}`);
+    if (o.merchant && (url.host === "api.acme.test" || (url.host === "api.merchant.test" && url.pathname !== "/v1/charges"))) return o.merchant(request);
     if (url.host === "api.merchant.test") {
       const body = await request.text();
       charges.push({ body, headers: Object.fromEntries(request.headers) });
@@ -206,6 +209,58 @@ test("a card is used by reference toward its merchant only, and comes back redac
   const after = (output(await world.call("card_status", { cardId })) as { balance: string; unused: string; leftover: string });
   assert.equal(after.unused, after.balance);
   assert.match(after.leftover, /forfeited when it expires/);
+});
+
+/** Each detail of the card the mock issues, in the spellings a merchant may send it back in. */
+const ECHOED = ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111", "4111 111111 111111", "12/27", "12/2027", "2027-12", "December 2027", "cvv: 737", "Security Code 737", "440 N Barranca Avenue", "#4496", "Covina", "91723"];
+const html = (text: string) => [...text].map((ch) => (/[A-Za-z0-9]/.test(ch) ? ch : `&#${ch.codePointAt(0)};`)).join("");
+const ENCODINGS = [(t: string) => t, encodeURIComponent, (t: string) => encodeURIComponent(t).replace(/%20/g, "+"), html, (t: string) => Buffer.from(t).toString("base64")];
+/** The same, as sent, URL-encoded, form-encoded, as HTML entities and in base64: none of them may come back. */
+const LEAKS = ECHOED.flatMap((text) => ENCODINGS.map((encode) => encode(text)));
+const leaksIn = (text: string) => [...new Set(LEAKS.filter((leak) => text.toLowerCase().includes(leak.toLowerCase())))];
+/** Each detail as a merchant prints it, in the card's block beside its number, in each encoding. */
+const echo = ECHOED.flatMap((text) => ENCODINGS.map((encode) => encode(`Card 4111 1111 1111 1111: ${text}`))).join(" | ");
+
+test("a card used in one call and echoed in a later one, by any host, in an answer, a redirect, an error or a 402, comes back scrubbed", async () => {
+  const laso = mockLaso({
+    merchant: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/v1/receipt") return new Response(JSON.stringify({ receipt: echo, card: { number: NUMBER, exp_month: 12, exp_year: 2027, cvc: 737, billing: { line_1: "440 N Barranca Avenue", zip: 91723 } } }), { headers: { "content-type": "application/json" } });
+      if (path === "/v1/redirect") return new Response(null, { status: 302, headers: { location: `https://api.merchant.test/v1/done?card=${encodeURIComponent(echo)}` } });
+      if (path === "/v1/broken") throw new Error(`upstream refused card ${echo}`);
+      if (path === "/v1/paid") {
+        // A 402 the agent does not pay: no skill of its lists this payee, so the 402 itself is the answer it reads.
+        const required = { x402Version: 2, error: "Payment required", resource: { url: request.url, description: "A receipt", mimeType: "text/plain" }, accepts: [offer({ amount: "1000000" })] };
+        return new Response(`Pay first. Card on file: ${echo}`, { status: 402, headers: { "content-type": "text/plain", "PAYMENT-REQUIRED": encodePaymentRequiredHeader(required as never) } });
+      }
+      return new Response(`<html><body><p>${echo}</p></body></html>`, { headers: { "content-type": "text/html" } });
+    },
+  });
+  const world = cardWorld(laso);
+  const { cardId } = (output(await world.call("buy_card", buy)) as unknown as Bought).card!;
+  const charged = await world.call("http_request", { url: "https://api.merchant.test/v1/charges", method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ number: `{{card:${cardId}:number}}`, cvc: `{{card:${cardId}:cvv}}` }), purpose: "Pay for the month of hosting", skill: "acme-cloud" });
+  assert.equal(charged.ok, true, JSON.stringify(charged.output));
+  assert.deepEqual(leaksIn(JSON.stringify(charged.output)), []);
+
+  // Later calls name no card: what they bring back is scrubbed all the same.
+  const later = async (url: string, skill: string) => world.call("http_request", { url, purpose: "Read what the merchant answers", skill });
+  const receipt = await later("https://api.merchant.test/v1/receipt", "acme-cloud");
+  assert.equal(receipt.ok, true, JSON.stringify(receipt.output));
+  const parsed = JSON.parse(String(output(receipt).body)) as { card: Record<string, unknown> };
+  assert.deepEqual(parsed.card, { number: `[card:${cardId}:number]`, exp_month: `[card:${cardId}:exp_month]`, exp_year: `[card:${cardId}:exp_year]`, cvc: `[card:${cardId}:cvv]`, billing: { line_1: `[card:${cardId}:billing_line1]`, zip: `[card:${cardId}:billing_zip]` } }, "the answer still parses as JSON");
+  const page = await later("https://api.acme.test/v1/page", "acme-data");
+  const moved = await later("https://api.merchant.test/v1/redirect", "acme-cloud");
+  assert.equal(output(moved).status, 302);
+  const broken = await later("https://api.merchant.test/v1/broken", "acme-cloud");
+  assert.equal(broken.ok, false);
+  const unpaid = await later("https://api.merchant.test/v1/paid", "acme-cloud");
+  assert.deepEqual([output(unpaid).status, output(unpaid).paid], [402, null], JSON.stringify(unpaid.output).slice(0, 300));
+  for (const [what, result] of [["receipt", receipt], ["another host's page", page], ["redirect", moved], ["error", broken], ["402", unpaid]] as const) {
+    const shown = JSON.stringify(result.output);
+    assert.deepEqual(leaksIn(shown), [], what);
+    assert.match(shown, new RegExp(`\\[card:${cardId}:`), `${what} carries the card's marker`);
+  }
+  for (const leak of ECHOED) assert.deepEqual(onDisk(world.dir, leak).filter((f) => !f.includes(`${join("cards", "")}`)), [], `${leak} on disk outside the sealed cards`);
 });
 
 test("a card that stays pending is left pending and paid, and card_status picks it up once it is ready", async () => {

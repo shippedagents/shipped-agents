@@ -63,6 +63,7 @@ test("a card for a merchant whose skill or product names a blocked payee is neve
     held: () => [],
     byLedger: () => null,
     refresh: async () => null,
+    scrubber: () => (value: unknown) => value,
   } as never;
   const merchant = (payees: Address[], product: ActiveSkill["product"] = null): ActiveSkill => ({ name: "acme-cloud", builtIn: false, hosts: ["api.merchant.test"], payees, spend: [], product });
   const owner: Address = "0x00000000000000000000000000000000000000b0";
