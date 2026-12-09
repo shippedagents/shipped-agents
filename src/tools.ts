@@ -137,7 +137,7 @@ export interface ToolSpec {
    * reports what the ledger, the chain or the notebook show; it never runs the call again.
    */
   recover?: (input: never, call: Call) => Promise<unknown>;
-  /** What the model reads of a result the transcript keeps whole, such as a command's raw output; the result itself by default. */
+  /** What the model reads of a result the transcript keeps whole, ok or failed; the result itself by default. */
   view?: (output: unknown) => unknown;
 }
 
@@ -156,7 +156,14 @@ export class ToolError extends Error {
 const MAX_TEXT = 100_000;
 const MAX_INTERIM = 5;
 
-const tool = <S extends z.ZodObject>(spec: { name: string; description: string; input: S; run: (input: z.infer<S>, call?: Call) => Promise<unknown>; recover?: (input: z.infer<S>, call: Call) => Promise<unknown> }): ToolSpec => spec as unknown as ToolSpec;
+const tool = <S extends z.ZodObject>(spec: { name: string; description: string; input: S; run: (input: z.infer<S>, call?: Call) => Promise<unknown>; recover?: (input: z.infer<S>, call: Call) => Promise<unknown>; view?: (output: unknown) => unknown }): ToolSpec => spec as unknown as ToolSpec;
+
+/** What the model reads of an `http_request` result, ok or not: all of it but the record's own fields. */
+export function httpView(output: unknown): unknown {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return output;
+  const { challenge: _challenge, offers: _offers, sent: _sent, ...seen } = output as Record<string, unknown>;
+  return seen;
+}
 
 const amount = z.string().regex(/^\d+(\.\d+)?$/, "a decimal amount such as 1.50");
 const iso = (unix: number) => new Date(unix * 1000).toISOString();
@@ -604,8 +611,10 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         }
         for (const id of cards.used) ctx.cards?.used(id);
         const headers = Object.fromEntries(Object.entries(secrets.headers).filter(([name]) => !/^x-forwarded-/i.test(name)));
-        // The headers as they left, what the agent asked for less what the tool dropped, with secrets in their place.
-        const sent = redact({ headers }) as { headers: Record<string, string> };
+        // The headers that left, each with the value the agent wrote: its {{secret:…}} and {{card:…}} references, never
+        // what filled them. A value a redactor would have to find again is never written down.
+        const wrote = new Map(Object.entries(input.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
+        const sent = { headers: Object.fromEntries(Object.keys(headers).map((name) => [name, wrote.get(name) ?? ""])) };
         let answered: Record<string, unknown>;
         try {
           answered = redact(await paidFetch(url, { method: input.method, headers, body: cards.body ?? undefined }, { skill, purpose: input.purpose, maxPay: input.maxPay ?? null, viaOwnHost, call: call?.id ?? null })) as Record<string, unknown>;
@@ -616,7 +625,14 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         }
         return { request: ++requests, ...answered, sent };
       },
-      recover: async (_input, call) => paymentAfterRestart(call),
+      // A call a restart cut off after it paid reached the product: its 402 came back. It is numbered like any other.
+      recover: async (_input, call) => {
+        const after = await paymentAfterRestart(call);
+        return after.paid ? { request: ++requests, ...after } : after;
+      },
+      // The record keeps the 402 a payment answered, every offer and the headers sent; the model reads the answer it
+      // paid for, the payment and the request's number.
+      view: httpView,
     }),
     tool({
       name: "wallet_status",

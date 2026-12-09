@@ -2,20 +2,20 @@ import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
+import { keptToRobots } from "../ops/sweep.ts";
 import { exchangesOf, numbered } from "../src/exchanges.ts";
-import type { Step } from "../src/lines.ts";
+import type { Line, Step } from "../src/lines.ts";
 import { guard, NetError } from "../src/net.ts";
 import { policyOf } from "../src/policy.ts";
 import { baseOffer, cleanup, context, mockSeller, offer, output, publicDns, seller, USDG_RULE } from "./tool-world.ts";
 
 after(cleanup);
 
-const robots = "https://api.acme.test/robots.txt asks general clients to stay off /private, so the request was not sent.";
-
-/** A product that answers by path: pages, a long answer, a robots rule, a timeout; anything else answers 200. */
+/** A product that answers by path: its robots.txt, pages, a long answer, a timeout; anything else answers 200. */
 function product(): (request: Request) => Promise<Response> {
   return async (request) => {
     const { pathname } = new URL(request.url);
+    if (pathname === "/robots.txt") return new Response("User-agent: *\nDisallow: /private\n", { status: 200, headers: { "content-type": "text/plain" } });
     if (pathname === "/slow") throw new NetError("timeout", "api.acme.test went silent for 30 s.");
     if (pathname === "/long") return new Response(JSON.stringify({ rows: "x".repeat(150_000) }), { status: 200, headers: { "content-type": "application/json" } });
     if (pathname === "/page") return new Response(`<html><head><title>Docs</title><script>${"var a = 1;".repeat(20_000)}</script></head><body><h1>Docs</h1>${"<p>Read me.</p>".repeat(8_000)}</body></html>`, { status: 200, headers: { "content-type": "text/html" } });
@@ -23,17 +23,11 @@ function product(): (request: Request) => Promise<Response> {
   };
 }
 
-/** The tool world's guard over `transport`, with the product's robots.txt keeping /private back. */
-function netOver(transport: (request: Request) => Promise<Response>) {
-  const net = guard({ resolve: publicDns, transport });
-  return {
-    ...net,
-    fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-      if (new URL(input instanceof Request ? input.url : String(input)).pathname === "/private") throw new NetError("blocked_host", robots);
-      return net.fetch(input, init);
-    }) as typeof fetch,
-  };
-}
+/** The tool world's guard over `transport`, kept to the product's robots.txt as the sweep's runs are. */
+const netOver = (transport: (request: Request) => Promise<Response>) => keptToRobots(guard({ resolve: publicDns, transport }));
+
+/** The last result the transcript recorded, whole: the record, not what the model was shown. */
+const recorded = (t: { lines: () => readonly (Step | Line)[] }) => (t.lines().findLast((l) => l.type === "tool_result") as { output: Record<string, unknown> }).output;
 
 test("a request is numbered when it reached the product or its robots.txt kept it back, and the record numbers it the same", async () => {
   const { call, t } = context({ net: netOver(product()) });
@@ -52,6 +46,7 @@ test("a request is numbered when it reached the product or its robots.txt kept i
     [false, "timeout", 3],
     [true, null, 4],
   ]);
+  assert.match(String(output(results[2]!).detail), /^https:\/\/api\.acme\.test\/robots\.txt asks general clients to stay off \/private, so the request was not sent\./, "the sweep's own refusal");
   const read = exchangesOf(t.lines());
   assert.deepEqual(read.map((x) => [x.n, x.request]), [[1, 1], [2, null], [3, 2], [4, 3], [5, 4]], "the panel's n counts every request; the report's number only those that reached the product");
 });
@@ -74,9 +69,30 @@ test("numbering goes on from the transcript after a restart, and an old transcri
     result("c", false, { error: "waiting_for_funds", detail: "Your wallet holds 0 USDC.", asked: ["0.01 USDC on Base"], answer: { status: 402, body: "{}" } }),
     call("d", "https://x.example/off"),
     result("d", false, { error: "budget", detail: "This task has made 200 outbound requests, the most it may." }),
+    call("e", "https://x.example/paid"),
+    result("e", true, { interrupted: true, paid: { amount: "0.01 USDC", chain: "Base", to: seller, status: "sent", tx: null }, note: "cut off" }),
+    call("f", "https://nowhere.example/"),
+    result("f", false, { error: "dns_failed", detail: "nowhere.example did not resolve." }),
   ];
-  assert.deepEqual(exchangesOf(old).map((x) => [x.request, x.status, x.body]), [[1, 200, "hi"], [null, null, null], [2, 402, "{}"], [null, null, null]]);
+  assert.deepEqual(exchangesOf(old).map((x) => [x.request, x.status, x.body]), [[1, 200, "hi"], [null, null, null], [2, 402, "{}"], [null, null, null], [3, null, null], [4, null, null]], "a call cut off after it paid was answered; a host that did not resolve was tried");
+  assert.equal(numbered(false, { error: "connect_failed", detail: "x.example refused the connection." }), true);
   assert.equal(numbered(false, { error: "blocked_host", detail: "localhost is not a public internet host." }), false, "only the product's robots.txt numbers a blocked host");
+});
+
+test("a call a restart cut off after it paid gets the next number when it is recovered; one cut off before it paid gets none", async () => {
+  const shop = mockSeller([offer({ amount: "250000" })]);
+  const first = context({}, { seller: shop, rules: [USDG_RULE] });
+  await first.call("http_request", { url: "https://api.acme.test/one", purpose: "Rows" }, "toolu_a");
+  await first.call("http_request", { url: "https://api.acme.test/two", purpose: "Rows" }, "toolu_b");
+  // The restart came after the second call paid and before its result was written.
+  const history = first.t.lines().filter((l) => !(l.type === "tool_result" && l.id === "toolu_b"));
+  const resumed = context({ history }, { seller: shop, rules: [USDG_RULE], book: first.book });
+  const http = resumed.tools.find((x) => x.name === "http_request")!;
+  const after = (await http.recover!({ url: "https://api.acme.test/two" } as never, { id: "toolu_b" })) as Record<string, unknown>;
+  assert.deepEqual([after.interrupted, after.request, (after.paid as { amount: string }).amount], [true, 2, "0.25 USDG"]);
+  const lost = (await http.recover!({ url: "https://api.acme.test/three" } as never, { id: "toolu_c" })) as Record<string, unknown>;
+  assert.deepEqual([lost.paid, "request" in lost], [null, false]);
+  assert.equal(numbered(true, after), true);
 });
 
 test("a paid request records the offer it took, and each offer the 402 made with its amount where the token is known", async () => {
@@ -84,8 +100,9 @@ test("a paid request records the offer it took, and each offer the 402 made with
   const blocked = "0x00000000000000000000000000000000000000ff";
   const shop = mockSeller([offer({ amount: "250000" }), baseOffer({ amount: "900000", scheme: "upto" }), offer({ amount: "7", network: "eip155:999999", asset: unknown, extra: {} }), offer({ amount: "300000", payTo: blocked })]);
   const world = context({}, { seller: shop, rules: [USDG_RULE] });
-  const { call } = context({ policy: policyOf([USDG_RULE], [blocked], { registry: world.chains.registry! }) }, { seller: shop, rules: [USDG_RULE] });
-  const out = output(await call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows the brief needs" }));
+  const { call, t } = context({ policy: policyOf([USDG_RULE], [blocked], { registry: world.chains.registry! }) }, { seller: shop, rules: [USDG_RULE] });
+  await call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows the brief needs" });
+  const out = recorded(t);
   const paid = out.paid as Record<string, unknown>;
   assert.deepEqual([paid.amount, paid.scheme, paid.asset, paid.units, paid.reason], ["0.25 USDG", "exact", USDG, "250000", null]);
   const offers = out.offers as { amount: string | null; units: string; chain: string | null; scheme: string; payTo: string | null }[];
@@ -120,11 +137,36 @@ test("an answer held in part carries its whole length as served; one held whole 
 
 test("a paid request keeps the 402 it answered, as the product sent it", async () => {
   const shop = mockSeller([offer({ amount: "250000" }), offer({ amount: "250000", scheme: "upto" })]);
-  const out = output(await context({}, { seller: shop, rules: [USDG_RULE] }).call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows" }));
-  const challenge = out.challenge as { required: { x402Version: number; accepts: unknown[] }; status: number; body: string };
+  const world = context({}, { seller: shop, rules: [USDG_RULE] });
+  await world.call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows" });
+  const challenge = recorded(world.t).challenge as { required: { x402Version: number; accepts: unknown[] }; status: number; body: string };
   assert.deepEqual([challenge.status, challenge.required.x402Version, challenge.required.accepts.length, JSON.parse(challenge.body).error], [402, 2, 2, "payment_required"]);
-  const unpaid = output(await context({}, { seller: mockSeller([offer({ amount: "250000", scheme: "upto" })]), rules: [USDG_RULE] }).call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows" }));
-  assert.equal("challenge" in unpaid, false, "a 402 not paid is the answer itself");
+  const other = context({}, { seller: mockSeller([offer({ amount: "250000", scheme: "upto" })]), rules: [USDG_RULE] });
+  await other.call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows" });
+  assert.equal("challenge" in recorded(other.t), false, "a 402 not paid is the answer itself");
+});
+
+test("the model reads the answer it paid for, the payment and the request's number; the record keeps the 402, the offers and the headers", async () => {
+  const shop = mockSeller([offer({ amount: "250000" }), baseOffer({ amount: "250000" })]);
+  // A product whose 402 is as long as an answer can be.
+  const transport = async (request: Request) => {
+    if (new URL(request.url).pathname === "/slow") throw new NetError("timeout", "api.acme.test went silent for 30 s.");
+    const res = await shop.handler(request);
+    return res.status === 402 ? new Response(JSON.stringify({ error: "payment_required", terms: "t".repeat(150_000) }), { status: 402, headers: res.headers }) : res;
+  };
+  const { call, t } = context({}, { transport, rules: [USDG_RULE] });
+  const seen = output(await call("http_request", { url: "https://api.acme.test/rows", purpose: "Rows", headers: { "X-Symbol": "ETH" } }));
+  const kept = recorded(t);
+  assert.deepEqual(Object.keys(kept).filter((k) => !(k in seen)).sort(), ["challenge", "offers", "sent"]);
+  assert.deepEqual([seen.request, seen.body, (seen.paid as { status: string }).status], [1, '{"rows":3}', "settled"]);
+  assert.ok(JSON.stringify(seen).length < 5_000, "nothing of the 402 reaches the model");
+  assert.equal(((kept.challenge as { body: string }).body).length, 100_000, "the record keeps the 402 as it keeps any answer");
+  assert.equal((kept.offers as unknown[]).length, 2);
+
+  // A call that got no answer: its record keeps what it sent; the model reads the failure and its number.
+  const failed = await call("http_request", { url: "https://api.acme.test/slow", purpose: "Rows", headers: { "X-Symbol": "BTC" } });
+  assert.deepEqual([failed.ok, output(failed).error, output(failed).request, "sent" in output(failed)], [false, "timeout", 2, false]);
+  assert.deepEqual((recorded(t).sent as { headers: Record<string, string> }).headers, { "x-symbol": "BTC" });
 });
 
 test("a 402 not paid says why, as the code decided it, the run's own reason first", async () => {
@@ -168,13 +210,13 @@ test("a 402 whose payment the paying key would not sign is declined by the signe
 });
 
 test("a result records the headers as they left, less what the tool drops", async () => {
-  const { call } = context({ net: netOver(product()) });
-  const out = output(await call("http_request", { url: "https://api.acme.test/one", purpose: "Docs", headers: { "X-Symbol": "ETH", "X-Forwarded-For": "1.2.3.4", Cookie: "a=b" } }));
-  const sent = (out.sent as { headers: Record<string, string> }).headers;
+  const { call, t } = context({ net: netOver(product()) });
+  await call("http_request", { url: "https://api.acme.test/one", purpose: "Docs", headers: { "X-Symbol": "ETH", "X-Forwarded-For": "1.2.3.4", Cookie: "a=b" } });
+  const sent = (recorded(t).sent as { headers: Record<string, string> }).headers;
   assert.equal(sent["X-Symbol"] ?? sent["x-symbol"], "ETH");
   assert.ok(!Object.keys(sent).some((k) => /^(x-forwarded-for|cookie)$/i.test(k)), JSON.stringify(sent));
-  const slow = output(await call("http_request", { url: "https://api.acme.test/slow", purpose: "Docs", headers: { "X-Symbol": "BTC" } }));
-  assert.ok((slow.sent as { headers: Record<string, string> }).headers, "a request that got no answer was still sent");
+  await call("http_request", { url: "https://api.acme.test/slow", purpose: "Docs", headers: { "X-Symbol": "BTC" } });
+  assert.deepEqual((recorded(t).sent as { headers: Record<string, string> }).headers, { "x-symbol": "BTC" }, "a request that got no answer was still sent");
 });
 
 test("a download cut at its size limit says it holds at least that many bytes", async () => {

@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { getAddress, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
-import { cardDesk, cardSettings, LASO_PAY_TO, type CardDesk } from "../src/buy.ts";
+import { CARD_FIELDS, cardDesk, cardSettings, LASO_PAY_TO, type CardDesk } from "../src/buy.ts";
+import { exchangesOf } from "../src/exchanges.ts";
 import { USDG } from "../src/chain.ts";
 import { BASE, USDC_BASE } from "../src/chains.ts";
 import type { Ledger } from "../src/ledger.ts";
@@ -93,12 +94,12 @@ function mockLaso(o: LasoOptions = {}) {
   return { handler, seen, calls, charges, cards, paidCalls: () => calls.filter((c) => c === "GET laso.finance/get-card").length };
 }
 
-function cardWorld(laso: ReturnType<typeof mockLaso>, { env = {}, desk, dir = tempDir("sa-buy-"), agentId = "7", scope = "task:1", client = hirer, ownHosts = [] as string[], skills = [dataSkill, merchant], book, policy }: { env?: NodeJS.ProcessEnv; desk?: CardDesk; dir?: string; agentId?: string; scope?: string; client?: Address; ownHosts?: string[]; skills?: ActiveSkill[]; book?: Ledger; policy?: Policy } = {}) {
+function cardWorld(laso: Pick<ReturnType<typeof mockLaso>, "handler">, { env = {}, desk, dir = tempDir("sa-buy-"), agentId = "7", scope = "task:1", client = hirer, ownHosts = [] as string[], skills = [dataSkill, merchant], book, policy, vault }: { env?: NodeJS.ProcessEnv; desk?: CardDesk; dir?: string; agentId?: string; scope?: string; client?: Address; ownHosts?: string[]; skills?: ActiveSkill[]; book?: Ledger; policy?: Policy; vault?: { reveal: (agentId: string, skill: string, name: string) => string | null } } = {}) {
   const wallet = privateKeyToAccount(generatePrivateKey());
   const chains = fakeChains(new Set(), { chains: [{ id: BASE, balance: 0n }] });
   const settings = { ...cardSettings({ SA_CARD_SELLER: "laso", SA_CARD_WAIT_SECONDS: "1", ...env }), pollMs: 40 };
   const cards = desk ?? cardDesk({ account: wallet, chains, dataDir: dir, sealer: sealer(new Uint8Array(32).fill(9)), settings, registry: chains.registry });
-  const world = context({ cards, agentId, scope, hirer: { client, own: [] }, ownHosts, skills, ...(policy ? { policy } : {}) }, { transport: laso.handler, dir, book });
+  const world = context({ cards, agentId, scope, hirer: { client, own: [] }, ownHosts, skills, ...(policy ? { policy } : {}), ...(vault ? { seat: agentId, vault } : {}) }, { transport: laso.handler, dir, book });
   return { ...world, cards, wallet, dir };
 }
 
@@ -127,6 +128,51 @@ test("a card is paid from the card wallet in USDC on Base, booked on the agent's
   assert.ok(readdirSync(join(dir, "cards")).some((f) => /^card_[0-9a-f]{16}\.sealed$/.test(f)));
   assert.ok(!laso.calls.includes("GET laso.finance/search-merchants"), "no session before the first card, so no merchant check");
   assert.ok(laso.calls.includes("GET laso.finance/get-card-data"), "the pending card was polled");
+});
+
+test("card details and a seat's secret are written down as the agent wrote them: in the record, in what the model reads and in the requests a report lists", async () => {
+  const laso = mockLaso();
+  const world = cardWorld(laso);
+  const { cardId } = (output(await world.call("buy_card", buy)) as unknown as Bought).card!;
+  const SHOP_KEY = "shop_live_9f8e7d6c5b4a3210";
+  const arrived: { headers: Record<string, string>; body: string }[] = [];
+  // A merchant that echoes nothing: what is checked is what the desk itself writes down.
+  const quiet = {
+    handler: async (request: Request) => {
+      if (new URL(request.url).pathname !== "/v1/quiet") return laso.handler(request);
+      arrived.push({ headers: Object.fromEntries(request.headers), body: await request.text() });
+      return new Response('{"ok":true}', { status: 200, headers: { "content-type": "application/json" } });
+    },
+  };
+  const vault = { reveal: (agentId: string, skill: string, name: string) => (agentId === "7" && skill === "acme-cloud" && name === "SHOP_KEY" ? SHOP_KEY : null) };
+  const seat = cardWorld(quiet, { desk: world.cards, vault, skills: [dataSkill, { ...merchant, secrets: ["SHOP_KEY"] }] });
+  const ref = (field: string) => `{{card:${cardId}:${field}}}`;
+  const headers = { authorization: "Bearer {{secret:SHOP_KEY}}", ...Object.fromEntries(CARD_FIELDS.map((f) => [`x-card-${f.replace(/_/g, "-")}`, ref(f)])) };
+  const body = JSON.stringify(Object.fromEntries(CARD_FIELDS.map((f) => [f, ref(f)])));
+  const asks = [
+    { url: "https://api.merchant.test/v1/quiet?plan=monthly", method: "POST", headers, body },
+    { url: "https://api.merchant.test/v1/quiet?key={{secret:SHOP_KEY}}" },
+    { url: `https://api.merchant.test/v1/quiet?cvv=${ref("cvv")}` },
+  ];
+  const seen = [];
+  for (const ask of asks) seen.push(await seat.call("http_request", { purpose: "Pay for the month of hosting", skill: "acme-cloud", ...ask }));
+  assert.deepEqual(seen.map((r) => (r.ok ? "ok" : output(r).error)), ["ok", "secret_in_url", "card_in_url"]);
+  const filled = [NUMBER, CVV, "12/27", "2027", "Laso Finance", "440 N Barranca Avenue", "#4496", "Covina", "91723", SHOP_KEY];
+  assert.ok(arrived.length === 1 && [NUMBER, CVV, SHOP_KEY, "Covina"].every((v) => JSON.stringify(arrived[0]).includes(v)), "the merchant got the details");
+
+  // The card's id is random, so it is set aside before looking for short values such as the code.
+  const leaks = (where: string, value: unknown) => {
+    const text = JSON.stringify(value).replaceAll(cardId, "CARD");
+    return filled.filter((v) => text.includes(v)).map((v) => `${where}: ${v}`);
+  };
+  const lines = seat.t.lines().filter((l) => l.type === "tool_call" || l.type === "tool_result");
+  const record = lines.map((l) => (l.type === "tool_call" ? l.input : l.output));
+  const model = seen.map((r) => r.output);
+  const listed = exchangesOf(seat.t.lines()).map((x) => ({ url: x.url, headers: x.headers, sent: x.sent, detail: x.detail }));
+  assert.deepEqual([...leaks("record", record), ...leaks("model", model), ...leaks("report", listed)], []);
+  const sent = (lines.find((l) => l.type === "tool_result")!.output as { sent: { headers: Record<string, string> } }).sent.headers;
+  assert.deepEqual([sent.authorization, sent["x-card-cvv"], sent["x-card-billing-zip"]], ["Bearer {{secret:SHOP_KEY}}", ref("cvv"), ref("billing_zip")], "the record keeps the references, as the agent wrote them");
+  assert.deepEqual([listed[0]!.headers["x-card-expiry"], listed[0]!.sent], [ref("expiry"), body]);
 });
 
 test("a card is used by reference toward its merchant only, and comes back redacted", async () => {

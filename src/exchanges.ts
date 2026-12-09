@@ -7,7 +7,10 @@ import type { Line, Step } from "./lines.ts";
 export interface Offered {
   /** The amount in the token's own unit, such as "0.001 USDC", or null for a token the desk does not know. */
   amount: string | null;
-  /** The amount in the token's smallest unit, as the 402 gave it. */
+  /**
+   * The amount in the token's smallest unit, as the 402 gave it: the product's own number, decoded from its 402, so it
+   * counts as what the product asked. `amount` is the desk's reading of it.
+   */
   units: string;
   asset: string;
   network: string;
@@ -29,8 +32,15 @@ export interface Paid {
   /** The offer the payment took. Absent from results recorded before it was kept. */
   scheme?: string;
   asset?: string;
+  /**
+   * The amount signed for, in the token's smallest unit: the ledger's own figure for the authorization the wallet
+   * signed, so it counts as what was paid. `amount` is the same in the token's unit.
+   */
   units?: string;
-  /** Why the seller said the payment failed, when it said so. */
+  /**
+   * Why the seller said the payment failed, when it said so: the seller's free text, at most 120 characters. Shown
+   * only as the seller's words, never taken as a fact about the payment; the ledger and the chain say what happened.
+   */
   reason?: string | null;
 }
 
@@ -46,6 +56,7 @@ export interface Declined {
 
 /** A paid 402 as the product sent it: its decoded PAYMENT-REQUIRED header and the answer itself. */
 export interface Challenge {
+  /** The product's own JSON, as decoded: shown only as the product's bytes, quoted as such, and never read as a fact. */
   required: unknown;
   status: number;
   contentType: string | null;
@@ -95,17 +106,22 @@ export interface Exchange {
   detail: string | null;
 }
 
-/** Failures that come after the request was on its way to the product, or that say something of its host. */
+/**
+ * Failures of a request sent, or tried, toward the product: its 402 came back and waits for funds, it timed out or
+ * broke off, or its host did not resolve or take the connection (the report lists those as no answer: the product's
+ * team should know).
+ */
 const UNANSWERED = new Set(["waiting_for_funds", "timeout", "connect_failed", "dns_failed", "bad_response", "payment_unknown"]);
 
 /**
- * Whether a request's result gets a number in a run's report: it reached the product, or the product's own robots.txt
- * kept it from being sent. A refusal before anything left the desk (a host outside the product's site, a bad input, a
- * spent budget) is the run's own and gets none, as does a call a restart cut off.
+ * Whether a request's result gets a number in a run's report: it was sent, or tried, toward the product, or the
+ * product's own robots.txt kept it from being sent. A refusal before anything left the desk (a host outside the
+ * product's site, a bad input, a spent budget) is the run's own and gets none, as does a call a restart cut off before
+ * it paid, since whether it was sent is not known. One cut off after it paid was answered with a 402: it is numbered.
  */
 export function numbered(ok: boolean, output: unknown): boolean {
-  const o = (output ?? {}) as { interrupted?: unknown; error?: unknown; detail?: unknown };
-  if (ok) return o.interrupted !== true;
+  const o = (output ?? {}) as { interrupted?: unknown; paid?: unknown; error?: unknown; detail?: unknown };
+  if (ok) return o.interrupted !== true || (o.paid !== null && o.paid !== undefined);
   if (o.error === "blocked_host") return /robots\.txt/.test(String(o.detail ?? ""));
   return UNANSWERED.has(String(o.error));
 }
