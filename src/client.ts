@@ -17,6 +17,7 @@ import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
 import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
+import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
 import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
@@ -407,25 +408,38 @@ export function createClient(options: ClientOptions = {}) {
   }
 
   /**
-   * Sends a workroom quote's files, each checked first against the size and sha256 its terms list, so nothing is sent
-   * unless every file matches. A file the desk already holds is answered at once, so a resumed hire sends nothing twice.
+   * Which of a workroom quote's files the desk holds, asked with the signature made over the quote: a hire picked up
+   * again needs only the rest.
    */
-  async function uploadInputs(view: QuoteView, files: Record<string, Uint8Array | Blob>, { signal, onProgress, hire }: { signal?: AbortSignal; onProgress?: (p: Progress) => void; hire?: Hire } = {}) {
+  async function heldInputs(quoteId: string, signature: Hex, signal?: AbortSignal): Promise<{ name: string; size: number; sha256: string; received: boolean }[]> {
+    const answer = await api.get<{ inputs: { name: string; size: number; sha256: string; received: boolean }[] }>(`/v1/quotes/${id(quoteId, "quote")}/inputs`, { headers: { [SIGNATURE_HEADER]: signature }, ...(signal ? { signal } : {}) });
+    return answer.inputs;
+  }
+
+  /**
+   * Sends the workroom quote's files the desk does not hold yet, each checked first against the size and sha256 its
+   * terms list, so nothing is sent unless every one of them matches. Each upload carries the signature made over the
+   * quote, the one accept or pay sends. A file the desk holds already is not needed, so a resumed hire sends nothing
+   * twice.
+   */
+  async function uploadInputs(view: QuoteView, files: Record<string, Uint8Array | Blob>, { signature, signal, onProgress, hire }: { signature: Hex; signal?: AbortSignal; onProgress?: (p: Progress) => void; hire?: Hire }) {
     const listed = wordsOf(view).inputs;
     const extra = Object.keys(files).filter((name) => !listed.some((f) => f.name === name));
     if (extra.length) throw new CheckFailed("files", `The quote lists no file named ${extra.join(", ")}. Nothing was sent.`);
+    const held = new Set((await heldInputs(view.quoteId, signature, signal)).filter((f) => f.received).map((f) => f.name));
+    const missing = listed.filter((f) => !held.has(f.name));
     const bodies: Uint8Array<ArrayBuffer>[] = [];
-    for (const file of listed) {
+    for (const file of missing) {
       const given = files[file.name];
-      if (given === undefined) throw new CheckFailed("files", `The quote lists ${file.name}, and no file was given for it. Nothing was sent.`);
+      if (given === undefined) throw new CheckFailed("files", `The quote lists ${file.name}, the desk does not hold it yet, and no file was given for it. Nothing was sent.`);
       const body = new Uint8Array(given instanceof Uint8Array ? given : await given.arrayBuffer());
       if (body.byteLength !== file.size || (await sha256Hex(body)) !== file.sha256) throw new CheckFailed("files", `${file.name} is not the file the quote lists: its size or sha256 differs. Nothing was sent.`);
       bodies.push(body);
     }
-    for (const [n, file] of listed.entries()) {
-      onProgress?.({ step: "uploading", detail: `Sending ${file.name} (${n + 1} of ${listed.length}).`, hire });
-      // A large file takes as long as it takes to send: a minute, plus a second for every megabyte.
-      await api.send("PUT", `/v1/quotes/${id(view.quoteId, "quote")}/inputs/${encodeURIComponent(file.name)}`, { bytes: bodies[n]!, signal, timeout: 60_000 + file.size / 1000 });
+    for (const [n, file] of missing.entries()) {
+      onProgress?.({ step: "uploading", detail: `Sending ${file.name} (${n + 1} of ${missing.length}).`, hire });
+      // The desk allows a file a minute and a second a MiB; this waits a little longer, so its answer comes first.
+      await api.send("PUT", `/v1/quotes/${id(view.quoteId, "quote")}/inputs/${encodeURIComponent(file.name)}`, { bytes: bodies[n]!, headers: { [SIGNATURE_HEADER]: signature }, signal, timeout: (uploadSeconds(file.size) + 30) * 1000 });
     }
   }
 
@@ -447,7 +461,7 @@ export function createClient(options: ClientOptions = {}) {
         await confirmed(hireStep(view, f, null));
       }
       const signature = await sign(hire, s, typedData, onProgress);
-      if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signal, onProgress, hire });
+      if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signature, signal, onProgress, hire });
       const accepted = await api.post<AcceptedView>(`/v1/quotes/${view.quoteId}/accept`, { signature }, { signal });
       hire.taskId = accepted.task.id;
       onProgress?.({ step: "accepted", detail: `The engagement is recorded. Task ${accepted.task.id}.`, hire, task: accepted.task });
@@ -577,7 +591,7 @@ export function createClient(options: ClientOptions = {}) {
       await confirmed(hireStep(view, f, till));
     }
     const signature = await sign(hire, s, typedData, onProgress);
-    if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signal, onProgress, hire });
+    if (wordsOf(view).inputs.length) await uploadInputs(view, files, { signature, signal, onProgress, hire });
     await beforePay?.(hire);
     const answer = await x402(`/v1/quotes/${view.quoteId}/pay`, { signature }, { amount: price, ceiling, what, s, f, till, signal, onPaying: (detail) => onProgress?.({ step: "paying", detail, hire }), onPaid: (detail) => onProgress?.({ step: "paid", detail, hire }) });
     const task = api.parse<{ task: TaskView }>(answer, "pay").task;
@@ -1232,6 +1246,7 @@ export function createClient(options: ClientOptions = {}) {
     hires,
     stageSkill,
     uploadInputs,
+    heldInputs,
     quote,
     hireJob,
     commissionRun,

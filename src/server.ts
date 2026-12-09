@@ -42,6 +42,8 @@ import { openStore, type Store } from "./store.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SkillSource, type Worker } from "./worker.ts";
 import { workroomFiles } from "./workroom/files.ts";
+import { INPUT_BYTES_MAX, uploadSeconds } from "./workroom/wording.ts";
+import type { Server as HttpServer } from "node:http";
 import { DSTACK_SOCKET, shellRefusal, shellSettings, workrooms, type Launcher } from "./workroom/launcher.ts";
 import { facilitatorFor } from "./x402.ts";
 
@@ -169,7 +171,7 @@ export async function boot(config: Config, options: BootOptions) {
   const refused = startRefusal(config);
   if (refused) throw new Error(refused);
   const shell = shellSettings(config.env);
-  const shellRefused = shellRefusal({ settings: shell, dev: config.dev, cvm: existsSync(options.dstackSocket ?? DSTACK_SOCKET), launcher: Boolean(options.launcher), dataDir: config.dataDir });
+  const shellRefused = shellRefusal({ settings: shell, dev: config.dev, cvm: existsSync(options.dstackSocket ?? DSTACK_SOCKET), launcher: Boolean(options.launcher), dataDir: config.dataDir, margin: workerSettings(config.env).margin });
   if (shellRefused) throw new Error(shellRefused);
   const log = options.logger ?? logger({ base: { service: "shipped-agents" } });
   if (!config.operators.length) log.warn("no operator wallet is set (SA_OPERATORS): /v1/ops and /metrics are closed to everyone");
@@ -340,7 +342,7 @@ export async function boot(config: Config, options: BootOptions) {
 
   // A development harness sets this when the chain under the desk fails it, so a client following a hire hears why.
   const chainState = { notice: null as string | null };
-  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work, chainState };
+  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null };
   const views = options.views(booted);
   const app = createApi({
     files,
@@ -447,6 +449,9 @@ export function run(booted: Booted, { background = [] as { stop: () => unknown }
   const { config, log, lifecycle } = booted;
   background = [...background, booted.backups.start()];
   const server: ServerType = createAdaptorServer({ fetch: booted.app.fetch });
+  // Node cuts every request at five minutes. A desk that takes workroom files allows the largest one its own time (a
+  // minute and a second a MiB), which the upload route holds each file to; every other request is bounded as before.
+  if (booted.takesFiles) (server as HttpServer).requestTimeout = Math.max((server as HttpServer).requestTimeout, (uploadSeconds(INPUT_BYTES_MAX) + 30) * 1000);
   if (config.proxyProtocol) acceptProxied(server, proxyList(config.trustedProxies));
   server.listen(config.port, config.host);
   const running = loops(booted);

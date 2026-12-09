@@ -20,6 +20,7 @@ import { invoke, loopDriver, type Driver, type MessagesApi, type Run } from "../
 import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
 import { offlineChecks } from "../src/client/report.ts";
+import { printWorkroom } from "../src/bin/cli.ts";
 import { checkDelivery, deliveryOf } from "../src/delivery.ts";
 import { envelopeOf, type Deliverable } from "../src/envelope.ts";
 import type { CheckRecord } from "../src/lines.ts";
@@ -31,7 +32,7 @@ import type { ToolSpec } from "../src/tools.ts";
 import { transcript as openTranscript } from "../src/transcript.ts";
 import { createWorker, workerSettings, type SkillSet } from "../src/worker.ts";
 import { workroomFiles, type WorkroomFiles } from "../src/workroom/files.ts";
-import { EVIDENCE } from "../src/workroom/wording.ts";
+import { CHECKS_RESERVE, EVIDENCE, stoppedWhile } from "../src/workroom/wording.ts";
 import { shellSettings, workrooms, type Launcher, type WorkroomsOptions } from "../src/workroom/launcher.ts";
 import { WorkroomLost } from "../src/workroom/protocol.ts";
 import { classify, CLOSED_WHEN_SEALED, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, OUTBOUND_CLOSED, sealing, shellTool, SHOWN_MAX, viewOf } from "../src/workroom/tool.ts";
@@ -90,9 +91,10 @@ interface WorkerOptions {
   skills?: (task: TaskRow) => SkillSet;
   seen?: string[];
   env?: Record<string, string>;
+  clock?: () => number;
 }
 
-function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLauncher(), rooms: roomOptions = {}, skills, seen = [], env = {} }: WorkerOptions = {}) {
+function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLauncher(), rooms: roomOptions = {}, skills, seen = [], env = {}, clock }: WorkerOptions = {}) {
   const shellDir = mkdtempSync(join(tmpdir(), "sa-shell-"));
   dirs.push(shellDir);
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(shell ? { SA_SHELL: "1", SA_SHELL_DIR: shellDir } : {}), ...env });
@@ -118,6 +120,7 @@ function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLaunc
     seatAllowance: () => 10n ** 12n,
     workrooms: rooms,
     files,
+    ...(clock ? { clock } : {}),
   });
   return { worker, logs, rooms, seen, files };
 }
@@ -580,7 +583,7 @@ test("the model is shown all of what its result says: escaping that would run pa
   }
 });
 
-test("boot refuses the shell outside development mode, beside a dstack socket, and without a launcher", BOUNDED, async () => {
+test("boot refuses the shell outside development mode, beside a dstack socket, without a launcher, and with a deadline margin too short for checks", BOUNDED, async () => {
   const base = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: "/dev/null/shell" });
   const release = configWith(base, { dev: false, blocked: [], blockedWallets: [], operators: [privateKeyToAccount(generatePrivateKey()).address], publicUrl: "https://desk.example.test", inviteOnly: false });
   const views = () => ({}) as never;
@@ -600,6 +603,11 @@ test("boot refuses the shell outside development mode, beside a dstack socket, a
     await assert.rejects(boot(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: inside }), { views, launcher, dstackSocket: nowhere }), /^Error: SA_SHELL_DIR is inside SA_DATA_DIR\. Put it outside/, inside);
   }
   await assert.rejects(boot(loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: "/dev/null/shell", SA_SHELL_ARCHIVE_MAX: "256", SA_SHELL_ARCHIVE_QUOTA: "255" }), { views, launcher, dstackSocket: nowhere }), /^Error: SA_SHELL_ARCHIVE_QUOTA/);
+  // The deadline margin holds a job's report after its checks and the opening of their workroom with the largest files.
+  const margined = (margin: string, archive = "256") => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_SHELL: "1", SA_DATA_DIR: "/dev/null/data", SA_SHELL_DIR: "/dev/null/shell", SA_DEADLINE_MARGIN_SECONDS: margin, SA_SHELL_ARCHIVE_MAX: archive });
+  await assert.rejects(boot(margined("871"), { views, launcher, dstackSocket: nowhere }), /^Error: SA_DEADLINE_MARGIN_SECONDS is 871; with workrooms it must be above 871: 300 seconds for a job's report and evidence after its checks, and 571 to open the checks' workroom and send it the largest files\.$/);
+  await assert.rejects(boot(margined("679", "64"), { views, launcher, dstackSocket: nowhere }), /must be above 679/, "a smaller delivery limit, a smaller floor");
+  for (const fine of [margined("872"), margined("680", "64")]) await assert.rejects(boot(fine, { views, launcher, dstackSocket: nowhere }), (error: Error) => !/SA_SHELL|SA_DEADLINE_MARGIN/.test(error.message));
   // Development mode, a launcher, a folder of its own and no socket: the shell is allowed, and the boot goes on to what this test cannot open.
   await assert.rejects(boot(base, { views, launcher, dstackSocket: nowhere }), (error: Error) => !/SA_SHELL/.test(error.message));
   const off = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: "/dev/null/data" });
@@ -767,12 +775,12 @@ const CHECKS = [
  * A workroom job whose private terms list `inputs`, held in the input pool, and `checks`. With `tamper`, the private
  * part the desk stores is not the one whose hash the signed terms carry.
  */
-function jobIn(w: World, files: WorkroomFiles, { inputs = [] as [string, Buffer][], checks = CHECKS, tamper = false } = {}) {
+function jobIn(w: World, files: WorkroomFiles, { inputs = [] as [string, Buffer][], checks = CHECKS, tamper = false, deadline = undefined as number | undefined } = {}) {
   const id = taskIn(w, "1", { product: "job", jobId: "77" });
   const row = w.store.quotes.get(w.store.tasks.get(id)!.quote_id)!;
   const part: PrivateTerms = { format: "shipped-agents/terms-private/v1", salt: `0x${"ab".repeat(32)}`, title: "Workroom test", brief: "Count the rows in the client's files and list the malformed ones.", docsUrl: null, uploads: [], ...(inputs.length ? { inputs: inputs.map(([name, bytes]) => listed(name, bytes)) } : {}), ...(checks.length ? { checks, evidence: EVIDENCE } : {}) };
   const stored = tamper ? { ...part, checks: [{ command: "true", timeoutSeconds: 1 }] } : part;
-  w.store.db.prepare("update quotes set terms = ?, private = ? where id = ?").run(JSON.stringify({ ...JSON.parse(row.terms), private: privateHash(part) }), canonical(stored), row.id);
+  w.store.db.prepare("update quotes set terms = ?, private = ? where id = ?").run(JSON.stringify({ ...JSON.parse(row.terms), private: privateHash(part), ...(deadline ? { deadline } : {}) }), canonical(stored), row.id);
   for (const [at, [, bytes]] of inputs.entries()) {
     const writer = files.inputs.writer(row.id, at, bytes.length);
     writer.write(bytes);
@@ -832,7 +840,7 @@ test("a workroom job: its files reach /in, the prompt names them by name and siz
   assert.ok(checks.type === "checks");
   assert.equal(checks.termsHash, termsHash);
   assert.equal(checks.instance, acceptance!.instance);
-  assert.deepEqual(checks.results.map((r) => [r.position, r.pass, r.exit, r.timedOut]), [[1, true, 0, false], [2, false, 1, false], [3, false, null, true]]);
+  assert.deepEqual(checks.results.map((r) => [r.position, r.result, r.exit, r.timedOut]), [[1, "passed", 0, false], [2, "failed", 1, false], [3, "failed", null, true]]);
   assert.equal(checks.why, undefined);
   assert.deepEqual(lines.filter((l) => l.type === "workroom").map((l) => l.type === "workroom" && [l.instance, l.role ?? "build"]), [[build!.instance, "build"], [acceptance!.instance, "checks"]]);
 
@@ -843,7 +851,7 @@ test("a workroom job: its files reach /in, the prompt names them by name and siz
     reported: "Exit codes, signals and timings in the record are as the workroom reported them.",
     files: { size: TAR.length, sha256: sha256(TAR), entries: 2, skipped: 0 },
     filesNote: null,
-    checks: { evidence: "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment.", results: [{ position: 1, pass: true }, { position: 2, pass: false }, { position: 3, pass: false }], note: null },
+    checks: { evidence: "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment.", results: [{ position: 1, result: "passed" }, { position: 2, result: "failed" }, { position: 3, result: "failed" }], note: null },
   });
 
   // The archive stays for the report; the client's files and the room the work held go with the work.
@@ -868,7 +876,7 @@ test("step one shows a workroom job's counts and salted hashes alone, which the 
     commands: 1,
     workrooms: 2,
     archive: salted(`0x${sha256(TAR)}`),
-    checks: ran.map((r) => ({ position: r.position, pass: r.pass, command: salted(stringToHex(r.command)), output: salted(`0x${r.stdout!.sha256}${r.stderr!.sha256}`) })),
+    checks: ran.map((r) => ({ position: r.position, result: r.result, command: salted(stringToHex(r.command)), output: salted(`0x${r.stdout!.sha256}${r.stderr!.sha256}`) })),
   });
   for (const c of step.workroom!.checks) {
     const command = CHECKS[c.position - 1]!.command;
@@ -881,7 +889,7 @@ test("step one shows a workroom job's counts and salted hashes alone, which the 
   assert.deepEqual(Object.keys(step.workroom!).sort(), ["archive", "checks", "commands", "workrooms"]);
   assert.deepEqual(checkDelivery(canonical(step), served), []);
   const altered = JSON.parse(served) as { transcript: { type: string; results?: CheckRecord[] }[] };
-  altered.transcript.find((l) => l.type === "checks")!.results![1]!.pass = true;
+  altered.transcript.find((l) => l.type === "checks")!.results![1]!.result = "passed";
   assert.ok(checkDelivery(canonical(step), JSON.stringify(altered)).some((p) => /workroom, files and checks/.test(p)), "a report whose checks differ from step one's fails the match");
 
   const row = w.store.tasks.get(id)!;
@@ -890,8 +898,19 @@ test("step one shows a workroom job's counts and salted hashes alone, which the 
   assert.equal(workroomCheck(served).ok, true, workroomCheck(served).detail);
   const claimed = JSON.parse(served) as { deliverable: Deliverable };
   claimed.deliverable.workroom!.files!.sha256 = "0".repeat(64);
-  claimed.deliverable.workroom!.checks!.results[0]!.pass = !claimed.deliverable.workroom!.checks!.results[0]!.pass;
-  assert.match(workroomCheck(JSON.stringify(claimed)).detail, /differs from the record in the delivered files and the acceptance checks/);
+  claimed.deliverable.workroom!.checks!.results[0]!.result = claimed.deliverable.workroom!.checks!.results[0]!.result === "passed" ? "failed" : "passed";
+  assert.match(workroomCheck(JSON.stringify(claimed)).detail, /differs from the record in the delivered files, the acceptance checks\.$/);
+  // The other way: checks the record ran that the deliverable leaves out, and the sentences it must give word for word.
+  const dropped = JSON.parse(served) as { deliverable: Deliverable };
+  delete dropped.deliverable.workroom!.checks;
+  assert.match(workroomCheck(JSON.stringify(dropped)).detail, /differs from the record in the acceptance checks\.$/);
+  const shorter = JSON.parse(served) as { deliverable: Deliverable };
+  shorter.deliverable.workroom!.checks!.results.pop();
+  assert.match(workroomCheck(JSON.stringify(shorter)).detail, /in the acceptance checks\.$/);
+  const worded = JSON.parse(served) as { deliverable: Deliverable };
+  worded.deliverable.workroom!.record = "The record shows what the agent did.";
+  worded.deliverable.workroom!.checks!.evidence = "The checks decide the payment.";
+  assert.match(workroomCheck(JSON.stringify(worded)).detail, /in the record's sentences, the sentence on what the checks decide\.$/);
 });
 
 test("a stored private part that does not hash to the signed terms runs no check, and the report says the checks were not run", BOUNDED, async () => {
@@ -908,6 +927,112 @@ test("a stored private part that does not hash to the signed terms runs no check
   const why = "The checks the desk holds do not match the terms you signed, so none was run.";
   const deliverable = (JSON.parse(w.store.tasks.get(id)!.report!) as { deliverable: Deliverable }).deliverable;
   assert.deepEqual(deliverable.workroom!.checks, { evidence: EVIDENCE, results: [], note: `The acceptance checks could not be run (neither passed nor failed). ${why}` }, "nothing of checks the client did not sign is named");
+});
+
+test("a job's checks come off the run's cutoff: their timeouts, a minute to open their workroom, and a second a MiB for its files", BOUNDED, async () => {
+  const w = await world();
+  agentIn(w, "1", JOB_CHAIN);
+  const m = model((n) => (n === 0 ? [use("shell", { command: "ls /in" })] : [deliver()]));
+  const { worker, files } = workerIn(w, m.driver, { launcher: checkRunner() });
+  const deadline = Math.floor(Date.now() / 1000) + 3_600;
+  jobIn(w, files!, { inputs: [["rows.csv", ROWS]], deadline });
+  await worker.tick();
+  const cutoff = /This run is cut off at (\S+?);/.exec(JSON.stringify(m.requests[0]))?.[1];
+  // 900 seconds of margin; 122 of check timeouts, 60 to open, 1 for a 24-byte file and 256 for the largest delivery.
+  assert.equal(Date.parse(cutoff!) / 1000, deadline - 900 - (122 + 60 + 1 + 256));
+});
+
+/**
+ * A workroom job run to its delivery on a clock the test moves: at the delivery the job's deadline becomes `due`
+ * seconds after the clock, and `launcher` answers the checks. Returns the record's checks line and the report's.
+ */
+async function checkedAt(due: number, launcher: ReturnType<typeof fakeLauncher>, clock: { skew: number }) {
+  const w = await world();
+  agentIn(w, "1", JOB_CHAIN);
+  const at = () => Math.floor(Date.now() / 1000) + clock.skew;
+  let job: ReturnType<typeof jobIn> | null = null;
+  const m = model((n) => {
+    if (n === 0) return [use("shell", { command: "wc -l /in/rows.csv" })];
+    const row = w.store.quotes.get(job!.quote)!;
+    w.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify({ ...JSON.parse(row.terms), deadline: at() + due }), row.id);
+    return [deliver()];
+  });
+  const { worker, files } = workerIn(w, m.driver, { launcher, clock: at });
+  job = jobIn(w, files!, { inputs: [["rows.csv", ROWS]] });
+  await worker.tick();
+  assert.equal(w.store.tasks.get(job.id)!.state, "delivered");
+  const line = openTranscript(join(w.dir, "transcripts", `${job.id}.jsonl`)).lines().findLast((l) => l.type === "checks")!;
+  assert.ok(line.type === "checks");
+  const served = w.store.tasks.get(job.id)!.report!;
+  const deliverable = (JSON.parse(served) as { deliverable: Deliverable }).deliverable;
+  return { line, checks: deliverable.workroom!.checks!, launcher, served, workroom: deliverable.workroom! };
+}
+
+test("checks that cannot open, fill and unpack their workroom before the deadline's reserve are not run, and no workroom opens for them", BOUNDED, async () => {
+  // 61 seconds before the reserve: opening takes a minute, then a second a MiB for the files and a second for the delivery.
+  const { line, checks, launcher } = await checkedAt(CHECKS_RESERVE + 61, checkRunner(), { skew: 0 });
+  assert.deepEqual(launcher.opened.map((o) => o.kind), ["build"]);
+  assert.deepEqual(line.results.map((r) => r.result), ["not_run", "not_run", "not_run"]);
+  assert.equal(checks.note, "The acceptance checks could not be run (neither passed nor failed). The job's deadline came before the checks could start.");
+});
+
+test("a fill or unpack still going at the deadline's reserve is given up, and the checks are not run", BOUNDED, async () => {
+  const clock = { skew: 0 };
+  const launcher = fakeLauncher({ pack: () => ({ bytes: TAR, entries: 2 }), unpack: () => ((clock.skew += 3_600), { hang: true }), run: () => ({}) });
+  const { line, checks } = await checkedAt(CHECKS_RESERVE + 600, launcher, clock);
+  assert.deepEqual(launcher.opened.map((o) => o.kind), ["build", "acceptance"]);
+  assert.deepEqual(launcher.opened[1]!.supervisor.seen.commands, [], "no check started");
+  assert.deepEqual(line.results.map((r) => r.result), ["not_run", "not_run", "not_run"]);
+  assert.equal(line.why, "The job's deadline came before the checks could start.");
+  assert.deepEqual(launcher.destroyed, launcher.opened.map((o) => o.instance), "and its workroom is gone");
+  assert.match(checks.note!, /^The acceptance checks could not be run/);
+});
+
+test("the deadline's reserve stops the checks: one it cut short and those after it are not run, with what it printed kept", BOUNDED, async () => {
+  const clock = { skew: 0 };
+  const launcher = fakeLauncher({
+    pack: () => ({ bytes: TAR, entries: 2 }),
+    run: (command, kind) => {
+      if (kind === "build") return {};
+      // The first takes 50 of the 100 seconds left, so the second's 60 would run past the reserve: the desk cuts it at 50.
+      if (command === CHECKS[0]!.command) return (clock.skew += 50), { stdout: "3 rows\n" };
+      clock.skew += 50;
+      return { stdout: "half done\n", timedOut: true };
+    },
+  });
+  const { line, checks } = await checkedAt(CHECKS_RESERVE + 100, launcher, clock);
+  assert.deepEqual(line.results.map((r) => r.result), ["passed", "not_run", "not_run"]);
+  assert.deepEqual(launcher.opened[1]!.supervisor.seen.commands, [CHECKS[0]!.command, CHECKS[1]!.command], "the third never starts");
+  assert.ok(line.results[1]!.timedOut && line.results[1]!.stdout, "the cut check's output stays in the record");
+  assert.equal(checks.note, "Some acceptance checks could not be run (neither passed nor failed). The job's deadline came before every check could finish.");
+  assert.deepEqual(checks.results, [{ position: 1, result: "passed" }, { position: 2, result: "not_run" }, { position: 3, result: "not_run" }]);
+});
+
+test("an acceptance workroom that does not start leaves every check not run, and the delivery stands", BOUNDED, async () => {
+  let opens = 0;
+  const launcher = fakeLauncher({ pack: () => ({ bytes: TAR, entries: 2 }), fail: () => (opens++ === 0 ? null : new Error("no room")) });
+  const { line, checks } = await checkedAt(86_400, launcher, { skew: 0 });
+  assert.deepEqual(launcher.opened.map((o) => o.kind), ["build"]);
+  assert.equal(line.instance, null);
+  assert.deepEqual(line.results.map((r) => r.result), ["not_run", "not_run", "not_run"]);
+  assert.equal(checks.note, "The acceptance checks could not be run (neither passed nor failed). The workroom for the checks could not be started.");
+});
+
+test("a workroom that stops while a check runs records that check as stopped, neither passed nor not run, and those after it as not run", BOUNDED, async () => {
+  const launcher = fakeLauncher({
+    pack: () => ({ bytes: TAR, entries: 2 }),
+    run: (command, kind) => (kind === "build" || command === CHECKS[0]!.command ? {} : { die: true }),
+  });
+  const { line, checks, served, workroom } = await checkedAt(86_400, launcher, { skew: 0 });
+  assert.deepEqual(line.results.map((r) => r.result), ["passed", "stopped", "not_run"]);
+  assert.deepEqual(deliveryOf(served, null).workroom!.checks.map((c) => c.result), ["passed", "stopped", "not_run"], "step one shows it as stopped");
+  const printed: string[] = [];
+  printWorkroom({ out: (text) => void printed.push(text) }, workroom, "t");
+  assert.match(printed.join("\n"), /^ +1 +passed\n +2 +stopped \(its workroom stopped while it ran\)\n +3 +not run$/m, "and so does the CLI");
+  assert.equal(line.why, stoppedWhile(2, true));
+  assert.equal(line.why, "The workroom stopped while check 2 ran. Check 2 is recorded as stopped, which is neither a pass nor a fail, and the checks after it were not run.");
+  assert.deepEqual(checks.results, [{ position: 1, result: "passed" }, { position: 2, result: "stopped" }, { position: 3, result: "not_run" }]);
+  assert.equal(checks.note, line.why);
 });
 
 test("a workroom hire waits for a free slot and for room for its delivery, each taken before its workroom opens", BOUNDED, async () => {

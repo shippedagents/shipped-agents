@@ -386,6 +386,7 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
   assert.equal(scheduled, "started");
   await new Promise((r) => setTimeout(r, 50));
   assert.equal((served.server.address() as { address: string }).address, "127.0.0.1", "the desk listens where SA_HOST says");
+  assert.equal((served.server as { requestTimeout?: number }).requestTimeout, 300_000, "without workroom files, Node's five minutes");
   const slow = fetch(`http://127.0.0.1:${port}/slow`).then((r) => r.text());
   await until(() => lifecycle.inflight === 1, "the request to arrive");
   const stopping = served.shutdown("test");
@@ -398,6 +399,29 @@ test("shutdown stops taking requests, lets the one in flight finish, then closes
   await stopping;
   assert.equal(closed, true);
   assert.equal(scheduled, "stopped", "the backup schedule stops with the desk");
+});
+
+test("a desk that takes workroom files gives a request the time the largest file has: a minute and a second a MiB", async () => {
+  const { Hono } = await import("hono");
+  const booted = {
+    config: { port: 0, host: "127.0.0.1", shutdownGrace: 1 },
+    log: { info: () => {}, error: () => {} },
+    lifecycle: { draining: false, inflight: 0 },
+    app: new Hono(),
+    desk: { tick: async () => {} },
+    pool: { keep: async () => {} },
+    worker: { start: () => {}, stop: async () => {} },
+    metrics: { count: () => {} },
+    store: { close: () => {} },
+    backups: { start: () => ({ stop: () => {} }) },
+    takesFiles: true,
+  };
+  const served = run(booted as never);
+  try {
+    assert.equal((served.server as { requestTimeout?: number }).requestTimeout, (60 + 255 + 30) * 1000);
+  } finally {
+    await served.shutdown("test");
+  }
 });
 
 test("a hire still being recorded carries what the desk says about its chain, and a hire past that keeps its own notice", () => {

@@ -75,7 +75,7 @@ const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex
  * A supervisor that speaks the protocol correctly, with commands answered by `run` and /work/out packed by `pack`.
  * Each exec's output and each archive goes out in frames of at most `chunk` bytes, stdout before stderr.
  */
-export function fakeSupervisor(instance: string, { run = () => ({}), pack = () => ({}), chunk = 64 << 10 }: { run?: (command: string) => Command | Promise<Command>; pack?: () => Packed; chunk?: number } = {}) {
+export function fakeSupervisor(instance: string, { run = () => ({}), pack = () => ({}), unpack = () => ({}), chunk = 64 << 10 }: { run?: (command: string) => Command | Promise<Command>; pack?: () => Packed; unpack?: () => { hang?: boolean }; chunk?: number } = {}) {
   const p = pipe();
   const seen = { hellos: 0, commands: [] as string[], puts: [] as { name: string; bytes: Buffer }[], unpacked: [] as Buffer[], closes: 0 };
   const take = async (size: number) => {
@@ -124,6 +124,7 @@ export function fakeSupervisor(instance: string, { run = () => ({}), pack = () =
       } else if (body.type === "unpack") {
         const bytes = await take(body.size as number);
         seen.unpacked.push(bytes);
+        if (unpack().hang) continue;
         p.answer({ type: "unpacked", id, instance, entries: 1, skipped: 0 });
       } else if (body.type === "close") {
         seen.closes++;
@@ -135,7 +136,7 @@ export function fakeSupervisor(instance: string, { run = () => ({}), pack = () =
 }
 
 /** A launcher of fake supervisors, keeping each one it opened and each it destroyed. */
-export function fakeLauncher(options: { run?: (command: string, kind: Kind) => Command | Promise<Command>; pack?: () => Packed; fail?: () => Error | null; destroy?: () => Promise<void>; slots?: number } = {}) {
+export function fakeLauncher(options: { run?: (command: string, kind: Kind) => Command | Promise<Command>; pack?: () => Packed; unpack?: () => { hang?: boolean }; fail?: () => Error | null; destroy?: () => Promise<void>; slots?: number } = {}) {
   const opened: { task: string; instance: string; kind: Kind; supervisor: ReturnType<typeof fakeSupervisor> }[] = [];
   const destroyed: string[] = [];
   const launcher: Launcher = {
@@ -145,7 +146,7 @@ export function fakeLauncher(options: { run?: (command: string, kind: Kind) => C
       if (failed) throw failed;
       const instance = randomBytes(16).toString("hex");
       const run = options.run ?? (() => ({}));
-      const supervisor = fakeSupervisor(instance, { run: (command) => run(command, kind), pack: options.pack });
+      const supervisor = fakeSupervisor(instance, { run: (command) => run(command, kind), pack: options.pack, ...(options.unpack ? { unpack: options.unpack } : {}) });
       opened.push({ task, instance, kind, supervisor });
       return {
         instance,

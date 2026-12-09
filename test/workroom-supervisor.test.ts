@@ -122,11 +122,24 @@ test("inputs: put stores a named file the command can read; a bad name, a wrong 
   await s.room.put("rows.csv", rows.length, sha(rows), [rows.subarray(0, 5), rows.subarray(5)]);
   assert.equal(text((await s.room.exec("wc -l < ../in/rows.csv", 5_000)).stdout.head).trim(), "3");
   await assert.rejects(s.room.put("rows.csv", rows.length, sha(rows), [rows]), (e: WorkroomRefused) => e.code === "name");
-  for (const name of ["../escape", ".hidden", "a/b", "x".repeat(101), "checks/6"]) await assert.rejects(s.room.put(name, rows.length, sha(rows), [rows]), (e: WorkroomRefused) => e.code === "name", name);
+  for (const name of ["../escape", ".hidden", "a/b", "x".repeat(101), "checks/6", "checks", "a..b"]) await assert.rejects(s.room.put(name, rows.length, sha(rows), [rows]), (e: WorkroomRefused) => e.code === "name", name);
   await assert.rejects(s.room.put("other.csv", rows.length, "0".repeat(64), [rows]), (e: WorkroomRefused) => e.code === "hash");
   await s.room.put("checks/1", rows.length, sha(rows), [rows]);
   assert.deepEqual(readdirSync(join(s.dir, "in")).sort(), ["checks", "rows.csv"]);
   assert.equal(s.room.lost, null, "a refusal leaves the workroom as it was");
+  await s.room.close();
+});
+
+test("an acceptance check starts with an empty HOME it cannot write, no Python user site, and a TMPDIR of its own", BOUNDED, async () => {
+  const s = await started("acceptance");
+  const env = async () => text((await s.room.exec(`echo "$HOME"; echo "$TMPDIR"; echo "$PYTHONNOUSERSITE"; ls -A "$HOME"; ls -A "$TMPDIR"; touch "$TMPDIR/left"`, 5_000)).stdout.head).trim().split("\n");
+  const [home, firstTmp, noUserSite, ...rest] = await env();
+  assert.notEqual(home, join(s.dir, "work"), "HOME is not /work, where an earlier check could leave a dotfile");
+  assert.equal(noUserSite, "1");
+  assert.deepEqual(rest, [], "HOME and TMPDIR start empty");
+  const [, nextTmp, , ...after] = await env();
+  assert.notEqual(nextTmp, firstTmp, "each check has a TMPDIR of its own");
+  assert.deepEqual(after, [], "and the earlier one's file is not in it");
   await s.room.close();
 });
 

@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +8,9 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { openEnclave } from "../src/enclave.ts";
 import { archivePool, FRAME, frameReader, frameWriter, PoolError, roomFor } from "../src/workroom/pool.ts";
-import { EVIDENCE, WALLET_INPUT_BYTES } from "../src/workroom/wording.ts";
+import { workroomFiles } from "../src/workroom/files.ts";
+import { DeskError } from "../src/errors.ts";
+import { EVIDENCE, SIGNATURE_HEADER, WALLET_INPUT_BYTES } from "../src/workroom/wording.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 
 const MIB = 1024 * 1024;
@@ -189,7 +191,9 @@ test("an archive's room is promised before the work starts: the pool refuses a r
 const rows = Buffer.from("id,amount\n1,10\n2,x\n3,30\n");
 const notes = Buffer.from("Column amount is in cents.\n");
 const listed = (name: string, bytes: Buffer) => ({ name, size: bytes.length, sha256: sha256(bytes) });
-const put = (quoteId: string, name: string, body: RequestInit["body"], headers: Record<string, string> = {}) => d.request(`/v1/quotes/${quoteId}/inputs/${name}`, { method: "PUT", body, headers, duplex: "half" } as RequestInit);
+/** An upload, with the signature its client made over the quote or, for a caller without it, null. */
+const put = (quoteId: string, name: string, body: RequestInit["body"], signature: string | null, headers: Record<string, string> = {}) =>
+  d.request(`/v1/quotes/${quoteId}/inputs/${name}`, { method: "PUT", body, headers: { ...(signature ? { [SIGNATURE_HEADER]: signature } : {}), ...headers }, duplex: "half" } as RequestInit);
 const stream = (...parts: Buffer[]) =>
   new ReadableStream<Uint8Array>({
     start(controller) {
@@ -224,35 +228,38 @@ test("a file that does not match its terms is refused as it arrives, and nothing
   const reviewer = await d.client();
   const quote = await d.quote(workroomJob(client.address, reviewer.address, { inputs: [listed("rows.csv", rows), listed("notes.txt", notes)] }));
   const quoteId = quote.quoteId as string;
+  const signature = await d.sign(client, quote as never);
 
   // A body that never ends: only a refusal as the bytes arrive answers it.
   const endless = new ReadableStream<Uint8Array>({ pull: (controller) => controller.enqueue(new Uint8Array(64 * 1024)) });
-  assert.deepEqual(await answer(await put(quoteId, "rows.csv", endless)), [422, "file_mismatch"], "more bytes than the terms name: refused as they arrive");
-  assert.deepEqual(await answer(await put(quoteId, "rows.csv", stream(rows.subarray(0, 5)))), [422, "file_mismatch"], "fewer");
+  assert.deepEqual(await answer(await put(quoteId, "rows.csv", endless, signature)), [422, "file_mismatch"], "more bytes than the terms name: refused as they arrive");
+  assert.deepEqual(await answer(await put(quoteId, "rows.csv", stream(rows.subarray(0, 5)), signature)), [422, "file_mismatch"], "fewer");
   const tampered = Buffer.from(rows);
   tampered[tampered.length - 2] = 0x39;
-  const refused = await put(quoteId, "rows.csv", stream(tampered));
+  const refused = await put(quoteId, "rows.csv", stream(tampered), signature);
   assert.equal(refused.status, 422);
   assert.match(((await refused.json()) as { detail: string }).detail, /its sha256 differs from the one they name\. Nothing was kept\.$/);
-  assert.deepEqual(await answer(await put(quoteId, "rows.csv", rows, { "content-length": String(rows.length + 1) })), [422, "file_mismatch"], "a declared length that differs is refused before the body is read");
-  assert.deepEqual(await answer(await put(quoteId, "other.csv", stream(rows))), [404, "not_in_terms"]);
+  assert.deepEqual(await answer(await put(quoteId, "rows.csv", rows, signature, { "content-length": String(rows.length + 1) })), [422, "file_mismatch"], "a declared length that differs is refused before the body is read");
+  assert.deepEqual(await answer(await put(quoteId, "other.csv", stream(rows), signature)), [404, "not_in_terms"]);
   assert.equal(d.files!.inputs.has(quoteId, 0), false, "nothing of a refused file is kept");
   assert.equal(d.files!.inputs.used(), 0, "and no room is held for it");
 
   // The hire is refused until every file its terms name is in.
-  const signature = await d.sign(client, quote as never);
   const early = await d.post(`/v1/quotes/${quoteId}/accept`, { signature });
   assert.equal(early.status, 409);
-  assert.deepEqual(await early.json(), { error: "inputs_missing", detail: `The desk has not received your files rows.csv and notes.txt, which this hire's terms name. Nothing was signed or recorded. Upload them to PUT /v1/quotes/${quoteId}/inputs/{name}, then accept again.` });
-  const first = await put(quoteId, "rows.csv", stream(rows));
+  assert.deepEqual(await early.json(), { error: "inputs_missing", detail: `The desk has not received your files rows.csv and notes.txt, which this hire's terms name. Nothing was signed or recorded. Upload them to PUT /v1/quotes/${quoteId}/inputs/{name} with the signature you made over the quote in x-engagement-signature, then accept again.` });
+  const first = await put(quoteId, "rows.csv", stream(rows), signature);
   assert.equal(first.status, 201);
   assert.deepEqual(await first.json(), { ...listed("rows.csv", rows), stored: true });
+  const held = await d.request(`/v1/quotes/${quoteId}/inputs`, { headers: { [SIGNATURE_HEADER]: signature } });
+  assert.deepEqual(await held.json(), { inputs: [{ ...listed("rows.csv", rows), received: true }, { ...listed("notes.txt", notes), received: false }] }, "the client can ask which files are in");
+  assert.equal(held.headers.get("cache-control"), "private, no-store");
   assert.equal((await d.post(`/v1/quotes/${quoteId}/accept`, { signature })).status, 409, "one file is still missing");
-  assert.equal((await put(quoteId, "notes.txt", stream(notes))).status, 201);
-  assert.equal((await put(quoteId, "notes.txt", stream(Buffer.from("anything")))).status, 201, "a file already stored answers at once");
+  assert.equal((await put(quoteId, "notes.txt", stream(notes), signature)).status, 201);
+  assert.equal((await put(quoteId, "notes.txt", stream(Buffer.from("anything")), signature)).status, 201, "a file already stored answers at once");
   const accepted = await d.post(`/v1/quotes/${quoteId}/accept`, { signature });
   assert.ok([201, 202].includes(accepted.status), await accepted.clone().text());
-  assert.deepEqual(await answer(await put(quoteId, "rows.csv", stream(rows))), [409, "quote_used"]);
+  assert.deepEqual(await answer(await put(quoteId, "rows.csv", stream(rows), signature)), [409, "quote_used"]);
 
   // Each file reads back as it was sent, and goes once the task's work is over.
   const read = async (at: number) => {
@@ -276,8 +283,9 @@ test("a wallet holds at most 256 MiB of files across its quotes not yet accepted
   const more = zeros(100 * MIB);
   const a = await d.quote(workroomJob(client.address, reviewer.address, { inputs: [{ name: "a.bin", size: 200 * MIB, sha256: big.sha256 }] }));
   const b = await d.quote(workroomJob(client.address, reviewer.address, { inputs: [{ name: "b.bin", size: 100 * MIB, sha256: more.sha256 }] }));
-  assert.equal((await put(a.quoteId as string, "a.bin", big.body())).status, 201);
-  const full = await put(b.quoteId as string, "b.bin", more.body());
+  const [signedA, signedB] = [await d.sign(client, a as never), await d.sign(client, b as never)];
+  assert.equal((await put(a.quoteId as string, "a.bin", big.body(), signedA)).status, 201);
+  const full = await put(b.quoteId as string, "b.bin", more.body(), signedB);
   assert.equal(full.status, 422);
   assert.deepEqual(await full.json(), { error: "wallet_files_full", detail: `This wallet already has ${WALLET_INPUT_BYTES / MIB} MiB of files waiting on quotes not yet accepted. Accept one of them or let it lapse, then upload again.` });
 
@@ -285,8 +293,75 @@ test("a wallet holds at most 256 MiB of files across its quotes not yet accepted
   d.store.db.prepare("update quotes set expires_at = ? where id = ?").run(Math.floor(Date.now() / 1000) - 1, a.quoteId);
   d.files!.sweep();
   assert.equal(d.files!.inputs.quotes().includes(a.quoteId as string), false);
-  assert.equal((await put(b.quoteId as string, "b.bin", zeros(100 * MIB).body())).status, 201);
-  assert.deepEqual(await answer(await put(a.quoteId as string, "a.bin", big.body())), [410, "quote_expired"]);
+  assert.equal((await put(b.quoteId as string, "b.bin", zeros(100 * MIB).body(), signedB)).status, 201);
+  assert.deepEqual(await answer(await put(a.quoteId as string, "a.bin", big.body(), signedA)), [410, "quote_expired"]);
+});
+
+test("without the client's signature over the quote, every upload and every question about one gets the same 404, before any body is read", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const stranger = await d.client();
+  const quote = await d.quote(workroomJob(client.address, reviewer.address, { inputs: [listed("rows.csv", rows)] }));
+  const quoteId = quote.quoteId as string;
+  const signature = await d.sign(client, quote as never);
+  const theirs = await d.sign(stranger, quote as never);
+  const nobody = { error: "not_found", detail: `Nothing here for this request. A workroom quote's client uploads its files with the signature it made over the quote, in the ${SIGNATURE_HEADER} header.` };
+  const endless = () => new ReadableStream<Uint8Array>({ pull: (controller) => controller.enqueue(new Uint8Array(64 * 1024)) });
+  const asked = async () => {
+    const answers: [string, Response][] = [
+      ["no signature", await put(quoteId, "rows.csv", endless(), null)],
+      ["another wallet's signature over the same terms", await put(quoteId, "rows.csv", endless(), theirs)],
+      ["a signature that is not one", await put(quoteId, "rows.csv", endless(), "0x1234")],
+      ["a name the terms do not list", await put(quoteId, "other.csv", endless(), null)],
+      ["a size that differs", await put(quoteId, "rows.csv", rows, null, { "content-length": "1" })],
+      ["a quote that does not exist", await put(randomUUID(), "rows.csv", endless(), signature)],
+      ["not a quote id", await put("q", "rows.csv", endless(), signature)],
+      ["the list, unsigned", await d.request(`/v1/quotes/${quoteId}/inputs`)],
+      ["the list, signed by another wallet", await d.request(`/v1/quotes/${quoteId}/inputs`, { headers: { [SIGNATURE_HEADER]: theirs } })],
+    ];
+    for (const [label, res] of answers) assert.deepEqual([res.status, await res.json()], [404, nobody], label);
+  };
+  const before = d.files!.inputs.used();
+  await asked();
+  assert.equal(d.files!.inputs.used(), before, "nothing of any of them was kept");
+  // Once the file is in, the same: no caller without the signature learns that it is.
+  assert.equal((await put(quoteId, "rows.csv", stream(rows), signature)).status, 201);
+  await asked();
+});
+
+test("a wallet's 256 MiB counts only files its own signature sent: quotes asked in its name by anyone else fill nothing", { timeout: 120_000 }, async () => {
+  const victim = await d.client();
+  const other = await d.client();
+  const reviewer = await d.client();
+  // Anyone can ask for quotes in any wallet's name, and sign them with their own key.
+  const fill = zeros(255 * MIB);
+  const before = d.files!.inputs.used();
+  const theirs = await d.quote(workroomJob(victim.address, reviewer.address, { inputs: [{ name: "fill.bin", size: 255 * MIB, sha256: fill.sha256 }] }));
+  const refused = await put(theirs.quoteId as string, "fill.bin", fill.body(), await d.sign(other, theirs as never));
+  assert.equal(refused.status, 404);
+  assert.equal(d.files!.inputs.used(), before);
+  // The wallet's own hire still has its full room.
+  const own = zeros(2 * MIB);
+  const mine = await d.quote(workroomJob(victim.address, reviewer.address, { inputs: [{ name: "rows.bin", size: 2 * MIB, sha256: own.sha256 }] }));
+  assert.equal((await put(mine.quoteId as string, "rows.bin", own.body(), await d.sign(victim, mine as never))).status, 201);
+});
+
+test("a file that does not arrive within a minute and a second a MiB is cut off, and nothing of it is kept", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  const quote = await d.quote(workroomJob(client.address, reviewer.address, { inputs: [listed("rows.csv", rows)] }));
+  const files = workroomFiles({ settings: { dir: scratch(), archiveMax: 256 * MIB, archiveQuota: 1024 * MIB, inputQuota: 1024 * MIB }, sealer, store: d.store, uploadMs: () => 2_000 });
+  // Five bytes, then nothing: a client that stalled, or one sending a byte at a time.
+  async function* stalled() {
+    yield rows.subarray(0, 5);
+    await new Promise((resolve) => setTimeout(resolve, 10_000));
+    yield rows.subarray(5);
+  }
+  const started = Date.now();
+  await assert.rejects(files.put(quote.quoteId as string, "rows.csv", stalled(), rows.length), (error: DeskError) => error instanceof DeskError && error.status === 408 && error.code === "upload_too_slow" && /^rows\.csv did not arrive in the 2 seconds it has/.test(error.message) && /Nothing was kept; upload it again\.$/.test(error.message));
+  assert.ok(Date.now() - started < 4_000, "cut off at its time, not at the stalled stream's");
+  assert.equal(files.inputs.has(quote.quoteId as string, 0), false);
+  assert.equal(files.inputs.used(), 0);
 });
 
 test("acceptance checks are for jobs: a run that names them is refused, and a job's terms carry them privately with the evidence sentence", async () => {
@@ -308,4 +383,26 @@ test("acceptance checks are for jobs: a run that names them is refused, and a jo
   assert.equal(EVIDENCE, "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment.");
   const publicTerms = await (await d.request(`/v1/terms/${row.terms_hash}`)).text();
   assert.doesNotMatch(publicTerms, /verify\.py|checks|inputs/, "the public terms name no check and no file");
+});
+
+test("a job's checks take their time before its deadline: the time to fund it comes that much earlier, and a deadline too close for them is refused with why", async () => {
+  const client = await d.client();
+  const reviewer = await d.client();
+  // Five checks of ten minutes each, the most a job can name.
+  const checks = [1, 2, 3, 4, 5].map((n) => ({ command: `python3 /in/checks/${n}`, timeoutSeconds: 600 }));
+  // The checks' timeouts, a minute to open their workroom, a second a MiB for the client's files and the delivery's.
+  const checksTime = 3_000 + 60 + 1 + 256;
+  const work = d.config.minWorkSeconds;
+  const deadline = Math.floor(Date.now() / 1000) + work + checksTime + 600 + 120;
+  const quote = (await d.quote(workroomJob(client.address, reviewer.address, { deadline, inputs: [listed("rows.csv", rows)], checks }))) as unknown as { terms: { review: { fundBy: number } } };
+  assert.equal(quote.terms.review.fundBy, deadline - work - checksTime);
+
+  const close = await d.post("/v1/quotes", workroomJob(client.address, reviewer.address, { deadline: deadline - 300, inputs: [listed("rows.csv", rows)], checks }));
+  assert.equal(close.status, 400);
+  assert.deepEqual(await close.json(), {
+    error: "bad_deadline",
+    detail: `A job with these acceptance checks is due at least ${Math.ceil((work + checksTime + 600) / 60)} minutes from now. The checks may take up to 56 minutes after the agent's work and before the deadline, and the job has to be funded in time for the agent to work before them.`,
+  });
+  const without = (await d.quote(workroomJob(client.address, reviewer.address, { deadline: deadline - 300, inputs: [listed("rows.csv", rows)] }))) as unknown as { terms: { review: { fundBy: number } } };
+  assert.equal(without.terms.review.fundBy, deadline - 300 - work, "without checks, the deadline as before");
 });

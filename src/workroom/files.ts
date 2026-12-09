@@ -1,26 +1,28 @@
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { DeskError } from "../errors.ts";
 import { termsOf, type InputFile } from "../quote.ts";
 import type { Sealer } from "../seal.ts";
 import type { QuoteRow, Store, TaskState } from "../store.ts";
 import type { ShellSettings } from "./launcher.ts";
 import { archivePool, inputPool, PoolError } from "./pool.ts";
-import { mib, sizeText, WALLET_INPUT_BYTES } from "./wording.ts";
+import { mib, SIGNATURE_HEADER, sizeText, uploadSeconds, WALLET_INPUT_BYTES } from "./wording.ts";
 
 /** States after which a task's work, its acceptance checks included, is over: its files are not needed again. */
 const OVER: readonly TaskState[] = ["delivered", "paid", "refunded", "ended", "failed"];
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const listOf = (names: string[]) => (names.length === 1 ? names[0]! : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
 
 /**
  * The files of workroom hires on the desk, outside its data folder (`SA_SHELL_DIR`): the clients' input files, taken
  * for a quote before it is accepted, and each task's delivered archive.
  *
- * An input is uploaded without a signature: the terms name its size and sha256, so only those bytes are taken, and the
- * client's signature on the terms is what ties them to the hire. A wallet holds at most 256 MiB of files across its
- * quotes not yet accepted. A quote's files are deleted when it lapses unaccepted, and once its task's work is over.
+ * An input is uploaded by the client, with the signature it made over the quote: the terms name its size and sha256,
+ * so only those bytes are taken. A wallet holds at most 256 MiB of files across its quotes not yet accepted. A quote's
+ * files are deleted when it lapses unaccepted, and once its task's work is over. `uploadMs` is the longest one file's
+ * upload may take.
  */
-export function workroomFiles({ settings, sealer, store, now = () => Math.floor(Date.now() / 1000) }: { settings: Pick<ShellSettings, "dir" | "archiveMax" | "archiveQuota" | "inputQuota">; sealer: Sealer; store: Store; now?: () => number }) {
+export function workroomFiles({ settings, sealer, store, now = () => Math.floor(Date.now() / 1000), uploadMs = (bytes) => uploadSeconds(bytes) * 1000 }: { settings: Pick<ShellSettings, "dir" | "archiveMax" | "archiveQuota" | "inputQuota">; sealer: Sealer; store: Store; now?: () => number; uploadMs?: (bytes: number) => number }) {
   const dir = settings.dir!;
   const archives = archivePool({ dir, quota: settings.archiveQuota, max: settings.archiveMax, sealer });
   const inputs = inputPool({ dir, quota: settings.inputQuota, sealer });
@@ -51,6 +53,14 @@ export function workroomFiles({ settings, sealer, store, now = () => Math.floor(
   return {
     archives,
     inputs,
+    /** The most one delivery's files may be, in bytes. */
+    archiveMax: settings.archiveMax,
+
+    /** Each file a quote's terms list, and whether the desk holds it. */
+    held(quote: string): { name: string; size: number; sha256: string; received: boolean }[] {
+      const row = store.quotes.get(quote);
+      return row ? listed(row).map((f, at) => ({ name: f.name, size: f.size, sha256: f.sha256, received: inputs.has(quote, at) })) : [];
+    },
 
     /** The names of the files a quote's terms list that the desk does not hold yet. */
     missing(quote: string): string[] {
@@ -63,7 +73,7 @@ export function workroomFiles({ settings, sealer, store, now = () => Math.floor(
       const names = this.missing(quote);
       if (!names.length) return null;
       const one = names.length === 1;
-      return `The desk has not received your ${one ? "file" : "files"} ${listOf(names)}, which this hire's terms name. Nothing was ${route === "pay" ? "charged" : "signed or recorded"}. Upload ${one ? "it" : "them"} to PUT /v1/quotes/${quote}/inputs/{name}, then ${route} again.`;
+      return `The desk has not received your ${one ? "file" : "files"} ${listOf(names)}, which this hire's terms name. Nothing was ${route === "pay" ? "charged" : "signed or recorded"}. Upload ${one ? "it" : "them"} to PUT /v1/quotes/${quote}/inputs/{name} with the signature you made over the quote in ${SIGNATURE_HEADER}, then ${route} again.`;
     },
 
     /**
@@ -90,7 +100,7 @@ export function workroomFiles({ settings, sealer, store, now = () => Math.floor(
       const writer = inputs.writer(quote, at, file.size);
       let received = 0;
       try {
-        for await (const chunk of body) {
+        for await (const chunk of timed(body, uploadMs(file.size), name)) {
           received += chunk.length;
           if (received > file.size) throw new DeskError(422, "file_mismatch", `The file does not match the terms: ${name} should be ${file.size} bytes, and more arrived. Nothing was kept.`);
           writer.write(chunk);
@@ -133,17 +143,50 @@ export function workroomFiles({ settings, sealer, store, now = () => Math.floor(
 
 export type WorkroomFiles = ReturnType<typeof workroomFiles>;
 
+/** A body's chunks, refused with 408 once `ms` have passed since the first was asked for. */
+async function* timed(body: AsyncIterable<Uint8Array>, ms: number, name: string): AsyncGenerator<Uint8Array> {
+  const it = body[Symbol.asyncIterator]();
+  const ends = Date.now() + ms;
+  try {
+    for (;;) {
+      let timer: NodeJS.Timeout | undefined;
+      const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new DeskError(408, "upload_too_slow", `${name} did not arrive in the ${Math.ceil(ms / 1000)} seconds it has (a minute, and a second a MiB). Nothing was kept; upload it again.`)), Math.max(0, ends - Date.now()))));
+      const next = await Promise.race([it.next(), late]).finally(() => clearTimeout(timer));
+      if (next.done) return;
+      yield next.value;
+    }
+  } finally {
+    void it.return?.()?.catch(() => {});
+  }
+}
+
 /**
- * `PUT /v1/quotes/:id/inputs/:name`: one file a workroom quote's terms list, as raw bytes. Mounted before the API's
- * body limit, since a file may be up to 255 MiB; it reads no more of the body than the terms say the file holds.
+ * The client's own upload routes for a workroom quote, mounted before the API's body limit since a file may be up to
+ * 255 MiB: `PUT /v1/quotes/:id/inputs/:name` takes one file the terms list, as raw bytes, reading no more of the body
+ * than the terms say it holds; `GET /v1/quotes/:id/inputs` says which the desk holds. Each request carries the
+ * client's signature over the quote, checked before anything else: without it every request gets the same 404, so
+ * nobody else learns whether a quote exists, what it lists, or what is in.
  */
-export function mountInputs(app: Hono, files: WorkroomFiles) {
+export function mountInputs(app: Hono, files: WorkroomFiles, signedBy: (quote: string, signature: string) => Promise<boolean>) {
+  const client = async (c: Context) => {
+    const quote = c.req.param("id") ?? "";
+    const signature = c.req.header(SIGNATURE_HEADER) ?? "";
+    if (!UUID.test(quote) || !/^0x[0-9a-fA-F]{2,}$/.test(signature) || !(await signedBy(quote, signature))) {
+      throw new DeskError(404, "not_found", `Nothing here for this request. A workroom quote's client uploads its files with the signature it made over the quote, in the ${SIGNATURE_HEADER} header.`);
+    }
+    return quote;
+  };
   app.put("/v1/quotes/:id/inputs/:name", async (c) => {
+    const quote = await client(c);
     files.sweep();
     const declared = c.req.header("content-length");
     const length = declared !== undefined && /^\d+$/.test(declared) ? Number(declared) : null;
     const body = c.req.raw.body as AsyncIterable<Uint8Array> | null;
-    const stored = await files.put(c.req.param("id"), c.req.param("name"), body, length);
+    const stored = await files.put(quote, c.req.param("name"), body, length);
     return c.json(stored, 201);
+  });
+  app.get("/v1/quotes/:id/inputs", async (c) => {
+    const quote = await client(c);
+    return c.json({ inputs: files.held(quote) }, 200, { "cache-control": "private, no-store" });
   });
 }

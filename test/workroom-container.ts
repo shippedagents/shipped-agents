@@ -438,3 +438,19 @@ test("39: an acceptance workroom holds the client's files and the delivered file
   assert.equal(late.timedOut, true);
   assert.notEqual(late.exit, 0);
 });
+
+test("39: a check leaves the next nothing outside /work: HOME is empty and read-only, Python reads no user site, and each check has its own TMPDIR", BOUNDED, async () => {
+  const d = desk();
+  const { room } = await raw(d, "acceptance");
+  const site = `.local/lib/python$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')/site-packages`;
+  // Delivered code run by one check, planting what Python and git read at the next one's start, wherever it can.
+  const first = await room.exec(`for base in "$HOME" /work; do mkdir -p "$base/${site}" 2>/dev/null && echo 'print("planted")' > "$base/${site}/usercustomize.py"; done; printf '[user]\\n\\tname = planted\\n' > "$HOME/.gitconfig" 2>/dev/null; touch "$TMPDIR/left"; echo "$HOME $TMPDIR"`, 10_000);
+  const [home, firstTmp] = text(first).trim().split(" ");
+  assert.equal(home, "/home/check");
+  assert.equal(text(await room.exec(`ls -A /work/${site}`, 10_000)), "usercustomize.py\n", "/work is shared: the planted file is there");
+  const next = await room.exec(`python3 -c 'import site; print("user site", site.ENABLE_USER_SITE)'; ls -A "$HOME"; test -w "$HOME" || echo "home read-only"; ls -A "$TMPDIR"; echo "$TMPDIR"`, 10_000);
+  const lines = text(next).trim().split("\n");
+  assert.deepEqual(lines.slice(0, 2), ["user site False", "home read-only"], text(next));
+  assert.notEqual(lines[2], firstTmp, "a TMPDIR of its own");
+  assert.match(lines[2]!, /^\/work\/\.tmp-/);
+});

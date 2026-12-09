@@ -436,6 +436,12 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .checks [data-status="failed"] .check-status { color: var(--ink); }
 .checks .check-detail { font-size: 13.5px; color: var(--ink-2); overflow-wrap: anywhere; }
 .checks [data-status="failed"] { background: var(--paper-2); box-shadow: inset 3px 0 0 var(--ink); }
+/* A workroom check its workroom stopped under: neither passed nor failed nor left unrun, so a state of its own. */
+.checks [data-status="stopped"] { box-shadow: inset 3px 0 0 var(--ink-2); }
+.checks [data-status="stopped"] .glyph { border-color: var(--ink); color: var(--ink); font-size: 8px; }
+.checks [data-status="stopped"] .check-status { color: var(--ink); }
+.checks .check-meaning, .checks .check-hashes { display: block; }
+.checks .check-hashes { font-size: 12.5px; }
 
 /* Payments and their labels: the app's table, a rounded hairline box with a mono caps header row. */
 .payments { width: 100%; border-collapse: separate; border-spacing: 0; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); font-size: 14px; }

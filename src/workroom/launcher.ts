@@ -1,5 +1,6 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import { roomFor } from "./pool.ts";
+import { CHECKS_RESERVE, checksSetup, INPUT_BYTES_MAX } from "./wording.ts";
 import { connect, WorkroomLost, type Stream, type Workroom } from "./protocol.ts";
 
 /** One workroom a launcher started: its instance id, its stream, and how to destroy it from outside. */
@@ -70,9 +71,9 @@ export const DSTACK_SOCKET = "/var/run/dstack.sock";
 
 /**
  * Why a desk may not offer the shell, or null when it may: never outside development mode, never where the desk runs
- * in a CVM, whatever development mode says, and never without a launcher.
+ * in a CVM, whatever development mode says, and never without a launcher. `margin` is SA_DEADLINE_MARGIN_SECONDS.
  */
-export function shellRefusal({ settings, dev, cvm, launcher, dataDir }: { settings: ShellSettings; dev: boolean; cvm: boolean; launcher: boolean; dataDir: string }): string | null {
+export function shellRefusal({ settings, dev, cvm, launcher, dataDir, margin }: { settings: ShellSettings; dev: boolean; cvm: boolean; launcher: boolean; dataDir: string; margin: number }): string | null {
   if (!settings.on) return null;
   if (cvm) return `SA_SHELL=1 is refused where ${DSTACK_SOCKET} exists: a workroom never runs beside the desk in its CVM.`;
   if (!dev) return "SA_SHELL=1 runs only in development mode (SA_DEV=1).";
@@ -81,6 +82,9 @@ export function shellRefusal({ settings, dev, cvm, launcher, dataDir }: { settin
   const inside = relative(resolve(dataDir), resolve(settings.dir));
   if (inside === "" || (!inside.startsWith("..") && !isAbsolute(inside))) return "SA_SHELL_DIR is inside SA_DATA_DIR. Put it outside: the clients' files and the delivered files stay out of the desk's data and its backups.";
   if (settings.archiveQuota < roomFor(settings.archiveMax)) return "SA_SHELL_ARCHIVE_QUOTA is smaller than one delivery's files (SA_SHELL_ARCHIVE_MAX), so no workroom hire could start.";
+  // After a job's work, its checks' workroom opens and takes the files, and the report and evidence still land in time.
+  const floor = CHECKS_RESERVE + checksSetup(INPUT_BYTES_MAX, settings.archiveMax);
+  if (margin <= floor) return `SA_DEADLINE_MARGIN_SECONDS is ${margin}; with workrooms it must be above ${floor}: ${CHECKS_RESERVE} seconds for a job's report and evidence after its checks, and ${floor - CHECKS_RESERVE} to open the checks' workroom and send it the largest files.`;
   return null;
 }
 

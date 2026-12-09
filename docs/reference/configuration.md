@@ -148,7 +148,7 @@ dollars.
 | --- | --- | --- | --- | --- |
 | `SA_WORKERS` | Desk, measured | `4` | How many model runs go at once, across every agent. | `src/worker.ts` |
 | `SA_TASK_MAX_SECONDS` | Desk, measured | `7200` | The longest one task may run, in seconds: from 300 to 86400, a day. | `src/worker.ts` |
-| `SA_DEADLINE_MARGIN_SECONDS` | Desk, measured | `900` | How long before a job's or a commissioned run's deadline the work is cut, to leave time to post the report, in seconds: from 60 to 3599, less than the hour to the shortest job's deadline. | `src/config.ts`, `src/worker.ts` |
+| `SA_DEADLINE_MARGIN_SECONDS` | Desk, measured | `900` | How long before a job's or a commissioned run's deadline the work is cut, to leave time to post the report, in seconds: from 60 to 3599, less than the hour to the shortest job's deadline. With SA_SHELL=1, above 300 plus the time to open a job's checks workroom with the largest files: 871 with SA_SHELL_ARCHIVE_MAX at 256. | `src/config.ts`, `src/worker.ts` |
 | `SA_FUND_BY_GRACE_SECONDS` | Desk, measured | `60` | How long after a job's fund-by time a payment that landed by then is still taken, in seconds: the desk looks at a waiting job every 20 seconds. From 20 to 600. | `src/config.ts` |
 | `SA_WORK_ATTEMPTS` | Desk, measured | `3` | How many times a run that keeps failing is resumed before its task fails. | `src/worker.ts` |
 

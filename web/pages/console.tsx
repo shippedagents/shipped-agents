@@ -531,9 +531,9 @@ function termsSummary(b: Build, now: number) {
   }
   if (b.product === "run") {
     const n = b.run.payees.split(/[\s,]+/).filter(Boolean).length;
-    return `${n ? plural(n, "payment address", "payment addresses") : "No payment addresses"} · report ${b.run.visibility === "public" && !roomy(b) ? "public" : "only you"}`;
+    return `${n ? plural(n, "payment address", "payment addresses") : "No payment addresses"} · report ${b.run.visibility === "public" && !roomy(b) ? "public" : "not published"}`;
   }
-  if (b.product === "seat") return b.renew ? "The next month" : "One month · report only you";
+  if (b.product === "seat") return b.renew ? "The next month" : "One month · report not published";
   return "Set by the engagement";
 }
 
@@ -972,7 +972,7 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
               <span class="muted">Anyone with the link reads the docs address, the brief and the report, which opens with who commissioned it.</span>
             </label>
           </div>
-          {room && <p class="field-hint">A run with a workroom is for you only. Turn the workroom off under Brief to make it public.</p>}
+          {room && <p class="field-hint">With a workroom, the brief and the report are never published. To publish them, turn the workroom off under Brief.</p>}
         </fieldset>
       </fieldset>
     );
@@ -1049,7 +1049,7 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
             <span class="muted">Anyone with the link reads the title, the brief and the report.</span>
           </label>
         </div>
-        {room && <p class="field-hint">{job.reviewer === "council" ? "A job with a workroom is for you and the council only." : "A job with a workroom is for you and your reviewer only."} Turn the workroom off under Brief to make it public.</p>}
+        {room && <p class="field-hint">With a workroom, the title, the brief and the report are never published. To publish them, turn the workroom off under Brief.</p>}
       </fieldset>
     </fieldset>
   );

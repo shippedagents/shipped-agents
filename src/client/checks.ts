@@ -6,6 +6,7 @@ import type { quoteRequest } from "../quote.ts";
 import type { configSchema, QuoteView, TermsBill } from "../shapes.ts";
 import { privateFits, privateTermsSchema, termsV2Schema } from "../terms-shape.ts";
 import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";
+import { checksSeconds } from "../workroom/wording.ts";
 import { CheckFailed, QuoteExpired } from "./errors.ts";
 
 export type QuoteInput = z.input<typeof quoteRequest>;
@@ -178,7 +179,9 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     const bond = units(review.workerBond, "review", "The worker bond");
     if (facts.config.workerBondBps > MAX_BOND_BPS) fail("review", `The desk publishes a bond of ${facts.config.workerBondBps / 100}% of the price, and this client takes at most ${MAX_BOND_BPS / 100}%. Nothing was signed.`);
     if (bond !== (price * BigInt(facts.config.workerBondBps)) / 10_000n) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price. Nothing was signed.`);
-    if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds))) fail("review", `The quote asks for funding by ${formatTime(review.fundBy)}, which is not the desk's published time before the deadline. Nothing was signed. Ask for a new quote.`);
+    // A workroom job's checks run between its work and its deadline, so it is funded that much earlier.
+    const checks = request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), facts.config.workroomArchiveMax ?? 256 * 1024 * 1024) : 0;
+    if (review.fundBy !== undefined && (review.fundBy >= request.deadline || (facts.config.minWorkSeconds !== undefined && review.fundBy !== request.deadline - facts.config.minWorkSeconds - checks))) fail("review", `The quote asks for funding by ${formatTime(review.fundBy)}, which is not the desk's published time before the deadline. Nothing was signed. Ask for a new quote.`);
     if (canonical(terms.skills) !== canonical(request.skills ?? [])) fail("request", "The skills in the quote are not the ones you picked. Nothing was signed.");
     if (review.silenceSplitBps !== undefined && review.silenceSplitBps !== silenceSplit(price, bond)) fail("review", `If your reviewer stays silent, the quote leaves the agent ${review.silenceSplitBps} basis points of the job, not the ${silenceSplit(price, bond)} that return your price to you and its bond to the agent. Nothing was signed.`);
     if (review.window !== facts.config.reviewWindow) fail("review", "The review window in the quote is not the desk's published one. Nothing was signed.");

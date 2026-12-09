@@ -100,13 +100,67 @@ async function figureModule() {
     charset: "utf8",
     logLevel: "warning",
   });
-  const [file] = result.outputFiles;
+  return moduleOf(result.outputFiles);
+}
+
+function moduleOf([file]: { path: string; contents: Uint8Array }[]) {
   const name = relative(join(ROOT, "dist"), file!.path).split("\\").join("/");
   return { name, bytes: file!.contents, integrity: `sha384-${sha(file!.contents, "sha384", "base64")}` };
 }
 
+const PARTS = "web/pages/workroom-parts.tsx";
+const HOST = "web/pages/workroom-host.ts";
+
+/**
+ * The parts only a workroom hire shows (`web/pages/workroom-parts.tsx`), as a module of their own that the app fetches
+ * the first time a page shows one, with its name and sha384 built in and preloaded with that integrity, as the figure
+ * is. It carries none of the app: every import it makes is answered from `web/pages/workroom-host.ts`, whose exports
+ * become bindings the app fills by calling the module's `bindHost` with its own copy of that file. So the module shares
+ * the app's preact, context and held files, and the first load carries no shared chunk. Any other import stops the build.
+ */
+async function workroomModule() {
+  const names = Object.values((await build({ absWorkingDir: ROOT, entryPoints: [HOST], bundle: false, write: false, metafile: true, outdir: "dist", format: "esm", logLevel: "silent" })).metafile.outputs)[0]!.exports;
+  const host = resolve(ROOT, HOST);
+  const bindings = names.join(", ");
+  const fromHost: Plugin = {
+    name: "workroom-host",
+    setup(b) {
+      b.onResolve({ filter: /^workroom$/ }, (args) => (args.kind === "entry-point" ? { path: "entry", namespace: "workroom" } : undefined));
+      b.onResolve({ filter: /.*/ }, (args) => {
+        if (args.namespace === "workroom") return args.path === "host" ? { path: "host", namespace: "workroom" } : undefined;
+        if (args.path === "preact/jsx-runtime" || resolve(args.resolveDir, args.path) === host) return { path: "host", namespace: "workroom" };
+        return { errors: [{ text: `${relative(ROOT, args.importer)} imports ${args.path}. The workroom module takes what it uses from the app: export it from ${HOST}.` }] };
+      });
+      b.onLoad({ filter: /^entry$/, namespace: "workroom" }, () => ({ contents: `export * from "./${PARTS}";\nexport { bindHost } from "host";\n`, resolveDir: ROOT, loader: "js" }));
+      b.onLoad({ filter: /^host$/, namespace: "workroom" }, () => ({ contents: `export let ${bindings};\nexport function bindHost(app) { ({ ${bindings} } = app); }\n`, loader: "js" }));
+    },
+  };
+  const result = await build({
+    absWorkingDir: ROOT,
+    entryPoints: { workroom: "workroom" },
+    bundle: true,
+    write: false,
+    outdir: "dist",
+    entryNames: "[name].[hash]",
+    format: "esm",
+    platform: "browser",
+    target: TARGET,
+    minify: true,
+    treeShaking: true,
+    sourcemap: false,
+    legalComments: "eof",
+    charset: "utf8",
+    jsx: "automatic",
+    jsxImportSource: "preact",
+    plugins: [fromHost],
+    logLevel: "warning",
+  });
+  return moduleOf(result.outputFiles);
+}
+
 export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?: string; jobs?: string } = {}): Promise<Built> {
   const figure = await figureModule();
+  const workroom = await workroomModule();
   const result = await build({
     absWorkingDir: ROOT,
     entryPoints: { app: "web/main.tsx", styles: "web/styles.css" },
@@ -127,7 +181,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     charset: "utf8",
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }) },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }), WORKROOM: JSON.stringify({ src: `/web/${workroom.name}`, integrity: workroom.integrity }) },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: jobs ? [englishOnly, unusedZod, swapJobs(jobs)] : [englishOnly, unusedZod],
     logLevel: "warning",
@@ -136,6 +190,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
   const files = new Map<string, Uint8Array>();
   for (const file of result.outputFiles) files.set(relative(join(ROOT, "dist"), file.path).split("\\").join("/"), file.contents);
   files.set(figure.name, figure.bytes);
+  files.set(workroom.name, workroom.bytes);
   const js = [...files.keys()].find((p) => /^app\.[A-Z0-9]+\.js$/.test(p))!;
   const css = [...files.keys()].find((p) => /^styles\.[A-Z0-9]+\.css$/.test(p))!;
   // The app's icon: the mark in ink and gold on a black tile, so it reads on a light tab and a dark one.
@@ -204,7 +259,7 @@ export async function audit() {
     metafile: true,
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null" },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null", WORKROOM: "null" },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: [englishOnly, unusedZod],
     logLevel: "silent",

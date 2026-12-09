@@ -36,7 +36,7 @@ import { checksKey, shellSettings, type ShellSettings, type Workrooms } from "./
 import type { WorkroomFiles } from "./workroom/files.ts";
 import { WorkroomLost, WorkroomRefused, type Workroom } from "./workroom/protocol.ts";
 import { LIMITS, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, recordOf, sealing, shellTool } from "./workroom/tool.ts";
-import { checksNotRun, EVIDENCE, mib, overCap, RECORD, REPORTED, sizeText, someNotRun } from "./workroom/wording.ts";
+import { CHECKS_RESERVE, checksNotRun, checksSeconds, checksSetup, EVIDENCE, mib, overCap, RECORD, REPORTED, sizeText, someNotRun, stoppedWhile } from "./workroom/wording.ts";
 
 export interface SkillSet {
   /** The text the system prompt carries for these skills, uploaded ones fenced off as the client's instructions. */
@@ -170,8 +170,13 @@ export function paybackOf(deed: Deed, price: bigint, posted: bigint) {
 const funded = getAbiItem({ abi: deedsAbi, name: "Funded" });
 const transferEvent = getAbiItem({ abi: erc20Abi, name: "Transfer" });
 const identity = (value: unknown) => value;
-/** What a job's acceptance checks leave before its deadline: time to store the report and post its evidence. */
-const CHECKS_RESERVE = 300;
+/** Why a job's checks were not run when its deadline left them no time to start. */
+const TOO_LATE = "The job's deadline came before the checks could start.";
+const LATE_CHECKS = "The job's deadline came before every check could finish.";
+/** Opening the checks' workroom, sending its files or unpacking ran into the time the checks had to start by. */
+class LateForChecks extends Error {}
+/** The client's files a workroom hire's terms list, in bytes. */
+const inputBytesOf = (terms: Terms) => (terms.inputs ?? []).reduce((sum, f) => sum + f.size, 0);
 /** What a seat message came from: a message the client signed, or the runtime waking the seat for mail. */
 const sourceOf = (task: TaskRow): "client" | "mail" => (task.quote_id.startsWith("mail:") ? "mail" : "client");
 const RECONCILE_EVERY = 60_000;
@@ -191,8 +196,8 @@ export const FUNDING_PER_PASS = 4;
  * tokens are read from it per request, and every value in it is scrubbed from transcripts, checkpoints and
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, workrooms: rooms = null, shell = shellSettings(config.env), files = null }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled">; payer?: Payer; checkReports?: boolean; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null }) {
-  const now = () => Math.floor(Date.now() / 1000);
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled">; payer?: Payer; checkReports?: boolean; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
+  const now = clock;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
   const memory = openMemory(store.db, enclave.sealer, { summarize: driver.summarize, settings: memorySettings(config.env) });
@@ -576,7 +581,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   function limitsOf(task: TaskRow, terms: Terms, saved: RunState | null): RunLimits {
     const startedAt = saved?.startedAt ?? now();
     const deadline = terms.product === "seat" ? null : terms.deadline;
-    const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin : Infinity);
+    // A job's acceptance checks run after its work and before its deadline, so the work ends early enough for all of them.
+    const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax) : 0;
+    const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin - checks : Infinity);
     return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: Math.floor(startedAt + (cutoff - startedAt) * 0.8), deadline };
   }
 
@@ -675,7 +682,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * A job's acceptance checks, once its agent has delivered: in a fresh workroom with the client's files and the
    * delivered files, each check run from /work with /work/out read-only to it, by the terms the client signed. They are
    * evidence for the reviewer; whatever they show, the job is delivered. They end before the job's deadline, so the
-   * report and its evidence still go out in time: a check with no time left is recorded as not run.
+   * report and its evidence still go out in time: checks that cannot start before then are recorded as not run, and a
+   * check its workroom stopped under as stopped.
    */
   async function acceptance(task: TaskRow) {
     const terms = termsOf(task);
@@ -686,16 +694,19 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const checks = boundChecks(task);
     // Checks the desk cannot tie to the signed terms are not the client's: none is run, and none is named.
     if (!checks) return void tx.add({ type: "checks", termsHash, instance: null, results: [], why: "The checks the desk holds do not match the terms you signed, so none was run." });
-    const listed = checks.map((c, n) => ({ position: n + 1, command: c.command, pass: null }));
+    const listed = checks.map((c, n) => ({ position: n + 1, command: c.command, result: "not_run" as const }));
     const notRun = (why: string, instance: string | null = null) => void tx.add({ type: "checks", termsHash, instance, results: listed, why });
     const archived = [...tx.lines()].reverse().find((l) => l.type === "archive");
     if (archived?.type === "archive" && archived.overLimit) return notRun("The delivered files were over the limit and are not attached, so there was nothing to check.");
     if (archived?.type !== "archive" || archived.sha256 === null || !files.archives.has(task.id)) return notRun("No files were delivered, so there was nothing to check.");
-    const key = checksKey(task.id);
     const until = terms.deadline! - CHECKS_RESERVE;
+    // Opening the workroom, sending the files and unpacking come before the first check, all before `until`.
+    if (until - now() < checksSetup(inputBytesOf(terms), archived.size)) return notRun(TOO_LATE);
+    const key = checksKey(task.id);
     let room: Workroom;
     try {
-      room = await rooms.open(key, { until: Math.max(until, now() + 60), bind: () => {}, limits: LIMITS(shell), kind: "acceptance" });
+      // It lives a minute past `until`, inside the reserve, so a check cut at `until` still answers before it goes.
+      room = await rooms.open(key, { until: until + 60, bind: () => {}, limits: LIMITS(shell), kind: "acceptance" });
     } catch {
       return notRun("The workroom for the checks could not be started.");
     }
@@ -703,26 +714,51 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     tx.add({ type: "workroom", instance: room.instance, ...rooms.about(key), limits: LIMITS(shell), ...(listedInputs.length ? { inputs: listedInputs } : {}), role: "checks" });
     const results: CheckRecord[] = [];
     let why: string | undefined;
+    let running: number | null = null;
     try {
-      await fill(task, room, { checks: false });
-      await room.unpack(archived.size, archived.sha256, shell.archiveMax, files.archives.read(task.id));
+      await startedBy(until, async () => {
+        await fill(task, room, { checks: false });
+        await room.unpack(archived.size, archived.sha256!, shell.archiveMax, files.archives.read(task.id));
+      });
       for (const [n, check] of checks.entries()) {
         const left = until - now();
         if (left < 1) {
-          why = "The job's deadline came before every check could run.";
-          results.push({ position: n + 1, command: check.command, pass: null });
+          why = LATE_CHECKS;
+          results.push({ position: n + 1, command: check.command, result: "not_run" });
           continue;
         }
-        const { ends: _, ...r } = recordOf(await room.exec(check.command, Math.min(check.timeoutSeconds, left) * 1_000));
-        results.push({ position: n + 1, command: check.command, pass: r.exit === 0 && r.signal === null && !r.timedOut && r.killedFor === null, ...r });
+        running = n;
+        const bound = Math.min(check.timeoutSeconds, left);
+        const { ends: _, ...r } = recordOf(await room.exec(check.command, bound * 1_000));
+        running = null;
+        // A check the deadline cut short, before its own time was up, neither passed nor failed: what it printed stays.
+        const cut = r.timedOut && bound < check.timeoutSeconds;
+        if (cut) why = LATE_CHECKS;
+        results.push({ position: n + 1, command: check.command, result: cut ? "not_run" : r.exit === 0 && r.signal === null && !r.timedOut && r.killedFor === null ? "passed" : "failed", ...r });
       }
     } catch (error) {
-      why = error instanceof WorkroomRefused ? "The delivered files could not be unpacked for the checks." : "The workroom for the checks failed while they ran.";
-      for (const [n, check] of checks.entries()) if (!results[n]) results.push({ position: n + 1, command: check.command, pass: null });
+      if (running !== null) {
+        why = stoppedWhile(running + 1, running + 1 < checks.length);
+        results.push({ position: running + 1, command: checks[running]!.command, result: "stopped" });
+      } else {
+        why = error instanceof LateForChecks ? TOO_LATE : error instanceof WorkroomRefused ? "The delivered files could not be unpacked for the checks." : "The workroom for the checks failed before they could run.";
+      }
+      for (const [n, check] of checks.entries()) if (!results[n]) results.push({ position: n + 1, command: check.command, result: "not_run" });
     } finally {
       tx.add({ type: "workroom_closed", ...((await rooms.close(key, "delivered")) ?? { instance: room.instance, why: "delivered", destroyed: null, tries: 0 }) });
     }
     tx.add({ type: "checks", termsHash, instance: room.instance, results, ...(why ? { why } : {}) });
+  }
+
+  /** `work`, or LateForChecks once `at` (unix seconds) comes first, looked at each second. */
+  async function startedBy(at: number, work: () => Promise<void>) {
+    let timer: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => (timer = setInterval(() => now() >= at && reject(new LateForChecks()), 1_000)));
+    try {
+      await Promise.race([work(), late]);
+    } finally {
+      clearInterval(timer);
+    }
   }
 
   /** Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery. */
@@ -976,9 +1012,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const files = archive?.type === "archive" && archive.sha256 !== null ? { size: archive.size, sha256: archive.sha256, entries: archive.entries, skipped: archive.skipped } : null;
     const part: WorkroomPart = { record: RECORD, reported: REPORTED, files, filesNote: archive?.type === "archive" && archive.overLimit ? overCap(shell.archiveMax) : null };
     if (!terms.checks?.length) return part;
-    const results = ran?.type === "checks" ? ran.results.map((r) => ({ position: r.position, pass: r.pass })) : terms.checks.map((_, n) => ({ position: n + 1, pass: null }));
+    const results = ran?.type === "checks" ? ran.results.map((r) => ({ position: r.position, result: r.result })) : terms.checks.map((_, n) => ({ position: n + 1, result: "not_run" as const }));
     const why = ran?.type === "checks" ? (ran.why ?? null) : "The desk could not run them.";
-    const note = why === null ? null : results.every((r) => r.pass === null) ? checksNotRun(why) : someNotRun(why);
+    // A stopped check's reason is the whole note; otherwise it follows what could not be run.
+    const note = why === null ? null : results.some((r) => r.result === "stopped") ? why : results.every((r) => r.result === "not_run") ? checksNotRun(why) : someNotRun(why);
     return { ...part, checks: { evidence: EVIDENCE, results, note } };
   }
 

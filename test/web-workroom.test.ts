@@ -10,7 +10,7 @@ import { canonical } from "@shippedcalls/sdk";
 import type { WorkroomPart } from "../src/envelope.ts";
 import { termsOf, twoStep } from "../src/quote.ts";
 import { transcript } from "../src/transcript.ts";
-import { EVIDENCE, INPUT_BYTES_MAX, RECORD, REPORTED, someNotRun } from "../src/workroom/wording.ts";
+import { EVIDENCE, INPUT_BYTES_MAX, RECORD, REPORTED, SIGNATURE_HEADER, stoppedWhile } from "../src/workroom/wording.ts";
 import { buildOf, emptyBuild, problemsOf, readyToQuote, requestOf, restoreBuild, sameRequest, stepOf, type Build } from "../web/console.ts";
 import { fieldOf } from "../web/hire.ts";
 import { addInputs, checksProblem, filesFor, inputsProblem, nameProblem, readFiles, repick, unheld } from "../web/workroom.ts";
@@ -167,14 +167,23 @@ const DIGEST = `(() => {
   Object.defineProperty(globalThis.crypto, "subtle", { value: { digest }, configurable: true });
 })();`;
 
-/** A page with every request it makes to the desk in order. With `offer` false, the desk says it offers no workrooms. */
+/**
+ * A page with every request it makes to the desk's API in order, the signature header each one carried, and each time
+ * it fetched the workroom module. With `offer` false, the desk says it offers no workrooms.
+ */
 async function roomPage(page: Page, { offer = true }: { offer?: boolean } = {}) {
   await page.exposeBinding("__sha256", (_source, b64: string) => createHash("sha256").update(Buffer.from(b64, "base64")).digest("base64"));
   await page.addInitScript(DIGEST);
   const requests: string[] = [];
+  const signed: { request: string; signature: string | undefined }[] = [];
+  const modules: string[] = [];
   page.on("request", (r) => {
     const url = new URL(r.url());
-    if (url.host === "desk.test" && url.pathname.startsWith("/v1/")) requests.push(`${r.method()} ${url.pathname}`);
+    if (url.host !== "desk.test") return;
+    if (/^\/web\/workroom\.[A-Z0-9]+\.js$/.test(url.pathname)) modules.push(url.pathname);
+    if (!url.pathname.startsWith("/v1/")) return;
+    requests.push(`${r.method()} ${url.pathname}`);
+    if (/\/inputs(\/|$)/.test(url.pathname)) signed.push({ request: `${r.method()} ${url.pathname}`, signature: r.headers()[SIGNATURE_HEADER] });
   });
   if (!offer) {
     await page.route(`${DESK}/v1/config`, async (route) => {
@@ -182,7 +191,7 @@ async function roomPage(page: Page, { offer = true }: { offer?: boolean } = {}) 
       await route.fulfill({ json: { ...served, takesWork: true, workroom: false } });
     });
   }
-  return requests;
+  return Object.assign(requests, { signed, modules });
 }
 
 /** The bytes of each file the desk holds for a quote, in the order its terms list them. */
@@ -198,11 +207,16 @@ async function held(quoteId: string, count: number) {
 
 const ROWS = "id,amount\n1,10\n2,\n3,30\n";
 const NOTES = "# Notes\n\nDrop rows with no amount.\n";
-const CHECKS = ["test -s /work/out/clean.csv", "python3 /in/check.py /work/out/clean.csv", "diff /in/expected.csv /work/out/clean.csv"];
+const CHECKS = ["test -s /work/out/clean.csv", "python3 /in/check.py /work/out/clean.csv", "diff /in/expected.csv /work/out/clean.csv", "wc -l /work/out/clean.csv"];
+/** What a stopped check says beside it, in the report and in step one. */
+const STOPPED = "The workroom stopped while this check ran. It neither passed nor failed.";
+/** Why the checks after the third were not run: its workroom stopped while it ran. */
+const WHY = stoppedWhile(3, true);
 
 /**
  * Stores a workroom job's report as its worker would: the record of the workroom, the archive and the checks, and the
- * report's workroom part. Returns the archive's bytes.
+ * report's workroom part. The first check passed, the second failed, the third's workroom stopped while it ran, and the
+ * fourth was not run. Returns the archive's bytes.
  */
 async function deliverRoom(taskId: string) {
   const task = world.store.tasks.get(taskId)!;
@@ -220,8 +234,8 @@ async function deliverRoom(taskId: string) {
     tx.add({ type: "archive", instance: "room-1", size: tar.length, sha256: sha(tar), entries: 3, skipped: 1 });
     const out = { bytes: 3, sha256: sha("ok\n"), cut: false, head: "ok\n", headSha256: sha("ok\n"), tail: "", tailSha256: sha("") };
     const none = { ...out, bytes: 0, sha256: sha(""), head: "", headSha256: sha("") };
-    tx.add({ type: "checks", termsHash: quote.terms_hash, instance: "room-2", results: [{ position: 1, command: CHECKS[0]!, pass: true, exit: 0, stdout: out, stderr: none }, { position: 2, command: CHECKS[1]!, pass: false, exit: 1, stdout: none, stderr: out }, { position: 3, command: CHECKS[2]!, pass: null }], why: "The checks ran out of time." });
-    const workroom: WorkroomPart = { record: RECORD, reported: REPORTED, files: { size: tar.length, sha256: sha(tar), entries: 3, skipped: 1 }, filesNote: null, checks: { evidence: EVIDENCE, results: [{ position: 1, pass: true }, { position: 2, pass: false }, { position: 3, pass: null }], note: someNotRun("The checks ran out of time.") } };
+    tx.add({ type: "checks", termsHash: quote.terms_hash, instance: "room-2", results: [{ position: 1, command: CHECKS[0]!, result: "passed", exit: 0, stdout: out, stderr: none }, { position: 2, command: CHECKS[1]!, result: "failed", exit: 1, stdout: none, stderr: out }, { position: 3, command: CHECKS[2]!, result: "stopped" }, { position: 4, command: CHECKS[3]!, result: "not_run" }], why: WHY });
+    const workroom: WorkroomPart = { record: RECORD, reported: REPORTED, files: { size: tar.length, sha256: sha(tar), entries: 3, skipped: 1 }, filesNote: null, checks: { evidence: EVIDENCE, results: [{ position: 1, result: "passed" }, { position: 2, result: "failed" }, { position: 3, result: "stopped" }, { position: 4, result: "not_run" }], note: WHY } };
     const deliverable = { format: "shipped-agents/deliverable/v1", heading: `Delivered for ${task.client}`, taskId, product: task.product, agentId: task.agent_id, agentWallet: terms.agentWallet, client: task.client, engagementId: task.engagement_id, jobId: task.job_id, termsHash: quote.terms_hash, summary: "Clean rows in /work/out/clean.csv.", body: "# Result\n\nThe clean rows are in clean.csv.", stuck: [], payments: [], transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: Math.floor(Date.now() / 1000), workroom };
     const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
     tx.add({ type: "deliver", deliverable: deliverableHash });
@@ -241,32 +255,38 @@ async function deliverRoom(taskId: string) {
   }
 }
 
-it("the workroom choice shows only where the desk offers it, and turning it on keeps the hire to its parties", async () => {
+it("the workroom choice shows only where the desk offers it, its fields load only once it is chosen, and choosing it keeps the brief and report unpublished", async () => {
   const plain = await world.open();
-  await roomPage(plain.page, { offer: false });
+  const none = await roomPage(plain.page, { offer: false });
   await plain.page.goto(`${DESK}/hire#product=job`);
   await heading(plain.page, "Hire an agent for a job");
   await openStep(plain.page, "brief");
   await plain.page.getByLabel("Brief", { exact: true }).waitFor();
   assert.equal(await plain.page.getByLabel("Have the agent work in a workroom").count(), 0);
   assert.equal(await plain.page.getByText("Workroom", { exact: true }).count(), 0);
+  assert.deepEqual(none.modules, [], "a desk without workrooms never loads the workroom module");
   await plain.context.close();
 
   const { page, problems, context } = await world.open();
-  await roomPage(page);
+  const { modules } = await roomPage(page);
   await fillRun(page);
+  await page.getByLabel("Have the agent work in a workroom").waitFor();
+  await page.getByText("With a workroom, the run's brief and report are never published. They are shown to you, and the agent works from them, so the public choice under Terms is off.").waitFor();
+  assert.deepEqual(modules, [], "the choice is in the app; the fields behind it are not loaded until it is made");
   await page.getByLabel("Have the agent work in a workroom").check();
   await page.getByRole("button", { name: "Choose files" }).waitFor();
+  assert.equal(modules.length, 1);
   assert.equal(await page.getByRole("button", { name: "Add an acceptance check" }).count(), 0, "a run takes no checks");
   await openStep(page, "terms");
   assert.equal(await page.getByRole("radio", { name: /Anyone with its link/ }).isDisabled(), true);
   assert.equal(await page.getByRole("radio", { name: /Only you/ }).isChecked(), true);
-  await page.getByText("A run with a workroom is for you only.").waitFor();
+  await page.getByText("With a workroom, the brief and the report are never published. To publish them, turn the workroom off under Brief.").waitFor();
+  assert.equal(modules.length, 1, "loaded once per page");
   assert.deepEqual(problems, []);
   await context.close();
 });
 
-it("a workroom job: the files' sizes and sha256 and the checks reach the quote, the files go up before the accept, and step one and the report show the workroom", async () => {
+it("a workroom job: the files' sizes and sha256 and the checks reach the quote, the files go up signed before the accept, and step one and the report show the workroom with a stopped check as its own state", async () => {
   const wallet = await world.wallet({ usdgUnits: 50_000_000n });
   const { page, problems, context } = await world.open({ wallet });
   const requests = await roomPage(page);
@@ -289,7 +309,7 @@ it("a workroom job: the files' sizes and sha256 and the checks reach the quote, 
 
   const part = JSON.parse(world.store.quotes.get(quoteId)!.private!) as { inputs: unknown; checks: unknown; evidence: string };
   assert.deepEqual(part.inputs, [file("rows.csv", ROWS), file("notes.md", NOTES)]);
-  assert.deepEqual(part.checks, [{ command: CHECKS[0], timeoutSeconds: 300 }, { command: CHECKS[1], timeoutSeconds: 60 }, { command: CHECKS[2], timeoutSeconds: 300 }]);
+  assert.deepEqual(part.checks, [{ command: CHECKS[0], timeoutSeconds: 300 }, { command: CHECKS[1], timeoutSeconds: 60 }, { command: CHECKS[2], timeoutSeconds: 300 }, { command: CHECKS[3], timeoutSeconds: 300 }]);
   assert.equal(part.evidence, EVIDENCE);
   const review = (await page.locator("#step-review-body").textContent()) ?? "";
   assert.match(review, /rows\.csv, 23 bytes/);
@@ -303,7 +323,18 @@ it("a workroom job: the files' sizes and sha256 and the checks reach the quote, 
   assert.deepEqual(await held(quoteId, 2), [ROWS, NOTES]);
   const accepted = requests.indexOf(`POST /v1/quotes/${quoteId}/accept`);
   assert.ok(accepted > requests.indexOf(`PUT /v1/quotes/${quoteId}/inputs/notes.md`) && accepted > requests.indexOf(`PUT /v1/quotes/${quoteId}/inputs/rows.csv`), requests.join("\n"));
-  await page.getByText("2 files from you, 3 acceptance checks").waitFor();
+  // Every upload, and the question before them of which files the desk holds, carries the signature over the quote.
+  const signature = world.store.tasks.get(id)!.signature!.toLowerCase();
+  assert.deepEqual(requests.signed.map((r) => r.request), [`GET /v1/quotes/${quoteId}/inputs`, `PUT /v1/quotes/${quoteId}/inputs/rows.csv`, `PUT /v1/quotes/${quoteId}/inputs/notes.md`]);
+  for (const r of requests.signed) assert.equal(r.signature?.toLowerCase(), signature, r.request);
+  // The desk takes no upload without it, or with another signature, and says nothing of the quote either way.
+  const put = (headers: Record<string, string>) => world.fetcher()(`${DESK}/v1/quotes/${quoteId}/inputs/rows.csv`, { method: "PUT", headers, body: ROWS });
+  for (const headers of [{}, { [SIGNATURE_HEADER]: `0x${"11".repeat(65)}` }] as Record<string, string>[]) {
+    const refused = await put(headers);
+    assert.equal(refused.status, 404);
+    assert.equal(((await refused.json()) as { error: string }).error, "not_found");
+  }
+  await page.getByText("2 files from you, 4 acceptance checks").waitFor();
 
   const tar = await deliverRoom(id);
   await page.getByRole("link", { name: "Read step one" }).click({ timeout: 20_000 });
@@ -315,8 +346,13 @@ it("a workroom job: the files' sizes and sha256 and the checks reach the quote, 
   assert.match(one, /Commands the agent ran1/);
   assert.match(one, /Check 1Passed/);
   assert.match(one, /Check 2Failed/);
-  assert.match(one, /Check 3Not run/);
+  assert.match(one, /Check 3Stopped/);
+  assert.match(one, /Check 4Not run/);
   assert.ok(one.includes(CHECKS[1]!), "the client's browser holds the terms, so each check shows its command");
+  const third = stepOne.locator(".checks li").nth(2);
+  assert.equal(await third.getAttribute("data-status"), "stopped");
+  assert.ok(((await third.textContent()) ?? "").includes(STOPPED), "a stopped check says what stopping means");
+  assert.equal(await stepOne.getByText(STOPPED).count(), 1, "and only the stopped check says it");
 
   world.store.tasks.update(id, { released_at: Math.floor(Date.now() / 1000) });
   await page.goto(`${DESK}/tasks/${id}/report`);
@@ -324,10 +360,12 @@ it("a workroom job: the files' sizes and sha256 and the checks reach the quote, 
   await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
   const room = page.locator("#workroom-head").locator("..");
   const shown = (await room.textContent()) ?? "";
-  for (const sentence of [RECORD, REPORTED, EVIDENCE, someNotRun("The checks ran out of time.")]) assert.ok(shown.includes(sentence), sentence);
+  for (const sentence of [RECORD, REPORTED, EVIDENCE, WHY, STOPPED]) assert.ok(shown.includes(sentence), sentence);
   assert.match(shown, /3 files and folders from \/work\/out, 1\.5 KiB as one tar archive/);
   assert.match(shown, /1 link or special file was left out/);
-  assert.deepEqual(await room.locator(".checks li").evaluateAll((items) => items.map((li) => li.getAttribute("data-status"))), ["passed", "failed", "not checked"]);
+  assert.deepEqual(await room.locator(".checks li").evaluateAll((items) => items.map((li) => li.getAttribute("data-status"))), ["passed", "failed", "stopped", "not checked"]);
+  assert.deepEqual(await room.locator(".checks .check-status").allTextContents(), ["Passed", "Failed", "Stopped", "Not run"]);
+  assert.equal(await room.locator('.checks li[data-status="stopped"]').getByText(STOPPED).count(), 1);
 
   const saving = page.waitForEvent("download");
   await room.getByRole("button", { name: "Download the files" }).click();
@@ -339,7 +377,7 @@ it("a workroom job: the files' sizes and sha256 and the checks reach the quote, 
   await context.close();
 });
 
-it("a workroom run resumed after a reload asks for its files again, takes only the ones the quote lists, and sends them before paying", async () => {
+it("a workroom run reloaded before it is signed asks for every file again, takes only the ones the quote lists, and sends them before paying", async () => {
   const wallet = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, problems, context } = await world.open({ wallet });
   const requests = await roomPage(page);
@@ -350,20 +388,107 @@ it("a workroom run resumed after a reload asks for its files again, takes only t
   const quoteId = await getQuote(page);
 
   await page.reload();
-  await page.getByText("Pick rows.csv again").waitFor({ timeout: 20_000 });
+  await page.getByText("Pick rows.csv again", { exact: true }).waitFor({ timeout: 20_000 });
   assert.equal(await page.getByRole("button", { name: "Review what you sign" }).isDisabled(), true);
+  await page.getByText("Pick rows.csv again to continue. Nothing is signed or sent until you do.").waitFor();
+  assert.ok(!requests.includes(`GET /v1/quotes/${quoteId}/inputs`), "without a signature the page cannot ask the desk, so it asks for every file the quote lists");
   await page.locator("#c-repick").setInputFiles([{ name: "rows.csv", mimeType: "text/csv", buffer: Buffer.from("id,amount\n") }]);
   await page.getByText("rows.csv is not a file this quote lists.", { exact: false }).waitFor();
   assert.equal(await page.getByRole("button", { name: "Review what you sign" }).isDisabled(), true);
   await page.locator("#c-repick").setInputFiles([{ name: "rows-copy.csv", mimeType: "text/csv", buffer: Buffer.from(ROWS) }]);
   await page.getByRole("button", { name: "Review what you sign" }).and(page.locator(":enabled")).waitFor();
-  assert.equal(await page.getByText("Pick rows.csv again").count(), 0);
+  assert.equal(await page.getByText("Pick rows.csv again", { exact: true }).count(), 0);
 
   await reviewAndSign(page);
   await taskId(page);
   assert.deepEqual(await held(quoteId, 1), [ROWS], "sent under the name the quote lists");
   const paid = requests.findIndex((r) => r === `POST /v1/quotes/${quoteId}/pay`);
   assert.ok(paid > requests.indexOf(`PUT /v1/quotes/${quoteId}/inputs/rows.csv`), requests.join("\n"));
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a workroom job reloaded after its signature asks only for the files the desk does not have yet, and sends only those", async () => {
+  const wallet = await world.wallet({ usdgUnits: 50_000_000n });
+  const { page, problems, context } = await world.open({ wallet });
+  const requests = await roomPage(page);
+  await fillJob(page, { title: "Clean the rows again", brief: "Clean the rows in /in/rows.csv as notes.md says, and write them to /work/out/clean.csv." });
+  await openStep(page, "brief");
+  await page.getByLabel("Have the agent work in a workroom").check();
+  await page.locator("#c-inputs-pick").setInputFiles([
+    { name: "rows.csv", mimeType: "text/csv", buffer: Buffer.from(ROWS) },
+    { name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(NOTES) },
+  ]);
+  await page.getByText("/in/notes.md").waitFor();
+  const quoteId = await getQuote(page);
+
+  // The connection drops whenever notes.md goes up, through the client's own retries: the engagement is signed and
+  // rows.csv is at the desk.
+  const notes = `${DESK}/v1/quotes/${quoteId}/inputs/notes.md`;
+  await page.route(notes, (route) => route.abort());
+  await reviewAndSign(page);
+  await page.getByText("The desk could not be reached").waitFor({ timeout: 30_000 });
+  await page.unroute(notes);
+  assert.deepEqual(world.files!.missing(quoteId), ["notes.md"]);
+
+  const before = requests.length;
+  await page.reload();
+  const review = page.locator("#step-review-body");
+  await review.getByText("Pick notes.md again", { exact: true }).waitFor({ timeout: 20_000 });
+  assert.ok(requests.slice(before).includes(`GET /v1/quotes/${quoteId}/inputs`), "the page asked the desk which files it holds");
+  await review.getByText("The desk already has rows.csv.", { exact: false }).waitFor();
+  await review.getByText("Pick notes.md again to continue. Nothing is sent until you do.").waitFor();
+  assert.equal(await review.getByText("Pick rows.csv again", { exact: true }).count(), 0);
+  const go = review.getByRole("button", { name: "Continue" });
+  assert.equal(await go.isDisabled(), true);
+  await page.locator("#c-repick").setInputFiles([{ name: "notes.md", mimeType: "text/markdown", buffer: Buffer.from(NOTES) }]);
+  await go.and(page.locator(":enabled")).waitFor();
+  await go.click();
+
+  const id = await taskId(page);
+  assert.deepEqual(world.files!.missing(quoteId), []);
+  assert.deepEqual(await held(quoteId, 2), [ROWS, NOTES]);
+  const after = requests.slice(before);
+  assert.deepEqual(after.filter((r) => r.startsWith("PUT ")), [`PUT /v1/quotes/${quoteId}/inputs/notes.md`], after.join("\n"));
+  assert.ok(after.indexOf(`PUT /v1/quotes/${quoteId}/inputs/notes.md`) < after.indexOf(`POST /v1/quotes/${quoteId}/accept`), after.join("\n"));
+  const signature = world.store.tasks.get(id)!.signature!.toLowerCase();
+  for (const r of requests.signed) assert.equal(r.signature?.toLowerCase(), signature, r.request);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a workroom run whose files all reached the desk asks for none after a reload, and goes on to the payment", async () => {
+  const wallet = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet });
+  const requests = await roomPage(page);
+  await fillRun(page);
+  await page.getByLabel("Have the agent work in a workroom").check();
+  await page.locator("#c-inputs-pick").setInputFiles([{ name: "rows.csv", mimeType: "text/csv", buffer: Buffer.from(ROWS) }]);
+  await page.getByText("/in/rows.csv").waitFor();
+  const quoteId = await getQuote(page);
+
+  // The connection drops whenever the payment is asked for: the engagement is signed and the file is at the desk.
+  const pay = `${DESK}/v1/quotes/${quoteId}/pay`;
+  await page.route(pay, (route) => route.abort());
+  await reviewAndSign(page);
+  await page.getByText("The desk could not be reached").waitFor({ timeout: 30_000 });
+  await page.unroute(pay);
+  assert.deepEqual(world.files!.missing(quoteId), []);
+
+  const [before, loads] = [requests.length, requests.modules.length];
+  await page.reload();
+  const review = page.locator("#step-review-body");
+  const go = review.getByRole("button", { name: "Continue" });
+  await go.and(page.locator(":enabled")).waitFor({ timeout: 20_000 });
+  assert.ok(requests.slice(before).includes(`GET /v1/quotes/${quoteId}/inputs`), "the page asked the desk which files it holds");
+  assert.equal(await review.getByText(/^Pick .+ again/).count(), 0, "and asks for none");
+  assert.equal(requests.modules.length, loads, "with nothing to pick, the workroom module is not loaded");
+  await go.click();
+
+  await taskId(page);
+  const after = requests.slice(before);
+  assert.deepEqual(after.filter((r) => r.startsWith("PUT ")), [], after.join("\n"));
+  assert.ok(after.includes(`POST /v1/quotes/${quoteId}/pay`), after.join("\n"));
   assert.deepEqual(problems, []);
   await context.close();
 });

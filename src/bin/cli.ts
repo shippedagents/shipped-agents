@@ -15,6 +15,7 @@ import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
 import { shown } from "../hostile.ts";
 import type { WorkroomPart } from "../envelope.ts";
+import type { CheckResult } from "../lines.ts";
 import { sizeText } from "../workroom/wording.ts";
 
 /** Exit codes, as `--help` lists them. */
@@ -468,14 +469,17 @@ function printReport(io: Io, result: ReportResult) {
   io.out(`\n${verdictLine(task.id, verdict)}`);
 }
 
-function printWorkroom(io: Io, w: WorkroomPart, taskId: string) {
+/** How a check ended, as the CLI prints it. */
+const CHECK_WORDS: Record<CheckResult, string> = { passed: "passed", failed: "failed", stopped: "stopped (its workroom stopped while it ran)", not_run: "not run" };
+
+export function printWorkroom(io: Pick<Io, "out">, w: WorkroomPart, taskId: string) {
   io.out(`Workroom\n  ${w.record}\n  ${w.reported}`);
   if (w.files) io.out(`  Files: ${w.files.entries} ${w.files.entries === 1 ? "entry" : "entries"}, ${sizeText(w.files.size)}, sha256 ${w.files.sha256}. Save them with ${CLI} report ${taskId} --files <file.tar>.`);
   else if (!w.filesNote) io.out("  Files: none delivered.");
   if (w.filesNote) io.out(`  ${w.filesNote}`);
   if (w.checks) {
     io.out(`\nAcceptance checks\n  ${w.checks.evidence}`);
-    for (const r of w.checks.results) io.out(`  ${String(r.position).padStart(2)}  ${r.pass === null ? "not run" : r.pass ? "passed" : "failed"}`);
+    for (const r of w.checks.results) io.out(`  ${String(r.position).padStart(2)}  ${CHECK_WORDS[r.result]}`);
     if (w.checks.note) io.out(`  ${w.checks.note}`);
   }
   io.out("");
@@ -511,7 +515,7 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
     if (d.workroom) {
       const w = d.workroom;
       io.out(`\nWorkroom: ${w.commands} ${w.commands === 1 ? "command" : "commands"} in ${w.workrooms} ${w.workrooms === 1 ? "workroom" : "workrooms"}; files ${w.archive ? `delivered (salted hash ${w.archive})` : "none delivered"}.`);
-      for (const c of w.checks) io.out(`  Check ${c.position}: ${c.pass === null ? "not run" : c.pass ? "passed" : "failed"}  command ${c.command}${c.output ? `  output ${c.output}` : ""}`);
+      for (const c of w.checks) io.out(`  Check ${c.position}: ${CHECK_WORDS[c.result]}  command ${c.command}${c.output ? `  output ${c.output}` : ""}`);
     }
     io.out("");
   }

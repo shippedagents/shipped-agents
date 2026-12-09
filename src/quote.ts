@@ -3,7 +3,7 @@ import { getAddress, keccak256, stringToBytes, toHex, type Address, type Hash, t
 import { z } from "zod";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { checksSchema, inputsSchema, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
-import { EVIDENCE } from "./workroom/wording.ts";
+import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
 import { caip10, USDG } from "./chain.ts";
 import { priceFloor, usdgText } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
@@ -18,6 +18,8 @@ const MAX_LEAD = 14 * DAY;
 export const SEAT_DAYS = 30;
 /** The least time a job quote leaves to accept it, open the job and fund it before its agent stops taking it. */
 const FUND_WINDOW = 600;
+/** The most one delivery's files may take on any desk: what a quote assumes when it is not told the desk's own limit. */
+const ARCHIVE_MAX = 256 * 1024 * 1024;
 
 export const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "Expected an address: 0x and 40 hex characters.").transform((v) => getAddress(v));
 
@@ -49,7 +51,7 @@ const workroom = z
 /** The client's files for the workroom: listed in the private terms, uploaded before the accept. */
 const inputs = inputsSchema
   .optional()
-  .describe("Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name} before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.");
+  .describe("Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.");
 /** A job's acceptance checks: run by the desk on the delivered files, evidence for the reviewer. */
 const checks = checksSchema
   .optional()
@@ -334,7 +336,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; figure?: { seed: string; version: number } | null }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -342,9 +344,15 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   const bill: Bill | null = request.product === "seat" ? (ctx.seat?.bill ?? { fee: price.toString(), usage: null, total: price.toString() }) : null;
   let deadline: number | null = null;
   let end: number;
+  // A job's acceptance checks run after its work and before its deadline, so they push the time to fund it earlier.
+  const checksTime = request.product === "job" && request.workroom === true && request.checks?.length ? checksSeconds(request.checks, (request.inputs ?? []).reduce((sum, f) => sum + f.size, 0), ctx.archiveMax ?? ARCHIVE_MAX) : 0;
   if (request.product === "job") {
     if (request.deadline < now + MIN_JOB_LEAD || request.deadline > now + MAX_LEAD) throw new QuoteError("bad_deadline", "A job is due between one hour and fourteen days from now.");
-    if (request.deadline - config.minWorkSeconds < now + FUND_WINDOW) throw new QuoteError("bad_deadline", `A job is due at least ${Math.ceil((config.minWorkSeconds + FUND_WINDOW) / 60)} minutes from now, so it can be funded in time for the agent to take it.`);
+    if (request.deadline - config.minWorkSeconds - checksTime < now + FUND_WINDOW) {
+      const lead = Math.ceil((config.minWorkSeconds + checksTime + FUND_WINDOW) / 60);
+      if (checksTime) throw new QuoteError("bad_deadline", `A job with these acceptance checks is due at least ${lead} minutes from now. The checks may take up to ${Math.ceil(checksTime / 60)} minutes after the agent's work and before the deadline, and the job has to be funded in time for the agent to work before them.`);
+      throw new QuoteError("bad_deadline", `A job is due at least ${lead} minutes from now, so it can be funded in time for the agent to take it.`);
+    }
     // A job is delivered in two steps, and its reviewer rules on step one, which a reviewer reads with a signed request.
     // Shipped's council does not sign one yet: it would rule on nothing, and the agent would lose its bond.
     if (request.reviewer === "council" && !config.councilReadsStepOne) throw new QuoteError("council_unavailable", COUNCIL_UNAVAILABLE);
@@ -395,7 +403,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
-    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds } : null,
+    review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds - checksTime } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,
     ...(bill ? { bill: { fee: bill.fee, usage: bill.usage ? { due: bill.usage.due } : null, total: bill.total }, renews: ctx.seat?.renews ?? null } : {}),

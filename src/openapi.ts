@@ -49,7 +49,7 @@ export interface Route {
   summary: string;
   tag: "hire" | "tasks" | "seats" | "catalog" | "record" | "operations" | "operator";
   /** `seat`: the holder's read proof. Actions on a seat carry their signature in the body instead. */
-  auth?: "wallet" | "seat" | "operator" | "x402" | "webhook";
+  auth?: "wallet" | "seat" | "operator" | "x402" | "webhook" | "engagement";
   /** The signature covers an X-Wallet-Nonce, which the desk takes once. */
   nonce?: true;
   /** A seat read that an open read session (X-Seat-Session) answers in place of a read proof. */
@@ -265,18 +265,32 @@ export const ROUTES: Route[] = [
   {
     method: "put",
     path: "/v1/quotes/:id/inputs/:name",
-    summary: "Upload one of the files a workroom quote's private terms list, by the name they give it, before you accept or pay. The desk reads no more than the size the terms name, checks the size and sha256 as it reads, and keeps the file sealed until the hire's work is over; a quote that lapses unaccepted loses its files. No signature: only the bytes whose hash the terms name are taken, and your signature on the terms covers that hash. A file already stored answers at once. A wallet holds at most 256 MiB of files across its quotes not yet accepted.",
+    summary: "Upload one of the files a workroom quote's private terms list, by the name they give it, before you accept or pay, with the signature you made over the quote. The desk checks the signature before it reads any of the body, reads no more than the size the terms name, checks the size and sha256 as it reads, and keeps the file sealed until the hire's work is over; a quote that lapses unaccepted loses its files. A file has a minute, and a second a MiB, to arrive. A file already stored answers at once. A wallet holds at most 256 MiB of files across its quotes not yet accepted.",
     tag: "hire",
+    auth: "engagement",
     params: { id: uuid, name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/) },
     bytes: "The file's bytes, exactly; Content-Length, when sent, must be the size the terms name.",
     responses: {
       201: { description: "Stored, or stored already.", schema: z.strictObject({ name: z.string(), size: z.number().int(), sha256: z.string(), stored: z.literal(true) }) },
       400: problem("The quote's terms name no files (no_inputs)."),
-      404: problem("No quote has that id, or its terms name no file by that name (not_in_terms)."),
+      404: problem("On a desk that offers no workroom, no_workrooms. Otherwise, without the client's signature over the quote, the same not_found for every request; with it, the terms name no file by that name (not_in_terms)."),
+      408: problem("The file did not arrive in its time, a minute and a second a MiB (upload_too_slow). Nothing was kept; upload it again."),
       409: problem("The hire is accepted, so its files are fixed (quote_used), or this file is being uploaded already (uploading)."),
       410: problem("The quote expired."),
       422: problem("The bytes are not the file the terms name: another size, or another sha256 (file_mismatch); nothing was kept. Or this wallet already has 256 MiB of files on quotes not yet accepted (wallet_files_full)."),
       507: problem("No room for this file now (no_room). Nothing was kept; try again later."),
+    },
+  },
+  {
+    method: "get",
+    path: "/v1/quotes/:id/inputs",
+    summary: "Which of a workroom quote's files the desk holds, asked with the signature the client made over the quote: a hire picked up again sends only the rest.",
+    tag: "hire",
+    auth: "engagement",
+    params: { id: uuid },
+    responses: {
+      200: { description: "Each file the terms list, and whether the desk holds it.", schema: z.strictObject({ inputs: z.array(z.strictObject({ name: z.string(), size: z.number().int(), sha256: z.string(), received: z.boolean() })) }) },
+      404: problem("On a desk that offers no workroom, no_workrooms. Otherwise, without the client's signature over the quote, the same not_found for every request."),
     },
   },
   {
@@ -355,6 +369,7 @@ const SECURITY = {
   seat: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by the wallet that holds the seat over \"Shipped Agents\\nRead seat {agentId}\\nDesk {publicUrl}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At, or as wallet, at and signature in the query. Good for five minutes. Actions on a seat are signed in the body instead: personal_sign over \"Shipped Agents seat {agentId}\\nDesk {publicUrl}\\n{at}\\n{content hash}\", each signature used once." },
   operator: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by a wallet in SA_OPERATORS over six lines: \"Shipped Agents operator\", the desk, the method and path, the time, a nonce and the body's SHA-256, as the authentication reference gives them. Each signature works once, within a minute." },
   x402: { type: "apiKey", in: "header", name: "PAYMENT-SIGNATURE", description: "An x402 v2 exact payment in USDG." },
+  engagement: { type: "apiKey", in: "header", name: "x-engagement-signature", description: "The client's EIP-712 engagement signature over a workroom quote, the one it sends to accept or pay. Without it, or with any other, every request gets the same 404 not_found." },
   webhook: { type: "apiKey", in: "header", name: "svix-signature", description: "The mail provider's signature, HMAC-SHA256 under SA_EMAIL_WEBHOOK_SECRET. Resend signs with Svix (svix-id, svix-timestamp, svix-signature); Mailgun with x-mailgun-timestamp and x-mailgun-signature on a forwarded message, or signature in the JSON body of an event." },
 };
 

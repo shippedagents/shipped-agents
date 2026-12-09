@@ -9,9 +9,9 @@ import { chainName, dateTime, short, span, usdg } from "../format.ts";
 import { href } from "../routes.ts";
 import { quoteLeft } from "../task.ts";
 import { listOf } from "../verdict.ts";
-import { Addr, Button, Disclosure, Notice, ProblemNotice, Raw, useNow, type LabelField } from "../ui.tsx";
+import { Addr, Button, Disclosure, Loading, Notice, ProblemNotice, Raw, useNow, type LabelField } from "../ui.tsx";
 import { shown as withWords, type Shown } from "../types.ts";
-import { filesFor, unheld, type InputFile } from "../workroom.ts";
+import { filesFor, namesOf, unheld, type InputFile } from "../workroom.ts";
 import { Repick, roomFields, sendStep } from "./workroom.tsx";
 
 // One hire from its quote to the task: the terms in words, what the wallet will be asked, the checks, the review of
@@ -156,8 +156,15 @@ export interface Flow {
   spent: boolean;
   resuming: boolean;
   wrongWallet: boolean;
-  /** A workroom hire's files this page no longer holds, as after a reload: picked again before it goes on. */
+  /**
+   * A workroom hire's files this page no longer holds and the desk does not have yet, as after a reload: picked again
+   * before it goes on. Before the engagement is signed the desk cannot be asked, so that is every file the page lacks.
+   */
   missing: InputFile[];
+  /** The files the desk said it holds already, which the page does not ask for again. */
+  atDesk: InputFile[];
+  /** The page is asking the desk which files it holds. */
+  asking: boolean;
   /** Picked again: the page reads what it holds. */
   repicked: () => void;
   /** The files are on their way to the desk. */
@@ -169,7 +176,7 @@ export interface Flow {
  * task page, as it always has.
  */
 export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { onDone?: (result: HireResult) => void; onChange?: (hire: Hire, phase: Phase, error: unknown) => void; beforePay?: (hire: Hire) => Promise<void> } = {}): Flow {
-  const { saved, session, onChain, connect, navigate, onConfirm } = useApp();
+  const { saved, session, anon, onChain, connect, navigate, onConfirm } = useApp();
   const [hire, setHire] = useState<Hire>(initial);
   const [phase, setPhase] = useState<Phase>("terms");
   const [pending, setPending] = useState<Flow["pending"]>(null);
@@ -177,6 +184,7 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
   const [error, setError] = useState<unknown>(null);
   const [step, setStep] = useState<Progress["step"] | null>(null);
   const [, setPicked] = useState(0);
+  const [desk, setDesk] = useState<{ signature: string; held: string[] } | null>(null);
   const flow = useRef<AbortController | null>(null);
   const now = useNow();
 
@@ -203,14 +211,31 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
   const spent = Boolean(hire.signature) && error !== null && problemOf(error).kind === "expired";
   const inputs = terms.inputs ?? [];
   // Once the task is recorded, the files are with the desk and the hire needs them no more.
-  const missing = hire.taskId ? [] : unheld(inputs);
+  const lacking = hire.taskId ? [] : unheld(inputs);
+  // With the signature, the desk says which files it has, and only the rest are picked again.
+  const ask = hire.signature && lacking.length > 0 ? hire.signature : null;
+  useEffect(() => {
+    if (!ask || desk?.signature === ask) return;
+    let live = true;
+    anon.heldInputs(hire.quote.quoteId, ask).then(
+      (list) => live && setDesk({ signature: ask, held: list.filter((f) => f.received).map((f) => f.name) }),
+      // A desk that cannot say is sent every file again; it takes each once.
+      () => live && setDesk({ signature: ask, held: [] }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [hire.quote.quoteId, ask]);
+  const asking = ask !== null && desk?.signature !== ask;
+  const atDesk = desk !== null && desk.signature === hire.signature ? inputs.filter((f) => desk.held.includes(f.name)) : [];
+  const missing = asking ? [] : lacking.filter((f) => !atDesk.includes(f));
 
   async function start() {
     if (!session) {
       await connect();
       return;
     }
-    if (missing.length) return;
+    if (missing.length || asking) return;
     setError(null);
     setStep(null);
     setLog([]);
@@ -282,6 +307,8 @@ export function useHireFlow(initial: Hire, { onDone, onChange, beforePay }: { on
     resuming: Boolean(hire.signature) && !hire.taskId && !spent,
     wrongWallet: Boolean(session && session.account !== hire.request.client),
     missing,
+    atDesk,
+    asking,
     repicked: () => setPicked((n) => n + 1),
     sending: step === "uploading",
   };
@@ -295,7 +322,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
   const { wallet, onChain, config, connect, wallets, settings } = useApp();
   const [switching, setSwitching] = useState(false);
   const [switchError, setSwitchError] = useState<unknown>(null);
-  const { hire, phase, pending, log, error, start, answer, expired, spent, resuming, wrongWallet, missing, repicked, sending } = flow;
+  const { hire, phase, pending, log, error, start, answer, expired, spent, resuming, wrongWallet, missing, atDesk, asking, repicked, sending } = flow;
   const terms = withWords(hire.quote.terms, hire.quote.private);
   const steps = signSteps(terms, config.till ?? null, chainName(config.chainId));
   const changed = error instanceof Error && (error.message === "account_changed" || error.message === "chain_changed");
@@ -317,7 +344,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
       ) : phase === "checking" || phase === "signing" ? (
         <section class="stack" aria-live="polite">
           <Notice tone="gold" title={phase === "checking" ? "Checking the quote" : sending ? "Sending your files" : "Waiting on your wallet and the desk"}>
-            <p>{phase === "checking" ? "The quote is checked against what you asked for, the terms the desk serves and the desk's published settings." : sending ? "Keep this page open until every file is sent. If it closes, open the quote again and pick the same files to continue." : "Confirm each request in your wallet. Keep this page open; if it closes, open the quote again and it continues."}</p>
+            <p>{phase === "checking" ? "The quote is checked against what you asked for, the terms the desk serves and the desk's published settings." : sending ? "Keep this page open until every file is sent. If it closes, open the quote again: it asks only for the files the desk does not have yet." : "Confirm each request in your wallet. Keep this page open; if it closes, open the quote again and it continues."}</p>
           </Notice>
           {log.length > 0 && (
             <ol class="progress-log">
@@ -362,7 +389,8 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
               <p>Signing happens on {chainName(config.chainId)}, chain {config.chainId}. If your wallet does not know it yet, it asks to add it with the public RPC.</p>
             </Notice>
           ) : null}
-          {!expired && !spent && missing.length > 0 && <Repick listed={terms.inputs ?? []} missing={missing} onPicked={repicked} />}
+          {!expired && !spent && asking && <Loading what="Checking which of your files the desk has" />}
+          {!expired && !spent && missing.length > 0 && <Repick listed={terms.inputs ?? []} missing={missing} atDesk={atDesk} onPicked={repicked} />}
           {headingLevel === 2 ? <h2 class="visually-hidden">What happens next</h2> : <h3 class="visually-hidden">What happens next</h3>}
           <ol class="sign-steps">
             {steps.map((s, i) => (
@@ -375,7 +403,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
           {!spent && (
             <>
               <div class="btn-row">
-                <Button kind="solid" size="lg" onClick={start} disabled={expired || wrongWallet || (Boolean(wallet.account) && !onChain) || missing.length > 0}>
+                <Button kind="solid" size="lg" onClick={start} disabled={expired || wrongWallet || (Boolean(wallet.account) && !onChain) || missing.length > 0 || asking}>
                   {!wallet.account ? "Connect wallet" : resuming ? "Continue" : "Review what you sign"}
                 </Button>
                 {!hire.signature && (
@@ -384,7 +412,7 @@ export function HireFlowBody({ flow, onAskAgain, onEdit = onAskAgain, headingLev
                   </Button>
                 )}
               </div>
-              <p class="field-hint">{missing.length > 0 ? "Pick your files again to continue. Nothing is signed or sent until you do." : resuming ? "Continuing sends the saved signature again; the desk recognises it and nothing is charged twice." : "Reviewing runs the checks first. Your wallet asks nothing until you choose to sign."}</p>
+              <p class="field-hint">{missing.length > 0 ? `Pick ${namesOf(missing)} again to continue. Nothing is ${hire.signature ? "" : "signed or "}sent until you do.` : resuming ? "Continuing sends the saved signature again; the desk recognises it and nothing is charged twice." : "Reviewing runs the checks first. Your wallet asks nothing until you choose to sign."}</p>
             </>
           )}
         </section>

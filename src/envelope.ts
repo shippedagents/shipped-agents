@@ -1,6 +1,6 @@
 import { keccak256, stringToBytes, type Address, type Hash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
-import { verifyLines, type Line } from "./lines.ts";
+import { verifyLines, type CheckResult, type Line } from "./lines.ts";
 
 /** The deliverable as the client and anyone they share it with can read it. Its hash is what goes on the Shipped job. */
 export interface Deliverable {
@@ -36,7 +36,7 @@ export interface WorkroomPart {
   /** Why the files are not attached, when the agent left some that could not be. */
   filesNote: string | null;
   /** A job's acceptance checks, each by its place in the terms (passed, failed, or null when not run), and what they decide. */
-  checks?: { evidence: string; results: { position: number; pass: boolean | null }[]; note: string | null };
+  checks?: { evidence: string; results: { position: number; result: CheckResult }[]; note: string | null };
 }
 
 /**

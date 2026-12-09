@@ -1,6 +1,6 @@
 import { concat, keccak256, stringToBytes, stringToHex, type Hash, type Hex } from "viem";
 import { canonical } from "@shippedcalls/sdk";
-import type { Line } from "./lines.ts";
+import type { CheckResult, Line } from "./lines.ts";
 
 /**
  * Step one of a two-step delivery: what a job's reviewer reads before ruling, and what its hash on the job binds.
@@ -92,7 +92,7 @@ export interface WorkroomStep {
   commands: number;
   workrooms: number;
   archive: Hash | null;
-  checks: { position: number; pass: boolean | null; command: Hash; output: Hash | null }[];
+  checks: { position: number; result: CheckResult; command: Hash; output: Hash | null }[];
 }
 
 /**
@@ -208,7 +208,7 @@ export function workroomStepOf(report: ReportLike): WorkroomStep {
       ran?.type === "checks"
         ? ran.results.map((r) => ({
             position: r.position,
-            pass: r.pass,
+            result: r.result,
             command: salted(report.salt, stringToHex(r.command)),
             output: r.stdout && r.stderr ? salted(report.salt, `0x${r.stdout.sha256}${r.stderr.sha256}`) : null,
           }))

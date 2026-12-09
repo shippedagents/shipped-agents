@@ -54,11 +54,17 @@ export interface KeptStream {
   tailSha256: string;
 }
 
-/** One acceptance check in the record. It passed when it exited 0 in its time and was not killed. */
+/**
+ * How an acceptance check ended. It passed when it exited 0 in its time and was not killed, and failed otherwise; it
+ * stopped when its workroom stopped while it ran; it was not run when it never started.
+ */
+export type CheckResult = "passed" | "failed" | "stopped" | "not_run";
+
+/** One acceptance check in the record. */
 export interface CheckRecord {
   position: number;
   command: string;
-  pass: boolean | null;
+  result: CheckResult;
   exit?: number | null;
   signal?: string | null;
   timedOut?: boolean;

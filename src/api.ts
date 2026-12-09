@@ -8,7 +8,7 @@ import { COUNCIL } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
-import { partyOf, READ_WINDOW, verifier, type OperatorAuth } from "./access.ts";
+import { partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
 import { INVITE_REFUSED } from "./invites.ts";
 import { inviteMessage, isInviteCode } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
@@ -227,7 +227,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const allowed = cors({
     origin: config.corsOrigins.includes("*") ? "*" : config.corsOrigins,
     allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
-    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-wallet", "x-wallet-at", "x-wallet-nonce", "x-wallet-signature", "x-seat-session", "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
+    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-engagement-signature", "x-wallet", "x-wallet-at", "x-wallet-nonce", "x-wallet-signature", "x-seat-session", "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
     exposeHeaders: ["payment-required", "payment-response", "x-payment-response", "x-request-id", "retry-after"],
     maxAge: 600,
   });
@@ -256,10 +256,20 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return c.json({ ok: true as const, ...(await mail.receive(await c.req.text(), c.req.raw.headers)) });
   });
   // A workroom hire's file may be up to 255 MiB, so it is taken here, before the limit every other request has.
-  if (files) mountInputs(app, files);
-  else app.put("/v1/quotes/:id/inputs/:name", () => {
-    throw new DeskError(404, "no_workrooms", "This desk runs no workrooms, so it takes no files.");
-  });
+  if (files) {
+    mountInputs(app, files, async (quote, signature) => {
+      const row = store.quotes.get(quote);
+      if (!row) return false;
+      const message = messageFromJson(row.message);
+      return signedEngagement(reads, message.client, engagementTypedData(config.chainId, desk.registry, message), signature as Hex);
+    });
+  } else {
+    const none = () => {
+      throw new DeskError(404, "no_workrooms", "This desk runs no workrooms, so it takes no files.");
+    };
+    app.put("/v1/quotes/:id/inputs/:name", none);
+    app.get("/v1/quotes/:id/inputs", none);
+  }
   // Answered before any of the upload is read: a running desk never restores over its own data.
   app.post("/v1/ops/restore", () => {
     throw new DeskError(409, "not_empty", "This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory.");
@@ -357,7 +367,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   // A scripted desk takes work without a model key: its script does the work.
   app.get("/v1/config", (c) => {
     const view = publicView(config);
-    return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null, paused: Boolean(ops.pause?.state()), till: getAddress(till.address) }));
+    return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null, ...(files ? { workroomArchiveMax: files.archiveMax } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address) }));
   });
 
   // Redeeming an invite code: the wallet signs the code, the desk and the time, and is invited if the code holds. Every

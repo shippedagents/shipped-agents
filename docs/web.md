@@ -202,8 +202,9 @@ node ops/build-web.ts --audit      # bundle bytes by package
 ```
 
 The build is esbuild 0.28.2 bundling `web/main.tsx` (Preact 11.2.0, JSX) and `web/styles.css` with the client, viem
-and the x402 libraries, and `web/figure3d/` with three.js as a module of its own. Output: `app.<hash>.js`,
-`styles.<hash>.css`, `figure3d.<hash>.js`, the five fonts and the icon under content hashes,
+and the x402 libraries, `web/figure3d/` with three.js as a module of its own, and the workroom's parts
+(`web/pages/workroom-parts.tsx`) as another. Output: `app.<hash>.js`, `styles.<hash>.css`, `figure3d.<hash>.js`,
+`workroom.<hash>.js`, the five fonts and the icon under content hashes,
 `index.html` with subresource integrity on the script and the stylesheet, a brotli and a gzip copy of each text file,
 and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
 
@@ -217,16 +218,19 @@ The skill checker in `src/skills/check.ts` runs in the page unchanged, through t
 the parts of `node:crypto`, `node:path` and `node:fs` it touches. `test/web-state.test.ts` holds each shim to Node's
 own answers and the packed bundle to the CLI's.
 
-The first load is the script and the stylesheet: about 1,026,600 and 40,457 bytes, 251,633 and 7,686 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,068,032 bytes, 260,096 with brotli, and fails the build past it; the
-figure loads later, so it may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
+The first load is the script and the stylesheet: about 1,061,400 and 40,900 bytes, 260,600 and 7,750 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,103,872 bytes, 269,312 with brotli, and fails the build past it; the
+figure and the workroom's parts load later, so they may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
 in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps
 about 190 KB out of the script. Two more parts of zod are left out, with stand-ins that throw if called, which keeps
 another 44 KB out: its schema compiler, which needs eval (the page's policy refuses it, and `web/zod.ts` sets
-`jitless`), and its JSON Schema reader, which nothing in the app calls. The pages are not split out of the script: the
-browser checks the script the page names against its hash, and a page split off into a file of its own would load
-unchecked. The fonts are 450 KB (190 KB brotli).
+`jitless`), and its JSON Schema reader, which nothing in the app calls. The pages are not split out of the script, with one
+exception: the browser checks the script the page names against its hash, and a page split off into a file of its own
+would load unchecked unless the app names its hash. The workroom's parts (the files and checks form, re-picking files
+after a reload, the report's workroom section and step one's) are that exception: `workroom.<hash>.js`, about 9 KB,
+3 KB with brotli, loaded with its sha384 the first time a page shows one of them, as the figure is. It imports nothing:
+the app hands it Preact and the helpers it uses, so it carries no second copy of either. The fonts are 450 KB (190 KB brotli).
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The
 copyright notices and the licence are in `web/fonts/OFL.txt`.

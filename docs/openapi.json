@@ -501,6 +501,12 @@
                       "description": "Whether this desk offers workrooms: a job or run with workroom: true, the client's files and a job's acceptance checks. A desk without them refuses such a quote.",
                       "type": "boolean"
                     },
+                    "workroomArchiveMax": {
+                      "description": "On a desk that offers workrooms, the most one delivery's files may be, in bytes. A job's acceptance checks run after its work and before its deadline: the sum of their timeouts, a minute to open their workroom and a second a MiB of the client's files and of this, which moves the job's fund-by time that much earlier.",
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
                     "seats": {
                       "type": "object",
                       "properties": {
@@ -706,7 +712,7 @@
                         "const": true
                       },
                       "inputs": {
-                        "description": "Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name} before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.",
+                        "description": "Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.",
                         "maxItems": 20,
                         "type": "array",
                         "items": {
@@ -833,7 +839,7 @@
                         "const": true
                       },
                       "inputs": {
-                        "description": "Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name} before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.",
+                        "description": "Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.",
                         "maxItems": 20,
                         "type": "array",
                         "items": {
@@ -13237,9 +13243,14 @@
     },
     "/v1/quotes/{id}/inputs/{name}": {
       "put": {
-        "summary": "Upload one of the files a workroom quote's private terms list, by the name they give it, before you accept or pay. The desk reads no more than the size the terms name, checks the size and sha256 as it reads, and keeps the file sealed until the hire's work is over; a quote that lapses unaccepted loses its files. No signature: only the bytes whose hash the terms name are taken, and your signature on the terms covers that hash. A file already stored answers at once. A wallet holds at most 256 MiB of files across its quotes not yet accepted.",
+        "summary": "Upload one of the files a workroom quote's private terms list, by the name they give it, before you accept or pay, with the signature you made over the quote. The desk checks the signature before it reads any of the body, reads no more than the size the terms name, checks the size and sha256 as it reads, and keeps the file sealed until the hire's work is over; a quote that lapses unaccepted loses its files. A file has a minute, and a second a MiB, to arrive. A file already stored answers at once. A wallet holds at most 256 MiB of files across its quotes not yet accepted.",
         "tags": [
           "hire"
+        ],
+        "security": [
+          {
+            "engagement": []
+          }
         ],
         "parameters": [
           {
@@ -13320,7 +13331,17 @@
             }
           },
           "404": {
-            "description": "No quote has that id, or its terms name no file by that name (not_in_terms).",
+            "description": "On a desk that offers no workroom, no_workrooms. Otherwise, without the client's signature over the quote, the same not_found for every request; with it, the terms name no file by that name (not_in_terms).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The file did not arrive in its time, a minute and a second a MiB (upload_too_slow). Nothing was kept; upload it again.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13391,6 +13412,118 @@
           },
           "507": {
             "description": "No room for this file now (no_room). Nothing was kept; try again later.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/quotes/{id}/inputs": {
+      "get": {
+        "summary": "Which of a workroom quote's files the desk holds, asked with the signature the client made over the quote: a hire picked up again sends only the rest.",
+        "tags": [
+          "hire"
+        ],
+        "security": [
+          {
+            "engagement": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Each file the terms list, and whether the desk holds it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "inputs": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "size": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "sha256": {
+                            "type": "string"
+                          },
+                          "received": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "size",
+                          "sha256",
+                          "received"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "inputs"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "On a desk that offers no workroom, no_workrooms. Otherwise, without the client's signature over the quote, the same not_found for every request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
             "content": {
               "application/json": {
                 "schema": {
@@ -20940,6 +21073,12 @@
         "name": "PAYMENT-SIGNATURE",
         "description": "An x402 v2 exact payment in USDG."
       },
+      "engagement": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "x-engagement-signature",
+        "description": "The client's EIP-712 engagement signature over a workroom quote, the one it sends to accept or pay. Without it, or with any other, every request gets the same 404 not_found."
+      },
       "webhook": {
         "type": "apiKey",
         "in": "header",
@@ -22341,7 +22480,7 @@
                 "const": true
               },
               "inputs": {
-                "description": "Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name} before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.",
+                "description": "Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.",
                 "maxItems": 20,
                 "type": "array",
                 "items": {
@@ -22468,7 +22607,7 @@
                 "const": true
               },
               "inputs": {
-                "description": "Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name} before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.",
+                "description": "Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.",
                 "maxItems": 20,
                 "type": "array",
                 "items": {
