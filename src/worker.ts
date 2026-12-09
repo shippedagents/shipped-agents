@@ -959,7 +959,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     let deliverable = task.deliverable ? (JSON.parse(task.deliverable) as Deliverable) : null;
     if (!deliverable) {
       // Nothing is being sent for this task any more, so whatever is still open can be settled from the chain first.
-      for (const open of book.payments((e) => e.scope === scope && e.kind === "payment").filter((p) => p.status === "pending" || p.status === "sent")) {
+      for (const open of book.payments((e) => e.scope === scope && e.kind === "payment").filter((p) => p.status === "pending" || p.status === "sent" || p.status === "used")) {
         await resolve(chains.reads, book, open, agent.account.address).catch((error: Error) => log(`task ${task.id}: could not resolve payment ${open.seq}: ${error.message.slice(0, 160)}`, "warn"));
       }
       deliverable = buildDeliverable(task, agent, book, tx);
@@ -1270,7 +1270,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   async function reconcile() {
     for (const agent of pool.all()) {
       const book = books(agent.id);
-      const open = book.payments((e) => e.kind === "payment" && e.agentId === agent.row.agent_id).filter((p) => p.status === "pending" || p.status === "sent");
+      const open = book.payments((e) => e.kind === "payment" && e.agentId === agent.row.agent_id).filter((p) => p.status === "pending" || p.status === "sent" || p.status === "used");
       for (const payment of open) {
         const taskId = payment.scope.replace(/^task:/, "");
         if (inflight.has(taskId)) continue;

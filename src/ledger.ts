@@ -48,9 +48,11 @@ export interface CardRef {
 
 /**
  * What left the enclave for a payment: a transaction (with its nonce, so a restart can tell whether it can still land),
- * or an EIP-3009 authorization a seller submits (with the seller's transaction once it names one).
+ * or an EIP-3009 authorization a seller submits (with the seller's transaction once it names one). `used`: the chain
+ * shows the authorization used and the transaction is not found yet; `seen` at the latest block, which a reorganisation
+ * can still undo, or `final` at a block no reorganisation will change, past the authorization's expiry.
  */
-export type Sent = { tx: Hash; nonce?: number } | { authorization: { nonce: Hash; validBefore: number }; tx?: Hash };
+export type Sent = { tx: Hash; nonce?: number } | { authorization: { nonce: Hash; validBefore: number }; tx?: Hash; used?: "seen" | "final" };
 
 type Body =
   | ({ type: "authorized" } & Omit<Authorization, "amount"> & { amount: string })
@@ -60,7 +62,8 @@ type Body =
 
 export type Entry = Body & { seq: number; at: number; prev: Hash; hash: Hash };
 export type Authorized = Entry & { type: "authorized" };
-export type Status = "pending" | "sent" | "settled" | "failed";
+/** `used`: the chain shows a signed authorization used, so the money moved, and the transaction is not found yet. */
+export type Status = "pending" | "sent" | "used" | "settled" | "failed";
 
 /** Caps are counted over a rolling day, so spending the full cap either side of midnight is not possible. */
 export const DAY = 86_400;
@@ -299,7 +302,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     const left = sent ? sentOf(sent) : null;
     if (end?.type === "settled") return { status: "settled", tx: end.tx, sent: left, reason: null };
     if (end?.type === "failed") return { status: "failed", tx: left?.tx ?? null, sent: left, reason: end.reason };
-    return { status: sent ? "sent" : "pending", tx: left?.tx ?? null, sent: left, reason: null };
+    return { status: left && "authorization" in left && left.used ? "used" : sent ? "sent" : "pending", tx: left?.tx ?? null, sent: left, reason: null };
   }
 
   return {

@@ -68,7 +68,7 @@ A job quoted under the current terms is delivered in two steps. When the agent d
 what the reviewer rules on:
 
 - `outcome`: what came of the work, read by the desk from the record and never from the agent's words: `onTime`
-  (delivered by the deadline, or null when the terms name none), `settled` (the settled payments, summed per asset
+  (delivered by the deadline, or null when the terms name none), `settled` (the settled payments, with those the chain shows used whose transaction is not found yet, summed per asset
   on each chain, with how many there were) and, when the agent paid for any request over x402, `paidCalls` (how many
   it paid for, and how many of those the server then answered with a success status). With no paid request the record
   cannot say which worked, so `paidCalls` is left out;

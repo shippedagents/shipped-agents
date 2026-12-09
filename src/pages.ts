@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import type { Context, Hono } from "hono";
 import { getAddress, isAddress, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import type { ProductDetail } from "./catalog.ts";
-import { openRecord, type CheckpointRow, type PublicRecord, type RecordPayment } from "./checkpoints.ts";
+import { openRecord, type CheckpointRow, type PaymentStatus, type PublicRecord, type RecordPayment } from "./checkpoints.ts";
 import { chainRegistry, type Registry } from "./chains.ts";
 import { undirected } from "./client/text.ts";
 import type { Config } from "./config.ts";
@@ -22,6 +22,9 @@ import type { AgentRow, Store } from "./store.ts";
 const INSPECT_TTL = 60_000;
 const QUOTE_RETRY = 600_000;
 /** How long Intel's verdict on a quote stands, in seconds: its TCB data changes when Intel publishes new collateral. */
+/** A payment as the public pages show it: paid once its money moved, the chain having shown it settled or used. */
+export const shownStatus = (status: PaymentStatus): "paid" | "pending" => (status === "settled" || status === "used" ? "paid" : "pending");
+
 export const VERDICT_TTL = 86_400;
 const FETCH_RETRY = 600_000;
 const PRODUCT_ROWS = 25;
@@ -465,7 +468,7 @@ export function pages(options: PagesOptions) {
       payee: p.payee,
       amount: { value: p.amount, chainId: p.chainId, asset: p.asset, display: display(BigInt(p.amount), p.chainId, p.asset) },
       client: p.client,
-      status: p.status === "settled" ? "paid" : "pending",
+      status: shownStatus(p.status),
       tx: p.tx,
       txUrl: p.status === "settled" ? txUrlOf(p.chainId, p.tx) : null,
       agentId: p.agentId,

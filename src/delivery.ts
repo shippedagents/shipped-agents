@@ -102,7 +102,7 @@ export interface WorkroomStep {
 export interface Outcome {
   /** Delivered by the deadline the terms name; null when they name none. */
   onTime: boolean | null;
-  /** The settled payments, summed per asset on each chain. */
+  /** The settled payments, and those the chain shows used whose transaction is not found yet, summed per asset on each chain. */
   settled: { chainId: number; asset: string; amount: string; payments: number }[];
   /**
    * Of the requests the agent paid for over x402, how many the server then answered with a success status, read from
@@ -175,7 +175,9 @@ export function sectionsOf(report: ReportLike): Record<Section, unknown[]> {
 export function outcomeOf(report: ReportLike, deadline: number | null): Outcome {
   const d = report.deliverable;
   const settled = new Map<string, { chainId: number; asset: string; amount: bigint; payments: number }>();
-  for (const p of d.payments.filter((p) => p.status === "settled")) {
+  // A payment the chain shows used moved its money, though its transaction is not found yet. Reports made before the
+  // status existed hold none, so their outcome is the one their step one showed.
+  for (const p of d.payments.filter((p) => p.status === "settled" || p.status === "used")) {
     const key = `${p.chainId}:${p.asset.toLowerCase()}`;
     const sum = settled.get(key) ?? { chainId: p.chainId, asset: p.asset, amount: 0n, payments: 0 };
     settled.set(key, { ...sum, amount: sum.amount + BigInt(p.amount), payments: sum.payments + 1 });

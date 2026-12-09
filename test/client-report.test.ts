@@ -215,3 +215,14 @@ test("the client core imports nothing that needs Node, so it runs in a browser",
   assert.ok(seen.size > 5, "the walk found the client's modules");
   assert.deepEqual([...bare].filter((spec) => !allowed.has(spec)), [], "imports the browser cannot load");
 });
+
+test("a payment still open when the report was made is said as it stood: collected, handed to the seller, or not yet signed", async () => {
+  const payment = (status: string) => ({ mark: "earned", product: null, chainId: 4663, amount: "1000", asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", to: "0x00000000000000000000000000000000000000b1", via: null, purpose: "x", tx: null, status });
+  const report = { deliverable: { payments: [payment("used"), payment("sent"), payment("pending"), payment("settled")], engagementId: null, jobId: null, agentId: "1" } } as unknown as Report;
+  const { warnings } = await chainChecks("", "", report, "public", { reads: {} as never, chainId: 4663, registry: "0x0000000000000000000000000000000000000000" });
+  assert.deepEqual(warnings, [
+    "A payment of 1000 to 0x00000000000000000000000000000000000000b1 was collected: the chain showed its authorization used, and its transaction was not found yet when the report was made.",
+    "A payment of 1000 to 0x00000000000000000000000000000000000000b1 was signed and handed to the seller, not yet used when the report was made.",
+    "A payment of 1000 to 0x00000000000000000000000000000000000000b1 was authorized and not yet signed when the report was made.",
+  ]);
+});

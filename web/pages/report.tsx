@@ -17,7 +17,7 @@ import { WorkroomReport, WorkroomStepOne } from "./workroom.tsx";
 type Payment = Omit<NonNullable<ReportResult["report"]>["deliverable"]["payments"][number], "purpose"> & { purpose?: string };
 
 const LABELS: Record<string, string> = { earned: "Earned", commissioned: "Commissioned" };
-const STATUS: Record<string, string> = { settled: "Settled", pending: "Pending", settlement_pending: "Settling", failed: "Failed", refused: "Refused" };
+const STATUS: Record<string, string> = { settled: "Settled", used: "Collected", pending: "Pending", settlement_pending: "Settling", failed: "Failed", refused: "Refused" };
 
 function amountOf(p: Payment) {
   if (p.asset.toLowerCase() === USDG.toLowerCase()) return usdg(p.amount);

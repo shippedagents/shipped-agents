@@ -11,6 +11,7 @@ import { getDomain } from "tldts";
 import { formatUnits, getAddress, isAddress, parseAbi, parseAbiItem, type Address, type Hash, type PublicClient } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
 import { BASE, USDC_BASE } from "../../src/chains.ts";
+import { firstLog, safeBlock } from "../../src/payments.ts";
 import type { Net } from "../../src/net.ts";
 import { writeAtomic } from "../../src/seal.ts";
 
@@ -249,8 +250,8 @@ export function payingAccount(account: PrivateKeyAccount, { ledger, terms, produ
 const AUTHORIZATION_USED = parseAbiItem("event AuthorizationUsed(address indexed authorizer, bytes32 indexed nonce)");
 const AUTHORIZATION_STATE = parseAbi(["function authorizationState(address authorizer, bytes32 nonce) view returns (bool)"]);
 
-/** Blocks searched for a payment's transaction: its authorization expires within 900 s, 450 of Base's blocks. */
-const SETTLE_SPAN = 2_000n;
+/** Blocks searched for a payment's transaction: its authorization expires within 900 s, 4,500 of Base's 0.2 s blocks. */
+const SETTLE_SPAN = 6_000n;
 /**
  * How long after an authorization expires before the ledger frees it: this machine's clock may run ahead of the chain,
  * and a public node may lag behind it.
@@ -258,25 +259,32 @@ const SETTLE_SPAN = 2_000n;
 export const EXPIRY_MARGIN = 120;
 
 /**
- * What became of each signed payment, from Base itself: the transaction that used its authorization, or, once it has
- * expired with the chain never using it, unused, when it stops counting against the total. An authorization is freed
- * only when this clock is past its expiry by the margin and the chain's own latest block is past it too, and its state
- * is read at that block: from there on it can never be used.
+ * What became of each signed payment, from Base itself. Its authorization's state, read at the chain's latest block,
+ * decides. Used: the payment is settled, with the transaction that used it when a search of the logs finds it. Unused:
+ * it stays signed until this clock is past its expiry by the margin and a block no reorganisation will change is past
+ * it too, and from there on it can never be used. A log search the endpoint refuses decides nothing.
  */
 export async function settle(ledger: PayLedger, reads: Pick<PublicClient, "getLogs" | "readContract" | "getBlock">, payer: Address, now = Math.floor(Date.now() / 1000)): Promise<Paid[]> {
   const head = await reads.getBlock({ blockTag: "latest" });
   for (const entry of ledger.entries().filter((e) => e.status === "signed")) {
-    // The block was read before the payment was signed, so its transaction can only come after it.
-    const from = BigInt(entry.block) + 1n;
-    const to = from + SETTLE_SPAN < head.number ? from + SETTLE_SPAN : head.number;
-    const [used] = await reads.getLogs({ address: USDC_BASE, event: AUTHORIZATION_USED, args: { authorizer: payer, nonce: entry.nonce }, fromBlock: from, toBlock: to });
-    if (used) {
-      ledger.update(entry.nonce, { status: "settled", tx: used.transactionHash });
+    const spent = await reads.readContract({ address: USDC_BASE, abi: AUTHORIZATION_STATE, functionName: "authorizationState", args: [payer, entry.nonce], blockNumber: head.number });
+    if (spent) {
+      const tx = await usedIn(reads, payer, entry, head.number).catch(() => null);
+      ledger.update(entry.nonce, tx ? { status: "settled", tx } : { status: "settled" });
       continue;
     }
-    if (now <= entry.validBefore + EXPIRY_MARGIN || head.timestamp <= BigInt(entry.validBefore)) continue;
-    const spent = await reads.readContract({ address: USDC_BASE, abi: AUTHORIZATION_STATE, functionName: "authorizationState", args: [payer, entry.nonce], blockNumber: head.number });
-    ledger.update(entry.nonce, spent ? { status: "settled" } : { status: "unused" });
+    if (now <= entry.validBefore + EXPIRY_MARGIN || head.timestamp < BigInt(entry.validBefore)) continue;
+    if ((await safeBlock(reads, head)).timestamp < BigInt(entry.validBefore)) continue;
+    ledger.update(entry.nonce, { status: "unused" });
   }
   return ledger.entries();
+}
+
+/** The transaction that used a payment's authorization, in the blocks after the run began, read in spans the endpoint takes. */
+async function usedIn(reads: Pick<PublicClient, "getLogs">, payer: Address, entry: Paid, head: bigint): Promise<Hash | null> {
+  // The block was read before the payment was signed, so its transaction can only come after it.
+  const from = BigInt(entry.block) + 1n;
+  const to = from + SETTLE_SPAN < head ? from + SETTLE_SPAN : head;
+  const found = await firstLog(from, to, (a, b) => reads.getLogs({ address: USDC_BASE, event: AUTHORIZATION_USED, args: { authorizer: payer, nonce: entry.nonce }, fromBlock: a, toBlock: b }), { start: 500n });
+  return found?.transactionHash ?? null;
 }
