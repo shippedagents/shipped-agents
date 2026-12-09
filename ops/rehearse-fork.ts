@@ -1894,7 +1894,7 @@ const driver: Driver = {
     return scripted.run(run);
   },
 };
-const desk = await openDesk(config, { webDir: join(dataDir, "no-web"), logger: quiet(), scripted: { driver, screen: ({ policy }) => rulesOnly(policy), net: () => partner } });
+const desk = await openDesk(config, { webDir: join(dataDir, "no-web"), logger: quiet(), scripted: { driver, screen: ({ policy, config }) => rulesOnly(policy, config.env), net: () => partner } });
 const app = desk.booted;
 const server = serve({ fetch: app.app.fetch, port: API_PORT });
 const reader = readRegistry(pub, registry);

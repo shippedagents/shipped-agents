@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig, publicView } from "../src/config.ts";
 import { emailSettings } from "../src/email.ts";
 import { workerSettings } from "../src/worker.ts";
 import { USDG } from "../src/chain.ts";
@@ -106,4 +106,20 @@ test("the grace for a payment seen after its job's fund-by time is a bounded set
   assert.equal(load({ SA_FUND_BY_GRACE_SECONDS: "120" })().fundByGrace, 120);
   assert.equal(publicView(load({ SA_FUND_BY_GRACE_SECONDS: "120" })()).fundByGrace, 120, "clients read it at /v1/config");
   for (const value of ["19", "601"]) assert.throws(load({ SA_FUND_BY_GRACE_SECONDS: value }), /^Error: SA_FUND_BY_GRACE_SECONDS is a whole number from 20 to 600\.$/, value);
+});
+
+test("a config keeps the settings it was loaded from, and no spread or JSON of it carries them", () => {
+  const env = { ...DEV_PRICES, SA_TASK_MAX_SECONDS: "600", MARKER_SETTING: "kept-out-of-copies" };
+  const config = loadConfig(env);
+  assert.equal(config.env, env, "the desk reads its other settings from here");
+  assert.equal(Object.keys(config).includes("env"), false);
+  assert.equal("env" in { ...config }, false, "a spread leaves it behind");
+  const json = JSON.stringify(config, (_key, value: unknown) => (typeof value === "bigint" ? value.toString() : value));
+  assert.equal(json.includes("kept-out-of-copies"), false, "and so does JSON");
+  assert.equal(json.includes('"env"'), false);
+  assert.equal(workerSettings(config.env).maxSeconds, 600);
+  const copy = configWith(config, { dev: true });
+  assert.equal(copy.dev, true);
+  assert.equal(copy.env, env, "configWith keeps them");
+  assert.equal(Object.keys(copy).includes("env"), false, "and keeps them out of a further copy too");
 });

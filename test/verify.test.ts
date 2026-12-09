@@ -13,7 +13,7 @@ import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { openRecord, type PublicEntry, type PublicRecord } from "../src/checkpoints.ts";
 import { chainOf, USDG } from "../src/chain.ts";
 import { nodeChecks } from "../src/client/node.ts";
-import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import { CollateralError, type Pins, type QuoteVerdict } from "../src/evidence.ts";
 import { indexer, reasonOf, shippedRecords, type Indexer } from "../src/indexer.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
@@ -147,7 +147,7 @@ before(async () => {
   served.set(`/agents/${ids.large}/evidence.json`, " ".repeat(4_000_001));
 
   dir = mkdtempSync(join(tmpdir(), "sa-record-verify-"));
-  config = { ...loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_CHAIN_ID: "31337", SA_ENGAGEMENT_REGISTRY: w.registry, SA_REVENUE_WALLET: revenue }), caps: [rule] };
+  config = configWith(loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dir, SA_CHAIN_ID: "31337", SA_ENGAGEMENT_REGISTRY: w.registry, SA_REVENUE_WALLET: revenue }), { caps: [rule] });
   store = openStore(dir);
   store.agents.add({ agent_id: ids.dev.toString(), wallet: agent.address, key_name: "agent-dev", kind: "pool", status: "active" });
   store.agents.add({ agent_id: ids.tdx.toString(), wallet: owner.address, key_name: "agent-tdx", kind: "pool", status: "active" });
@@ -264,7 +264,7 @@ test("evidence is fetched through the network guard, by the CLI and by the desk'
   const inside = await verifyAgent({ agentId: ids.inside, registry: w.registry, rpc: w.url, verifyQuote });
   assert.deepEqual(inside.failures, ["fetch"]);
   assert.match(inside.checks.find((c) => c.name === "fetch")!.detail, /127\.0\.0\.1 resolves to 127\.0\.0\.1, and it is not a public internet address\.$/);
-  const desk = (await deskVerifier({ ...config, rpc: w.url })(ids.dev.toString(), { allowUnattested: true })) as Verification;
+  const desk = (await deskVerifier(configWith(config, { rpc: w.url }))(ids.dev.toString(), { allowUnattested: true })) as Verification;
   assert.deepEqual(desk.failures, ["fetch"]);
   assert.match(desk.checks.find((c) => c.name === "fetch")!.detail, /Only https URLs are allowed\.$/);
   t.mock.method(console, "log", () => {});

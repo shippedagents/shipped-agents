@@ -26,7 +26,7 @@ import { USDG } from "../../src/chain.ts";
 import { BASE, USDC_BASE } from "../../src/chains.ts";
 import { priceOf } from "../../src/prices.ts";
 import { sameSite } from "../../src/tools.ts";
-import { certificates, FORK_USDC, heldOnBase, modelKey, runOne, type Paying, type Product, type RunCaps } from "../sweep.ts";
+import { certificates, FORK_USDC, heldOnBase, modelKey, runOne, worstCaseNanos, type Paying, type Product, type RunCaps } from "../sweep.ts";
 import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, evidenceFor, resultOf, type Attempt, type ModelApi, type Served, type StartRun } from "./combined.ts";
 import type { Line } from "../../src/lines.ts";
 import { hostOf, PANEL_ENDPOINTS, PANEL_PLANTED } from "./faulty.ts";
@@ -110,8 +110,6 @@ export const panelBrief = (s: Pick<Schedule, "endpoints">) =>
 
 /** Each start's model caps. Runs get no web search, so tokens are the whole of a start's model use. */
 export const START_CAPS: RunCaps = { turns: 40, input: 600_000, output: 40_000, seconds: 1_500, perTurn: 16_000 };
-/** The desk's default input at which a run's context is compacted: the most one turn can add past the input cap, twice over for a long tool result. */
-const COMPACT_AT = 150_000;
 /** A brief review at hiring, generously. */
 const REVIEW_NANOS = 250_000_000;
 
@@ -121,11 +119,8 @@ const pricesFor = (model: string) => {
   return price;
 };
 
-/** The most one start on `model` can cost: every input token at the cache-writing price, and one turn past each cap. */
-export function startWorstNanos(model: string, caps: RunCaps = START_CAPS): number {
-  const p = pricesFor(model);
-  return Math.round(((caps.input + 2 * COMPACT_AT) * p.write5m + (caps.output + (caps.perTurn ?? 64_000)) * p.output) * 1000) + REVIEW_NANOS;
-}
+/** The most one start on `model` can cost: a run's worst case under the start's caps, with no search, and its brief review. */
+export const startWorstNanos = (model: string, caps: RunCaps = START_CAPS) => worstCaseNanos(model, caps, 0) + REVIEW_NANOS;
 
 /** The most the combined report's model calls can cost: two calls, each with its whole prompt written to the cache. */
 export function combineWorstNanos(model: string): number {

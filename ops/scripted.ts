@@ -68,10 +68,10 @@ export function cannedSteps(prompt: string, shop: Address): Step[] {
   ];
 }
 
-/** The brief review without a model: what the rules decline is declined, and the rest is taken. */
-export function rulesOnly(policy: Policy): Screening {
-  const { margin, maxSeconds } = workerSettings();
-  const { minWorkMinutes } = screenSettings();
+/** The brief review without a model: what the rules decline is declined, and the rest is taken, by the desk's own settings. */
+export function rulesOnly(policy: Policy, env: NodeJS.ProcessEnv | undefined): Screening {
+  const { margin, maxSeconds } = workerSettings(env);
+  const { minWorkMinutes } = screenSettings(env);
   return async (terms) => {
     const declined = rules(terms, { policy, margin, maxSeconds, minWorkMinutes, now: Math.floor(Date.now() / 1000) });
     return declined ?? { decision: "take", code: "taken", reason: "The rules passed the brief; a scripted desk has no model to review it.", retryAfter: null };
@@ -98,5 +98,5 @@ export function deskLog(write: (line: string) => void = (line) => void process.s
 
 /** `openDesk`'s `scripted` option: the canned work, paying `shop`, and the rules-only review. */
 export function scriptedWork(shop: Address): NonNullable<DeskOptions["scripted"]> {
-  return { driver: scriptedDriver((prompt) => cannedSteps(prompt, shop)), screen: ({ policy }) => rulesOnly(policy) };
+  return { driver: scriptedDriver((prompt) => cannedSteps(prompt, shop)), screen: ({ policy, config }) => rulesOnly(policy, config.env) };
 }

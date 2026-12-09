@@ -13,7 +13,7 @@ import { operatorAuth } from "../src/access.ts";
 import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas, type AgentPool } from "../src/agents.ts";
 import { chainOf, USDG, type Chains, type Network } from "../src/chain.ts";
 import { BASE, chainRegistry, USDC_BASE } from "../src/chains.ts";
-import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { configWith, DEV_PRICES, loadConfig } from "../src/config.ts";
 import { DeskError } from "../src/errors.ts";
 import { batchChecksum, DESK_GAS, DESK_MIN_GAS, fundingBatches, fundingNeeds, serializeBatch, type Need } from "../src/funding.ts";
 import { books as openBooks } from "../src/ledger.ts";
@@ -235,7 +235,7 @@ test("ops funding --batch writes each chain's file after checking it against the
   const log = logger({ write: () => {} });
   /** A desk whose SA_TREASURY is `treasury` and whose /v1/config publishes `published`. */
   const deskAt = (treasury: Address | null, published: Address | null) => {
-    const cfg = { ...config(), treasury };
+    const cfg = configWith(config(), { treasury });
     const auth = operatorAuth({ db: store.db, reads: home.reads, operators: cfg.operators, desk: cfg.publicUrl });
     const app = new Hono();
     app.onError((error, c) => (error instanceof DeskError ? c.json({ error: error.code, detail: error.message }, error.status as 409) : c.json({ error: "internal", detail: error.message }, 500)));

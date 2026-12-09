@@ -36,6 +36,7 @@ import { assetOf, BASE, chainName, chainRegistry, specOf, USDC_BASE } from "../s
 import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
+import { priceOf } from "../src/prices.ts";
 import { guard, NetError, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
@@ -60,11 +61,12 @@ export interface RunCaps {
   seconds: number;
   perTurn?: number;
 }
-/** Dollars per million tokens, as src/runs.ts prices them; web search at Anthropic's ten dollars a thousand. */
-const PRICES: Record<string, { input: number; output: number }> = { "claude-opus-5-5": { input: 4, output: 20 }, "claude-fable-5-2": { input: 8, output: 40 } };
+/** Web search at Anthropic's ten dollars a thousand. Token prices come from src/prices.ts, as the desk's own. */
 const SEARCH_NANOS = 10_000_000;
-/** The most web searches one run can make: twenty a request, a request a turn. */
-const SEARCHES = CAPS.turns * 20;
+/** The input at which the sweep's desk compacts a run's context: no one turn reads much more than this. */
+const COMPACT_AT = 150_000;
+/** The most one turn may write, unless the caps hold it lower: the desk's own default. */
+const TURN_OUTPUT = 64_000;
 
 export interface Product {
   id: string;
@@ -85,11 +87,19 @@ const say = (line: string) => console.log(line);
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const dollars = (nanos: number) => (nanos / 1e9).toFixed(2);
 
-/** The worst one run on `model` can cost under CAPS: every token at the uncached price, and every search used. */
-export function worstCaseNanos(model: string): number {
-  const price = PRICES[model];
-  if (!price) throw new Error(`No price for ${model}: add it to PRICES and to src/runs.ts.`);
-  return Math.round((CAPS.input * price.input + CAPS.output * price.output) * 1000) + SEARCHES * SEARCH_NANOS;
+/**
+ * The most one run on `model` can cost under `caps`, for the sweep and the panel alike. The loop checks the caps after
+ * each turn, so a run can pass them by three turns: the one that crosses a cap, then the two final turns it is given to
+ * deliver in. Each of those three reads at most about the compaction trigger and writes at most one turn's output.
+ * Every input token is priced at the higher of the input and cache-write prices, and every turn, the two final ones
+ * included, may make `searches` web searches (twenty a request, or none for a run that has no search).
+ */
+export function worstCaseNanos(model: string, caps: RunCaps = CAPS, searches = 20): number {
+  const price = priceOf(model);
+  if (!price) throw new Error(`No price for ${model} in src/prices.ts, so its use cannot be held to the budget.`);
+  const input = caps.input + 3 * COMPACT_AT;
+  const output = caps.output + 3 * (caps.perTurn ?? TURN_OUTPUT);
+  return Math.round((input * Math.max(price.input, price.write5m) + output * price.output) * 1000) + (caps.turns + 2) * searches * SEARCH_NANOS;
 }
 
 /** The two halves of the list, by a hash of a fixed seed and each id: prompts are tuned on one and scored on the other. */
@@ -358,7 +368,9 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
       SA_TASK_MAX_INPUT_TOKENS: String(caps.input),
       SA_TASK_MAX_OUTPUT_TOKENS: String(caps.output),
       SA_TASK_MAX_SECONDS: String(caps.seconds),
-      ...(caps.perTurn ? { SA_MAX_TOKENS_PER_TURN: String(caps.perTurn) } : {}),
+      // The two settings the worst case is read from, set here so a change to the desk's defaults cannot outgrow it.
+      SA_COMPACT_AT: String(COMPACT_AT),
+      SA_MAX_TOKENS_PER_TURN: String(caps.perTurn ?? TURN_OUTPUT),
       // The rehearsal's Base, in the desk's own settings: the desk reads nothing from the process's.
       ...(paying?.mode === "fork" ? { [`SA_RPC_URL_${BASE}`]: BASE_LOCAL } : {}),
       ...(paying ? { SA_CAPS: JSON.stringify(paying.start ? paying.start.caps() : payCaps(paying.ledger.committed(), paying.limits?.get(product.id))) } : {}),
