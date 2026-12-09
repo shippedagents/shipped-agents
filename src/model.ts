@@ -21,6 +21,8 @@ export interface RunLimits {
   cutoff: number;
   /** When the model is told to wrap up: 80% of the way from the start to the cutoff, earlier by any checks' reserve. */
   wrapUpAt: number;
+  /** The time kept back before the cutoff for checking the report, which moves the last call to deliver earlier too. */
+  reserve?: number;
   deadline: number | null;
 }
 
@@ -412,7 +414,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       if (past(state.turns, l.turns, true) || past(state.input, l.inputTokens, true) || past(state.output, l.outputTokens, true)) {
         const which = past(state.turns, l.turns, true) ? `its ${plural(l.turns, "model turn")}` : past(state.input, l.inputTokens, true) ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
         goFinal(`This task has used ${which}.`);
-      } else if (l.cutoff - at <= 120) {
+      } else if (l.cutoff - at <= 120 + (l.reserve ?? 0)) {
         goFinal("This task is about to reach its cutoff.");
       } else if (at >= l.wrapUpAt) {
         const minutes = Math.max(1, Math.round((l.cutoff - at) / 60));

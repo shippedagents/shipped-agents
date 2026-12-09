@@ -24,6 +24,16 @@ export function checksReserve({ readings, rewrite }: ReportChecks): number {
 }
 
 /**
+ * The last moment a report can still be sent back: one rewrite, the readings and the margin before the cutoff. A report
+ * delivered later is taken as it is, with what fails left out, as a second attempt is.
+ */
+export const sendBackUntil = (cutoff: number, checks: ReportChecks) => cutoff - checksReserve(checks) - CUTOFF_MARGIN;
+
+/** The least work a run is given before any checks of its report: a run checked needs that and the checks' reserve. */
+export const MIN_RUN = 300;
+export const shortestRun = (checks: ReportChecks | null) => MIN_RUN + (checks ? checksReserve(checks) : 0);
+
+/**
  * When the model is told to wrap up: 80% of the way from the start to the cutoff, earlier by the checks' reserve, and
  * never before the start.
  */

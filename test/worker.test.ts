@@ -25,7 +25,7 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { CONCEDING, conceded, createWorker, finishing, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, SENT, sent, unmeasured, workerSettings, type SkillSource } from "../src/worker.ts";
-import { openRuns } from "../src/runs.ts";
+import { deliveryHash, openRuns } from "../src/runs.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { heldCard, publicDns, shownOn } from "./tool-world.ts";
 import type { CardSecret } from "../src/buy.ts";
@@ -182,7 +182,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -198,7 +198,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     products: () => [],
     hooks: extra.hooks,
     log: (m, level = "info") => logs.push(`${level} ${m}`),
-    settings: { ...workerSettings({}), workers: extra.workers ?? 4 },
+    settings: { ...workerSettings(extra.env ?? {}), workers: extra.workers ?? 4 },
     net: extra.net,
     vault: extra.vault,
     cards: extra.cards,
@@ -206,6 +206,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     gas: extra.gas,
     ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
     ...(extra.reportReadings === undefined ? {} : { reportReadings: extra.reportReadings }),
+    ...(extra.clock ? { clock: extra.clock } : {}),
   });
   return { worker, logs };
 }
@@ -1608,6 +1609,18 @@ test("no delivery fails the task, and a job is conceded once", async () => {
   assert.match(last, /"type":"end".*"stop":"failed"|"stop":"failed".*"type":"end"/);
 });
 
+test("a run's stored readings are deleted once its report is built", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  const runs = openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" });
+  runs.startReading(id, deliveryHash({ summary: "earlier" }));
+  assert.equal(runs.readings(id), 1);
+  await workerIn(w, { run: async (run) => (await deliverIn(run), { text: "", stop: "delivered", refusal: null }) }, { checkReports: false }).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.equal(runs.readings(id), 0);
+});
+
 test("a commissioned run whose report is checked is told to wrap up earlier, by the time its checks take", async () => {
   const wrapUp = async (product: "run" | "job", extra: { checkReports?: boolean; reportReadings?: number } = {}) => {
     const w = await world();
@@ -1621,6 +1634,46 @@ test("a commissioned run whose report is checked is told to wrap up earlier, by 
   assert.equal(await wrapUp("run", { reportReadings: 2 }), -420, "and two readings at their limit");
   assert.equal(await wrapUp("run", { checkReports: false }), 0, "a report nothing checks keeps the usual wrap-up");
   assert.equal(await wrapUp("job", { reportReadings: 2 }), 0, "a job's report goes to its reviewer, unchecked");
+});
+
+test("a report first delivered too late to be rewritten and checked again is taken at once, as a second attempt is", async () => {
+  const unbacked = { summary: "GET https://docs.product.test/pricing answered 200 with the price.", body: "# Steps", stuck: [] };
+  // The model ignores the wrap-up and first delivers some seconds before the cutoff; the report does not hold.
+  const deliverAt = async (beforeCutoff: number) => {
+    const w = await world();
+    agentIn(w, "1");
+    const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+    let t = 1_800_000_000;
+    const errors: string[] = [];
+    const driver: Driver = {
+      async run(run) {
+        t = run.limits!.cutoff - beforeCutoff;
+        try {
+          await run.tools.find((x) => x.name === "deliver")!.run(unbacked as never, { id: "toolu_late" });
+        } catch (error) {
+          errors.push((error as { code?: string }).code ?? "failed");
+        }
+        return { text: "", stop: errors.length ? "deadline" : "delivered", refusal: null };
+      },
+    };
+    await workerIn(w, driver, { clock: () => t }).worker.tick();
+    return { state: w.store.tasks.get(id)!.state, errors };
+  };
+  assert.deepEqual(await deliverAt(90), { state: "delivered", errors: [] }, "90 s before the cutoff there is no time for a rewrite: taken, its problems listed beside it");
+  assert.deepEqual((await deliverAt(181)).errors, ["report_not_backed"], "with a rewrite's time and the margin left, it goes back once");
+});
+
+test("with report checks on, the longest run leaves the least work and the checks' time, and a run that would start with less is not started", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  assert.throws(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_TASK_MAX_SECONDS: "400" } }), /SA_TASK_MAX_SECONDS is 400, and with report checks on a commissioned run needs at least 420: 300 seconds to work and 120 to check its report before it is taken\./);
+  assert.doesNotThrow(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_TASK_MAX_SECONDS: "400" }, checkReports: false }));
+  const t = 1_800_000_000;
+  const late = taskIn(w, "1", { product: "run", deadline: t + 900 + 400 });
+  let called = 0;
+  await workerIn(w, { run: async () => (called++, { text: "", stop: "aborted", refusal: null }) }, { clock: () => t }).worker.tick();
+  assert.equal(called, 0);
+  assert.match(w.store.tasks.get(late)!.error ?? "", /could not start with the 7 minutes it needs before its deadline: 5 to work and 2 to check its report/);
 });
 
 test("a job whose cutoff has passed is given up without calling the model", async () => {

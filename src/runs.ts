@@ -24,9 +24,12 @@ create table if not exists interim_evidence (
   uri text not null, tx text, at integer not null, primary key (task_id, n)
 );
 create table if not exists report_readings (
-  task_id text not null, delivery text not null, reading blob not null, at integer not null, primary key (task_id, delivery)
+  task_id text not null, delivery text not null, reading blob, at integer not null, primary key (task_id, delivery)
 );
 `;
+
+/** What became of a reading of a delivery, as `reading` reads it back. */
+export type StoredReading<T> = { state: "started" } | { state: "done"; result: T } | { state: "unreadable" };
 
 /** A run's conversation and counters, as checkpointed after every model turn and every tool result. */
 export interface RunState {
@@ -71,7 +74,11 @@ export interface FrozenRequest {
 
 const now = () => Math.floor(Date.now() / 1000);
 
-/** What a reading of a delivery is stored under: the delivery as the agent called deliver with it. */
+/**
+ * What a reading of a delivery is stored under: the delivery as the agent called deliver with it, not bound to the
+ * record. The same delivery made again after more requests reuses the earlier reading: a reading judges the report,
+ * and the report did not change.
+ */
 export const deliveryHash = (delivery: unknown): Hash => keccak256(stringToBytes(canonical(delivery)));
 
 /**
@@ -151,20 +158,34 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
     evidenceDocument: (taskId: string, n: number) => (db.prepare("select document from interim_evidence where task_id = ? and n = ?").get(taskId, n) as { document: string } | undefined)?.document ?? null,
     clear: (taskId: string) => set(taskId, "state", null),
     /**
-     * The reading stored for a delivery, so a restart reuses it rather than reading the same report again: an attempt
-     * whose reading was stored is never taken as unread.
+     * What became of the reading of a delivery, so a restart never reads the same report again: none was started; one
+     * was started and did not finish (a crash in the middle of it); it finished, with its result; or its stored result
+     * cannot be read back. Every one but the first counts as a reading made.
      */
-    reading<T>(taskId: string, delivery: Hash): T | null {
-      const r = db.prepare("select reading from report_readings where task_id = ? and delivery = ?").get(taskId, delivery) as { reading: Uint8Array } | undefined;
-      return r ? (JSON.parse(sealer.open(r.reading, `run:${taskId}:reading:${delivery}`).toString("utf8")) as T) : null;
+    reading<T>(taskId: string, delivery: Hash): StoredReading<T> | null {
+      const r = db.prepare("select reading from report_readings where task_id = ? and delivery = ?").get(taskId, delivery) as { reading: Uint8Array | null } | undefined;
+      if (!r) return null;
+      if (r.reading === null) return { state: "started" };
+      try {
+        return { state: "done", result: JSON.parse(sealer.open(r.reading, `run:${taskId}:reading:${delivery}`).toString("utf8")) as T };
+      } catch {
+        return { state: "unreadable" };
+      }
     },
-    /** Stores a reading of a delivery. The first stored is kept: false when one already was. */
-    storeReading(taskId: string, delivery: Hash, reading: unknown, at = now()): boolean {
+    /**
+     * Claims the reading of a delivery before the model is called, so a crash in the middle of it leaves it started, not
+     * unread. False when a reading of it was already started: it is not run again.
+     */
+    startReading: (taskId: string, delivery: Hash, at = now()) => Number(db.prepare("insert into report_readings (task_id, delivery, reading, at) values (?, ?, null, ?) on conflict do nothing").run(taskId, delivery, at).changes) === 1,
+    /** Stores the result of a reading this process started. False when there is no started reading of it to finish. */
+    storeReading(taskId: string, delivery: Hash, reading: unknown): boolean {
       const sealed = sealer.seal(Buffer.from(JSON.stringify(reading)), `run:${taskId}:reading:${delivery}`);
-      return Number(db.prepare("insert into report_readings (task_id, delivery, reading, at) values (?, ?, ?, ?) on conflict do nothing").run(taskId, delivery, sealed, at).changes) === 1;
+      return Number(db.prepare("update report_readings set reading = ? where task_id = ? and delivery = ? and reading is null").run(sealed, taskId, delivery).changes) === 1;
     },
-    /** How many of this task's deliveries were read: a report gets at most MAX_READINGS. */
+    /** How many readings of this task's deliveries were made or started: a report gets at most MAX_READINGS. */
     readings: (taskId: string) => Number((db.prepare("select count(*) as n from report_readings where task_id = ?").get(taskId) as { n: number }).n),
+    /** Deletes a task's stored readings: once its report is built nothing reads them again. */
+    forgetReadings: (taskId: string) => void db.prepare("delete from report_readings where task_id = ?").run(taskId),
     /**
      * Deletes these tasks' sealed checkpoints and deliveries with the rest of their run rows, for a seat release.
      * Without a row the worker never takes the task up again, so nothing is remembered for it afterwards.

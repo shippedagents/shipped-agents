@@ -22,7 +22,7 @@ import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
 import { memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
-import { checksReserve, wrapUpAt } from "./checkclock.ts";
+import { checksReserve, MIN_RUN, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
@@ -677,9 +677,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A job's acceptance checks run after its work and before its deadline, so the work ends early enough for all of them.
     const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax) : 0;
     const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin - checks : Infinity);
-    // A report its checks can send back needs the time to be rewritten and read again, so the wrap-up comes that much earlier.
-    const reserve = reportChecked(task, terms) ? checksReserve({ readings: reportReadings, rewrite: true }) : 0;
-    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline };
+    // A report its checks can send back needs the time to be rewritten and read again, so the wrap-up and the last call
+    // to deliver come that much earlier.
+    const reserve = reportChecked(task, terms) ? checksReserve(reportChecks) : 0;
+    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline, reserve };
   }
 
   async function work(task: TaskRow, agent: Agent) {
@@ -715,6 +716,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * sentence.
    */
   const reportChecked = (task: TaskRow, terms: Terms) => terms.product === "run" && checkReports && !roomyOf(task, terms);
+  const reportChecks = { readings: reportReadings, rewrite: true };
+  // The longest run has to leave the least work and the checks' reserve, so no checked run is told to wrap up at once.
+  if (checkReports && settings.maxSeconds < shortestRun(reportChecks)) throw new Error(`SA_TASK_MAX_SECONDS is ${settings.maxSeconds}, and with report checks on a commissioned run needs at least ${shortestRun(reportChecks)}: ${MIN_RUN} seconds to work and ${checksReserve(reportChecks)} to check its report before it is taken.`);
 
   /**
    * A job's acceptance checks as its stored private part names them, read only when that part hashes to the `private`
@@ -879,6 +883,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     const limits = limitsOf(task, terms, saved);
     if (now() >= limits.cutoff) return "The task's time ran out before the work could start.";
+    // A checked run that would start with less than the least work and its checks gets neither: the checks are not
+    // squeezed into the work.
+    const least = shortestRun(reportChecks);
+    if (!saved && reportChecked(task, terms) && limits.cutoff - limits.startedAt < least) return `The run could not start with the ${Math.ceil(least / 60)} minutes it needs before its deadline: ${MIN_RUN / 60} to work and ${Math.ceil((least - MIN_RUN) / 60)} to check its report before it is taken.`;
     // A workroom hire: never a seat, and only where the desk runs workrooms. Its workroom lives to the run's cutoff,
     // or its own limit if that comes first; a run whose workroom this process does not hold has lost its files.
     const roomy = roomyOf(task, terms);
@@ -945,7 +953,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(cards && !roomy ? { cards } : {}),
         scrub: cardScrubOf(task),
         ...(payer ? { payer } : {}),
-        ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())) } : {}),
+        ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
+        now,
       }),
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
       ...(roomy
@@ -1080,6 +1089,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const salt = twoStep(termsOf(task)) ? { salt: toHex(randomBytes(32)) } : {};
     const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...attestation, reportData: attested }, ...salt });
     if (!store.tasks.move(task.id, "working", "delivered", { report, ...(task.notice?.startsWith(FINISHING) ? { notice: null } : {}) })) return;
+    runs.forgetReadings(task.id);
     log(`task ${task.id}: delivered`);
     await afterDelivery(store.tasks.get(task.id)!, agent);
   }

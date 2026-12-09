@@ -72,7 +72,7 @@ as a child of the month's task.
 
 | Setting | Default | What it limits |
 | --- | --- | --- |
-| `SA_TASK_MAX_SECONDS` | 7,200 (two hours), at least 300 | The longest one task may run |
+| `SA_TASK_MAX_SECONDS` | 7,200 (two hours), at least 300; with report checks on, at least 300 plus the time the checks keep back (420) | The longest one task may run |
 | `SA_DEADLINE_MARGIN_SECONDS` | 900, at least 60 | How long before a job's or a commissioned run's deadline its run is cut, to leave time to post the report |
 | `SA_MIN_WORK_SECONDS` | 2,700 (an hour less `SA_DEADLINE_MARGIN_SECONDS`), more than that margin | How long before a job's deadline the client's payment has to land for the agent to take the job; the terms name the time as `review.fundBy`, and the desk quotes only deadlines at least this plus 10 minutes away |
 | `SA_WORK_ATTEMPTS` | 3, at least 1 | How often a run that keeps failing is resumed before the task fails |
@@ -103,12 +103,16 @@ deadline the agent could take, and nothing is recorded.
 At 80% of the time to its cutoff, or of any part of its budget, the agent is told to wrap up. A commissioned run whose
 report is checked before it is taken is told that much earlier as the checks need: two minutes for one rewrite of a
 report sent back, and two and a half minutes for each reading the desk makes of it, so a rewritten report can still
-be checked before the cutoff. When the budget runs out, or two minutes before the cutoff, it is told to deliver what it has, and only a delivery is accepted from then on. A run
-that ends without one fails with the reason, such as "The run used its model budget and did not deliver when asked to."
-A model response whose token counts are not whole numbers of zero or more cannot be metered: the run stops there, with
-"The run stopped because the model service reported usage the desk could not measure.", and the turn is charged a bound
-on what its request could use, which a seat's holder is not billed for. Work is resumable: a run cut off by a restart
-continues from its last checkpoint, and a tool call it was making is never repeated
+be checked before the cutoff. When the budget runs out, or two minutes before the cutoff (for a checked run, two
+minutes and that time), it is told to deliver what it has, and only a delivery is accepted from then on. A checked
+run's report delivered with less than that time and a minute left is taken as it is, with what its record does not back
+listed beside it, as a report rewritten once is, since it could not be rewritten and checked again in time. A checked
+run that would start with less than five minutes to work and that time is not started. A run that ends without one
+fails with the reason, such as "The run used its model budget and did not deliver when asked to." A model response
+whose token counts are not whole numbers of zero or more cannot be metered: the run stops there, with "The run stopped
+because the model service reported usage the desk could not measure.", and the turn is charged a bound on what its
+request could use, which a seat's holder is not billed for. Work is resumable: a run cut off by a restart continues
+from its last checkpoint, and a tool call it was making is never repeated
 ([The spend policy](spend-policy.md#the-ledger)). A transcript whose last line a crash cut short is repaired when it is
 opened again, and the run resumes. A model reply that hit the output limit has its tool calls refused with `cut_off`,
 after a restart too, since their input may be incomplete. Between failed attempts the worker waits longer each time.
