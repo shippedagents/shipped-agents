@@ -27,6 +27,7 @@ Sourcify
 stablecoins
 STATICCALL
 subresource
+subuid
 Svix
 sysinfo
 topups
