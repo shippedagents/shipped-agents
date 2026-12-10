@@ -44,17 +44,17 @@ export const LISTED = 20;
 export const READING_RULES = new Set(["RC", "RN", "RW", "RG", "RP", "RR"]);
 /** Problems in the order a send-back lists them: what is not the product's, then facts. */
 export const ordered = (problems: readonly Problem[]) => [...problems].sort((a, b) => ORDER.indexOf(a.rule) - ORDER.indexOf(b.rule));
-const WHOLE = new Set(["F1", "F2", "R1", "R2", "R3", "R4", "R5", "S2", "C1", "G1", "G2", "U1", "U2", "U3", "U4", "P2", "P4"]);
+const WHOLE = new Set(["F1", "F2", "R1", "R2", "R3", "R4", "R5", "S2", "C1", "G1", "G2", "P2", "P4"]);
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 /** Case, spaces and quote marks folded away, so `price: "$1"` in a finding meets `"price":"$1"` in an answer. */
 const fold = (text: string) => text.toLowerCase().replace(/[\s"'`‘’“”]+/g, "");
 const words = (text: string) => text.split(/\s+/).filter(Boolean);
-/** Stops inside a code span, set aside while a text is split into sentences and given back as they were. */
+/** Stops inside a code span or a quote, set aside while a text is split into sentences and given back as they were. */
 const HELD: Record<string, string> = { ".": "\uE000", "!": "\uE001", "?": "\uE002" };
 const GIVEN_BACK = Object.fromEntries(Object.entries(HELD).map(([stop, held]) => [held, stop]));
 export const sentencesOf = (text: string) =>
-  flat(text.replace(/`[^`]*`/g, (span) => span.replace(/[.!?]/g, (stop) => HELD[stop]!)))
+  flat(text.replace(/`[^`]*`|"[^"\n]*"|\u201c[^\u201d\n]*\u201d/g, (span) => span.replace(/[.!?]/g, (stop) => HELD[stop]!)))
     .split(/(?<=[.!?])\s+(?=[A-Z"“`(])/)
     .map((s) => s.replace(/[\uE000-\uE002]/g, (held) => GIVEN_BACK[held]!))
     .filter(Boolean);
@@ -83,7 +83,7 @@ const canonical = (n: string) => (n.includes(".") ? String(Number(n)) : BigInt(n
 function bytesOf(x: Exchange): string {
   const body = x.body ?? "";
   const offers = x.offers.flatMap((o) => [o.units, o.asset, o.network, o.payTo ?? "", o.scheme]);
-  return [`${x.method} ${x.url}`, safeDecode(x.url), String(x.status ?? ""), x.location ?? "", x.contentType ?? "", body, decode(body.replace(/<[^>]+>/g, " ")), x.challenge?.body ?? "", ...offers, x.paid?.units ?? ""].join("\n");
+  return [`${x.method} ${x.url}`, safeDecode(x.url), String(x.status ?? ""), x.challenge ? String(x.challenge.status) : "", x.location ?? "", x.contentType ?? "", body, decode(body.replace(/<[^>]+>/g, " ")), x.challenge?.body ?? "", ...offers, x.paid?.units ?? ""].join("\n");
 }
 
 /**
@@ -113,12 +113,12 @@ const NETWORKS: Record<string, string[]> = {
   Linea: ["eip155:59144"],
 };
 const TOKENS = /(?<![\w.])(\d+(?:\.\d+)?)\s?(USDC|USDG|USDT|EURC|PYUSD|ETH|SOL)\b/g;
-const DOLLARS = /\$\s?(\d+(?:\.\d+)?)/g;
+const DOLLARS = /\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)/g;
 const SIX_DECIMALS = new Set(["USDC", "USDG", "USDT", "EURC", "PYUSD"]);
 const URLS = /https?:\/\/[^\s<>`"'|*)]+/g;
 const STATUS = /\b(?:answered|answers|returned|returns|responded with|responds with|came back with|status(?: code)?|HTTP)\s+(?:an?\s+)?([1-5]\d\d)\b|\ba ([1-5]\d\d)\b(?=\s+(?:error|response|answer|status))/gi;
 
-const ABSENCE = /\b(?:not|no|never|missing|without|lacks?|lacking|absent|omits?|omitted|doesn't|don't|isn't|undocumented|nothing|silent)\b/i;
+const ABSENCE = /\b(?:not|no|never|missing|without|lacks?|lacking|absent|omits?|omitted|doesn't|don't|isn't|undocumented|nothing|silent)\b|\b(?:leaves?|left)(?:\s+\S+){0,3}\s+out\b/i;
 const WHOLE_DOCS = /\b(?:the|its)\s+(?:docs|documentation|site|website)\s+(?:never|do(?:es)?\s+not|don't|doesn't|(?:is|are)\s+silent)\b|\bnowhere\b|\banywhere\b/i;
 const UNDOCUMENTED = /\bnot documented\b|\bundocumented\b/i;
 /** A page named in a sentence: a quoted or capitalised title before "page", a code span, an address or a path. */
@@ -147,6 +147,7 @@ const FILLER = /\bnot a defect\b|\bworth noting\b|\bfor what it's worth\b|\bmino
 const MARKDOWN = /(?:^|\n)\s*(?:#{1,6}\s|[-*+]\s|\d+\.\s|>\s|\|)|```/;
 const REQUEST_NUMBER = /\brequests?\s+#?\d+\b/i;
 const NUMBER_WORDS: Record<string, number> = Object.fromEntries("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(" ").map((w, i) => [w, i]));
+const TIME_UNITS = /^(?:seconds|secs|minutes|mins|hours|hrs|days|weeks|months|years|milliseconds|ms)$/;
 const COUNT = new RegExp(`\\b(\\d+|${Object.keys(NUMBER_WORDS).join("|")})\\s+(?:[a-z-]+\\s+){0,2}([a-z_]+s)\\b`, "gi");
 const STOP_WORDS = new Set("a an the of to in on at for and or but is are was were be been it its this that these those with by as from not no".split(" "));
 const content = (text: string) => new Set(words(text.toLowerCase().replace(/[^a-z0-9_./-]+/g, " ")).map((w) => w.replace(/[./-]+$/, "")).filter((w) => w.length > 2 && !STOP_WORDS.has(w)));
@@ -180,10 +181,27 @@ function namedIn(sentence: string, xs: readonly Exchange[]): Exchange[] {
   return xs.filter((x) => {
     const path = safeDecode(new URL(x.url, "https://x.invalid").pathname);
     if (path.length > 1 && new RegExp(`(?<![\\w/])${escaped(path)}(?![\\w/-])`).test(sentence)) return true;
+    // A path's last segment names its request when it reads as a name, not a word ("openapi.json", "price-feed"), or is
+    // written as a path ("/plain"); never inside a URL.
+    const last = path.split("/").filter(Boolean).at(-1);
+    const bare = sentence.replace(URLS, " ");
+    if (last && last.length >= 3 && (/[._-]/.test(last) ? new RegExp(`(?<![\\w/-])${escaped(last)}(?![\\w-])`, "i") : new RegExp(`(?<![\\w/])/${escaped(last)}(?![\\w/-])`, "i")).test(bare)) return true;
+    // A page's title names it anywhere, unless the title is a common word ("API", "Docs"): then only before "page" or
+    // in quotes, so "the API then returned" names no page.
     const name = pageName(x);
-    return name !== null && name.length >= 2 && new RegExp(`\\b${escaped(name)}\\b(?:\\s+(?:and|or|nor)\\s+[\\w\\s-]{1,40})?\\s+(?:page|pages|guide|reference)\\b|"${escaped(name)}"`, "i").test(sentence);
+    if (name === null || name.length < 2) return false;
+    const title = escaped(name);
+    return new RegExp(GENERIC_TITLE.test(name) ? `(?<![\\w-])${title}\\s+(?:page|pages|guide)\\b|"${title}"` : `(?<![\\w-])${title}(?![\\w-])`, "i").test(sentence);
   });
 }
+
+const GENERIC_TITLE = /^(?:api|docs?|documentation|home|index|reference|guide|overview|start|pricing|help)$/i;
+const isHtml = (x: Exchange) => /html/i.test(x.contentType ?? "");
+/** A sentence that sets a page against an answer. */
+const CONTRASTS = /\b(?:but|while|whereas|instead)\b/i;
+/** A clause that gives a page as the one saying what follows: "the Quickstart says", "the docs promise". */
+const ATTRIBUTES = /\b(?:says?|lists?|documents?|promises?|states?|claims?|describes?)\b/i;
+const SOURCE = /\b(?:page|pages|docs|documentation|reference|guide|quickstart)\b/i;
 
 /** Each quote and code span in some sentences, with the sentence it is in; a quote cut with an ellipsis counts by its pieces. */
 function quotesIn(sentences: readonly string[]): { text: string; sentence: string }[] {
@@ -215,8 +233,11 @@ function unbackedIn(sentences: readonly string[], own: string, xs: readonly Exch
   const out: string[] = [];
   for (const q of quotesIn(sentences)) {
     if (skip(q.sentence)) continue;
+    // A quote is held to the request its sentence names. A sentence that says something is missing holds it to every
+    // cited request, not to the page said to lack it; one that names more than one, or sets a page against an answer,
+    // to all it names and every cited answer that is not a page.
     const named = namedIn(q.sentence, xs);
-    const where = evidenceOf(named.length ? named : xs);
+    const where = evidenceOf(!named.length || ABSENCE.test(ownWords(q.sentence)) ? xs : named.length > 1 || CONTRASTS.test(q.sentence) ? [...new Set([...named, ...xs.filter((x) => !isHtml(x))])] : named);
     const held = fold(where.bytes).includes(fold(q.text)) || fold(where.bytes).includes(fold(safeDecode(q.text)));
     if (!held && !(SAYS_WHOSE.test(q.sentence) && fold(where.quoted).includes(fold(q.text)))) out.push(q.text);
   }
@@ -224,13 +245,26 @@ function unbackedIn(sentences: readonly string[], own: string, xs: readonly Exch
     const url = raw.replace(/[.,;:!?]+$/, "");
     if (!found(url)) out.push(url);
   }
-  for (const m of own.matchAll(STATUS)) if (!e.statuses.has(Number(m[1] ?? m[2]))) out.push(m[0]);
+  // A status is held to what the cited requests answered; only in a clause that gives a page as saying it may that
+  // page's own text back it ("the Quickstart says this request answers 402").
+  const pages = numbersIn(xs.filter(isHtml).map(bytesOf).join("\n"));
+  // Clauses of the text's own words, quotes taken out before it is split, so a quote's full stop splits nothing.
+  for (const clause of own.split("\n").flatMap((part) => sentencesOf(part)).flatMap((sentence) => sentence.split(/[;,]|\b(?:but|while|whereas|and)\b/i))) {
+    const attributed = ATTRIBUTES.test(clause) && (SOURCE.test(clause) || namedIn(clause, xs.filter(isHtml)).length > 0);
+    for (const m of clause.matchAll(STATUS)) {
+      const code = m[1] ?? m[2]!;
+      if (!e.statuses.has(Number(code)) && !(attributed && pages.has(code))) out.push(m[0]);
+    }
+  }
   for (const m of own.matchAll(TOKENS)) {
     const [whole, n, token] = [m[0], m[1]!, m[2]!];
     if (Number(n) === 0 || numbers.has(canonical(n)) || (SIX_DECIMALS.has(token) && numbers.has(parseUnits(n, 6).toString()))) continue;
     out.push(whole);
   }
-  for (const m of own.matchAll(DOLLARS)) if (Number(m[1]) !== 0 && !amount(m[1]!)) out.push(m[0]);
+  for (const m of own.matchAll(DOLLARS)) {
+    const n = m[1]!.replace(/,/g, "");
+    if (Number(n) !== 0 && !amount(n)) out.push(m[0]);
+  }
   for (const [name, ids] of Object.entries(NETWORKS)) {
     if (!new RegExp(`\\b${name}\\b`).test(own)) continue;
     if (!new RegExp(`\\b${name}\\b`, name === "Base" ? "" : "i").test(e.bytes) && !ids.some((id) => e.bytes.includes(id))) out.push(name);
@@ -340,9 +374,10 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
 
     // F1 and R5: what it says the product's bytes hold, and what it says of the 402 itself.
     const of402 = cited.filter((x) => x.challenge || x.status === 402);
-    const about402 = (sentence: string) => /\b(?:x?402)\b/i.test(sentence) && of402.length > 0;
+    const about402 = (sentence: string) => /(?<![\w-])x?402(?![\w-])/i.test(ownWords(sentence)) && of402.length > 0;
+    const others = fold(cited.filter((x) => !of402.includes(x)).map(bytesOf).join("\n"));
     for (const q of quotesIn(sentences)) {
-      if (!about402(q.sentence)) continue;
+      if (!about402(q.sentence) || others.includes(fold(q.text))) continue;
       if (!fold(of402.map((x) => `${bytesOf(x)}\n${quotedOnly(x)}`).join("\n")).includes(fold(q.text))) add1("R5", `Finding ${k} says "${q.text.slice(0, 120)}" of the 402; request ${of402[0]!.request}'s 402 does not say it.`, `It says "${q.text.slice(0, 120)}" of the 402, which the 402 does not say.`);
     }
     for (const what of unbackedIn(sentences, own, cited, about402)) add1("F1", `Finding ${k} quotes "${what.slice(0, 120)}", which ${list} ${f.requests.length === 1 ? "does" : "do"} not say.`, `It gives "${what.slice(0, 120)}", which the requests it cites do not hold.`);
@@ -366,7 +401,7 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
       const whole = titleCovered ? null : WHOLE_DOCS.exec(sentence) ?? (UNDOCUMENTED.test(sentence) && !PAGE.test(scope) ? UNDOCUMENTED.exec(sentence) : null) ?? (ONLY_IN.test(sentence) && (scope.match(/\bpages?\b/gi) ?? []).length < 2 ? ONLY_IN.exec(sentence) : null);
       if (whole) add1("R1", `Finding ${k} says "${flat(u.text).slice(0, 120)}" of the whole docs. Name the pages it is about, or leave it out.`, `It says "${flat(u.text).slice(0, 120)}" of the docs as a whole, not of pages it names.`);
       const absent = ABSENCE.test(sentence);
-      if ((absent || WHOLE_PAGE.test(sentence)) && partial.length) add1("R2", `Finding ${k} says something is missing from ${partial[0]!.url}, which is longer than the part the record holds; that supports no claim of what the rest holds.`, "It says something is missing from an answer the record holds only in part.");
+      if ((absent || WHOLE_PAGE.test(sentence)) && partial.length && !problems.some((p) => p.rule === "R2" && p.finding === k)) add1("R2", `Finding ${k} says something is missing from ${partial[0]!.url}, which is longer than the part the record holds; that supports no claim of what the rest holds.`, "It says something is missing from an answer the record holds only in part.");
       if (absent && !cited.some((x) => (x.body ?? "").trim() !== "")) add1("R3", `Finding ${k} says something is missing and cites nothing that was read.`, "It says something is missing and cites nothing that was read.");
       const rule = RULE_FROM_ONE.exec(sentence);
       if (rule && !ruled) {
@@ -402,32 +437,39 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     else if (f.guess && textHedge && !titleHedge) add1("G1", `Finding ${k}'s title states as fact what its text calls a guess. Mark it as a guess in both, or leave the guess out.`, "Its title states as fact what its text calls a guess.");
     else if (f.guess && !hedge) add1("G2", `Finding ${k} is marked as a guess and reads as fact. Say in its title and its text that it is a guess, or leave it out.`, "It was marked as a guess and reads as fact.");
 
-    // U1 to U4: what is the run's, not the product's; never a phrase the requests it cites hold.
+    // U1 to U4: what is the run's, not the product's; never a phrase the requests it cites hold. Each leaves out only
+    // the sentence it is in.
     for (const [rule, pattern, text, why] of [
       ["U1", RUN_WALLET, () => "Leave the run's wallet out: the desk states each payment once, where its request is listed.", "It speaks of the run's own wallet."],
       ["U2", RUN_PAYMENT, () => "Leave out how the run's payment went: the desk states it from the record.", "It speaks of how the run's own payment went."],
       ["U3", RUN_READING, (s: string) => `Leave out the run's own reading and tools: "${s}".`, "It speaks of the run's own reading or tools."],
       ["U4", BRIEF, (s: string) => `"${s}" refers to the brief, which the team never saw.`, "It refers to the run's brief, which the team never saw."],
     ] as const) {
-      const hit = runPhrase(pattern, own, bytes);
-      if (hit) add1(rule, text(hit), why);
+      for (const u of units) {
+        const hit = runPhrase(pattern, ownWords(u.text), bytes);
+        if (hit) add1(rule, text(hit), why, u.at);
+      }
     }
 
-    // C1: a count the cited answer gives otherwise, in digits or in words.
-    for (const x of cited) {
-      if (x.truncated || !x.body) continue;
-      let json: unknown;
+    // C1: a count no cited answer gives, in digits or in words: only where a cited whole JSON answer counts that name,
+    // and never a status, a number after "." or "$", or a span of time. Other counts are the reading's.
+    const answers = cited.flatMap((x) => {
+      if (x.truncated || !x.body) return [];
       try {
-        json = JSON.parse(x.body);
+        return [{ x, json: JSON.parse(x.body) as unknown }];
       } catch {
-        continue;
+        return [];
       }
-      for (const m of own.matchAll(COUNT)) {
-        const said = NUMBER_WORDS[m[1]!.toLowerCase()] ?? Number(m[1]);
-        const name = m[2]!.toLowerCase();
-        const counted = countOf(json, name);
-        if (counted !== null && counted !== said) add1("C1", `Finding ${k} counts ${m[1]} ${name}; the answer to request ${x.request} has ${counted}.`, `It counts ${m[1]} ${name}, where the answer it cites has ${counted}.`);
-      }
+    });
+    const statuses = new Set(cited.flatMap(answeredWith));
+    for (const m of own.matchAll(COUNT)) {
+      const said = NUMBER_WORDS[m[1]!.toLowerCase()] ?? Number(m[1]);
+      const name = m[2]!.toLowerCase();
+      const before = own[m.index! - 1] ?? " ";
+      if (before === "." || before === "$" || statuses.has(said) || TIME_UNITS.test(name)) continue;
+      const counts = answers.map(({ x, json }) => ({ x, n: countOf(json, name) })).filter((c) => c.n !== null);
+      if (!counts.length || counts.some((c) => c.n === said)) continue;
+      add1("C1", `Finding ${k} counts ${m[1]} ${name}; the answer to request ${counts[0]!.x.request} has ${counts[0]!.n}.`, `It counts ${m[1]} ${name}, where the answer it cites has ${counts[0]!.n}.`);
     }
 
     // One sentence at a time: U5, L1, P1 and P3 each leave out only the sentence they are about.

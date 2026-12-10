@@ -2106,12 +2106,12 @@ test("the rules send a report back once while a rewrite still fits, and in the r
   const failing = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "partly", requests: [1] }, stops: [{ request: 1, finding: 2 }], findings: [{ title: "The start page names the quote endpoint", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false }, { title: "I read the start page", text: "I read the Start page, which says Call /v1/quote.", requests: [1], support: [], detour: false, guess: false }] };
   const early = await deliverFindings(-600, failing);
   assert.equal(early.errors.length, 1);
-  assert.match(early.errors[0]!, /^The report was not taken yet: 4 things in it are not backed by the record/);
+  assert.match(early.errors[0]!, /^The report was not taken yet: 5 things in it are not backed by the record/);
   const final = await deliverFindings(10, failing);
   assert.deepEqual(final.errors, [], "never sent back in the final turns");
   const { run } = final.report!;
   assert.deepEqual(run.findings.map((f) => f.title), ["The start page names the quote endpoint"]);
-  assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["I read the start page", "It speaks of the run's own reading or tools."]]);
+  assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["I read the start page", 'It says what the finding "The start page names the quote endpoint" says: both give /v1/quote.']], "its run's-own sentences go alone, and what is left repeats the first finding");
   assert.deepEqual(run.stops, [{ request: 1, finding: null, why: null }], "its stop keeps its request and answer");
   assert.equal(run.check.code, "found");
   assert.equal(final.task.notice, "The report was delivered. The desk left out 1 whole finding; each is listed with its reason.");
