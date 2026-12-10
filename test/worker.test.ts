@@ -2002,6 +2002,14 @@ test("a reading's problems go back with the code rules' once; the same delivery 
   assert.equal(usage.usageFor(id).turns, 0, "not one of the run's own turns, so none of its ceilings count it");
 });
 
+test("the client's notice counts the sentences a reading left out, and the findings they came from", async () => {
+  const twoSentences = { ...backed, findings: [{ ...backed.findings[0]!, text: "The Start page says Call /v1/quote. Its body names no price for a quote." }] };
+  const unsupported = (): Reading => ({ statements: [{ part: "finding 1", statement: "The body names no price.", sentence: "Its body names no price for a quote.", verdict: "not_found", request: null, passage: null, why: null }], parts: [], result: { matches: true, why: null } });
+  const { task, report } = await readAndDeliver(readerOf(unsupported), twoSentences);
+  assert.deepEqual([report!.run.stops[0]!.finding?.text, report!.run.withheld], ["The Start page says Call /v1/quote.", []], "the stop keeps its finding, less the sentence");
+  assert.equal(task.notice, "The report was delivered. The desk left out 1 sentence from 1 finding; each is listed with its reason.");
+});
+
 test("a reading that cannot run leaves the code rules to decide and says why, never holding up the delivery", async () => {
   const unreachable = await readAndDeliver(readerOf(() => { throw new Error("connection refused"); }), backed, { times: 1 });
   assert.deepEqual(unreachable.outs.map((o) => o.ok), [true]);
@@ -2106,7 +2114,7 @@ test("the rules send a report back once while a rewrite still fits, and in the r
   assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["I read the start page", "It speaks of the run's own reading or tools."]]);
   assert.deepEqual(run.stops, [{ request: 1, finding: null, why: null }], "its stop keeps its request and answer");
   assert.equal(run.check.code, "found");
-  assert.equal(final.task.notice, "The report was delivered. The desk left out 1 finding; each is listed with its reason.");
+  assert.equal(final.task.notice, "The report was delivered. The desk left out 1 whole finding; each is listed with its reason.");
   assert.ok(!final.report!.body.includes("I read"));
 });
 

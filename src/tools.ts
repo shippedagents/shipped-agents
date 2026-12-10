@@ -315,11 +315,13 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     }
     // What a reading only records, the client is told with the rest.
     const told = held.notes?.length ? { ...delivery, run: { ...delivery.run, dropped: [...(delivery.run.dropped ?? []), ...held.notes] } } : delivery;
-    const taken = problems.length ? withhold(told, problems, ctx.lines?.() ?? ctx.history ?? []) : told;
+    const none = { sentences: 0, from: 0, whole: 0 };
+    const taken = problems.length ? withhold(told, problems, ctx.lines?.() ?? ctx.history ?? []) : { ...told, leftOut: none };
     ctx.deliver({ summary: taken.summary, body: "", stuck: [], run: taken.run }, call?.id);
     if (!problems.length) return { delivered: true, checks, next: "Stop now." };
-    const left = (taken.run.withheld?.length ?? 0) - (delivery.run.withheld?.length ?? 0);
-    const notice = [left ? `The desk left out ${plural(left, "finding")}; each is listed with its reason.` : null, taken.run.summaryFromRecord && !delivery.run.summaryFromRecord ? "It wrote the summary from the record instead." : null].filter(Boolean).join(" ");
+    const { sentences, from, whole } = taken.leftOut;
+    const parts = [sentences ? `${plural(sentences, "sentence")} from ${plural(from, "finding")}` : null, whole ? `${plural(whole, "whole finding")}` : null].filter(Boolean);
+    const notice = [parts.length ? `The desk left out ${parts.join(" and ")}; each is listed with its reason.` : null, taken.run.summaryFromRecord && !delivery.run.summaryFromRecord ? "It wrote the summary from the record instead." : null].filter(Boolean).join(" ");
     if (notice) ctx.notice?.(`The report was delivered. ${notice}`);
     return { delivered: true, unbacked: problems.map((p) => `${p.part}: ${p.text}`), checks, next: "Stop now." };
   };

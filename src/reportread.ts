@@ -41,6 +41,10 @@ export const ANSWER_CHARS = 60_000;
  * input cap is a bound whatever the language.
  */
 export const tokensOf = (text: string) => Math.ceil(Buffer.byteLength(text, "utf8") / 2);
+/**
+ * Output tokens a call may write. A report's worst case is six calls: two readings, each one whole call and, when that
+ * one is cut or refused, two halves; every call metered, a failed one at its cap.
+ */
 export const READING_OUTPUT = 8_000;
 
 const HIDDEN = "[not shown on the page]";
@@ -310,7 +314,15 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
     const at = finding ? sentenceOf(finding, s) : null;
     const add = (rule: string, text: string, why: string, keep: boolean, passage: Problem["passage"] = null) =>
       problems.push({ rule, part, finding: finding ? k : null, text, why, sentence: at ? { in: at.in, at: at.at } : null, passage, keep: keep || (finding !== undefined && at === null) || part.startsWith("stop") || part === "result" });
-    if (verdict === "contradicted") add("RC", `${part}: ${quoted}. Request ${s.request} says otherwise: "${s.passage!.trim().slice(0, 300)}".`, `A reading found that request ${s.request} says otherwise.`, false, { request: s.request!, text: s.passage!.trim().slice(0, 300) });
+    // A contradiction removes a sentence only on a passage of four words or more, not inside the sentence's own quote,
+    // when the sentence holds no quote the code verified in that same request; otherwise it goes back, then is recorded.
+    const sure = (passage: string) => {
+      if (!at || passage.trim().split(/\s+/).length < 4) return false;
+      const quotes = [...at.text.matchAll(/"([^"\n]{3,})"|`([^`\n]{2,})`/g)].map((m) => m[1] ?? m[2]!);
+      const own = byRequest.get(s.request!);
+      return !quotes.some((q) => fold(q).includes(fold(passage)) || (own !== undefined && fold(`${own.body ?? ""}\n${answerText(own)}`).includes(fold(q))));
+    };
+    if (verdict === "contradicted") add("RC", `${part}: ${quoted}. Request ${s.request} says otherwise: "${s.passage!.trim().slice(0, 300)}".`, `A reading found that request ${s.request} says otherwise.`, !sure(s.passage!), { request: s.request!, text: s.passage!.trim().slice(0, 300) });
     else if (verdict === "not_found") {
       const list = finding ? `requests ${finding.requests.join(", ")}` : "the record";
       const cited = finding ? finding.requests.map((n) => byRequest.get(n)).filter((x): x is Exchange => x !== undefined) : [];

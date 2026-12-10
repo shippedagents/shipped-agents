@@ -517,12 +517,14 @@ export const sendBack = (problems: readonly Problem[]) =>
  * the finding as written. A stop whose finding went keeps its request and answer. The summary is written from the record
  * when it has a problem; a result that does not hold is read from the record. Every change is listed for the client.
  */
-export function withhold(delivery: { summary: string; run: RunDelivery }, problems: readonly Problem[], lines: Lines): { summary: string; run: RunDelivery } {
+export function withhold(delivery: { summary: string; run: RunDelivery }, problems: readonly Problem[], lines: Lines): { summary: string; run: RunDelivery; leftOut: { sentences: number; from: number; whole: number } } {
   const { run } = delivery;
   const notes = [...(run.dropped ?? [])];
   const withheld = [...(run.withheld ?? [])];
   const findings: Finding[] = [];
   const renumbered = new Map<number, number>();
+  let sentences = 0;
+  let from = 0;
   run.findings.forEach((f, i) => {
     const k = i + 1;
     // What is only recorded is said to the client; it leaves nothing out.
@@ -557,7 +559,17 @@ export function withhold(delivery: { summary: string; run: RunDelivery }, proble
     if (dangling || (droppedFact && !keptFact)) return leave("What was left would not stand on its own.");
     // A sentence that takes the title's place is held to what a title is held to.
     if (titleOut && (words(kept[0]!).length > 15 || (WORKED.test(kept[0]!) && !CONTRAST.test(kept.join(" "))))) return leave("The sentence that would take its title's place does not make one.");
+    // A title whose point rested on what was left out goes with it: most of its words were in the sentences that went,
+    // and fewer than half are in those that stay.
+    if (!titleOut && out.size) {
+      const point = content(f.title);
+      const gone = content([...out.keys()].map((j) => textSentences[j]).join(" "));
+      const stays = content(kept.join(" "));
+      if (point.size && within(point, stays) < 0.5 && within(point, gone) > within(point, stays)) return leave("Its title rested on what was left out.");
+    }
     for (const [j, p] of out) notes.push(`In the finding "${f.title}", "${textSentences[j]}" was left out: ${p.why}${p.passage ? ` Request ${p.passage.request} says: "${p.passage.text}"` : ""}`);
+    sentences += out.size + (titleOut ? 1 : 0);
+    from += 1;
     const title = titleOut ? kept.shift()! : f.title;
     if (titleOut) notes.push(`The finding "${f.title}" lost its title: ${titleOut.why} Its first sentence stands as its title.`);
     renumbered.set(k, findings.length + 1);
@@ -574,7 +586,7 @@ export function withhold(delivery: { summary: string; run: RunDelivery }, proble
   }
   const summaryProblem = problems.find((p) => p.part === "summary" && !p.keep);
   if (summaryProblem) notes.push(`The desk wrote the summary from the record: ${summaryProblem.why}`);
-  return { summary: delivery.summary, run: { ...run, result, stops, findings, withheld, ...(notes.length ? { dropped: notes } : {}), ...(summaryProblem || run.summaryFromRecord ? { summaryFromRecord: true } : {}) } };
+  return { summary: delivery.summary, run: { ...run, result, stops, findings, withheld, ...(notes.length ? { dropped: notes } : {}), ...(summaryProblem || run.summaryFromRecord ? { summaryFromRecord: true } : {}) }, leftOut: { sentences, from, whole: withheld.length - (run.withheld?.length ?? 0) } };
 }
 
 /**

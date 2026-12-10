@@ -149,3 +149,23 @@ test("a reading never rewrites a result or takes out a whole finding on its own 
   assert.deepEqual([taken.result, taken.findings.length, taken.withheld ?? []], [{ reached: "yes", requests: [5] }, 1, []]);
   assert.deepEqual(taken.dropped, ['In the finding "The Overview page names the base URL": A reading found nothing in requests 1 that shows "Calls are rate limited per hour.".', "A reading found that the result does not match the record: request 5 answered once paid"]);
 });
+
+test("a contradiction removes a sentence only on a passage of four words or more, outside the sentence's own quote, with no verified quote of that request in it", () => {
+  const priced = [...record, ...request("https://docs.acme.example/payments", true, { request: 13, status: 200, contentType: "text/html", body: "<title>Payments</title><p>Retry with the same PAYMENT-SIGNATURE only for settlement_uncertain. Never retry a settled call.</p>", truncated: false })];
+  const sentence = 'The Payments page says "Retry with the same PAYMENT-SIGNATURE only for settlement_uncertain".';
+  const run = delivery({ findings: [finding({ title: "Retries keep their signature", text: `${sentence} The block endpoint answered once paid.`, requests: [13] })] });
+  const contradiction = (passage: string, at = sentence) => problemsOf(reading({ statements: [said({ verdict: "contradicted", request: 13, passage, sentence: at })] }), priced, run).problems[0]?.keep;
+  assert.equal(contradiction("Payments"), true, "one word steers nothing");
+  assert.equal(contradiction("Retry with the same PAYMENT-SIGNATURE"), true, "inside the sentence's own quote");
+  assert.equal(contradiction("Never retry a settled call"), true, "the sentence carries a quote the code found in that request");
+  const plain = delivery({ findings: [finding({ title: "Retries keep their signature", text: "The Payments page lets a client retry any call. The block endpoint answered once paid.", requests: [13] })] });
+  assert.equal(problemsOf(reading({ statements: [said({ verdict: "contradicted", request: 13, passage: "Never retry a settled call", sentence: "The Payments page lets a client retry any call." })] }), priced, plain).problems[0]?.keep, false);
+});
+
+test("when a sentence goes, a title that rested on it takes the finding with it", () => {
+  const run = delivery({ findings: [finding({ title: "Retries keep their payment signature", text: "A retry must keep its payment signature in `PAYMENT-SIGNATURE`. The Overview page gives the base URL https://api.acme.example.", requests: [1] })] });
+  const gone = withhold(run, [{ rule: "RN", part: "finding 1", finding: 1, text: "…", why: "A reading found nothing that shows it.", sentence: { in: "text", at: 0 }, keep: false }], record);
+  assert.deepEqual([gone.run.findings, gone.run.withheld?.map((w) => w.why), gone.leftOut], [[], ["A reading found nothing that shows it. Its title rested on what was left out."], { sentences: 0, from: 0, whole: 1 }]);
+  const stays = withhold(run, [{ rule: "RN", part: "finding 1", finding: 1, text: "…", why: "A reading found nothing that shows it.", sentence: { in: "text", at: 1 }, keep: false }], record);
+  assert.deepEqual([stays.run.findings.map((f) => f.text), stays.leftOut], [["A retry must keep its payment signature in `PAYMENT-SIGNATURE`."], { sentences: 1, from: 1, whole: 0 }]);
+});
