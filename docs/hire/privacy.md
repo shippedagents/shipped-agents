@@ -65,6 +65,16 @@ How long it reads:
 - It also ends when the seat changes hands. A session belongs to the holding it was opened in, and reads nothing once the seat is released or held by someone else.
 - At most 10 sessions are open on one holding. Opening an eleventh ends the oldest.
 
+### Sessions over all your seats
+
+**Your seats** in the web app, and `seats.open` in the client library, open one session over every seat your wallet
+holds, for up to eight hours. Its token is kept as a read session's is: in the tab, in the `X-Client-Session` header
+only, as a hash on the desk, and in no log. It reads what a read session reads, on every seat the wallet holds when it
+is used, and it also sends messages. Someone who took the token could send your seats messages until it ends: each
+one runs and counts against its seat's allowances and your caps, and it cannot pay, top up, renew, schedule, add
+contacts, skills or secrets, read a note or delete anything. **End this session** ends it, and `seats.endAll` ends
+every one your wallet has open with one signature.
+
 ## Choosing visibility
 
 Who reads what you wrote and the report is part of the terms you sign, as `visibility`, and cannot change afterwards.

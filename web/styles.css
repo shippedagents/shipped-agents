@@ -515,6 +515,10 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .work-list a.title:hover { text-decoration: underline; }
 .work-list .meta { grid-column: 1; font-size: 13px; color: var(--ink-2); }
 .work-list .stamp { grid-row: span 2; grid-column: 2; }
+.fleet { list-style: none; padding: 0; margin: 0; display: grid; gap: 16px; }
+.fleet-seat { padding: 18px 20px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); }
+.fleet-seat h3 { margin: 0; font-size: 18px; font-weight: 500; }
+.fleet-seat .legend { margin: 0; }
 .skeleton { display: block; height: 1em; border-radius: 3px; background: linear-gradient(90deg, var(--paper-2), var(--paper-3), var(--paper-2)); background-size: 200% 100%; animation: shimmer 1.4s ease infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 

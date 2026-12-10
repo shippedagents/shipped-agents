@@ -8264,6 +8264,871 @@
         }
       }
     },
+    "/v1/sessions": {
+      "post": {
+        "summary": "Open a session over every seat your wallet holds: one signature over the lines \"Shipped Agents\", \"Read and send messages to the seats of <wallet> for <hours> hours\" (\"1 hour\" for one), \"Desk <publicUrl>\", \"At <unix seconds>\" and \"Nonce <nonce>\", signed within five minutes. For 1 to 8 hours, or until it is ended, X-Client-Session lists your seats, reads each one's lists as a read session does, and sends messages to them. A seat that changes hands drops out of it. It never pays, renews, schedules, adds contacts, skills or secrets, reads a note's text or deletes anything.",
+        "tags": [
+          "seats"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "wallet": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$"
+                  },
+                  "hours": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 8
+                  },
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "nonce": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_-]{16,64}$"
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "wallet",
+                  "hours",
+                  "at",
+                  "nonce",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The session. At most 10 are open for one wallet; opening another ends the oldest.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "token": {
+                      "type": "string",
+                      "description": "Send it as X-Client-Session. The desk keeps only its hash."
+                    },
+                    "expiresAt": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "wallet": {
+                      "type": "string"
+                    },
+                    "hours": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "token",
+                    "expiresAt",
+                    "wallet",
+                    "hours"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field needs changing; detail names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the wallet's signature over the session's lines, or the signed time is more than five minutes off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The wallet holds no seat on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That signature was already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sessions/end": {
+      "post": {
+        "summary": "End the session sent in X-Client-Session. Anyone holding the token may end it.",
+        "tags": [
+          "seats"
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether a session was ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ended": {
+                      "type": "boolean"
+                    }
+                  },
+                  "required": [
+                    "ended"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No X-Client-Session header.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/sessions/end-all": {
+      "post": {
+        "summary": "End every session open over your seats, wherever it was opened: one signature over \"Shipped Agents\", \"End the sessions over the seats of <wallet>\", \"Desk <publicUrl>\" and \"At <unix seconds>\".",
+        "tags": [
+          "seats"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "wallet": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{40}$"
+                  },
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "wallet",
+                  "at",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "How many were ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "ended": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "ended"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field needs changing; detail names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the wallet's signature, or the signed time is more than five minutes off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "That signature was already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats": {
+      "get": {
+        "summary": "Every seat the session's wallet holds, active or in grace: each one's month, what it used against its allowances, and its three latest messages.",
+        "tags": [
+          "seats"
+        ],
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Your seats.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "wallet": {
+                      "type": "string"
+                    },
+                    "expiresAt": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991,
+                      "description": "When the session these were read on ends."
+                    },
+                    "seats": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "seat": {
+                            "type": "object",
+                            "properties": {
+                              "agentId": {
+                                "type": "string"
+                              },
+                              "client": {
+                                "type": "string"
+                              },
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "active",
+                                  "grace",
+                                  "releasing",
+                                  "released"
+                                ],
+                                "description": "grace: the month ended; new messages are refused, schedules pause, the data is kept and the seat can still be renewed."
+                              },
+                              "since": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "endsAt": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "graceUntil": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "renews": {
+                                "type": "boolean",
+                                "description": "True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."
+                              },
+                              "endedBy": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "expiry",
+                                      "operator",
+                                      "client"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "inbox": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "periods": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "taskId": {
+                                      "type": "string"
+                                    },
+                                    "engagementId": {
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "start": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "end": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "endedAt": {
+                                      "anyOf": [
+                                        {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "fee": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "usage": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "paid": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "released": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "refunded": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    }
+                                  },
+                                  "required": [
+                                    "taskId",
+                                    "engagementId",
+                                    "start",
+                                    "end",
+                                    "endedAt",
+                                    "fee",
+                                    "usage",
+                                    "paid",
+                                    "released",
+                                    "refunded"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "usage": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "model": {
+                                        "type": "object",
+                                        "properties": {
+                                          "used": {
+                                            "type": "string",
+                                            "pattern": "^\\d+$",
+                                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                          },
+                                          "cap": {
+                                            "type": "string",
+                                            "pattern": "^\\d+$",
+                                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                          },
+                                          "percent": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "used",
+                                          "cap",
+                                          "percent"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "spend": {
+                                        "type": "object",
+                                        "properties": {
+                                          "used": {
+                                            "type": "string",
+                                            "pattern": "^\\d+$",
+                                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                          },
+                                          "cap": {
+                                            "type": "string",
+                                            "pattern": "^\\d+$",
+                                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                          },
+                                          "percent": {
+                                            "type": "number"
+                                          }
+                                        },
+                                        "required": [
+                                          "used",
+                                          "cap",
+                                          "percent"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      "reached": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "enum": [
+                                              "model",
+                                              "spend"
+                                            ]
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "model",
+                                      "spend",
+                                      "reached"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "credit": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "notices": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "properties": {
+                                    "at": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "text": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "at",
+                                    "text"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "next": {
+                                "description": "What to do next, when there is something to do.",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              }
+                            },
+                            "required": [
+                              "agentId",
+                              "client",
+                              "state",
+                              "since",
+                              "endsAt",
+                              "graceUntil",
+                              "renews",
+                              "endedBy",
+                              "inbox",
+                              "periods",
+                              "usage",
+                              "credit",
+                              "notices",
+                              "next"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "messages": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string"
+                                },
+                                "state": {
+                                  "type": "string",
+                                  "enum": [
+                                    "paying",
+                                    "opening",
+                                    "awaiting_funds",
+                                    "working",
+                                    "delivered",
+                                    "paid",
+                                    "refunded",
+                                    "ended",
+                                    "failed"
+                                  ]
+                                },
+                                "source": {
+                                  "type": "string",
+                                  "enum": [
+                                    "client",
+                                    "schedule",
+                                    "mail"
+                                  ],
+                                  "description": "Who started it: your message, one of your schedules, or mail to the seat."
+                                },
+                                "text": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "createdAt": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "updatedAt": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "error": {
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "notice": {
+                                  "description": "What the desk tells you about how the message ran, such as a payment that waited for funds from the desk and charged you nothing.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "result": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "summary": {
+                                          "type": "string"
+                                        },
+                                        "body": {
+                                          "type": "string"
+                                        },
+                                        "stuck": {
+                                          "type": "array",
+                                          "items": {
+                                            "type": "string"
+                                          }
+                                        },
+                                        "payments": {
+                                          "type": "array",
+                                          "items": {}
+                                        }
+                                      },
+                                      "required": [
+                                        "summary",
+                                        "body",
+                                        "stuck",
+                                        "payments"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "report": {
+                                  "description": "The attested report. It needs the client's read signature.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "state",
+                                "source",
+                                "text",
+                                "createdAt",
+                                "updatedAt",
+                                "error",
+                                "notice",
+                                "result",
+                                "report"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "description": "The seat's three latest messages, newest first."
+                          }
+                        },
+                        "required": [
+                          "seat",
+                          "messages"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "wallet",
+                    "expiresAt",
+                    "seats"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Open a session with POST /v1/sessions and send it in X-Client-Session. One that expired (session_expired), was ended (session_ended) or that this desk never opened (session_unknown) lists nothing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/seats/{agentId}/sessions": {
       "post": {
         "summary": "Open a read session on your seat: one signature over the lines \"Shipped Agents\", \"Read seat <agentId> for 8 hours\", \"Desk <publicUrl>\", \"At <unix seconds>\" and \"Nonce <nonce>\". For 8 hours, or until it is ended or the seat changes hands, X-Seat-Session reads the seat, its messages and results, contacts, schedules, usage and notes by name. It never acts, never reads a note's text or the notebook export, and never shows a secret.",
@@ -8714,6 +9579,14 @@
             }
           },
           {
+            "name": "X-Client-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "X-Wallet",
             "in": "header",
             "required": false,
@@ -9107,7 +9980,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9117,7 +9990,7 @@
             }
           },
           "403": {
-            "description": "That wallet does not hold the seat.",
+            "description": "That wallet, or the session's, does not hold the seat.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9171,7 +10044,7 @@
     },
     "/v1/seats/{agentId}/messages": {
       "post": {
-        "summary": "Instruct a seat you hold. Sign the seat message over sha256 of the text.",
+        "summary": "Instruct a seat you hold. Sign the seat message over sha256 of the text, or send { text } with an optional key of your own on a session over your seats in X-Client-Session: the same key on the same seat is the same message.",
         "tags": [
           "seats"
         ],
@@ -9184,6 +10057,14 @@
               "type": "string",
               "pattern": "^\\d+$"
             }
+          },
+          {
+            "name": "X-Client-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -9191,29 +10072,51 @@
           "content": {
             "application/json": {
               "schema": {
-                "type": "object",
-                "properties": {
-                  "text": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 10000
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 10000
+                      },
+                      "at": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      "signature": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{130,}$"
+                      }
+                    },
+                    "required": [
+                      "text",
+                      "at",
+                      "signature"
+                    ],
+                    "additionalProperties": false
                   },
-                  "at": {
-                    "type": "integer",
-                    "minimum": -9007199254740991,
-                    "maximum": 9007199254740991
-                  },
-                  "signature": {
-                    "type": "string",
-                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 10000
+                      },
+                      "key": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9_-]{8,64}$"
+                      }
+                    },
+                    "required": [
+                      "text"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "text",
-                  "at",
-                  "signature"
-                ],
-                "additionalProperties": false
+                ]
               }
             }
           }
@@ -9432,6 +10335,14 @@
             }
           },
           {
+            "name": "X-Client-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "X-Wallet",
             "in": "header",
             "required": false,
@@ -9602,7 +10513,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9612,7 +10523,7 @@
             }
           },
           "403": {
-            "description": "That wallet does not hold the seat.",
+            "description": "That wallet, or the session's, does not hold the seat.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9697,6 +10608,14 @@
           },
           {
             "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Client-Session",
             "in": "header",
             "required": false,
             "schema": {
@@ -9854,7 +10773,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9864,7 +10783,7 @@
             }
           },
           "403": {
-            "description": "That wallet does not hold the seat.",
+            "description": "That wallet, or the session's, does not hold the seat.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9939,6 +10858,14 @@
           },
           {
             "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Client-Session",
             "in": "header",
             "required": false,
             "schema": {
@@ -10022,7 +10949,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10032,7 +10959,7 @@
             }
           },
           "403": {
-            "description": "That wallet does not hold the seat.",
+            "description": "That wallet, or the session's, does not hold the seat.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10314,6 +11241,14 @@
             }
           },
           {
+            "name": "X-Client-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "X-Wallet",
             "in": "header",
             "required": false,
@@ -10495,7 +11430,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10505,7 +11440,7 @@
             }
           },
           "403": {
-            "description": "That wallet does not hold the seat.",
+            "description": "That wallet, or the session's, does not hold the seat.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11046,6 +11981,14 @@
           },
           {
             "name": "X-Seat-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Client-Session",
             "in": "header",
             "required": false,
             "schema": {
@@ -11639,7 +12582,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11649,7 +12592,7 @@
             }
           },
           "403": {
-            "description": "That wallet does not hold the seat.",
+            "description": "That wallet, or the session's, does not hold the seat.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13013,6 +13956,14 @@
             }
           },
           {
+            "name": "X-Client-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "X-Wallet",
             "in": "header",
             "required": false,
@@ -13100,7 +14051,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13110,7 +14061,7 @@
             }
           },
           "403": {
-            "description": "That wallet does not hold the seat.",
+            "description": "That wallet, or the session's, does not hold the seat.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14065,6 +15016,14 @@
             }
           },
           {
+            "name": "X-Client-Session",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "X-Wallet",
             "in": "header",
             "required": false,
@@ -14179,7 +15138,7 @@
             }
           },
           "401": {
-            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.",
+            "description": "Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14189,7 +15148,7 @@
             }
           },
           "403": {
-            "description": "That wallet does not hold the seat.",
+            "description": "That wallet, or the session's, does not hold the seat.",
             "content": {
               "application/json": {
                 "schema": {
@@ -21558,6 +22517,12 @@
         "in": "header",
         "name": "X-Wallet-Signature",
         "description": "personal_sign by the client or reviewer over \"Shipped Agents\\nRead task {id}\\nDesk {publicUrl}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At. publicUrl is the desk's, from /v1/config."
+      },
+      "session": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Client-Session",
+        "description": "A session over every seat a wallet holds, from POST /v1/sessions: one signature for 1 to 8 hours."
       },
       "seat": {
         "type": "apiKey",

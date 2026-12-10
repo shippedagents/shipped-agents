@@ -614,6 +614,47 @@ it("a seat's own caps: refused in the page above the desk's, shown on review bef
   await context.close();
 });
 
+it("Your seats: one signature lists every seat the wallet holds with its month, use and latest messages, messages each without another, and the session ends", async () => {
+  const client = await world.wallet({ usdgUnits: 20_000_000n });
+  const buy = async () => {
+    await world.addAgent("seat");
+    const q = await world.quote({ product: "seat", client: client.account.address, brief: "Answer our partner inbox and keep notes on every thread." });
+    const res = await world.payer(client.account)(`${DESK}/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await world.sign(client.account, q) }) });
+    const { task } = (await res.json()) as { task: { id: string } };
+    await reaches(world, task.id, "working");
+    return (q.terms as { agentId: string }).agentId;
+  };
+  const a = await buy();
+  const b = await buy();
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/seats`);
+  await heading(page, "Your seats");
+  await page.getByText("Your seats are listed for the wallet that holds them, once it signs.").waitFor();
+  await page.locator("main").getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(page);
+  const signs = () => client.calls.filter((c) => c === "personal_sign").length;
+  await page.getByRole("button", { name: "Sign and open your seats" }).click();
+  await page.getByRole("heading", { name: `2 seats held by ${client.account.address}` }).waitFor({ timeout: 20_000 });
+  assert.equal(signs(), 1, "one signature opened them");
+  for (const [seat, text] of [[a, "Draft replies to the three newest partner threads."], [b, "Summarise yesterday's partner threads in five lines."]] as const) {
+    await page.getByLabel(`Message seat ${seat}`).fill(text);
+    await page.locator(".fleet-seat").filter({ has: page.getByRole("link", { name: `Seat ${seat}` }) }).getByRole("button", { name: "Send" }).click();
+    await page.getByRole("list", { name: `Seat ${seat}'s latest messages` }).getByText(text).waitFor({ timeout: 20_000 });
+  }
+  assert.equal(signs(), 1, "the messages took no signature");
+  assert.deepEqual([a, b].map((seat) => world.store.tasks.page({ parents: world.store.seats.periods(world.store.seats.live(seat)!.id).map((p) => p.task_id), limit: 5 }).length), [1, 1]);
+  assert.equal(await page.locator(".fleet-seat").first().getByText("Model use this month").count(), 1, "each seat's month and use");
+
+  await page.reload();
+  await page.getByRole("heading", { name: `2 seats held by ${client.account.address}` }).waitFor({ timeout: 20_000 });
+  assert.equal(signs(), 1, "the tab keeps the session");
+  await page.getByRole("button", { name: "End this session" }).click();
+  await page.getByText("The session is ended. Nothing more is read or sent on it.").waitFor();
+  assert.equal(world.store.db.prepare("select count(*) as n from client_sessions where ended_at is null").get()!.n, 0);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("seat console states: renew while the seat can continue, take back only a paid renewal, never renew a seat ended early, delete a schedule in grace", async () => {
   await world.addAgent("seat");
   const client = await world.wallet({ usdgUnits: 10_000_000n });

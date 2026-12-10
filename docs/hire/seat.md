@@ -152,7 +152,8 @@ refresh**. [Signatures and authentication](../reference/authentication.md#seats)
 #### Web app
 
 Open **Your seats** at `/seats`, or **Open a seat by its number** with the seat's agent id, and choose **Sign and open
-the console**. The console's tabs are **Messages**, **Skills**, **Secrets**, **Mail contacts**, **Schedules**, **Usage
+the console**. **Your seats** also opens every seat your wallet holds on one signature ([Every seat on one
+signature](#every-seat-on-one-signature)). The console's tabs are **Messages**, **Skills**, **Secrets**, **Mail contacts**, **Schedules**, **Usage
 and billing**, **Notes** and **Delete data**, under a header with the seat's state and the month's model use and
 spending. A line under the seat's number says when the month ends and that nothing renews by itself; once you have
 paid a renewal, the date the seat is paid through; in grace, until when your data is kept and whether the seat can
@@ -258,6 +259,40 @@ one copy of it. A top-up raises the allowance.
 
 Each signed action is taken once: the same message, schedule or top-up order signed at the same second is the same
 action, and sending it again is refused as `replayed`. To repeat one, sign it again with the current time.
+
+## Every seat on one signature
+
+With several seats, one signature opens a session over all of them for up to eight hours: it lists every seat your
+wallet holds with its month, what it used and its latest messages, reads each one as the console does, and sends any
+of them messages without a signature each. Each message still counts against its seat's allowances. The session cannot
+pay, renew, schedule, add contacts, skills or secrets, read a note's text or delete anything; those keep their own
+signatures. A seat that passes to another client drops out of it at once.
+
+<!-- tabs -->
+
+#### Web app
+
+On **Your seats**, choose **Sign and open your seats**. Each seat shows its state, when its month ends, **Model use
+this month** and **Spending this month**, its three latest messages, and **Message seat** with **Send**. The tab keeps
+the session until it ends; **End this session** ends it at once.
+
+#### Library
+
+```ts
+await shipped.seats.open(8); // one signature, for 1 to 8 hours
+const { seats } = await shipped.seats.list();
+await shipped.seats.message(seatId, "Summarise yesterday's partner threads in five lines.", { key: "summary-2026-12-10" });
+await shipped.seats.end();
+```
+
+`key`, 8 to 64 letters, digits, `-` or `_`, makes a retried send the same message. `seats.endAll()` ends every session
+your wallet has open, wherever it was opened, with one signature. Create the client with `clientSessions` to keep the
+session between runs; without it, the client keeps it in memory.
+
+<!-- /tabs -->
+
+[Signatures and authentication](../reference/authentication.md#sessions-over-all-your-seats) gives the exact format,
+and [Who can read what](privacy.md#sessions-over-all-your-seats) what a session's token opens.
 
 ## Read results
 

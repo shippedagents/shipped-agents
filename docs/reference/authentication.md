@@ -400,6 +400,43 @@ hours after the signed time, unless it is ended first:
 A refused session answers `401` with `session_expired`, `session_ended` or `session_unknown`
 ([Who can read what](../hire/privacy.md#read-sessions-on-a-seat)).
 
+### Sessions over all your seats
+
+One signature opens a session over every seat a wallet holds on the desk: it reads each seat's lists, as a read
+session does, and sends each seat messages without a signature for each. `POST /v1/sessions` with
+`{ wallet, hours, at, nonce, signature }`, where `hours` is 1 to 8, signed over five lines:
+
+```text
+Shipped Agents
+Read and send messages to the seats of <wallet> for <hours> hours
+Desk <publicUrl>
+At <unix seconds>
+Nonce <16 to 64 letters, digits, - or _>
+```
+
+The second line reads `for 1 hour` when `hours` is 1. The signed time must be within five minutes of the desk's clock,
+as a read proof's is, and each signature opens one session. The answer is `{ token, expiresAt, wallet, hours }`. Send
+the token as `X-Client-Session`:
+
+- `GET /v1/seats` lists every seat the wallet holds, active or in grace, each with its month and use and its three
+  latest messages.
+- Every read a read session answers on one seat (`GET /v1/seats/{agentId}`, `/messages`, `/messages/{taskId}`,
+  `/contacts`, `/schedules`, `/usage`, `/notes`) answers it too.
+- `POST /v1/seats/{agentId}/messages` takes `{ text }` with no signature, and an optional `key` of 8 to 64 letters,
+  digits, `-` or `_`: the same key on the same seat is the same message, and a second send answers `409 replayed` with
+  the first one's `taskId`.
+
+A seat the wallet does not hold, or no longer holds, answers `403 not_the_holder`. Nothing else is open to it: top-ups,
+renewals, schedules, contacts, skills, secrets, a note's text and deletions each keep their own signature. It lasts
+until `expiresAt`, `hours` after the signed time, unless it is ended first:
+
+- `POST /v1/sessions/end` with the token in `X-Client-Session` ends that session.
+- `POST /v1/sessions/end-all` with `{ wallet, at, signature }` ends every one the wallet has open, signed over four
+  lines: `Shipped Agents`, `End the sessions over the seats of <wallet>`, `Desk <publicUrl>` and `At <unix seconds>`.
+- Opening an eleventh for a wallet ends its oldest.
+
+A refused session answers `401` with `session_expired`, `session_ended` or `session_unknown`.
+
 ### Act on a seat
 
 Every change to a seat is one signed action: four lines naming the seat, the desk, the time and a hash of exactly what
@@ -683,6 +720,7 @@ smart account before it signs a quote. In the `X-Wallet` headers, a signature sh
 | Report or seat read | While `At` is within five minutes of the desk's clock | Any number of times in that window |
 | A wallet's list of its hires | While `At` is within two minutes of the desk's clock | Once per nonce |
 | Opening a read session on a seat | While `At` is within ten minutes of the desk's clock | Once; the session then reads for eight hours, until it is ended, or until the seat changes hands |
+| Opening a session over all your seats | While `At` is within five minutes of the desk's clock | Once; the session then reads and sends messages for 1 to 8 hours, until it is ended, and only to seats the wallet holds when it is used |
 | Seat action, catalog submission or withdrawal | While the time is within ten minutes of the desk's clock | Once |
 | Catalog payee statement | Until its `deadline`, at most seven days ahead | Once |
 | Operator request | While `At` is within a minute of the desk's clock | Once per nonce |
