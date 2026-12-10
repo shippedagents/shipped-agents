@@ -115,6 +115,16 @@ test("S2: a passage is held to what its request holds: its answer, the 402's ter
   assert.deepEqual(passage("0.07 USDC"), ["S2"], "an amount no request shows");
 });
 
+test("F1: a value a finding quotes from a page must be in the page as text, never only in its markup; a passage copied from the answer is held to the answer as it came", () => {
+  const html = '<!doctype html><html><head><title>Reference</title></head><body><h1>Reference</h1><div class="openapi-skeleton"></div><p>Request: <code>GET /v1/block</code></p><script>window.fill = "panel";</script></body></html>';
+  const lines = [...record, ...request("https://docs.acme.example/reference", true, { request: 13, status: 200, contentType: "text/html", body: html, truncated: false })];
+  const quoting = (text: string, support: Finding["support"] = []) => one({ title: "The Reference page shows no request details", text, requests: [13], support }, lines).filter((r) => r === "F1" || r === "S2");
+  assert.deepEqual(quoting('The Reference page has an empty "openapi-skeleton" block.'), ["F1"], "a class name is markup");
+  assert.deepEqual(quoting('The Reference page script sets "window.fill".'), ["F1"], "so is a script");
+  assert.deepEqual(quoting('The Reference page gives only "GET /v1/block" as the request.'), [], "what the page shows as text");
+  assert.deepEqual(quoting("The Reference page gives only the request line.", [{ request: 13, text: '<div class="openapi-skeleton"></div>' }]), [], "a passage copied from the answer as it came");
+});
+
 test("U1 to U5: what is the run's, not the product's", () => {
   assert.deepEqual(one({ text: "The paying wallet could not pay what the Overview page asked." }), ["U1"]);
   assert.deepEqual(rules(report({}, "The block endpoint answered once paid. The paying wallet held no funds on Base for the quote.")), [], "one no-funds sentence in the summary of a run stopped by its funds");

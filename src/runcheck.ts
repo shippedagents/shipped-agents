@@ -3,6 +3,7 @@
 // (the requests, the payments, where the run stopped) are the record's by construction and are not checked here.
 import { parseUnits } from "viem";
 import { exchangesOf, termsOf, type Exchange } from "./exchanges.ts";
+import { pageText } from "./pagetext.ts";
 import type { Line, Step } from "./lines.ts";
 import { whyOf, type RunDelivery } from "./runpart.ts";
 import { requestEntries, type Finding } from "./runreport.ts";
@@ -172,7 +173,13 @@ interface Evidence {
 }
 /** A paid request answered twice: its 402 before the payment, then what came back after it. */
 const answeredWith = (x: Exchange) => [x.challenge?.status, x.status].filter((s): s is number => typeof s === "number");
-const evidenceOf = (xs: readonly Exchange[]): Evidence => ({ bytes: xs.map(bytesOf).join("\n"), quoted: xs.map(quotedOnly).join("\n"), statuses: new Set(xs.flatMap(answeredWith)) });
+/**
+ * What a finding's own words may say a request shows: its bytes, with a page as text (hidden text marked) in place of
+ * its markup, so a class name, an attribute or a script is never shown by a page. A passage copied from an answer is
+ * held to its bytes as they came.
+ */
+const shownOf = (x: Exchange) => (isHtml(x) ? bytesOf({ ...x, body: pageText(x.body ?? "") }) : bytesOf(x));
+const evidenceOf = (xs: readonly Exchange[]): Evidence => ({ bytes: xs.map(shownOf).join("\n"), quoted: xs.map(quotedOnly).join("\n"), statuses: new Set(xs.flatMap(answeredWith)) });
 
 /** A page's name as a sentence names it: its title up to any " | " or " - ". */
 const pageName = (x: Exchange) => (/html/i.test(x.contentType ?? "") ? (titleOf(x.body ?? "")?.split(/\s+[|\-–—]\s+/)[0]?.trim() ?? null) : null);
@@ -320,7 +327,7 @@ function unbackedIn(sentences: readonly string[], own: string, xs: readonly Exch
   }
   // A status is held to what the cited requests answered; only in a clause that gives a page as saying it may that
   // page's own text back it ("the Quickstart says this request answers 402").
-  const pages = numbersIn(xs.filter(isHtml).map(bytesOf).join("\n"));
+  const pages = numbersIn(xs.filter(isHtml).map(shownOf).join("\n"));
   // Clauses of the text's own words, quotes taken out before it is split, so a quote's full stop splits nothing.
   for (const clause of own.split("\n").flatMap((part) => sentencesOf(part)).flatMap((sentence) => sentence.split(/[;,]|\b(?:but|while|whereas|and)\b/i))) {
     const attributed = ATTRIBUTES.test(clause) && (SOURCE.test(clause) || namedIn(clause, xs.filter(isHtml)).length > 0);

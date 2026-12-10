@@ -6,6 +6,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import { exchangesOf, termsOf, type Exchange } from "./exchanges.ts";
+import { pageText } from "./pagetext.ts";
 import type { Line, Step } from "./lines.ts";
 import type { MessagesApi } from "./model.ts";
 import { chargedAt, usageOf, type TurnUsage } from "./prices.ts";
@@ -58,7 +59,6 @@ export const READING_EFFORT = "medium" as const;
 /** The most input tokens one reading may send (SA_REPORT_READING_INPUT): its default and its ceiling, the size its time and cost were measured at. */
 export const READING_INPUT = 80_000;
 
-const HIDDEN = "[not shown on the page]";
 const CUT = "[cut for this check]";
 
 const statement = z.object({
@@ -80,59 +80,7 @@ export type Reading = z.infer<typeof answer>;
  */
 export const FORMAT = (({ type, schema }) => ({ type, schema }))(zodOutputFormat(answer));
 
-const DECODED: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
-const decode = (text: string) =>
-  text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, ref: string) => {
-    if (ref[0] !== "#") return DECODED[ref.toLowerCase()] ?? whole;
-    const point = ref[1] === "x" || ref[1] === "X" ? parseInt(ref.slice(2), 16) : Number(ref.slice(1));
-    return Number.isFinite(point) && point > 0 && point < 0x110000 ? String.fromCodePoint(point) : whole;
-  });
-const VOID = new Set(["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"]);
-const BLOCK = /^(?:p|div|section|article|header|footer|main|nav|aside|h[1-6]|li|ul|ol|tr|table|pre|blockquote|dd|dt|dl|br|hr|title|figure|figcaption|form)$/i;
-const attribute = (tag: string, name: string) => new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag)?.slice(2).find((v) => v !== undefined) ?? null;
-const hiddenTag = (tag: string, name: string) => name === "template" || /\shidden(?:\s|=|>|\/)/i.test(tag) || attribute(tag, "aria-hidden") === "true" || /display\s*:\s*none/i.test(attribute(tag, "style") ?? "");
-
-/**
- * An HTML page as text, as a reader of the page has it: links kept as `text <href>`, and each meta tag and hidden
- * element's text kept but marked as not shown on the page. With `visible`, only what a person sees.
- */
-export function pageText(html: string, { visible = false }: { visible?: boolean } = {}): string {
-  const out: string[] = [];
-  const stack: { name: string; hidden: boolean; href: string | null }[] = [];
-  const hidden = () => stack.some((e) => e.hidden);
-  const source = html.replace(/<!--[\s\S]*?-->/g, " ").replace(/<[!?][^>]*>/g, " ").replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, " ");
-  for (const m of source.matchAll(/<\/?([a-zA-Z][\w-]*)\b[^>]*>|[^<]+|</g)) {
-    const [token, tagName] = [m[0], m[1]?.toLowerCase()];
-    if (!tagName) {
-      const text = decode(token).replace(/\s+/g, " ");
-      if (!text.trim()) {
-        out.push(text);
-        continue;
-      }
-      if (hidden()) {
-        if (!visible) out.push(` ${HIDDEN} ${text.trim()} `);
-      } else out.push(text);
-      continue;
-    }
-    if (token.startsWith("</")) {
-      const at = stack.findLastIndex((e) => e.name === tagName);
-      if (at === -1) continue;
-      const [closed] = stack.splice(at);
-      if (closed!.href && !hidden()) out.push(` <${closed!.href}>`);
-      if (BLOCK.test(tagName)) out.push("\n");
-      continue;
-    }
-    if (tagName === "meta") {
-      const said = attribute(token, "content");
-      if (said && !visible) out.push(`\n${HIDDEN} meta ${attribute(token, "name") ?? attribute(token, "property") ?? ""}: ${decode(said)}\n`);
-      continue;
-    }
-    if (BLOCK.test(tagName)) out.push("\n");
-    if (VOID.has(tagName) || token.endsWith("/>")) continue;
-    stack.push({ name: tagName, hidden: hiddenTag(token, tagName), href: tagName === "a" ? attribute(token, "href") : null });
-  }
-  return out.join("").replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
-}
+export { pageText };
 
 const isHtml = (x: Pick<Exchange, "contentType" | "body">) => /html/i.test(x.contentType ?? "") || /^\s*<(?:!doctype|html)/i.test(x.body ?? "");
 /** An answer's text as the reader gets it. */
@@ -339,11 +287,11 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
   const problems: Problem[] = [];
   const notes: string[] = [];
   let unverified = 0;
-  // What a request holds: its answer, the 402's terms as the desk records them, and the desk's own line for it. A
-  // passage the reading gives must be in what a person sees of the answer; a quote the code checks, anywhere in it.
+  // What a request holds: its answer (a page as text, hidden text marked, never its markup), the 402's terms as the
+  // desk records them, and the desk's own line for it. A passage the reading gives must be in what a person sees.
   const listed = requestEntries(lines);
   const desk = (x: Exchange) => `${termsOf(x)}\n${listed.get(x.request!) ?? ""}`;
-  const holds = (x: Exchange) => `${x.body ?? ""}\n${answerText(x)}\n${desk(x)}`;
+  const holds = (x: Exchange) => `${answerText(x)}\n${desk(x)}`;
   const seen = (x: Exchange | undefined, passage: string | null) => x !== undefined && passage !== null && passage.trim() !== "" && fold(`${visibleText(x)}\n${desk(x)}`).includes(fold(passage));
   for (const s of reading.statements) {
     const part = s.part.trim();
