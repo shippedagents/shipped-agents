@@ -387,6 +387,32 @@ test("a quote for another agent than the one chosen is refused before anything i
   assert.ok(signer.signed.length > 0, "the agent chosen is signed for");
 });
 
+test("a seat quote's caps are the ones asked for, the desk's otherwise, never above the desk's published ones, or nothing is signed", async () => {
+  const cases: [string, Record<string, unknown> | undefined, Record<string, unknown> | null, RegExp][] = [
+    ["a higher model cap", { model: "5" }, { model: "6000000" }, /You asked for model use capped at 5 USDG a month and the quote says 6 USDG/],
+    ["no cap across seats", { allSeats: "40" }, { allSeats: null }, /You asked for a cap of 40 USDG across your seats and the quote sets none/],
+    ["a cap across seats not asked for", undefined, { allSeats: "1000000" }, /The quote sets a cap across your seats, which you did not ask for/],
+    ["a spending cap above the desk's", undefined, { spend: "50000001" }, /caps the seat's spending at 50\.000001 USDG a month, above the desk's published 50 USDG/],
+    ["no caps at all", { spend: "1" }, null, /The quote carries none of the caps you set/],
+  ];
+  for (const [what, asked, change, message] of cases) {
+    const desk = fakeDesk();
+    const { client, signer } = setup({}, desk);
+    desk.tamper.view = (v, q) => {
+      const { caps, ...rest } = v.private as typeof v.private & { caps?: Record<string, unknown> };
+      return withPrivate(desk, { ...v, private: rest as typeof v.private }, q, change === null ? {} : { caps: { ...caps, ...change } });
+    };
+    const error = await client.takeSeat({ ...seatOf(signer.address), ...(asked ? { caps: asked } : {}) }, { maxPrice: "10" }).then(() => null, (e: unknown) => e);
+    assert.ok(error instanceof CheckFailed && error.check === "caps", `${what}: ${error}`);
+    assert.match((error as CheckFailed).message, message, what);
+    assert.equal(signer.signed.length, 0, what);
+  }
+  const seen: Step[] = [];
+  const { client, signer } = setup({ confirm: (step) => (seen.push(step), false) });
+  await assert.rejects(client.takeSeat({ ...seatOf(signer.address), caps: { model: "12.5", allSeats: "100" } }), Declined);
+  assert.match(seen[0]!.lines.join("\n"), /The seat's model use and spending are billed on your next renewal, at cost\. The terms cap them at 12\.5 USDG and 50 USDG a month, and 100 USDG across every seat this wallet holds\. At a cap the seat takes no new work until you top it up or its next month starts\./);
+});
+
 test("a malformed amount throws a ShippedError, like every error the client throws", async () => {
   assert.throws(() => setup({ limit: "ten" }), (e: unknown) => e instanceof ShippedError && e.code === "bad_amount" && e.message === "The limit has to be a USDG amount with up to six decimals, such as 25 or 0.25.");
   const { client, signer } = setup();

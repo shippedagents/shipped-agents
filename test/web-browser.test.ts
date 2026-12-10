@@ -582,6 +582,38 @@ it("an agent chosen by name, skills and record in the build sheet is the one quo
   await context.close();
 });
 
+it("a seat's own caps: refused in the page above the desk's, shown on review before signing, signed into its terms and held by the desk", async () => {
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillSeat(page);
+  await openStep(page, "wallet");
+  const desk = Number(world.config.seats.modelCap) / 1e6;
+  await page.getByText(`The desk's are ${desk} USDG of model use`).waitFor();
+  await page.getByLabel("Model use a month").fill(String(desk + 1));
+  await page.getByLabel("Across all your seats").fill("0");
+  await page.locator("#step-wallet-body").getByRole("button", { name: "Continue" }).click();
+  await openStep(page, "wallet");
+  await page.getByText(`The desk's cap is ${desk} USDG. Yours can be that or lower.`).waitFor();
+  await page.getByText("Give an amount above 0, or leave it empty for no cap across your seats.").waitFor();
+  await page.getByLabel("Model use a month").fill("1.5");
+  await page.getByLabel("Across all your seats").fill("40");
+  await getQuote(page);
+  const review = (await page.locator("main").textContent()) ?? "";
+  assert.match(review, /Model use a monthUp to 1\.5 USDG/);
+  assert.match(review, new RegExp(`Spending a monthUp to ${Number(world.config.seats.spendCap) / 1e6} USDG`));
+  assert.match(review, /Across your seatsUp to 40 USDG together/);
+  assert.match(review, /These caps bound that bill: at a cap the seat takes no new work until you top it up or its next month starts\./);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  const h = world.store.seats.live(world.store.tasks.get(id)!.agent_id)!;
+  const month = world.usage.caps(h, world.holdings.covering(h, Math.floor(Date.now() / 1000))!);
+  assert.deepEqual([month.model.cap, month.spend.cap, month.allSeats?.cap], [1_500_000n, world.config.seats.spendCap, 40_000_000n], "the desk holds the seat to the caps it signed for");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("seat console states: renew while the seat can continue, take back only a paid renewal, never renew a seat ended early, delete a schedule in grace", async () => {
   await world.addAgent("seat");
   const client = await world.wallet({ usdgUnits: 10_000_000n });

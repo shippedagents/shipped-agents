@@ -83,6 +83,14 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
       fields.push({ k: "Length", v: `${terms.seatDays ?? 30} days` }, skillsField(terms));
       const bill = terms.bill;
       if (bill?.usage) fields.push({ k: "Bill", v: <>Fee {usdg(bill.fee)}, plus usage {usdg(bill.usage.due)} after top-up credit. Your usage statement itemises it.</>, wide: true });
+      if (terms.caps) {
+        fields.push(
+          { k: "Model use a month", v: `Up to ${usdg(terms.caps.model)}` },
+          { k: "Spending a month", v: `Up to ${usdg(terms.caps.spend)}` },
+          { k: "Across your seats", v: terms.caps.allSeats ? `Up to ${usdg(terms.caps.allSeats)} together` : "No cap of your own" },
+          { k: "Usage", v: "Billed on your next renewal, and itemised in the seat's usage statement. These caps bound that bill: at a cap the seat takes no new work until you top it up or its next month starts.", wide: true },
+        );
+      }
     }
   }
   fields.push(...roomFields(terms));
