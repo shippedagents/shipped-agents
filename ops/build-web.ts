@@ -213,10 +213,55 @@ async function checkerModule() {
   return moduleOf(result.outputFiles);
 }
 
+/** The run check's own files: it imports nothing else. */
+const RUN_CHECK_OWN = ["src/runreport.ts", "src/exchanges.ts", "src/runreport/v1/exchanges.ts", "src/runreport/v1/render.ts", "src/runreport/v1/shown.ts"];
+
+/**
+ * The check of a run's report (`checkRun` in `src/runreport.ts`) and the renderer it re-renders with, as a module of its
+ * own that the app fetches the first time it reads a report with a run part, by name and sha384 as the figure is
+ * (`web/runcheck.ts`). It needs nothing from the app, so it imports nothing: any import outside its own files stops the
+ * build.
+ */
+async function runCheckModule() {
+  const own = new Set(RUN_CHECK_OWN.map((f) => resolve(ROOT, f)));
+  const alone: Plugin = {
+    name: "run-check",
+    setup(b) {
+      b.onResolve({ filter: /^run-check$/ }, (args) => (args.kind === "entry-point" ? { path: "entry", namespace: "run-check" } : undefined));
+      b.onResolve({ filter: /.*/ }, (args) => {
+        if (args.namespace === "run-check" || own.has(resolve(args.resolveDir, args.path))) return undefined;
+        return { errors: [{ text: `${relative(ROOT, args.importer)} imports ${args.path}. The run check imports nothing but its own files (${RUN_CHECK_OWN.join(", ")}).` }] };
+      });
+      // Only what the client calls, so the rest of the module (the summary's words, the masker) stays out.
+      b.onLoad({ filter: /^entry$/, namespace: "run-check" }, () => ({ contents: `export { checkRun } from "./${RUN_CHECK_OWN[0]}";\n`, resolveDir: ROOT, loader: "js" }));
+    },
+  };
+  const result = await build({
+    absWorkingDir: ROOT,
+    entryPoints: { "run-check": "run-check" },
+    bundle: true,
+    write: false,
+    outdir: "dist",
+    entryNames: "[name].[hash]",
+    format: "esm",
+    platform: "browser",
+    target: TARGET,
+    minify: true,
+    treeShaking: true,
+    sourcemap: false,
+    legalComments: "eof",
+    charset: "utf8",
+    plugins: [alone],
+    logLevel: "warning",
+  });
+  return moduleOf(result.outputFiles);
+}
+
 export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?: string; jobs?: string } = {}): Promise<Built> {
   const figure = await figureModule();
   const workroom = await workroomModule();
   const checker = await checkerModule();
+  const runCheck = await runCheckModule();
   const result = await build({
     absWorkingDir: ROOT,
     entryPoints: { app: "web/main.tsx", styles: "web/styles.css" },
@@ -237,7 +282,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     charset: "utf8",
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }), WORKROOM: JSON.stringify({ src: `/web/${workroom.name}`, integrity: workroom.integrity }), SKILL_CHECKER: JSON.stringify({ src: `/web/${checker.name}`, integrity: checker.integrity }) },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }), WORKROOM: JSON.stringify({ src: `/web/${workroom.name}`, integrity: workroom.integrity }), SKILL_CHECKER: JSON.stringify({ src: `/web/${checker.name}`, integrity: checker.integrity }), RUN_CHECK: JSON.stringify({ src: `/web/${runCheck.name}`, integrity: runCheck.integrity }) },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: jobs ? [englishOnly, unusedZod, swapJobs(jobs)] : [englishOnly, unusedZod],
     logLevel: "warning",
@@ -248,6 +293,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
   files.set(figure.name, figure.bytes);
   files.set(workroom.name, workroom.bytes);
   files.set(checker.name, checker.bytes);
+  files.set(runCheck.name, runCheck.bytes);
   const js = [...files.keys()].find((p) => /^app\.[A-Z0-9]+\.js$/.test(p))!;
   const css = [...files.keys()].find((p) => /^styles\.[A-Z0-9]+\.css$/.test(p))!;
   // The app's icon: the mark in ink and gold on a black tile, so it reads on a light tab and a dark one.
@@ -316,7 +362,7 @@ export async function audit() {
     metafile: true,
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null", WORKROOM: "null", SKILL_CHECKER: "null" },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null", WORKROOM: "null", SKILL_CHECKER: "null", RUN_CHECK: "null" },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: [englishOnly, unusedZod],
     logLevel: "silent",

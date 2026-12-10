@@ -68,6 +68,7 @@ and your script's imports (such as `viem/accounts`) need those packages in your 
 | `verifyQuote` | `(quote) => Promise<verdict>` | none | Checks a TDX quote against Intel's collateral. Needs Node: `nodeChecks()` supplies it. |
 | `verifyAgent` | `(agentId, options) => Promise<AgentCheck>` | none | Verifies an agent from public data. Needs Node: `nodeChecks()` supplies it. |
 | `deeds` | address | Shipped's job registry | The contract Shipped jobs live on, read by the report's `evidence` check. |
+| `runCheck` | `() => Promise<RunCheck>` | imports `checkRun` from `src/runreport.ts` | Loads the check of a run's report, the first time a report with a run part is read. The web app passes one that fetches it as a module of its own. |
 | `now` | `() => number` | the system clock | Unix seconds, for signed times and quote margins. |
 
 An amount in `limit`, `maxPrice` or a top-up that is not a USDG decimal with at most six decimals throws a
@@ -469,7 +470,8 @@ These are exported for tools built on the client. Most callers need only `create
 | Module | Exports |
 | --- | --- |
 | `src/client/checks.ts` | `checkQuote`, `checkRequirement`, `checkAuthorization` (the checks above, throwing `CheckFailed`), `defaultVisibility(request)`, `formatUsdg(units)`, `MARGIN` (seconds a quote must still be open: job 60, run and seat 630), `USDG_DOMAIN`; types `QuoteInput`, `Product`, `DeskConfig`, `Facts`, `Requirement`. |
-| `src/client/report.ts` | `offlineChecks`, `chainChecks`, `enclaveChecks`, `verdictOf`, `parseReport`, `attestedData(deliverableHash, transcriptHead)`, `deliverableReportData(data)`, `quoteFields(quote)`; types `Check`, `Report`, `Verdict`, `QuoteVerifier`, `Expected`, `ChainContext`, `EnclaveContext`. |
+| `src/client/report.ts` | `offlineChecks(raw, envelopeRaw, expected, runCheck?)` (without `runCheck`, a run's report lists `run` as not checked), `chainChecks`, `enclaveChecks`, `verdictOf`, `parseReport`, `attestedData(deliverableHash, transcriptHead)`, `deliverableReportData(data)`, `quoteFields(quote)`; types `Check`, `Report`, `Verdict`, `QuoteVerifier`, `RunCheck`, `Expected`, `ChainContext`, `EnclaveContext`. |
+| `src/client/deskcheck.ts` | `deskCheckRows(check)`, how the desk checked a run's report, as the CLI and the web app word it, and `restsOn(requests)`. |
 | `src/client/messages.ts` | `contentHash`: the hash each seat and catalog action signs (`message`, `bundle`, `selectSkill`, `removeSkill`, `putSecret`, `deleteSecret`, `listSecrets`, `submitProduct`, `withdrawProduct`). |
 | `src/client/wallet.ts` | `signerOf(wallet)`; types `Wallet`, `Eip1193`, `Signer`. |
 | `src/client/http.ts` | `http(options)` (the retrying requester above), `sleep(ms, signal?)`; types `HttpOptions`, `Call`, `Answer`, `Http`. |

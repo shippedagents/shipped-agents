@@ -2,8 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Hash } from "viem";
 import { outsideRecord, recorded, runReportOf, type LedgerPayment, type RunDelivery } from "../src/runpart.ts";
-import { checkRun } from "../src/runreport.ts";
-import { envelope, js, NAMED, OTHER, PAYEE, record, request, TX, USDC } from "./runreport.fixture.ts";
+import { checkRun, type RunPart } from "../src/runreport.ts";
+import { envelope, js, NAMED, OTHER, PAYEE, record, request, TOKEN, TX, USDC } from "./runreport.fixture.ts";
 
 const NONCE = `0x${"11".repeat(32)}` as Hash;
 const ledgered = (over: Partial<LedgerPayment>): LedgerPayment => ({ amount: "1000", asset: USDC, chainId: 8453, to: PAYEE, tx: null, status: "sent", call: null, sent: null, reason: null, ...over });
@@ -63,6 +63,25 @@ test("a delivery is held to the record: every request it cites is one the record
 test("the report says how the desk checked it: sent back or not, what the code checks found, and that no reading ran", () => {
   const { check } = build([], { sentBack: true, unbacked: true }).run;
   assert.deepEqual(check, { sentBack: true, code: "found", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports" }, summary: "written" });
+});
+
+test("a finding left out is masked at the desk, as the rest of the agent's words: its title, text, passages, why and the passage that showed it", () => {
+  const withheld: RunPart["withheld"] = [
+    {
+      finding: { ...envelope, title: `Session ${TOKEN} expires`, text: `POST /v1/sessions returned ${TOKEN}, good for an hour.`, support: [{ request: 4, text: `"session":"${TOKEN}"` }] },
+      why: `A reading found that request 4 says otherwise: "session ${TOKEN}".`,
+      passage: { request: 4, text: `{"session":"${TOKEN}","expires_in":3600}` },
+    },
+    { finding: js, why: "It speaks of the run's own tools.", passage: null },
+  ];
+  const kept = build([], { delivery: { summary: "The block endpoint answered once paid.", run: { ...delivery().run, withheld } } }).run.withheld;
+  assert.ok(!JSON.stringify(kept).includes(TOKEN), "the token the product issued is nowhere in what the client is shown");
+  assert.deepEqual(kept[0], {
+    finding: { ...envelope, title: "Session [masked] expires", text: "POST /v1/sessions returned [masked], good for an hour.", support: [{ request: 4, text: '"session":"[masked]"' }] },
+    why: 'A reading found that request 4 says otherwise: "session [masked]".',
+    passage: { request: 4, text: '{"session":"[masked]","expires_in":3600}' },
+  });
+  assert.deepEqual(kept[1], withheld[1], "a finding with nothing to mask is kept as it was");
 });
 
 test("the summary goes on the envelope as plain text: masked, its Markdown taken down to the words, never escaped", () => {

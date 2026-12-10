@@ -17,6 +17,7 @@ import { catalogMessage } from "../src/signing.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { until } from "./desk-world.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
+import { checkedPart, MARKUP, record } from "./runreport.fixture.ts";
 
 let h: HireWorld;
 let seatId: string;
@@ -317,6 +318,7 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   assert.ok(shownReport.text().includes(`Summary: Done. ${escaped}`), shownReport.text());
   assert.ok(shownReport.text().includes(`The work, in full.\n\n${escaped}`));
   assert.doesNotMatch(shownReport.text(), /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/, "the terminal is sent no control");
+  assert.doesNotMatch(shownReport.text(), /desk's own check|left out|Notes from the desk|does not take/, "a report with no run part shows nothing of a desk's check");
 
   h.store.tasks.update(taskId, { report: report.replace("The work, in full.", "Other work.") });
   const tampered = terminal(null);
@@ -331,6 +333,53 @@ test("hire run pays over x402 with a ceiling, and the public report verifies as 
   assert.match(status.text(), /State +The report is delivered\./);
   assert.ok(status.text().includes(`Notice      ${notice}`), status.text());
   assert.match(status.text(), /Read and verify the report: npm run cli -- report/);
+});
+
+test("report shows a run's findings report with the desk's own check of it under the report, and what it left out in full, as text", async () => {
+  const key = generatePrivateKey();
+  await h.mint(privateKeyToAccount(key).address, 10_000_000n);
+  const hire = terminal(key);
+  assert.equal(await hire.run(["hire", "run", "--docs", "https://docs.example.com", "--brief", "Sign up from the docs and make one paid call.", "--visibility", "public", "--yes", "--max", "2"]), EXIT.ok, hire.text());
+  const taskId = taskIn(hire.text());
+  await until(() => h.store.tasks.get(taskId)!.state === "working", "the run to start");
+  const hostile = "\u001b[2J‮evil";
+  await h.deliver(taskId, { run: { requests: record.slice(1), part: checkedPart({ dropped: [`A note ${hostile}`] }) } });
+
+  const read = terminal(null);
+  assert.equal(await read.run(["report", taskId, "--allow-unattested"]), EXIT.ok, read.text());
+  const text = read.text();
+  const desk = text.slice(text.indexOf("The desk's own check"), text.indexOf("\nChecks\n"));
+  assert.equal(
+    desk,
+    [
+      "The desk's own check of this report against its record",
+      "  Sent back   Once, for the agent to rewrite.",
+      "  Code rules  Found parts the record does not back.",
+      "  Reading     Read one half of the report's findings with claude-reader, and found parts the record does not back.",
+      "  Summary     Written by the desk from the record, in place of the agent's.",
+      "",
+      "A finding the desk left out, in full:",
+      `  1. Every call is free ${MARKUP}`,
+      "     The Overview says a call costs nothing.",
+      "     The block endpoint asked for a payment.",
+      "     Rests on requests 1 and 5.",
+      "     Why it was left out: A reading found that request 5 says otherwise.",
+      '     Request 5 says: {"data":{"result":"0x195c714"}}',
+      "",
+      "Notes from the desk:",
+      "  - A note \\u{001B}[2J\\u{202E}evil",
+      "",
+      "Text the report does not take, kept as the agent gave it:",
+      "  steps:",
+      "  # Heading",
+      `  ${MARKUP}`,
+      "",
+    ].join("\n"),
+  );
+  assert.ok(text.indexOf("Where the agent got stuck") < text.indexOf("The desk's own check"), "after the report's own parts, apart from them, and before the client's checks");
+  assert.match(text, /^  ok    run +The request list, the payments and where the run stopped, which the desk wrote, are the ones the work log records\.$/m);
+  assert.doesNotMatch(text, /[\u0000-\u0008\u000b-\u001f\u007f-\u009f‪-‮⁦-⁩]/, "the terminal is sent no control");
+  h.store.db.prepare("delete from rate_buckets").run();
 });
 
 test("list prints the wallet's own hires on the desk, signed afresh each time, and says so when there are none", async () => {

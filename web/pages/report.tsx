@@ -1,7 +1,9 @@
+import { Fragment } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { formatEther, isAddress, zeroAddress } from "viem";
 import { USDG } from "@shippedcalls/sdk";
 import { Sealed, type DeliveryResult, type ReportResult, type TaskView } from "../../src/client.ts";
+import { deskCheckRows, restsOn } from "../../src/client/deskcheck.ts";
 import { shown } from "../../src/hostile.ts";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
@@ -161,6 +163,74 @@ export function VerdictPanel({ result }: { result: ReportResult }) {
           <Raw label="The public envelope">{shown(pretty(result.envelopeRaw))}</Raw>
         </Disclosure>
       </div>
+    </section>
+  );
+}
+
+type RunPart = NonNullable<NonNullable<ReportResult["report"]>["deliverable"]["run"]>;
+
+/**
+ * How the desk checked a run's report against its record before it took it, and what it left out of the team's text,
+ * in full. Every word here is text: written out with `shown`, and never read as Markdown or HTML.
+ */
+function DeskCheck({ run }: { run: RunPart }) {
+  return (
+    <section class="desk-check stack" aria-labelledby="desk-check-head">
+      <div class="stack-sm">
+        <span class="caps">The desk's own check</span>
+        <h2 id="desk-check-head">How the desk checked this report</h2>
+        <p class="muted">Before it took the report, the desk checked the agent's findings against the run's record. These checks are the desk's own. The ones above ran in your browser.</p>
+      </div>
+      <dl class="terms">
+        {deskCheckRows(run.check).map(([name, text]) => (
+          <Fragment key={name}>
+            <dt>{name}</dt>
+            <dd>{shown(text)}</dd>
+          </Fragment>
+        ))}
+      </dl>
+      {run.withheld.length > 0 && (
+        <div class="stack-sm">
+          <h3>{run.withheld.length === 1 ? "A finding left out" : "Findings left out"}</h3>
+          <p class="muted">The desk left {run.withheld.length === 1 ? "this finding" : `these ${run.withheld.length} findings`} out of the report's text. Each is here in full, with the reason.</p>
+          <ol class="left-out">
+            {run.withheld.map(({ finding, why, passage }, i) => (
+              <li key={i} class="stack-sm">
+                <strong>{shown(finding.title)}</strong>
+                <p>{shown(finding.text)}</p>
+                {finding.requests.length > 0 && <p class="muted">{restsOn(finding.requests)}</p>}
+                <p>
+                  <span class="muted">Why it was left out: </span>
+                  {shown(why)}
+                </p>
+                {passage && (
+                  <figure class="stack-sm">
+                    <figcaption class="muted">Request {passage.request} says:</figcaption>
+                    <blockquote>{shown(passage.text)}</blockquote>
+                  </figure>
+                )}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {run.dropped?.length ? (
+        <div class="stack-sm">
+          <h3>Notes from the desk</h3>
+          <ul class="stack-sm desk-notes">
+            {run.dropped.map((note, i) => (
+              <li key={i}>{shown(note)}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {run.unrendered && (
+        <div class="stack-sm">
+          <h3>Text the report does not take</h3>
+          <p class="muted">The agent gave this in a field a run's report has no place for. It is kept as given, and not rendered.</p>
+          <Raw label="Text the report does not take">{shown(run.unrendered)}</Raw>
+        </div>
+      )}
     </section>
   );
 }
@@ -455,6 +525,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
         </article>
         <aside class="aside" aria-label="Verification">
           <VerdictPanel result={result} />
+          {d?.run && <DeskCheck run={d.run} />}
         </aside>
       </div>
     </div>

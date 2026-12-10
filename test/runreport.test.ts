@@ -505,17 +505,19 @@ function madeReport(edit: (body: string) => string = (b) => b, run: RunPart = pa
 test("the client re-renders a run report's desk parts: a desk that wrote a request list its record does not hold fails that check alone", () => {
   const failed = (checks: { name: string; ok: boolean }[]) => checks.filter((c) => !c.ok).map((c) => c.name);
   const honest = madeReport();
-  const ok = offlineChecks(honest.report, honest.envelope, { task: honest.task });
+  const ok = offlineChecks(honest.report, honest.envelope, { task: honest.task }, checkRun);
   assert.deepEqual(failed(ok.checks), []);
   assert.equal(ok.checks.find((c) => c.name === "run")?.detail, "The request list, the payments and where the run stopped, which the desk wrote, are the ones the work log records.");
+  const unhanded = offlineChecks(honest.report, honest.envelope, { task: honest.task });
+  assert.deepEqual([unhanded.checks.some((c) => c.name === "run"), unhanded.notChecked], [false, [{ name: "run", detail: "The desk's parts of this run's report were not re-rendered here. Pass checkRun from src/runreport.ts as runCheck." }]], "without the check, a caller is told it was not made, never that it passed");
 
   const lying = madeReport((b) => b.replace("answered 200, the page", "answered 404, the page"));
-  const caught = offlineChecks(lying.report, lying.envelope, { task: lying.task });
+  const caught = offlineChecks(lying.report, lying.envelope, { task: lying.task }, checkRun);
   assert.deepEqual(failed(caught.checks), ["run"], "hashed, chained and attested as it was written, and still not the record's");
   assert.match(caught.checks.find((c) => c.name === "run")!.detail, /^The desk's parts of the report \(its request list, payments and stops\) differ from what its work log records/);
 
   const later = madeReport(undefined, part({ format: "shipped-agents/run-report/v9" }));
-  const unknown = offlineChecks(later.report, later.envelope, { task: later.task });
+  const unknown = offlineChecks(later.report, later.envelope, { task: later.task }, checkRun);
   assert.deepEqual([failed(unknown.checks), unknown.checks.some((c) => c.name === "run")], [[], false]);
   assert.deepEqual(unknown.notChecked, [{ name: "run", detail: "This report's request list was written by a renderer version this client cannot re-render (shipped-agents/run-report/v9)." }]);
 });

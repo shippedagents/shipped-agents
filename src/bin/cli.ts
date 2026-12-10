@@ -9,6 +9,7 @@ import { USDG } from "../chain.ts";
 import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
 import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { deskCheckRows, restsOn } from "../client/deskcheck.ts";
 import { endingLine } from "../client/endings.ts";
 import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
@@ -16,6 +17,7 @@ import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/t
 import { shown } from "../hostile.ts";
 import type { WorkroomPart } from "../envelope.ts";
 import type { CheckResult } from "../lines.ts";
+import type { RunPart } from "../runreport.ts";
 import { sizeText } from "../workroom/wording.ts";
 
 /** Exit codes, as `--help` lists them. */
@@ -462,6 +464,7 @@ function printReport(io: Io, result: ReportResult) {
       io.out("");
     }
     if (d.workroom) printWorkroom(io, d.workroom, task.id);
+    if (d.run) printDeskCheck(io, d.run);
   }
   io.out("Checks");
   for (const c of verdict.checks) io.out(`  ${c.ok ? "ok  " : "FAIL"}  ${c.name.padEnd(12)} ${c.detail}`);
@@ -484,6 +487,26 @@ export function printWorkroom(io: Pick<Io, "out">, w: WorkroomPart, taskId: stri
     if (w.checks.note) io.out(`  ${w.checks.note}`);
   }
   io.out("");
+}
+
+/**
+ * How the desk checked a run's report against its record before it took it, and what it left out of the team's text,
+ * in full. All of it can carry the agent's words, so it is written as text with its controls written out.
+ */
+function printDeskCheck(io: Pick<Io, "out">, run: RunPart) {
+  const block = (text: string, pad: string) => `${pad}${shown(text).replace(/\n/g, `\n${pad}`)}`;
+  io.out(`The desk's own check of this report against its record\n${rows(deskCheckRows(run.check).map(([name, text]) => [name, shown(text)]))}\n`);
+  if (run.withheld.length) {
+    io.out(`${run.withheld.length === 1 ? "A finding the desk left out" : "Findings the desk left out"}, in full:`);
+    run.withheld.forEach(({ finding, why, passage }, i) => {
+      const pad = " ".repeat(5);
+      const rests = restsOn(finding.requests);
+      io.out([`  ${`${i + 1}.`.padEnd(3)}${shown(finding.title).replace(/\n/g, `\n${pad}`)}`, block(finding.text, pad), rests && `${pad}${rests}`, block(`Why it was left out: ${why}`, pad), passage && block(`Request ${passage.request} says: ${passage.text}`, pad)].filter(Boolean).join("\n"));
+    });
+    io.out("");
+  }
+  if (run.dropped?.length) io.out(`Notes from the desk:\n${run.dropped.map((note) => `  - ${shown(note).replace(/\n/g, "\n    ")}`).join("\n")}\n`);
+  if (run.unrendered) io.out(`Text the report does not take, kept as the agent gave it:\n${block(run.unrendered, "  ")}\n`);
 }
 
 /** "VERIFIED" only when every check ran and passed. A failure allowed by --allow-unattested is named, never counted as a pass. */
@@ -964,8 +987,9 @@ Example:
 
 Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
-client and reviewer may read is fetched with the wallet's signature. Exits 3 when any check fails, unless the only
-failure is one --allow-unattested allows.
+client and reviewer may read is fetched with the wallet's signature. A run's findings report also says how the desk
+checked it against its record before taking it, and gives in full what it left out, before the checks. Exits 3 when
+any check fails, unless the only failure is one --allow-unattested allows.
 
   --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
                         with the verdict in place of the report.

@@ -52,6 +52,15 @@ test("what readers see describes the product, not how the repository got here", 
   assert.deepEqual(found, []);
 });
 
+test("the reports page says once whose the checks of a run's report are, and calls the desk's check nothing it is not", () => {
+  const own = "Both checks are the desk's own. They compare the report with its record; they are not a review by anyone outside the desk.";
+  const page = readFileSync(join(DOCS, "hire", "reports.md"), "utf8").replace(/\s+/g, " ");
+  assert.equal(page.split(own).length - 1, 1);
+  const section = page.slice(page.indexOf("## A run's findings report"), page.indexOf("## Reports from a development desk"));
+  assert.ok(section.includes(own), "in the section on a run's findings report");
+  assert.doesNotMatch(section.replace(own, ""), /\b(review|reviews|reviewed|reviewer|independent|independently|verified|verifies|verify)\b/i);
+});
+
 test("the jobs MCP reference states the dry run its write tools share once", () => {
   assert.equal(readFileSync(join(DOCS, "reference", "jobs-mcp.md"), "utf8").split(DRY_RUN).length - 1, 1);
 });
