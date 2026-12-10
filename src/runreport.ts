@@ -7,7 +7,7 @@
 import { exchangesOf } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import { exchangesOf as exchangesOfV1 } from "./runreport/v1/exchanges.ts";
-import { agentText, maskerOf, quoted, renderV1 } from "./runreport/v1/render.ts";
+import { agentText, maskerOf, quoted, renderV1, whySentence } from "./runreport/v1/render.ts";
 import { shown as shownV1 } from "./runreport/v1/shown.ts";
 
 /** The renderer version this module writes. What a version writes never changes: a change is a new version. */
@@ -111,6 +111,44 @@ export function renderRun(record: Lines, payments: readonly PaymentLike[], part:
   const version = RENDERERS[part.format];
   if (!version) throw new Error(`No renderer for ${part.format}.`);
   return version.render(record, payments, part);
+}
+
+/**
+ * Why the run did not pay each 402 it did not pay, by request, as the desk knows it: what its wallet held, a cap, the
+ * networks, tokens, schemes or terms it pays in, or the run's own reason when it gave one.
+ */
+export function notPaid(record: Lines): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const x of exchangesOfV1(record)) {
+    if (x.request === null || x.paid) continue;
+    const why = x.declined?.kind ?? (x.error === "waiting_for_funds" ? "funds" : null);
+    const sentence = why ? whySentence(why, x) : x.refused ? `This run did not pay: ${x.refused}` : null;
+    if (sentence) out.set(x.request, sentence);
+  }
+  return out;
+}
+
+/**
+ * The desk's list of a run's requests as its report renders it, each 402 the run did not pay followed by why: the list
+ * a reading of the report is given, and what a request's line holds when a passage is placed.
+ */
+export function requestList(record: Lines, result: RunPart["result"] = { reached: "no", requests: [] }): string {
+  const part = { format: RUN_REPORT_FORMAT, result, stops: [], findings: [], payments: [], withheld: [], check: { sentBack: false, code: "passed", reading: { readings: 0, model: null, outcome: "not_run", why: null }, summary: "written" } } as RunPart;
+  const { body } = renderRun(record, [], part);
+  const at = body.indexOf("## Requests, in order");
+  const list = at === -1 ? body : body.slice(at);
+  const why = notPaid(record);
+  return list.replace(/^(\d+)\. (.*)$/gm, (line, n: string) => (why.has(Number(n)) && line.endsWith("Not paid.") ? `${line} ${why.get(Number(n))}` : line));
+}
+
+/** Each request's own entry in the desk's list, by request: its line and, for a paid one, the lines under it. */
+export function requestEntries(record: Lines): Map<number, string> {
+  const out = new Map<number, string>();
+  for (const entry of requestList(record).split(/\n(?=\d+\. )/)) {
+    const n = /^(\d+)\. /.exec(entry)?.[1];
+    if (n) out.set(Number(n), entry);
+  }
+  return out;
 }
 
 /** What masks credentials in the team's text, the agent's summary and findings included, as the report masks them. */
