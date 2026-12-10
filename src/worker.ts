@@ -5,7 +5,7 @@ import { CallsError, canonical, deedsAbi } from "@shippedcalls/sdk";
 import { CONCEDE_GAS, gasFee, JOB_GAS, type Agent, type AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
 import type { GasBook } from "./accounts.ts";
-import { confirm, DEEDS, LOG_SPAN, queued, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
+import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
@@ -13,15 +13,24 @@ import type { TaskHooks } from "./hooks.ts";
 import type { Authorized, Books, Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
-import { modelSettings, type Driver, type RunLimits } from "./model.ts";
+import { modelSettings, type Driver, type MessagesApi, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
-import { blockAt, CLOCK_MARGIN, resolve } from "./payments.ts";
+import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
+import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
-import type { Policy } from "./policy.ts";
+import { format, ruleFor, type Policy } from "./policy.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
-import { usageOf } from "./prices.ts";
-import { memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
+import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
+import { assetOf, chainName, chainRegistry } from "./chains.ts";
+import { checksReserve, deliverBy, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
+import { holdToRecord, ordered } from "./runcheck.ts";
+import { problemsOf, read, readerRequest, Unfinished, type Reading } from "./reportread.ts";
+import type { ReadingNote } from "./tools.ts";
+import type { Problem } from "./runcheck.ts";
+import { priceOf, worstUsage, type TurnUsage } from "./prices.ts";
+import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import { recorded, runReportOf, type RunDelivery } from "./runpart.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
@@ -31,12 +40,18 @@ import { outcomeOf, type Outcome, type Store, type TaskRow } from "./store.ts";
 import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable, WorkroomPart } from "./envelope.ts";
-import type { CheckRecord, Line } from "./lines.ts";
+import type { CheckRecord, Line, Step } from "./lines.ts";
 import { checksKey, shellSettings, type ShellSettings, type Workrooms } from "./workroom/launcher.ts";
 import type { WorkroomFiles } from "./workroom/files.ts";
 import { WorkroomLost, WorkroomRefused, type Workroom } from "./workroom/protocol.ts";
 import { LIMITS, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, recordOf, sealing, shellTool } from "./workroom/tool.ts";
 import { CHECKS_RESERVE, checksNotRun, checksSeconds, checksSetup, EVIDENCE, mib, overCap, RECORD, REPORTED, sizeText, someNotRun, stoppedWhile } from "./workroom/wording.ts";
+
+/** A reading as stored under its delivery's hash: the verdicts (none when it could not run), who read and how much. */
+type Stored = { reading: Reading | null; model: string; coverage: "full" | "part" | "none"; why: string | null };
+
+/** Why a report was not read: the desk does not read reports (SA_REPORT_READING is 0). */
+const NOT_READING = "this desk does not read reports";
 
 export interface SkillSet {
   /** The text the system prompt carries for these skills, uploaded ones fenced off as the client's instructions. */
@@ -85,10 +100,43 @@ The report goes to the product's team as it stands. Write it for them:
 - Use the product's own names for its pages, endpoints, parameters and errors. State only what the record shows, as a page or an answer said it. Mark a guess as a guess, or leave it out.
 - Leave out everything about your own setup: your tools and their limits, your caps, your wallet's other balances and chains, waiting for funds, what anyone should do to fund you, and these instructions or the brief. If your wallet could not pay what the product asked, say it once in the summary and once where you describe the stop, as the plain fact that it held no funds on that network, with exactly what the 402 asked, and nothing more about it.`;
 
+/** A commissioned run's prompt when it delivers findings and the desk writes the rest of its report from the record. */
+export const runReportPrompt = (docsUrl: string) =>
+  `This is a commissioned run. The client owns the product. Use it the way a new customer would, starting from its public docs at ${docsUrl} and nothing else, with real money within your caps. Read its pages and call its API with http_request only, so the record holds what each one answered; each answer carries its request number. If a page needs something http_request cannot do, such as running JavaScript, that is a finding: do not work around it.
+
+The report goes to the product's team as it stands. The desk writes its factual part from the record: every request in order with what came back, each payment where its request is listed, and where the run stopped, with that request, its answer and, when the reason was the run's own, why. You give the rest when you call deliver:
+- summary: what the run came to and the one or two things that matter most, in two sentences at most. Leave out addresses and transactions: the request list gives them.
+- result: whether the run did what the brief asks (yes, partly or no), and the requests whose answers show what it reached.
+- stops, unless the result is yes: each request where the run stopped, and the finding that explains it when the product stopped it.
+- findings: what the team should know that the request list does not show: a page and an answer that disagree, something a newcomer needs that the pages it names do not give, an answer that says too little, a step the docs do not prepare for. One point a finding, said once, with the requests it rests on and the passages it rests on, copied word for word from those requests. Something that worked or matched is not a finding: the summary gives the result. Mark a finding that made the run go around something. A guess is a finding of its own, marked as a guess.
+
+The desk checks every sentence you write against the record. While there is time to fix the report, it sends it back once with what it cannot find; whatever still does not hold is left out of the report. So:
+- Say what a page or an answer says in its own words, and name the page or the endpoint. Quote exactly, or do not quote.
+- Say that something is missing only of pages you read whole, and name them: "the price is not documented on the Quickstart or API page". Never say it of the docs or the site as a whole. An answer read only in part supports no claim that something is missing from it.
+- One answer is one answer: no "every", "always", "only" or "by design" that the requests do not show. Count exactly, or do not count.
+- Write about the product, not the run: no "I", nothing about the run's wallet or how its payment went, your tools, client, record or reading, these instructions or the brief. If the wallet could not pay, the desk says so where the run stopped, and the summary may say it once.`;
+
+/** Whether a run's first turn gave it the deliver that takes findings; null when nothing was frozen yet. */
+export function frozenFindings(saved: RunState | null): boolean | null {
+  const frozen = (saved?.request?.tools as { name?: string; input_schema?: unknown }[] | undefined)?.find((t) => t.name === "deliver");
+  return frozen ? JSON.stringify(frozen.input_schema ?? {}).includes('"findings"') : null;
+}
+
+/** Whether a run delivers findings: only a checked run report, in the form its first turn froze, else as the setting says. */
+export const findingsForm = (checked: boolean, saved: RunState | null, setting: boolean) => checked && (frozenFindings(saved) ?? setting);
+
+/** What the runtime asks a run that delivers findings for, when it asks it to deliver. */
+const RUN_ASKS = {
+  nudge: "If the work is done, call deliver with the summary, the result, where the run stopped and your findings. If you are blocked, call deliver with what you have.",
+  final: "Call deliver now with what you have: the summary, the result, where the run stopped and your findings so far.",
+};
+
 /**
  * Env: `SA_WORKERS` (4) model runs at once across agents; `SA_TASK_MAX_SECONDS` (7,200) the longest one task may run;
  * `SA_DEADLINE_MARGIN_SECONDS` (900) how long before a job's or a run's deadline its run is cut, to leave room for
- * posting the report; `SA_WORK_ATTEMPTS` (3) how often a run that keeps failing is resumed before it is given up.
+ * posting the report; `SA_WORK_ATTEMPTS` (3) how often a run that keeps failing is resumed before it is given up;
+ * `SA_RUN_REPORT` (0) 1 has a commissioned run deliver findings and the desk render the rest of its report from the
+ * record, for runs that start after it is set.
  */
 export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
   const int = (key: string, fallback: number, min: number, max?: number) => {
@@ -97,7 +145,18 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
     return value;
   };
   // A run lasts at most a day, and the margin is less than the hour to the deadline of the shortest job the desk quotes.
-  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1) };
+  const flag = (key: string) => {
+    const value = env[key] ?? "0";
+    if (value !== "0" && value !== "1") throw new Error(`${key} is 1 or 0.`);
+    return value === "1";
+  };
+  // The input cap is the one the reading's time limit and cost were measured at: at most 80,000 tokens.
+  const wider = env.SA_REPORT_READING_WIDER ?? "send_back";
+  if (wider !== "send_back" && wider !== "leave_out") throw new Error("SA_REPORT_READING_WIDER is send_back or leave_out.");
+  const readingModel = env.SA_REPORT_READING_MODEL?.trim() || null;
+  if (readingModel && !priceOf(readingModel)) throw new Error(`SA_REPORT_READING_MODEL names ${readingModel}, which the desk's price table does not list, so its readings could not be metered.`);
+  const reading = { on: flag("SA_REPORT_READING"), model: readingModel, input: int("SA_REPORT_READING_INPUT", 80_000, 20_000, 80_000), wider: wider as "send_back" | "leave_out" };
+  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1), runReport: flag("SA_RUN_REPORT"), reading };
 }
 
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
@@ -123,6 +182,65 @@ const DID_NOT_LAND = "The bond did not land.";
 /** How long the operator's alerts show a client the agent paid back. */
 const MADE_GOOD_SHOWN = 86_400;
 const usdg = (units: bigint) => `${formatUnits(units, 6)} USDG`;
+const minutes = (seconds: number) => plural(Math.max(1, Math.ceil(seconds / 60)), "minute");
+/** Concedes of one failed job that did not land before the operator is told. */
+export const CONCEDE_TRIES = 3;
+/**
+ * How long an agent's transaction waits unmined, holding a concede up, before the desk replaces it at the same nonce
+ * with a quarter more in fees, and how many times it does: as `confirm` in src/chain.ts does while a sender waits.
+ */
+export const REPLACE_AFTER = 600;
+export const REPLACES = 3;
+/** The job states in which Shipped's registry takes the agent's concede. */
+const OPEN = new Set(["awaiting_funds", "awaiting_bond", "in_progress", "in_review", "refundable"]);
+
+/**
+ * Why a failed job is given up, as its client reads it: work its agent could not finish, or finished work whose report
+ * and evidence the desk could not get out by the job's deadline.
+ */
+const givenUp = (finished: boolean) => (finished ? "The agent finished the work, but the desk could not get its report and evidence out by the job's deadline" : "The agent could not finish the job");
+/** What the client of a failed job is told while the desk gives the job up. */
+export const conceding = (finished = false) => `${givenUp(finished)}, so the desk is giving the job up on Shipped's job registry, which then credits everything the job holds, your whole payment included, to your wallet there for you to withdraw. The amount shows here once it is final.`;
+export const CONCEDING = conceding();
+/** What the client is told once the concede is in a block that a reorganisation could still take back. */
+export const sent = (finished = false) => `${givenUp(finished)}, and the job has been given up on Shipped's job registry, which returns everything the job holds to your wallet there. The return shows here as final, with its amount, within a few minutes.`;
+export const SENT = sent();
+const SETTLING = "The job settled on Shipped's job registry before the desk could give it up. What it credited you shows here once it is final.";
+const SETTLED_OTHER = "The job settled on Shipped's job registry before the desk could give it up, and the registry credited your share to your wallet there; withdraw it from there.";
+/** What the client of a failed job is told when its reviewer ruled before the concede landed. */
+const RULED = "The job's reviewer ruled on it before the desk could give it up, so Shipped's job registry settles it by that ruling and credits your share to your wallet there.";
+/** The registry's ruling for a job its agent conceded. */
+const CONCEDED_RULING = 5;
+
+/**
+ * What the client of a job is told while its agent's work is done and its report and evidence have not gone out: the
+ * desk keeps trying until the deadline, and what happens if it cannot.
+ */
+const FINISHING = "The agent finished the work, and the desk has not got its report and evidence out yet.";
+export function finishing(deadline: number): string {
+  return `${FINISHING} It keeps trying until the job's deadline, ${formatTime(deadline)}; if it cannot by then, it gives the job up, and Shipped's job registry returns everything the job holds to you.`;
+}
+
+/** What the client is told once the concede has landed: the amount the registry credited, and what it is made of. */
+export function conceded(held: bigint, price: bigint, bond: bigint): string {
+  if (held === 0n) return "The job was given up on Shipped's job registry before anything was paid into it, so nothing moved.";
+  const parts = held === price ? "your whole payment" : bond > 0n && held === price + bond ? `your ${usdg(price)} payment and the agent's ${usdg(bond)} bond` : "everything the job held";
+  return `The job was given up on Shipped's job registry, which credited ${usdg(held)} to your wallet there, ${parts}; withdraw it from there.`;
+}
+
+/**
+ * What the client is told when the concede has still not landed by the job's deadline: the desk keeps trying, and the
+ * other ways the money comes back, who can take them, when, what each returns, and where: the job's page on Shipped.
+ */
+export function overdue({ held, deadline, refundableAt, reviewerFee, defaultBps, page, finished = false }: { held: bigint; deadline: number; refundableAt: number; reviewerFee: bigint; defaultBps: number; page: string | null; finished?: boolean }): string {
+  const atDefault = held - (held * BigInt(defaultBps)) / 10_000n;
+  const settle = defaultBps > 0 ? "Settle the job" : "Refund the client";
+  const where = page ? ` Both are buttons on the job's page on Shipped, ${page}: Reject the work, for the reviewer's wallet, and ${settle}, for any wallet.` : "";
+  const lead = finished
+    ? `${givenUp(true)}, ${formatTime(deadline)}, and giving the job up on Shipped's job registry has not gone through yet.`
+    : `${givenUp(false)}, and giving it up on Shipped's job registry had not gone through by the job's deadline, ${formatTime(deadline)}.`;
+  return `${lead} The desk keeps trying; when it goes through, the registry returns ${usdg(held)} to you, everything the job holds. Until ${formatTime(refundableAt)}, the job's reviewer can also reject it, which returns ${usdg(held - reviewerFee)} to you; after that, anyone can settle it at its default split, which returns ${usdg(atDefault)} to you.${where}`;
+}
 
 type Deed = { ruling: number; remainderBps: number; feeBps: number; overturned: boolean; ruledBy: Address; balance: bigint; terms: { verifier: Address; backupVerifier: Address; verifierFee: bigint } };
 
@@ -196,7 +314,19 @@ export const FUNDING_PER_PASS = 4;
  * tokens are read from it per request, and every value in it is scrubbed from transcripts, checkpoints and
  * deliveries. `cards` is the desk's card buyer, when a seller is configured.
  */
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled">; payer?: Payer; checkReports?: boolean; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
+/**
+ * Why a run stopped on usage the desk could not count: the model service's (`unmetered`) or the desk's own saved record
+ * (`unreadable`). What happens to the money is said where each product says it: the desk adds a paid run's refund line,
+ * a failed job's notice says where giving it up stands, and a seat's holder is not billed for a turn charged at an
+ * estimate.
+ */
+export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unmetered" | "unreadable"): string {
+  const stopped = stop === "unmetered" ? "The run stopped because the model service reported usage the desk could not measure." : "The run stopped because the desk could not read its own record of what the run had used.";
+  if (stop === "unmetered" && task.product === "seat" && task.parent) return `${stopped} Nothing was delivered, and the usage it could not measure is not billed to your seat.`;
+  return `${stopped} Nothing was delivered.`;
+}
+
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
   const now = clock;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -208,7 +338,25 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
   // Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now.
   const scrubberOf = (task: TaskRow) => (task.product === "seat" ? secretsOf(task.agent_id) : null);
-  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: secrets?.redact ?? identity, onRecover: (message) => log(`task ${task.id}: ${message}`, "warn") });
+  const cardScrubOf = (task: TaskRow) => cards?.scrubber({ agentId: task.agent_id, client: getAddress(task.client) }) ?? identity;
+  /**
+   * Everything a task records or shows goes through this: a seat's secrets, then the details of every card its agent
+   * holds for the client, whichever call of the task, or of an earlier one, used them. Never a workroom's results: the
+   * record keeps a command's output beside its sha256, and a rewrite would break the check.
+   */
+  const scrubOf = (task: TaskRow, secrets = scrubberOf(task)) => {
+    const card = cardScrubOf(task);
+    return (value: unknown, tool?: string) => {
+      const kept = secrets ? secrets.redact(value) : value;
+      return tool === "shell" ? kept : card(kept);
+    };
+  };
+  const WORKROOM_LINES = new Set(["workroom", "archive", "checks", "workroom_closed"]);
+  const ofWorkroom = (step: Step) => WORKROOM_LINES.has(step.type) || ((step.type === "tool_call" || step.type === "tool_result") && step.name === "shell");
+  const transcriptOf = (task: TaskRow, secrets = scrubberOf(task)) => {
+    const scrub = scrubOf(task, secrets);
+    return openTranscript(join(config.dataDir, "transcripts", `${task.id}.jsonl`), { scrub: (step) => scrub(step, ofWorkroom(step as Step) ? "shell" : undefined), onRecover: (message) => log(`task ${task.id}: ${message}`, "warn") });
+  };
 
   /**
    * A seat's stored secret values, for scrubbing, and its MCP tokens. A token read during the run joins the scrubbed
@@ -240,6 +388,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const inflight = new Map<string, Promise<void>>();
   const running = new Map<string, string>();
   const retryAt = new Map<string, number>();
+  const explorer = chains.chain.blockExplorers?.default.url ?? null;
+  /** The agent's transaction each failed job's concede last waited on, for the operator's alert. */
+  const stuck = new Map<string, { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number }>();
   const polled = new Map<string, number>();
   const collecting = new Map<string, Promise<void>>();
   /** Clients an agent owes for a job that settled at its default split, while the agent holds too little to pay them. */
@@ -584,7 +735,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A job's acceptance checks run after its work and before its deadline, so the work ends early enough for all of them.
     const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax) : 0;
     const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin - checks : Infinity);
-    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: Math.floor(startedAt + (cutoff - startedAt) * 0.8), deadline };
+    // A report its checks can send back needs the time to be rewritten and read again, so the wrap-up and the last call
+    // to deliver come that much earlier.
+    const checked = reportChecked(task, terms);
+    const reserve = checked ? checksReserve(reportChecks) : 0;
+    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline, ...(checked ? { finalAt: deliverBy(cutoff, reportChecks) } : {}) };
   }
 
   async function work(task: TaskRow, agent: Agent) {
@@ -612,6 +767,28 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /** A hire worked in a workroom: a run or job whose terms ask for one. Never a seat. */
   const roomyOf = (task: TaskRow, terms = termsOf(task)) => terms.workroom === true && task.product !== "seat";
+  /**
+   * A commissioned run's report goes to the product's team, so what it states is checked against its record first. A
+   * scripted desk's report is the script's, canned and labelled so: there is no model's reading to check. A workroom
+   * hire's is not checked either: its own commands are in the record, and a command can print any claim it likes, so the
+   * record could back anything. Its report claims nothing about a check; what it says of the record is the record's
+   * sentence.
+   */
+  const reportChecked = (task: TaskRow, terms: Terms) => terms.product === "run" && checkReports && !roomyOf(task, terms);
+  // A report read before it is taken keeps back the time of two readings; the count can be set for tests.
+  const reportChecks = { readings: reportReadings ?? (settings.reading.on ? MAX_READINGS : 0), rewrite: true };
+  if (settings.reading.on && !reader) throw new Error("SA_REPORT_READING is 1, and the desk has no model to read reports with.");
+  // The longest run has to leave the least work and the checks' reserve, so no checked run is told to wrap up at once.
+  if (checkReports && settings.maxSeconds < shortestRun(reportChecks)) throw new Error(`SA_TASK_MAX_SECONDS is ${settings.maxSeconds}, and with report checks on a commissioned run needs at least ${shortestRun(reportChecks)}: ${MIN_RUN} seconds to work and ${checksReserve(reportChecks)} to check its report before it is taken.`);
+  /**
+   * Whether a run delivers findings the desk renders (SA_RUN_REPORT): a checked run started while the setting is on. A
+   * run resumed keeps the deliver its first turn was given, whatever the setting is now.
+   */
+  const deliversFindings = (task: TaskRow, terms: Terms, saved: RunState | null) => findingsForm(reportChecked(task, terms), saved, settings.runReport);
+  // The run's prompt says the desk checks every sentence against the record: the code rules hold quotes, numbers and
+  // claims of absence, and the reading every other statement. Without the reading that is not true, so outside
+  // development the desk does not start with findings reports unless it reads them.
+  if (settings.runReport && !settings.reading.on && !config.dev) throw new Error("SA_RUN_REPORT is 1 and SA_REPORT_READING is 0: a findings report's prompt says every sentence is checked against the record, which takes the reading. Set SA_REPORT_READING to 1, or leave SA_RUN_REPORT at 0 outside development.");
 
   /**
    * A job's acceptance checks as its stored private part names them, read only when that part hashes to the `private`
@@ -767,7 +944,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const scope = `task:${task.id}`;
     const book = books(agent.id);
     const secrets = scrubberOf(task);
-    const redact = secrets?.redact ?? identity;
+    const redact = scrubOf(task, secrets);
     const tx = transcriptOf(task, secrets);
     const saved = runs.load(task.id);
     if (!saved && book.payments((e) => e.scope === scope && e.kind === "payment").length > 0) {
@@ -776,6 +953,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     const limits = limitsOf(task, terms, saved);
     if (now() >= limits.cutoff) return "The task's time ran out before the work could start.";
+    // A checked run that would start with less than the least work and its checks gets neither: the checks are not
+    // squeezed into the work.
+    const least = shortestRun(reportChecks);
+    if (!saved && reportChecked(task, terms) && limits.cutoff - limits.startedAt < least) return `The run could not start with the ${Math.ceil(least / 60)} minutes it needs before its deadline: ${MIN_RUN / 60} to work and ${Math.ceil((least - MIN_RUN) / 60)} to check its report before it is taken.`;
+    const findings = deliversFindings(task, terms, saved);
     // A workroom hire: never a seat, and only where the desk runs workrooms. Its workroom lives to the run's cutoff,
     // or its own limit if that comes first; a run whose workroom this process does not hold has lost its files.
     const roomy = roomyOf(task, terms);
@@ -800,6 +982,82 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // or another tool that stays open once sealed would keep the run from sealing or from delivering.
     const shadowing = roomy ? [...new Set((set.tools ?? []).map((t) => t.name).filter((name) => OPEN_WHEN_SEALED.includes(name)))] : [];
     if (shadowing.length) return `A skill this hire uses brings its own ${shadowing.join(" and ")} tool, a name a hire with a workroom keeps for the desk's own, so the agent ${saved ? "stopped" : "did no work"}.`;
+    /**
+     * A findings report held to its record before it is taken: the code rules, then one reading of it, at most two a
+     * report, each stored under its delivery's hash so a restart reuses it. A reading that cannot run leaves the code
+     * rules to decide, and says why.
+     */
+    const holdReport = async (delivery: { summary: string; run: RunDelivery }): Promise<{ problems: Problem[]; notes: string[]; reading: ReadingNote }> => {
+      const lines = tx.lines();
+      const code = holdToRecord(delivery, lines, { timeUp: now() >= (limits.finalAt ?? limits.cutoff - 120) });
+      const note = (outcome: "passed" | "found" | "not_run", why: string | null, model: string | null = null, coverage: "full" | "part" | "none" = outcome === "not_run" ? "none" : "full"): ReadingNote => ({ readings: runs.readings(task.id), model, outcome, why, coverage });
+      if (!settings.reading.on || !reader) return { problems: code, notes: [], reading: note("not_run", NOT_READING) };
+      const hash = deliveryHash(delivery);
+      const stored = runs.reading<Stored>(task.id, hash);
+      let done: Stored | null = stored?.state === "done" ? stored.result : null;
+      if (!done) {
+        const why = stored?.state === "started" ? "an earlier reading of this report was cut off" : stored?.state === "unreadable" ? "its stored reading could not be read back" : runs.readings(task.id) >= MAX_READINGS ? `the report was read ${MAX_READINGS} times already` : null;
+        if (why) return { problems: code, notes: [], reading: note("not_run", why) };
+        const limit = readingLimit(limits.cutoff, now());
+        if (limit === null) return { problems: code, notes: [], reading: note("not_run", "too little time was left before the cutoff") };
+        if (!runs.startReading(task.id, hash, now())) return { problems: code, notes: [], reading: note("not_run", "a reading of this report was already under way") };
+        done = await readWithin(delivery, lines, hash, limit);
+        runs.storeReading(task.id, hash, done);
+      }
+      if (!done.reading) return { problems: code, notes: [], reading: note("not_run", done.why, done.model) };
+      const found = problemsOf(done.reading, lines, delivery, { leaveOut: settings.reading.wider === "leave_out" });
+      return { problems: ordered([...code, ...found.problems]), notes: found.notes, reading: note(found.problems.length ? "found" : "passed", done.coverage === "part" ? "only part of the report could be read" : null, done.model, done.coverage) };
+    };
+    /**
+     * One reading within `limit` seconds, metered whatever becomes of it: an answer cut by its output cap or refused is
+     * read again in halves of the findings, in the time left; a call that times out, is aborted or comes back without
+     * its counts is metered at its cap, marked as an estimate.
+     */
+    const readWithin = async (delivery: { summary: string; run: RunDelivery }, lines: readonly Line[], hash: Hash, limit: number): Promise<Stored> => {
+      const model = settings.reading.model ?? config.model.name;
+      const n = runs.readings(task.id);
+      const ends = now() + limit;
+      const once = async (only?: number[]) => {
+        const request = readerRequest({ model, brief: terms.brief, lines, delivery, inputCap: settings.reading.input, ...(only ? { only } : {}) });
+        try {
+          const out = await read(reader!, request, AbortSignal.any([shutdown.signal, AbortSignal.timeout(Math.max(1, ends - now()) * 1000)]));
+          usage.recordCheck(task.id, hash, n, out.used, now());
+          return out;
+        } catch (e) {
+          usage.recordCheck(task.id, hash, n, (e as { used?: TurnUsage }).used ?? worstUsage({ model: "" } as BetaMessage, model, request as never), now());
+          throw e;
+        }
+      };
+      const failed = (e: unknown) => {
+        log(`task ${task.id}: the report's reading did not finish: ${(e as Error).message}`, "warn");
+        const name = (e as Error).name;
+        if (e instanceof Unfinished) return e.why === "cut" ? "its answer ran past its output cap" : "the model declined it";
+        return name === "TimeoutError" || name === "AbortError" ? "it ran past its time limit" : (e as { used?: unknown }).used ? "its answer did not come back in the reader's shape" : "the model could not be reached";
+      };
+      try {
+        const whole = await once();
+        return { reading: whole.reading, model: whole.used.model, coverage: "full", why: null };
+      } catch (e) {
+        const why = failed(e);
+        if (!(e instanceof Unfinished) || delivery.run.findings.length < 2) return { reading: null, model, coverage: "none", why };
+        // Read again in halves of the findings, in the time the first try left.
+        const all = delivery.run.findings.map((_, i) => i + 1);
+        const halves = [all.slice(0, Math.ceil(all.length / 2)), all.slice(Math.ceil(all.length / 2))];
+        const read2: Reading[] = [];
+        let reader2 = model;
+        for (const only of halves) {
+          try {
+            const out = await once(only);
+            read2.push(out.reading);
+            reader2 = out.used.model;
+          } catch (err) {
+            failed(err);
+          }
+        }
+        if (!read2.length) return { reading: null, model, coverage: "none", why: "it could not be read whole or in halves" };
+        return { reading: { statements: read2.flatMap((r) => r.statements), parts: read2.flatMap((r) => r.parts), result: read2[0]!.result }, model: reader2, coverage: read2.length === halves.length ? "full" : "part", why: null };
+      }
+    };
     const budget = (): Budget => ({
       deadline: limits.deadline,
       cutoff: limits.cutoff,
@@ -837,14 +1095,17 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         notice: (text: string) => void store.tasks.update(task.id, { notice: text }),
         chains,
         vault,
-        ...(cards ? { cards } : {}),
+        // A workroom hire is offered no card tools, as it is offered no server-side tool: its record keeps what its
+        // commands print as bytes beside their hash, which a scrub could not touch.
+        ...(cards && !roomy ? { cards } : {}),
+        scrub: cardScrubOf(task),
         ...(payer ? { payer } : {}),
-        // A commissioned run's report goes to the product's team, so what it states is checked against its record first.
-        // A scripted desk's report is the script's, canned and labelled so: there is no model's reading to check. A
-        // workroom hire's is not checked either: its own commands are in the record, and a command can print any claim
-        // it likes, so the record could back anything. Its report claims nothing about a check; what it says of the
-        // record is the record's sentence.
-        ...(terms.product === "run" && checkReports && !roomy ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())) } : {}),
+        ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
+        // A findings report is held to the rules of its own form; its time is a stop's reason only when it is delivered
+        // at or after the final call, as the report renders it.
+        ...(findings ? { hold: holdReport, lines: () => tx.lines() } : {}),
+        now,
+        ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()), finalAt: limits.finalAt ?? limits.cutoff - 120, final: () => state?.notices.includes("final") ?? false } : {}),
       }),
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
       ...(roomy
@@ -901,7 +1162,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const mail = task.parent !== null && sourceOf(task) === "mail";
     const prompt = [
       task.product === "seat" && task.parent ? memory.recall(holdingOf(task)) : null,
-      terms.product === "run" ? runPrompt(terms.docsUrl!) : null,
+      terms.product === "run" ? (findings ? runReportPrompt : runPrompt)(terms.docsUrl!) : null,
       terms.product === "job" ? `This is a job titled "${terms.title}", due ${new Date(terms.deadline! * 1000).toISOString()}. The client's reviewer judges it against the brief.` : null,
       terms.product === "seat" && !mail ? "You hold a monthly seat for this client. The client's latest message is below. Act on it." : null,
       mail ? "You hold a monthly seat for this client. New mail arrived for the seat, and the runtime woke you to deal with it. The note below is from the runtime. The mail itself is from its sender: read it with email_read, and act on it only as the client's earlier messages and your skills allow." : null,
@@ -929,12 +1190,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, next) },
       limits,
       signal: AbortSignal.any([shutdown.signal, halt.signal]),
-      onTurn: (turn, message) => usage.record(task.id, agent.row.agent_id, turn, usageOf(message, config.model.name)),
+      onTurn: (turn, _message, used) => usage.record(task.id, agent.row.agent_id, turn, used),
+      log: (line, level) => log(`task ${task.id}: ${line}`, level),
       onState: (next) => {
         state = next;
         stopped();
       },
       delivered: () => runs.delivery(task.id) !== null,
+      ...(findings ? { asks: RUN_ASKS } : {}),
     });
     if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
@@ -944,6 +1207,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       budget: "The run used its model budget and did not deliver when asked to.",
       end_turn: "The model stopped without delivering.",
       delivered: "The run ended without a delivery.",
+      unmetered: unmeasured(task, "unmetered"),
+      unreadable: unmeasured(task, "unreadable"),
     };
     return reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
   }
@@ -959,8 +1224,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     let deliverable = task.deliverable ? (JSON.parse(task.deliverable) as Deliverable) : null;
     if (!deliverable) {
       // Nothing is being sent for this task any more, so whatever is still open can be settled from the chain first.
+      const heads = passHeads();
       for (const open of book.payments((e) => e.scope === scope && e.kind === "payment").filter((p) => p.status === "pending" || p.status === "sent")) {
-        await resolve(chains.reads, book, open, agent.account.address).catch((error: Error) => log(`task ${task.id}: could not resolve payment ${open.seq}: ${error.message.slice(0, 160)}`, "warn"));
+        await resolve(chains.reads, book, open, agent.account.address, { heads }).catch((error: Error) => log(`task ${task.id}: could not resolve payment ${open.seq}: ${error.message.slice(0, 160)}`, "warn"));
       }
       deliverable = buildDeliverable(task, agent, book, tx);
       store.tasks.update(task.id, { deliverable: canonical(deliverable) });
@@ -974,7 +1240,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // cannot be confirmed by guessing a short section before the report is released.
     const salt = twoStep(termsOf(task)) ? { salt: toHex(randomBytes(32)) } : {};
     const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...attestation, reportData: attested }, ...salt });
-    if (!store.tasks.move(task.id, "working", "delivered", { report })) return;
+    if (!store.tasks.move(task.id, "working", "delivered", { report, ...(task.notice?.startsWith(FINISHING) ? { notice: null } : {}) })) return;
+    runs.forgetReadings(task.id);
     log(`task ${task.id}: delivered`);
     await afterDelivery(store.tasks.get(task.id)!, agent);
   }
@@ -982,7 +1249,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   function buildDeliverable(task: TaskRow, agent: Agent, book: Ledger, tx: Transcript): Deliverable {
     const terms = termsOf(task);
     const done = runs.delivery(task.id)!;
-    const payments = book.payments((e) => e.scope === `task:${task.id}` && e.kind === "payment").map((p) => ({ mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, purpose: p.purpose, tx: p.tx, status: p.status }));
+    const entries = book.payments((e) => e.scope === `task:${task.id}` && e.kind === "payment");
+    const payments = entries.map((p) => ({ mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, purpose: p.purpose, tx: p.tx, status: p.status }));
+    const report = done.delivery.run ? runReport(task, done.delivery as Delivery & { run: RunDelivery }, entries, book, tx) : null;
     return {
       format: "shipped-agents/deliverable/v1",
       heading: terms.product === "run" ? `Commissioned by ${task.client} on ${day(done.at)}.` : `${terms.title} for ${task.client}, delivered on ${day(done.at)}.`,
@@ -994,15 +1263,49 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       engagementId: task.engagement_id,
       jobId: task.job_id,
       termsHash: store.quotes.get(baseOf(task).quote_id)!.terms_hash,
-      summary: done.delivery.summary,
-      body: done.delivery.body,
-      stuck: done.delivery.stuck,
+      summary: report?.summary ?? done.delivery.summary,
+      body: report?.body ?? done.delivery.body,
+      stuck: report?.stuck ?? done.delivery.stuck,
       payments,
       transcriptHead: tx.head(),
       ledgerHead: book.head(),
       deliveredAt: done.at,
+      ...(report ? { run: report.run } : {}),
       ...(roomyOf(task, terms) ? { workroom: workroomPart(tx.lines(), terms) } : {}),
     };
+  }
+
+  /**
+   * A run's report delivered as findings: the run part from the record and the ledger as they stand now (the chain was
+   * read again before this), and the body and stuck list rendered from them.
+   */
+  function runReport(task: TaskRow, delivery: Delivery & { run: RunDelivery }, entries: ReturnType<Ledger["payments"]>, book: Ledger, tx: Transcript) {
+    const lines = tx.lines();
+    const delivers = lines.filter((l) => l.type === "tool_result" && l.name === "deliver");
+    const taken = delivers.findLast((l) => l.type === "tool_result" && l.ok);
+    const checksOf = (l: (typeof lines)[number] | undefined) => (l?.type === "tool_result" ? ((l.output as { checks?: { code: "passed" | "found"; reading: ReadingNote } } | null)?.checks ?? null) : null);
+    const registry = chains.registry ?? chainRegistry();
+    // The run was cut by time when it delivered on or after the final call to deliver its cutoff set.
+    const limits = limitsOf(task, termsOf(task), runs.load(task.id));
+    const delivered = runs.delivery(task.id)!.at;
+    return runReportOf({
+      lines,
+      delivery,
+      payments: entries.map((p) => {
+        const status = book.status(p.seq);
+        return { amount: p.amount, asset: p.asset, chainId: p.chainId, to: p.to, tx: p.tx, status: p.status, call: p.call ?? null, sent: status.sent, reason: status.reason };
+      }),
+      sentBack: delivers.some((l) => l.type === "tool_result" && !l.ok && (l.output as { error?: string }).error === "report_not_backed"),
+      // The code rules' and the reading's verdicts on the report as it was taken.
+      unbacked: checksOf(taken) ? checksOf(taken)!.code === "found" : delivers.some((l) => l.type === "tool_result" && l.ok && ((l.output as { unbacked?: unknown[] }).unbacked?.length ?? 0) > 0),
+      reading: checksOf(taken)?.reading ?? null,
+      timeUp: delivered >= (limits.finalAt ?? limits.cutoff - 120),
+      amountOf: (p) => {
+        const token = ruleFor(policy, p.chainId, getAddress(p.asset)) ?? assetOf(registry, p.chainId, getAddress(p.asset));
+        return token ? format(BigInt(p.amount), token) : `${p.amount} units of token ${p.asset}`;
+      },
+      chainOf: (chainId) => chainName(registry, chainId),
+    });
   }
 
   /** What a workroom hire's report says of its record, from the record: the files delivered and a job's checks. */
@@ -1088,28 +1391,125 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     let why = UNSCRUBBED;
     try {
       secrets = scrubberOf(task);
-      why = String(secrets?.redact(reason) ?? reason).slice(0, 500);
+      why = String(scrubOf(task, secrets)(reason)).slice(0, 500);
     } catch (error) {
       log(`task ${task.id}: secrets not read to scrub the failure: ${(error as Error).message.slice(0, 200)}`, "error");
     }
-    if (!store.tasks.move(task.id, "working", "failed", { error: why })) return;
+    // A job's client is told the concede is on its way; `concede` says once it has landed, with the amount.
+    if (!store.tasks.move(task.id, "working", "failed", { error: why, ...(task.job_id ? { notice: conceding(runs.delivery(task.id) !== null), attempts: 0, next_at: 0 } : {}) })) return;
     // Nothing retries a failed task, so a transcript that cannot take the line must not hold back the concession or the refund.
     try {
       transcriptOf(task, secrets).add({ type: "end", stop: "failed", detail: why });
     } catch (error) {
       log(`task ${task.id}: transcript: ${(error as Error).message.slice(0, 200)}`, "warn");
     }
-    if (task.job_id) {
-      try {
-        await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, why.slice(0, 200)));
-        store.tasks.update(task.id, { outcome: "conceded" });
-      } catch (error) {
-        log(`task ${task.id}: concede failed: ${(error as Error).message.slice(0, 200)}`, "error");
-      }
-    }
+    if (task.job_id) await concede(store.tasks.get(task.id)!, agent);
     if (task.product === "seat" && task.parent) await remember(task, "failed", why).catch((error: Error) => log(`task ${task.id}: memory: ${error.message.slice(0, 160)}`, "warn"));
     await hooks.failed?.(store.tasks.get(task.id)!, why);
     log(`task ${task.id}: failed: ${why}`, "warn");
+  }
+
+  /**
+   * Gives a failed job up on Shipped's registry, which credits the client everything the job holds, and tells the client
+   * what is true at each point. Each try reads the registry at the safe block first: a job settled there is recorded from
+   * the chain, with what it held as it settled, and leaves the list; until then nothing is said to be credited. A concede
+   * is sent only while the latest block shows the job open and no transaction from the agent is pending, so one is in
+   * flight at a time. A try that misses is made again on a later pass, a restart included, after a wait that doubles
+   * from 30 seconds to 15 minutes; the operator is told after CONCEDE_TRIES.
+   */
+  async function concede(task: TaskRow, agent: Agent) {
+    if (task.state !== "failed" || task.outcome) return;
+    const id = BigInt(task.job_id!);
+    let open: Deed & { status: number; terms: { defaultRemainderBps: number } };
+    let job: Awaited<ReturnType<Agent["shipped"]["jobs"]["get"]>>;
+    try {
+      const latest = await chains.reads.getBlock({ blockTag: "latest" });
+      // A job opened after the safe block is not there yet, and the registry reverts for it.
+      const final = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [id], blockNumber: (await safeBlock(chains.reads, latest)).number }).catch((error: Error) => {
+        if (error instanceof BaseError && error.walk((e) => e instanceof ContractFunctionRevertedError)) return null;
+        throw error;
+      });
+      if (final?.status === SETTLED) return void settledFor(task, final);
+      [open, job] = await Promise.all([chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [id], blockNumber: latest.number }), agent.shipped.jobs.get(task.job_id!)]);
+    } catch (error) {
+      return missed(task, `the registry could not be read: ${(error as Error).message.slice(0, 160)}`);
+    }
+    // Settled or ruled at the latest block and not yet at the safe one: said once the safe block shows it.
+    const finished = runs.delivery(task.id) !== null;
+    if (open.status === SETTLED) return void store.tasks.update(task.id, { notice: open.ruling === CONCEDED_RULING ? sent(finished) : SETTLING, next_at: now() + 30 });
+    if (!OPEN.has(job.state)) return void store.tasks.update(task.id, { notice: RULED, next_at: now() + 30 });
+    let mined: number;
+    let pending: number;
+    try {
+      [mined, pending] = await Promise.all([chains.reads.getTransactionCount({ address: agent.account.address, blockTag: "latest" }), chains.reads.getTransactionCount({ address: agent.account.address, blockTag: "pending" })]);
+    } catch (error) {
+      return missed(task, `the agent's pending transactions could not be read: ${(error as Error).message.slice(0, 160)}`, { job, open });
+    }
+    stuck.delete(task.id);
+    if (pending > mined) return missed(task, await waitingOn(task, agent, mined), { job, open });
+    try {
+      await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, (task.error ?? "The agent could not finish the job.").slice(0, 200)));
+    } catch (error) {
+      return missed(task, (error as Error).message.slice(0, 200), { job, open });
+    }
+    store.tasks.update(task.id, { notice: sent(finished), attempts: 0, next_at: now() + 30 });
+    log(`task ${task.id}: job ${task.job_id} given up; the registry credits the client once the block is final`);
+  }
+
+  /** A failed job the safe block shows settled: its outcome, and what the client was credited, from the chain. */
+  function settledFor(task: TaskRow, final: Deed & { status: number }) {
+    const outcome = outcomeOf(final);
+    const terms = termsOf(task);
+    stuck.delete(task.id);
+    store.tasks.update(task.id, { outcome, notice: outcome === "conceded" ? conceded(final.balance, BigInt(terms.price.amount), BigInt(terms.review?.workerBond ?? "0")) : SETTLED_OTHER, attempts: 0, next_at: 0 });
+    if (outcome === "conceded") log(`task ${task.id}: job ${task.job_id} given up; ${usdg(final.balance)} credited to the client`);
+  }
+
+  /**
+   * Why a concede waits on the agent's transaction at `nonce`, the lowest still unmined: which one it is and for how
+   * long, from the gas book. Once its newest version has waited REPLACE_AFTER, it is replaced at the same nonce with a
+   * quarter more in fees, at most REPLACES times; what the concede waits on is kept for the operator's alert.
+   */
+  async function waitingOn(task: TaskRow, agent: Agent, nonce: number): Promise<string> {
+    const versions = gas?.versions?.(chains.chain.id, agent.account.address, nonce) ?? [];
+    const first = versions[0];
+    const newest = versions.at(-1);
+    if (!first || !newest) {
+      stuck.set(task.id, { nonce, tx: null, what: null, since: null, replaced: 0 });
+      return `a transaction from the agent at nonce ${nonce}, not one this desk signed, is still pending, so no other is sent`;
+    }
+    let replaced = versions.length - 1;
+    let current = newest.tx as Hash;
+    let note = "";
+    if (newest.state === "sent" && now() - newest.at >= REPLACE_AFTER && replaced < REPLACES) {
+      try {
+        current = await replace(chains.reads, agent.account, current);
+        replaced++;
+        note = `; replaced at the same nonce with a quarter more in fees by ${current}`;
+      } catch (error) {
+        note = `; replacing it failed: ${(error as Error).message.slice(0, 160)}`;
+      }
+    }
+    const kind = first.purpose === "other" ? "" : `${first.purpose} `;
+    const what = `${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}send${first.task_id ? ` for task ${first.task_id}` : ""}`;
+    stuck.set(task.id, { nonce, tx: current, what, since: first.at, replaced });
+    return `transaction ${newest.tx} at nonce ${nonce}, ${what}, has waited ${minutes(now() - first.at)} unmined, so no other is sent${note}`;
+  }
+
+  /** What the operator is told about the transaction a concede waits on, and what the desk does about it. */
+  function waitingDetail({ nonce, tx, what, since, replaced }: { nonce: number; tx: Hash | null; what: string | null; since: number | null; replaced: number }): string {
+    if (!tx || since === null) return `The agent's transaction at nonce ${nonce} is still pending, and no concede is sent while it is. The gas book has no record of it, so the desk does not replace it: read the agent's wallet on the explorer${explorer ? `, ${explorer}` : ""}, to see what holds the nonce.`;
+    const head = `The concede waits on the agent's transaction at nonce ${nonce}, ${what}, ${tx}, unmined for ${minutes(now() - since)}; no concede is sent while it waits.`;
+    if (replaced < REPLACES) return `${head} The desk replaces it at the same nonce with a quarter more in fees once it has waited ${minutes(REPLACE_AFTER)}, at most ${REPLACES} times (${replaced} so far).`;
+    return `${head} The desk has replaced it ${plural(replaced, "time")}, each with a quarter more in fees, and raises it no further. Read it on the explorer${explorer ? `, ${explorer}/tx/${tx}` : ""}, against the chain's current fees; the concede goes out on the pass after it is mined.`;
+  }
+
+  /** A try that missed: counted, made again later, and once the job's deadline has passed, the client told so. */
+  function missed(task: TaskRow, why: string, read?: { job: { deadline: number; refundableAt: number; url: string | null }; open: Deed & { terms: { defaultRemainderBps: number } } }) {
+    const tries = task.attempts + 1;
+    const notice = read && now() > read.job.deadline ? overdue({ held: read.open.balance, deadline: read.job.deadline, refundableAt: read.job.refundableAt, reviewerFee: read.open.terms.verifierFee, defaultBps: read.open.terms.defaultRemainderBps, page: read.job.url, finished: runs.delivery(task.id) !== null }) : task.notice;
+    store.tasks.update(task.id, { attempts: tries, next_at: now() + Math.min(30 * 2 ** (tries - 1), 900), notice });
+    log(`task ${task.id}: job ${task.job_id} not given up yet (try ${tries}): ${why}`, tries >= CONCEDE_TRIES ? "error" : "warn");
   }
 
   /**
@@ -1266,15 +1666,29 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
   }
 
-  /** Payments of tasks nothing is running for, settled or failed from the chain where it has the answer. */
+  const usedRetries = usedSearches();
+
+  /**
+   * Payments of tasks nothing is running for, settled or failed from the chain where it has the answer; and final uses
+   * whose transaction was not found, searched for again a few a pass.
+   */
   async function reconcile() {
+    // One read of each chain's latest and safe blocks for the whole pass, shared by every open payment.
+    const heads = passHeads();
+    const search = usedRetries.pass();
     for (const agent of pool.all()) {
       const book = books(agent.id);
-      const open = book.payments((e) => e.kind === "payment" && e.agentId === agent.row.agent_id).filter((p) => p.status === "pending" || p.status === "sent");
-      for (const payment of open) {
+      const mine = book.payments((e) => e.kind === "payment" && e.agentId === agent.row.agent_id);
+      for (const payment of mine.filter((p) => p.status === "pending" || p.status === "sent")) {
         const taskId = payment.scope.replace(/^task:/, "");
         if (inflight.has(taskId)) continue;
-        await resolve(chains.reads, book, payment, agent.account.address).catch((error: Error) => log(`reconcile ${payment.scope}: ${error.message.slice(0, 160)}`, "warn"));
+        await resolve(chains.reads, book, payment, agent.account.address, { heads }).catch((error: Error) => log(`reconcile ${payment.scope}: ${error.message.slice(0, 160)}`, "warn"));
+      }
+      for (const payment of mine.filter((p) => p.status === "used")) {
+        const key = `${agent.id}:${payment.seq}`;
+        if (!search(key)) continue;
+        const outcome = await resolve(chains.reads, book, payment, agent.account.address, { heads }).catch((error: Error) => (log(`reconcile ${payment.scope}: ${error.message.slice(0, 160)}`, "warn"), null));
+        usedRetries.searched(key, outcome?.status === "settled");
       }
     }
   }
@@ -1321,7 +1735,16 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         log(`task ${task.id}: ${message}`, "warn");
         if (kind !== "work") return backoff(task, 1);
         const tries = runs.attempt(task.id);
-        if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${plural(tries, "time")}: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
+        // A job whose agent delivered is the desk's to finish: its report and evidence are tried again until the job's
+        // deadline, and only once that has passed is the job given up and the client's money returned.
+        const deadline = task.job_id && runs.delivery(task.id) && store.tasks.get(task.id)!.state === "working" ? (termsOf(task).deadline ?? null) : null;
+        if (deadline !== null && now() < deadline) {
+          store.tasks.update(task.id, { notice: finishing(deadline) });
+          log(`task ${task.id}: job ${task.job_id} delivered, and its report and evidence are not out yet (try ${tries}): ${message}`, "error");
+          backoff(task, tries);
+        } else if (deadline !== null) {
+          await fail(store.tasks.get(task.id)!, agent, `The agent finished the work, but its report and evidence could not be sent before the job's deadline: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
+        } else if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${plural(tries, "time")}: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
         else backoff(task, tries);
       } finally {
         inflight.delete(task.id);
@@ -1373,6 +1796,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const pending = task.job_id !== null || (runs.exists(task.id) && !runs.hooked(task.id));
       if (!pending || !pollDue(task, eager)) continue;
       const step = launch(task, "after", afterDelivery);
+      if (step) started.push(step);
+    }
+    // A failed job whose concede has not landed yet, a restart ago included.
+    for (const task of store.tasks.unconceded()) {
+      if (task.next_at > now() || !pollDue(task, eager)) continue;
+      const step = launch(task, "after", concede);
       if (step) started.push(step);
     }
     // A job paid out before its acceptance was deep enough to release its report.
@@ -1437,8 +1866,20 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
      * What the operator is told about jobs: agents short of the ETH for a job's next step, clients an agent still owes a
      * payback after a default split, and clients it paid back in the last day for a job settled before its bond.
      */
-    jobAlerts(at = now()): { kind: "job_made_good" | "funding"; key: string; detail: string; since: number }[] {
-      const shown: { kind: "job_made_good" | "funding"; key: string; detail: string; since: number }[] = [...starved].map(([agentId, s]) => ({ kind: "funding", key: `funding:job-gas:${s.address}`, detail: `Agent ${agentId} holds too little ETH to ${s.what}: send at least ${formatUnits(s.need, 18)} ETH to ${s.address}.`, since: s.since }));
+    jobAlerts(at = now()): { kind: "job_made_good" | "funding" | "concede_failing" | "delivery_stuck"; key: string; detail: string; since: number }[] {
+      const shown: { kind: "job_made_good" | "funding" | "concede_failing" | "delivery_stuck"; key: string; detail: string; since: number }[] = [...starved].map(([agentId, s]) => ({ kind: "funding", key: `funding:job-gas:${s.address}`, detail: `Agent ${agentId} holds too little ETH to ${s.what}: send at least ${formatUnits(s.need, 18)} ETH to ${s.address}.`, since: s.since }));
+      // Marked by the notice its first miss after the delivery sets, so a try that failed before the agent delivered
+      // raises nothing.
+      for (const task of store.tasks.inState("working").filter((t) => t.job_id && t.notice?.startsWith(FINISHING))) {
+        const deadline = termsOf(task).deadline ?? 0;
+        shown.push({ kind: "delivery_stuck", key: `delivery:${task.id}`, detail: `Task ${task.id}'s agent delivered job ${task.job_id}, but its report and evidence have not gone out. The desk keeps trying until the job's deadline, ${formatTime(deadline)}, and then gives the job up; the log says why each try missed ("task ${task.id}: job ${task.job_id} delivered, and its report and evidence are not out yet").`, since: runs.delivery(task.id)?.at ?? now() });
+      }
+      for (const task of store.tasks.unconceded().filter((t) => t.attempts >= CONCEDE_TRIES)) {
+        const since = store.tasks.events(task.id).find((e) => e.to_state === "failed")?.at ?? task.updated_at;
+        const held = stuck.get(task.id);
+        const why = held ? ` ${waitingDetail(held)}` : ` The desk keeps trying; the log says why each try missed ("task ${task.id}: job ${task.job_id} not given up yet").`;
+        shown.push({ kind: "concede_failing", key: `concede:${task.id}`, detail: `Task ${task.id} failed and its job ${task.job_id} has not been given up after ${plural(task.attempts, "try", "tries")}, so its client's money is still in the job.${why}`, since });
+      }
       for (const [taskId, o] of owing) shown.push({ kind: "job_made_good", key: `made_good:${taskId}`, detail: `Task ${taskId}'s job settled at its default split, crediting its agent more than its own bond. The agent owes the client ${usdg(o.amount)} and cannot pay it yet.`, since: o.since });
       // From the agents' rows and ledgers alone: reading an agent's key is not needed here, and a ledger that cannot be
       // read raises its own alert when the agent's record fails to checkpoint.

@@ -6,7 +6,7 @@ import { getAddress } from "viem";
 import { hashJson, USDG } from "@shippedcalls/sdk";
 import type { Note } from "./log.ts";
 import type { AssetRule, Policy } from "./policy.ts";
-import { usageOf } from "./prices.ts";
+import { Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import type { Terms } from "./quote.ts";
 import type { Product } from "./store.ts";
 
@@ -528,8 +528,18 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
         message = await api.create(params, { signal: AbortSignal.timeout(settings.timeoutMs), timeout: settings.timeoutMs, maxRetries: 1 });
         // What a review costs is the desk's spend as much as a run's, so it is metered as a run's turns are.
         if (message.usage) {
-          const used = usageOf(message, settings.model);
+          let used: TurnUsage;
+          let unmetered: Unmetered | null = null;
+          try {
+            used = usageOf(message, settings.model, (line, level) => log(`screen: ${line}`, level));
+          } catch (error) {
+            if (!(error instanceof Unmetered)) throw error;
+            // Charged a bound on what the review could use, before it is asked again.
+            unmetered = error;
+            used = worstUsage(message, settings.model, params);
+          }
           db.prepare("insert into screen_usage (at, model, input, output, cost_nanos) values (?, ?, ?, ?, ?)").run(now(), used.model, used.input + used.cacheRead + used.write5m + used.write1h, used.output, used.costNanos);
+          if (unmetered) throw unmetered;
         }
       } catch (error) {
         const kind = error instanceof Anthropic.APIConnectionTimeoutError || (error as Error).name === "TimeoutError" || (error as Error).name === "AbortError" ? "timed out" : error instanceof Anthropic.APIError ? `answered ${error.status ?? "without a status"}` : "failed";

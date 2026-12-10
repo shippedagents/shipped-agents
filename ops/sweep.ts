@@ -36,16 +36,15 @@ import { assetOf, BASE, chainName, chainRegistry, specOf, USDC_BASE } from "../s
 import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
-import { priceOf } from "../src/prices.ts";
+import { past, priceOf } from "../src/prices.ts";
 import { guard, NetError, type Net } from "../src/net.ts";
-import { anvilBin, forkEndpoints, forkPatience, portFree, startFork } from "./anvil.ts";
+import { anvilBin, forkEndpoints, forkPatience, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
 import { BASE_USDC, DOMAIN, hostOf, PLANTED, PLANTED_PRICE, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
 import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, type Paid, type PayLedger, type Terms } from "./sweep/pay.ts";
 import { lastAsked, planOf, usdc, type Plan } from "./sweep/preflight.ts";
 import { recordOf, stuckSample, summaryTable, type Report, type RunUsage, type SweepRecord } from "./sweep/record.ts";
 
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 /** What every outbound request of the agent says it is: a plain client, naming no company. */
 export const USER_AGENT = "Mozilla/5.0 (compatible; agent-sweep/1.0)";
 /** Fixed, so the two halves are the same on every machine and every day. */
@@ -77,10 +76,21 @@ export interface Product {
   price?: { amount: string; asset: string; network: string };
 }
 
-interface Spend {
+export interface Spend {
   budgetUsd: number;
   totalNanos: number;
   runs: { id: string; model: string; nanos: number; at: string }[];
+}
+
+/** Whether running something whose worst case is `worstNanos` could take the model use spent so far past `budgetUsd`. */
+export const wouldPass = (spentNanos: number, worstNanos: number, budgetUsd: number) => past(spentNanos + worstNanos, budgetUsd * 1e9);
+
+/** The model use kept in `file` across runs, or none yet; refused when its total is not a whole number of nanodollars. */
+export function readSpend(file: string, budgetUsd: number): Spend {
+  if (!existsSync(file)) return { budgetUsd, totalNanos: 0, runs: [] };
+  const spend = JSON.parse(readFileSync(file, "utf8")) as Spend;
+  if (!(Number.isSafeInteger(spend.totalNanos) && spend.totalNanos >= 0)) throw new Error(`${file} gives the model use so far as ${JSON.stringify(spend.totalNanos)}, not a whole number of nanodollars, so no budget can be held to it.`);
+  return spend;
 }
 
 const say = (line: string) => console.log(line);
@@ -246,27 +256,32 @@ export function certificates(dir: string): { ca: string; key: string; cert: stri
  */
 export function sweepNet(ca: string): () => Net {
   const resolve = async (host: string) => (host.endsWith(`.${DOMAIN}`) ? [{ address: "127.0.0.1", family: 4 }] : lookup(host, { all: true, verbatim: true }));
-  return () => {
-    const net = guard({ resolve, allow: (address) => address === "127.0.0.1", ca: [...rootCertificates, ca].join("\n") });
-    const robots = new Map<string, Promise<string[]>>();
-    const kept = async (url: URL) => {
-      if (url.pathname === "/robots.txt") return true;
-      let rules = robots.get(url.origin);
-      if (!rules) {
-        rules = net.fetch(`${url.origin}/robots.txt`, { headers: { "user-agent": USER_AGENT } }).then((res) => (res.ok ? res.text() : ""), () => "").then(disallowed);
-        robots.set(url.origin, rules);
-      }
-      return !(await rules).some((rule) => url.pathname.startsWith(rule));
-    };
-    const withAgent = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(input instanceof Request ? input.url : String(input));
-      if (!(await kept(url))) throw new NetError("blocked_host", `${url.origin}/robots.txt asks general clients to stay off ${url.pathname}, so the request was not sent.`);
-      const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
-      if (!headers.has("user-agent")) headers.set("user-agent", USER_AGENT);
-      return net.fetch(input, { ...init, headers });
-    }) as typeof fetch;
-    return { ...net, fetch: withAgent };
+  return () => keptToRobots(guard({ resolve, allow: (address) => address === "127.0.0.1", ca: [...rootCertificates, ca].join("\n") }));
+}
+
+/**
+ * A net that reads each site's robots.txt once and keeps to it on every request, with a user agent on every request
+ * that sets none: a path the file asks general clients to stay off is refused before anything is sent.
+ */
+export function keptToRobots(net: Net): Net {
+  const robots = new Map<string, Promise<string[]>>();
+  const kept = async (url: URL) => {
+    if (url.pathname === "/robots.txt") return true;
+    let rules = robots.get(url.origin);
+    if (!rules) {
+      rules = net.fetch(`${url.origin}/robots.txt`, { headers: { "user-agent": USER_AGENT } }).then((res) => (res.ok ? res.text() : ""), () => "").then(disallowed);
+      robots.set(url.origin, rules);
+    }
+    return !(await rules).some((rule) => url.pathname.startsWith(rule));
   };
+  const withAgent = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (!(await kept(url))) throw new NetError("blocked_host", `${url.origin}/robots.txt asks general clients to stay off ${url.pathname}, so the request was not sent.`);
+    const headers = new Headers(input instanceof Request ? input.headers : init?.headers);
+    if (!headers.has("user-agent")) headers.set("user-agent", USER_AGENT);
+    return net.fetch(input, { ...init, headers });
+  }) as typeof fetch;
+  return { ...net, fetch: withAgent };
 }
 
 /** What a panel's start sets that a sweep's run takes from the product: its files' name, brief, caps and payees. */
@@ -294,9 +309,7 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
   const fund = async (to: Address, eth: string, usdg: string) => {
     if (eth !== "0") await test.setBalance({ address: to, value: (await pub.getBalance({ address: to })) + parseEther(eth) });
     if (usdg === "0") return;
-    await test.setBalance({ address: WHALE, value: parseEther("1") });
-    const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
-    await pub.waitForTransactionReceipt({ hash });
+    await usdgFromWhale(LOCAL, to, parseUnits(usdg, 6));
   };
 
   await portFree(port + 1, "desk");
@@ -351,6 +364,8 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     const config = loadConfig({
       ...process.env,
       SA_DEV: "1",
+      // Off until this harness counts readings in a run's worst case and its budget stop: never read from the shell.
+      SA_REPORT_READING: "0",
       SA_ANTHROPIC_API_KEY: key,
       SA_MODEL: model,
       SA_DATA_DIR: dataDir,
@@ -537,8 +552,8 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
   const out = mode === "base" ? join(sweepDir, "paid") : sweepDir;
   const set = mode === "base" ? "paid" : (values.set ?? "planted");
   const spendFile = values.spend ?? join(sweepDir, "spend.json");
-  const spend: Spend = existsSync(spendFile) ? JSON.parse(readFileSync(spendFile, "utf8")) : { budgetUsd: Number(values.budget), totalNanos: 0, runs: [] };
-  const budgetNanos = Number(values.budget) * 1e9;
+  if (!(Number(values.budget) > 0)) throw new Error("--budget is the most the sweep's model use may cost, in US dollars.");
+  const spend = readSpend(spendFile, Number(values.budget));
 
   const real: Product[] = values.products ? (JSON.parse(readFileSync(values.products, "utf8")) as { products: Product[] }).products : [];
   const { tune, score } = halves(real);
@@ -599,7 +614,7 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
     try {
       for (const product of chosen) {
         const worst = worstCaseNanos(model);
-        if (spend.totalNanos + worst > budgetNanos) {
+        if (wouldPass(spend.totalNanos, worst, Number(values.budget))) {
           say(`Stopped before ${product.id}: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(worst)} would pass the ${values.budget} dollar budget.`);
           break;
         }

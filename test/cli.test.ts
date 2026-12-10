@@ -563,11 +563,16 @@ test("a refused funding prints this product's own message, and the client withdr
   // An operator stops the unfunded job: the desk gives it up on Shipped, which credits the agent's bond to the client.
   const taskId = taskIn(t.text());
   assert.ok(h.store.tasks.get(taskId)!.job_id);
-  h.store.tasks.update(taskId, { state: "failed", error: "Stopped by the operator: the client asked to cancel." });
+  h.store.tasks.update(taskId, { state: "failed", error: "Stopped by the operator: the client asked to cancel.", notice: "The job was given up on Shipped's job registry before anything was paid into it, so nothing moved." });
+  const stopping = terminal(null);
+  assert.equal(await stopping.run(["status", taskId]), EXIT.ok, stopping.text());
+  assert.match(stopping.text(), /^The job is not settled on Shipped yet; the notice says where it stands\. Once it is, withdraw from the client's wallet: npm run cli -- withdraw$/m, "before the registry shows the job settled");
+  h.store.tasks.update(taskId, { outcome: "conceded" });
   const stopped = terminal(null);
   assert.equal(await stopped.run(["status", taskId]), EXIT.ok, stopped.text());
-  assert.match(stopped.text(), /^State +The task stopped: Stopped by the operator: the client asked to cancel\.$/m);
-  assert.match(stopped.text(), /^The job was given up on Shipped, so its registry holds what the job held for the client: the price if it was funded, and the agent's bond if it was posted\. Withdraw it from the client's wallet: npm run cli -- withdraw$/m);
+  assert.match(stopped.text(), /^State +The task stopped: Stopped by the operator: the client asked to cancel\. The job was given up on Shipped's job registry before anything was paid into it, so nothing moved\.$/m);
+  assert.match(stopped.text(), /^Shipped's registry holds the client's share of the job\. Withdraw it from the client's wallet: npm run cli -- withdraw$/m);
+  assert.doesNotMatch(stopped.text(), /^Notice /m, "said once, on the state line");
 
   owed.set(address, 11_000_000n);
   const w = terminal(key, { interactive: true, answers: ["y"] });

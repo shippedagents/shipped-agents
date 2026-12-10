@@ -17,7 +17,7 @@ import { WorkroomReport, WorkroomStepOne } from "./workroom.tsx";
 type Payment = Omit<NonNullable<ReportResult["report"]>["deliverable"]["payments"][number], "purpose"> & { purpose?: string };
 
 const LABELS: Record<string, string> = { earned: "Earned", commissioned: "Commissioned" };
-const STATUS: Record<string, string> = { settled: "Settled", pending: "Pending", settlement_pending: "Settling", failed: "Failed", refused: "Refused" };
+const STATUS: Record<string, string> = { settled: "Settled", used: "Collected", sent: "Sent", pending: "Pending", settlement_pending: "Settling", failed: "Failed", refused: "Refused" };
 
 function amountOf(p: Payment) {
   if (p.asset.toLowerCase() === USDG.toLowerCase()) return usdg(p.amount);
@@ -71,7 +71,23 @@ export function Payments({ payments }: { payments: Payment[] }) {
                   {amountOf(p)}
                 </td>
                 {purposes && <td data-label="For">{p.purpose}</td>}
-                <td data-label="Status">{tx ? <a href={tx} target="_blank" rel="noopener">{STATUS[p.status] ?? p.status}</a> : (STATUS[p.status] ?? p.status)}</td>
+                <td data-label="Status">
+                  {p.status === "sent" && tx ? (
+                    // Not yet shown used on the chain: the transaction is the one the seller named, and is said as its word.
+                    <>
+                      {STATUS.sent},{" "}
+                      <a href={tx} target="_blank" rel="noopener">
+                        transaction named by the seller
+                      </a>
+                    </>
+                  ) : tx ? (
+                    <a href={tx} target="_blank" rel="noopener">
+                      {STATUS[p.status] ?? p.status}
+                    </a>
+                  ) : (
+                    (STATUS[p.status] ?? p.status)
+                  )}
+                </td>
               </tr>
             );
           })}

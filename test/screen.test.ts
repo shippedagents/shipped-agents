@@ -269,6 +269,18 @@ test("each review's cost is metered at the run prices, a cached verdict's not at
   assert.deepEqual(rows.map((r) => ({ ...r })), [{ model: "claude-opus-5-5", input: 10, output: 10, cost_nanos: 240_000 }], "10 tokens in at $4 and 10 out at $20 a million");
 });
 
+test("a review whose usage cannot be metered is charged the most it could use, and the brief is asked again later", async () => {
+  const odd = { ...message(answer()), usage: { input_tokens: 10, output_tokens: 1.5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
+  const run = setup([odd]);
+  const verdict = await run.screen.screen(terms());
+  assert.deepEqual([verdict.decision, verdict.code], ["retry", "screen_unavailable"]);
+  // The request's size in bytes at Fable's cache-write price for an hour, and the whole of max_tokens at its output price.
+  const input = Buffer.byteLength(JSON.stringify(run.requests[0]));
+  const rows = run.db.prepare("select model, input, output, cost_nanos from screen_usage").all() as { model: string; input: number; output: number; cost_nanos: number }[];
+  assert.deepEqual(rows.map((r) => ({ ...r })), [{ model: "claude-opus-5-5", input, output: 4_096, cost_nanos: (input * 16 + 4_096 * 40) * 1000 }]);
+  assert.ok(run.logs.some((line) => line.startsWith("warn screen: the review failed: The model's response gives usage.output_tokens as 1.5, which is not a whole number of zero or more")), run.logs.join("\n"));
+});
+
 test("a verdict is reused for the same brief, also from a new quote, and never paid for twice", async () => {
   const run = setup([answer({ decision: "decline", category: "not_checkable", reason: "The brief has no result a reviewer could check. Please add one." })]);
   const first = await run.screen.screen(terms());

@@ -1,5 +1,6 @@
 import type { DatabaseSync } from "node:sqlite";
 import { keccak256, stringToBytes, type Hash } from "viem";
+import { canonical } from "@shippedcalls/sdk";
 import type { BetaMessageParam, BetaToolUnion } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { TurnUsage } from "./prices.ts";
 import type { Sealer } from "./seal.ts";
@@ -22,7 +23,18 @@ create table if not exists interim_evidence (
   task_id text not null, n integer not null, call text not null, document text not null, hash text not null,
   uri text not null, tx text, at integer not null, primary key (task_id, n)
 );
+create table if not exists report_readings (
+  task_id text not null, delivery text not null, reading blob, at integer not null, primary key (task_id, delivery)
+);
+create table if not exists check_usage (
+  task_id text not null, delivery text not null, reading integer not null, at integer not null, model text not null,
+  input integer not null, output integer not null, cache_read integer not null, cache_write integer not null,
+  cost_nanos integer not null, estimated integer not null default 0, primary key (task_id, delivery)
+);
 `;
+
+/** What became of a reading of a delivery, as `reading` reads it back. */
+export type StoredReading<T> = { state: "started" } | { state: "done"; result: T } | { state: "unreadable" };
 
 /** A run's conversation and counters, as checkpointed after every model turn and every tool result. */
 export interface RunState {
@@ -68,9 +80,22 @@ export interface FrozenRequest {
 const now = () => Math.floor(Date.now() / 1000);
 
 /**
- * Checkpoints, deliveries and interim evidence for runs. The conversation holds the client's brief and everything the
+ * What a reading of a delivery is stored under: the delivery as the agent called deliver with it, not bound to the
+ * record. The same delivery made again after more requests reuses the earlier reading: a reading judges the report,
+ * and the report did not change.
+ */
+export const deliveryHash = (delivery: unknown): Hash => keccak256(stringToBytes(canonical(delivery)));
+
+/**
+ * Checkpoints, deliveries, interim evidence and report readings for runs. The conversation holds the client's brief and everything the
  * agent read, so it is sealed with the enclave's key; the label binds each blob to its task and column.
  */
+/** Whether a task's run recorded a delivery, read without opening it: the desk's operator commands need no sealer. */
+export function hasDelivery(db: DatabaseSync, taskId: string): boolean {
+  db.exec(SCHEMA);
+  return (db.prepare("select delivered_at from runs where task_id = ?").get(taskId) as { delivered_at: number | null } | undefined)?.delivered_at != null;
+}
+
 export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publicUrl: string }) {
   db.exec(SCHEMA);
   // A run that has used a workroom is sealed for good, and names the one workroom it may use.
@@ -138,6 +163,35 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
     evidenceDocument: (taskId: string, n: number) => (db.prepare("select document from interim_evidence where task_id = ? and n = ?").get(taskId, n) as { document: string } | undefined)?.document ?? null,
     clear: (taskId: string) => set(taskId, "state", null),
     /**
+     * What became of the reading of a delivery, so a restart never reads the same report again: none was started; one
+     * was started and did not finish (a crash in the middle of it); it finished, with its result; or its stored result
+     * cannot be read back. Every one but the first counts as a reading made.
+     */
+    reading<T>(taskId: string, delivery: Hash): StoredReading<T> | null {
+      const r = db.prepare("select reading from report_readings where task_id = ? and delivery = ?").get(taskId, delivery) as { reading: Uint8Array | null } | undefined;
+      if (!r) return null;
+      if (r.reading === null) return { state: "started" };
+      try {
+        return { state: "done", result: JSON.parse(sealer.open(r.reading, `run:${taskId}:reading:${delivery}`).toString("utf8")) as T };
+      } catch {
+        return { state: "unreadable" };
+      }
+    },
+    /**
+     * Claims the reading of a delivery before the model is called, so a crash in the middle of it leaves it started, not
+     * unread. False when a reading of it was already started: it is not run again.
+     */
+    startReading: (taskId: string, delivery: Hash, at = now()) => Number(db.prepare("insert into report_readings (task_id, delivery, reading, at) values (?, ?, null, ?) on conflict do nothing").run(taskId, delivery, at).changes) === 1,
+    /** Stores the result of a reading this process started. False when there is no started reading of it to finish. */
+    storeReading(taskId: string, delivery: Hash, reading: unknown): boolean {
+      const sealed = sealer.seal(Buffer.from(JSON.stringify(reading)), `run:${taskId}:reading:${delivery}`);
+      return Number(db.prepare("update report_readings set reading = ? where task_id = ? and delivery = ? and reading is null").run(sealed, taskId, delivery).changes) === 1;
+    },
+    /** How many readings of this task's deliveries were made or started: a report gets at most MAX_READINGS. */
+    readings: (taskId: string) => Number((db.prepare("select count(*) as n from report_readings where task_id = ?").get(taskId) as { n: number }).n),
+    /** Deletes a task's stored readings: once its report is built nothing reads them again. */
+    forgetReadings: (taskId: string) => void db.prepare("delete from report_readings where task_id = ?").run(taskId),
+    /**
      * Deletes these tasks' sealed checkpoints and deliveries with the rest of their run rows, for a seat release.
      * Without a row the worker never takes the task up again, so nothing is remembered for it afterwards.
      */
@@ -145,15 +199,17 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
       for (const id of taskIds) {
         db.prepare("delete from runs where task_id = ?").run(id);
         db.prepare("delete from interim_evidence where task_id = ?").run(id);
+        db.prepare("delete from report_readings where task_id = ?").run(id);
       }
     },
-    /** How many of these tasks still have a run row or interim evidence. */
+    /** How many of these tasks still have a run row, interim evidence or a stored reading. */
     remembered(taskIds: readonly string[]): number {
       if (taskIds.length === 0) return 0;
       const marks = taskIds.map(() => "?").join(",");
       const runsLeft = (db.prepare(`select count(*) as n from runs where task_id in (${marks})`).get(...taskIds) as { n: number }).n;
       const interimLeft = (db.prepare(`select count(*) as n from interim_evidence where task_id in (${marks})`).get(...taskIds) as { n: number }).n;
-      return Number(runsLeft) + Number(interimLeft);
+      const readingsLeft = (db.prepare(`select count(*) as n from report_readings where task_id in (${marks})`).get(...taskIds) as { n: number }).n;
+      return Number(runsLeft) + Number(interimLeft) + Number(readingsLeft);
     },
   };
 }
@@ -176,21 +232,35 @@ export interface UsageTotal {
 
 const dollars = (nanos: number) => (nanos / 1e9).toFixed(6);
 
-/** Token usage per turn, for metering: `usageFor` a task, `usageForAgent` since a unix time, `usageBetween` two. */
+/**
+ * Token usage per turn, for metering: `usageFor` a task, `usageForAgent` since a unix time, `usageBetween` two. A turn
+ * charged at an estimate, because the model's usage could not be read, counts in every total but a seat's bill:
+ * `usageBetween`, which bills a seat's holder, leaves it out.
+ */
 export function openUsage(db: DatabaseSync) {
   db.exec(SCHEMA);
+  if (!(db.prepare("pragma table_info(run_usage)").all() as { name: string }[]).some((c) => c.name === "estimated")) db.exec("alter table run_usage add column estimated integer not null default 0");
   const total = (where: string, ...args: (string | number)[]): UsageTotal => {
     const r = db.prepare(`select count(*) as turns, coalesce(sum(input), 0) as input, coalesce(sum(output), 0) as output, coalesce(sum(cache_read), 0) as cache_read, coalesce(sum(cache_write_5m + cache_write_1h), 0) as cache_write, coalesce(sum(web_searches), 0) as web_searches, coalesce(sum(web_fetches), 0) as web_fetches, coalesce(sum(cost_nanos), 0) as cost from run_usage where ${where}`).get(...args) as Record<string, number>;
     return { turns: r.turns!, input: r.input!, output: r.output!, cacheRead: r.cache_read!, cacheWrite: r.cache_write!, webSearches: r.web_searches!, webFetches: r.web_fetches!, costUsd: dollars(r.cost!), costNanos: r.cost! };
   };
   return {
     record(taskId: string, agentId: string, turn: number, usage: TurnUsage, at = now()) {
-      db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos);
+      db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos, estimated) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos, usage.estimated ? 1 : 0);
     },
     usageFor: (taskId: string) => total("task_id = ?", taskId),
+    /**
+     * What a reading of a report used, beside the run's own turns: the operator's costs count it, the run's token
+     * ceilings do not.
+     */
+    recordCheck(taskId: string, delivery: Hash, reading: number, used: TurnUsage, at = now()) {
+      // A reading read again in halves adds to its row.
+      db.prepare("insert into check_usage (task_id, delivery, reading, at, model, input, output, cache_read, cache_write, cost_nanos, estimated) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, delivery) do update set input = input + excluded.input, output = output + excluded.output, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cost_nanos = cost_nanos + excluded.cost_nanos, estimated = max(estimated, excluded.estimated), at = excluded.at").run(taskId, delivery, reading, at, used.model, used.input, used.output, used.cacheRead, used.write5m + used.write1h, used.costNanos, used.estimated ? 1 : 0);
+    },
+    checkUsageFor: (taskId: string) => db.prepare("select reading, model, input, output, cache_read as cacheRead, cache_write as cacheWrite, cost_nanos as costNanos, estimated from check_usage where task_id = ? order by reading").all(taskId) as { reading: number; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costNanos: number; estimated: number }[],
     usageForAgent: (agentId: string, since: number) => total("agent_id = ? and at >= ?", agentId, since),
     /** From `from` up to but not including `to`, summed in one query so the cost is not rounded twice. */
-    usageBetween: (agentId: string, from: number, to: number) => total("agent_id = ? and at >= ? and at < ?", agentId, from, to),
+    usageBetween: (agentId: string, from: number, to: number) => total("agent_id = ? and at >= ? and at < ? and estimated = 0", agentId, from, to),
     turnsFor: (taskId: string) => db.prepare("select * from run_usage where task_id = ? order by turn").all(taskId),
   };
 }

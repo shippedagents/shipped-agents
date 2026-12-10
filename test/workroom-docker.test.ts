@@ -1,5 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -45,7 +46,7 @@ function fakeDocker(body: string) {
 
 const SERVES = `case "$1" in
   image) echo ${IMAGE} ;;
-  run) echo "the supervisor started" >&2; exec cat > /dev/null ;;
+  run) echo "the supervisor started" >&2; echo serving; exec cat > /dev/null ;;
 esac`;
 
 test("a workroom container runs with no network, a read-only root, no capabilities but changing uid and setting the job's out-of-memory floor, and its desk's and instance's labels", () => {
@@ -110,8 +111,8 @@ test("cleanup lists only this desk's containers by its label and removes them", 
 
 test("a workroom takes a free slot's uids, its slot is free again once it is destroyed, and a container already gone counts as destroyed", async () => {
   const docker = fakeDocker(SERVES);
-  const logged: string[] = [];
-  const launcher = dockerLauncher({ image: IMAGE, slots: 2, uidBase: 20_000, desk: DESK, docker: docker.path, log: (line, level) => void logged.push(`${level} ${line}`) });
+  const logged = new EventEmitter();
+  const launcher = dockerLauncher({ image: IMAGE, slots: 2, uidBase: 20_000, desk: DESK, docker: docker.path, log: (line, level) => void logged.emit("line", `${level} ${line}`) });
   await launcher.image();
   const a = await launcher.open("task-a");
   const b = await launcher.open("task-b", undefined, { kind: "acceptance" });
@@ -123,6 +124,10 @@ test("a workroom takes a free slot's uids, its slot is free again once it is des
   assert.deepEqual(runOf(a.instance).slice(-6), ["--job-uid", "20000", "--unpack-uid", "20100", "--kind", "build"]);
   assert.deepEqual(runOf(b.instance).slice(-6), ["--job-uid", "20001", "--unpack-uid", "20101", "--kind", "acceptance"]);
 
+  // The fake writes its line to stderr before it says it is serving, and the launcher logs what it kept once the
+  // container has closed, after its removal.
+  await new Promise((resolve) => a.output.once("data", resolve));
+  const aLogged = new Promise<string>((resolve) => logged.on("line", (line: string) => void (line.includes(`workroom ${a.instance} `) && resolve(line))));
   await a.destroy();
   assert.deepEqual(docker.calls().at(-1), ["rm", "--force", `sa-workroom-${a.instance}`]);
   const c = await launcher.open("task-c");
@@ -132,7 +137,7 @@ test("a workroom takes a free slot's uids, its slot is free again once it is des
   assert.equal(docker.calls().filter((call) => call[0] === "rm").length, 1, "a destroyed workroom is not removed twice");
   await b.destroy();
   await c.destroy();
-  assert.ok(logged.some((line) => line.includes(`workroom ${a.instance} of task task-a: the supervisor started`)), "what the container wrote reaches the log");
+  assert.ok((await aLogged).endsWith(`workroom ${a.instance} of task task-a: the supervisor started`), "what the container wrote reaches the log");
 
   // A container docker no longer knows is gone, as a removal of it would leave it.
   const gone = fakeDocker(`case "$1" in run) exec cat > /dev/null ;; rm) echo "Error response from daemon: No such container: $3" >&2; exit 1 ;; esac`);

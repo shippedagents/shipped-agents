@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { BaseError, ContractFunctionRevertedError, createPublicClient, createTestClient, createWalletClient, custom, decodeFunctionData, defineChain, erc20Abi, http, parseAbi, parseEther, parseTransaction, parseUnits, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createClient as createShipped, DEEDS, silenceSplit } from "@shippedcalls/sdk";
-import { forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
+import { forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
 import type { Views } from "../src/api.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
@@ -26,7 +26,6 @@ import { boot } from "../src/server.ts";
 const enabled = process.env.SA_FORK_TEST === "1";
 const PORT = 8712;
 const LOCAL = `http://127.0.0.1:${PORT}`;
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const chain = defineChain({ id: 4663, name: "fork", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [LOCAL] } } });
 const deedsAbi = parseAbi([
   "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
@@ -55,9 +54,7 @@ const anvilTest = createTestClient({ chain, mode: "anvil", transport: http(LOCAL
 const fund = async (to: Address, eth: string, usdg: string) => {
   await anvilTest.setBalance({ address: to, value: parseEther(eth) });
   if (usdg === "0") return;
-  await anvilTest.setBalance({ address: WHALE, value: parseEther("1") });
-  const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
-  await pub.waitForTransactionReceipt({ hash });
+  await usdgFromWhale(LOCAL, to, parseUnits(usdg, 6));
 };
 const fresh = () => privateKeyToAccount(generatePrivateKey());
 const owed = (who: Address) => pub.readContract({ address: DEEDS, abi: deedsAbi, functionName: "owed", args: [who, USDG] });

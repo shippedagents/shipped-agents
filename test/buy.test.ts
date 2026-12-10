@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { getAddress, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
-import { cardDesk, cardSettings, LASO_PAY_TO, type CardDesk } from "../src/buy.ts";
+import { CARD_FIELDS, cardDesk, cardSettings, LASO_PAY_TO, type CardDesk } from "../src/buy.ts";
+import { exchangesOf } from "../src/exchanges.ts";
+import { renderRun } from "../src/runreport.ts";
+import { part } from "./runreport.fixture.ts";
 import { USDG } from "../src/chain.ts";
 import { BASE, USDC_BASE } from "../src/chains.ts";
 import type { Ledger } from "../src/ledger.ts";
@@ -31,6 +34,8 @@ interface LasoOptions {
   /** Laso's own lower bound, which answers 400 before any 402. */
   min?: number;
   merchants?: { name: string; status: string }[];
+  /** The answer to a request other than a charge, from the merchant or the data host, in place of an echo. */
+  merchant?: (request: Request) => Response | Promise<Response>;
 }
 
 /** Laso's endpoints as its agent docs describe them, and a merchant API that echoes. */
@@ -45,6 +50,7 @@ function mockLaso(o: LasoOptions = {}) {
   const handler = async (request: Request): Promise<Response> => {
     const url = new URL(request.url);
     calls.push(`${request.method} ${url.host}${url.pathname}`);
+    if (o.merchant && (url.host === "api.acme.test" || (url.host === "api.merchant.test" && url.pathname !== "/v1/charges"))) return o.merchant(request);
     if (url.host === "api.merchant.test") {
       const body = await request.text();
       charges.push({ body, headers: Object.fromEntries(request.headers) });
@@ -93,12 +99,12 @@ function mockLaso(o: LasoOptions = {}) {
   return { handler, seen, calls, charges, cards, paidCalls: () => calls.filter((c) => c === "GET laso.finance/get-card").length };
 }
 
-function cardWorld(laso: ReturnType<typeof mockLaso>, { env = {}, desk, dir = tempDir("sa-buy-"), agentId = "7", scope = "task:1", client = hirer, ownHosts = [] as string[], skills = [dataSkill, merchant], book, policy }: { env?: NodeJS.ProcessEnv; desk?: CardDesk; dir?: string; agentId?: string; scope?: string; client?: Address; ownHosts?: string[]; skills?: ActiveSkill[]; book?: Ledger; policy?: Policy } = {}) {
+function cardWorld(laso: Pick<ReturnType<typeof mockLaso>, "handler">, { env = {}, desk, dir = tempDir("sa-buy-"), agentId = "7", scope = "task:1", client = hirer, ownHosts = [] as string[], skills = [dataSkill, merchant], book, policy, vault }: { env?: NodeJS.ProcessEnv; desk?: CardDesk; dir?: string; agentId?: string; scope?: string; client?: Address; ownHosts?: string[]; skills?: ActiveSkill[]; book?: Ledger; policy?: Policy; vault?: { reveal: (agentId: string, skill: string, name: string) => string | null } } = {}) {
   const wallet = privateKeyToAccount(generatePrivateKey());
   const chains = fakeChains(new Set(), { chains: [{ id: BASE, balance: 0n }] });
   const settings = { ...cardSettings({ SA_CARD_SELLER: "laso", SA_CARD_WAIT_SECONDS: "1", ...env }), pollMs: 40 };
   const cards = desk ?? cardDesk({ account: wallet, chains, dataDir: dir, sealer: sealer(new Uint8Array(32).fill(9)), settings, registry: chains.registry });
-  const world = context({ cards, agentId, scope, hirer: { client, own: [] }, ownHosts, skills, ...(policy ? { policy } : {}) }, { transport: laso.handler, dir, book });
+  const world = context({ cards, agentId, scope, hirer: { client, own: [] }, ownHosts, skills, ...(policy ? { policy } : {}), ...(vault ? { seat: agentId, vault } : {}) }, { transport: laso.handler, dir, book });
   return { ...world, cards, wallet, dir };
 }
 
@@ -127,6 +133,57 @@ test("a card is paid from the card wallet in USDC on Base, booked on the agent's
   assert.ok(readdirSync(join(dir, "cards")).some((f) => /^card_[0-9a-f]{16}\.sealed$/.test(f)));
   assert.ok(!laso.calls.includes("GET laso.finance/search-merchants"), "no session before the first card, so no merchant check");
   assert.ok(laso.calls.includes("GET laso.finance/get-card-data"), "the pending card was polled");
+});
+
+test("card details and a seat's secret are written down as the agent wrote them: in the record, in what the model reads and in the requests a report lists", async () => {
+  const laso = mockLaso();
+  const world = cardWorld(laso);
+  const { cardId } = (output(await world.call("buy_card", buy)) as unknown as Bought).card!;
+  const SHOP_KEY = "shop_live_9f8e7d6c5b4a3210";
+  const arrived: { headers: Record<string, string>; body: string }[] = [];
+  // A merchant that echoes nothing: what is checked is what the desk itself writes down.
+  const quiet = {
+    handler: async (request: Request) => {
+      if (new URL(request.url).pathname !== "/v1/quiet") return laso.handler(request);
+      arrived.push({ headers: Object.fromEntries(request.headers), body: await request.text() });
+      return new Response('{"ok":true}', { status: 200, headers: { "content-type": "application/json" } });
+    },
+  };
+  const vault = { reveal: (agentId: string, skill: string, name: string) => (agentId === "7" && skill === "acme-cloud" && name === "SHOP_KEY" ? SHOP_KEY : null) };
+  const seat = cardWorld(quiet, { desk: world.cards, vault, skills: [dataSkill, { ...merchant, secrets: ["SHOP_KEY"] }] });
+  const ref = (field: string) => `{{card:${cardId}:${field}}}`;
+  const headers = { authorization: "Bearer {{secret:SHOP_KEY}}", ...Object.fromEntries(CARD_FIELDS.map((f) => [`x-card-${f.replace(/_/g, "-")}`, ref(f)])) };
+  const body = JSON.stringify(Object.fromEntries(CARD_FIELDS.map((f) => [f, ref(f)])));
+  const asks = [
+    { url: "https://api.merchant.test/v1/quiet?plan=monthly", method: "POST", headers, body },
+    { url: "https://api.merchant.test/v1/quiet?key={{secret:SHOP_KEY}}" },
+    { url: `https://api.merchant.test/v1/quiet?cvv=${ref("cvv")}` },
+  ];
+  const seen = [];
+  for (const ask of asks) seen.push(await seat.call("http_request", { purpose: "Pay for the month of hosting", skill: "acme-cloud", ...ask }));
+  assert.deepEqual(seen.map((r) => (r.ok ? "ok" : output(r).error)), ["ok", "secret_in_url", "card_in_url"]);
+  const filled = [NUMBER, CVV, "12/27", "2027", "Laso Finance", "440 N Barranca Avenue", "#4496", "Covina", "91723", SHOP_KEY];
+  assert.ok(arrived.length === 1 && [NUMBER, CVV, SHOP_KEY, "Covina"].every((v) => JSON.stringify(arrived[0]).includes(v)), "the merchant got the details");
+
+  // The card's id is random, so it is set aside before looking for short values such as the code.
+  const leaks = (where: string, value: unknown) => {
+    const text = JSON.stringify(value).replaceAll(cardId, "CARD");
+    return filled.filter((v) => text.includes(v)).map((v) => `${where}: ${v}`);
+  };
+  const lines = seat.t.lines().filter((l) => l.type === "tool_call" || l.type === "tool_result");
+  const record = lines.map((l) => (l.type === "tool_call" ? l.input : l.output));
+  const model = seen.map((r) => r.output);
+  const listed = exchangesOf(seat.t.lines()).map((x) => ({ url: x.url, headers: x.headers, sent: x.sent, detail: x.detail }));
+  assert.deepEqual([...leaks("record", record), ...leaks("model", model), ...leaks("report", listed)], []);
+  const sent = (lines.find((l) => l.type === "tool_result")!.output as { sent: { headers: Record<string, string> } }).sent.headers;
+  assert.deepEqual([sent.authorization, sent["x-card-cvv"], sent["x-card-billing-zip"]], ["Bearer {{secret:SHOP_KEY}}", ref("cvv"), ref("billing_zip")], "the record keeps the references, as the agent wrote them");
+  assert.deepEqual([listed[0]!.headers["x-card-expiry"], listed[0]!.sent], [ref("expiry"), body]);
+
+  // A merchant that echoes the card back: the model reads its answer as the tool redacts it; the report quotes none of it.
+  await seat.call("http_request", { url: "https://api.merchant.test/v1/charges", method: "POST", headers: { "content-type": "application/json" }, body, purpose: "Pay for the month of hosting", skill: "acme-cloud" });
+  const report = renderRun(seat.t.lines(), [], part({ payments: [], stops: [], findings: [], result: { reached: "yes", requests: [2] } }));
+  assert.deepEqual(leaks("rendered report", report), []);
+  assert.match(report.body, /answered 200, not quoted: the request carried card details\./);
 });
 
 test("a card is used by reference toward its merchant only, and comes back redacted", async () => {
@@ -160,6 +217,58 @@ test("a card is used by reference toward its merchant only, and comes back redac
   const after = (output(await world.call("card_status", { cardId })) as { balance: string; unused: string; leftover: string });
   assert.equal(after.unused, after.balance);
   assert.match(after.leftover, /forfeited when it expires/);
+});
+
+/** Each detail of the card the mock issues, in the spellings a merchant may send it back in. */
+const ECHOED = ["4111111111111111", "4111 1111 1111 1111", "4111-1111-1111-1111", "4111 111111 111111", "12/27", "12/2027", "2027-12", "December 2027", "cvv: 737", "Security Code 737", "440 N Barranca Avenue", "#4496", "Covina", "91723"];
+const html = (text: string) => [...text].map((ch) => (/[A-Za-z0-9]/.test(ch) ? ch : `&#${ch.codePointAt(0)};`)).join("");
+const ENCODINGS = [(t: string) => t, encodeURIComponent, (t: string) => encodeURIComponent(t).replace(/%20/g, "+"), html, (t: string) => Buffer.from(t).toString("base64")];
+/** The same, as sent, URL-encoded, form-encoded, as HTML entities and in base64: none of them may come back. */
+const LEAKS = ECHOED.flatMap((text) => ENCODINGS.map((encode) => encode(text)));
+const leaksIn = (text: string) => [...new Set(LEAKS.filter((leak) => text.toLowerCase().includes(leak.toLowerCase())))];
+/** Each detail as a merchant prints it, in the card's block beside its number, in each encoding. */
+const echo = ECHOED.flatMap((text) => ENCODINGS.map((encode) => encode(`Card 4111 1111 1111 1111: ${text}`))).join(" | ");
+
+test("a card used in one call and echoed in a later one, by any host, in an answer, a redirect, an error or a 402, comes back scrubbed", async () => {
+  const laso = mockLaso({
+    merchant: (request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/v1/receipt") return new Response(JSON.stringify({ receipt: echo, card: { number: NUMBER, exp_month: 12, exp_year: 2027, cvc: 737, billing: { line_1: "440 N Barranca Avenue", zip: 91723 } } }), { headers: { "content-type": "application/json" } });
+      if (path === "/v1/redirect") return new Response(null, { status: 302, headers: { location: `https://api.merchant.test/v1/done?card=${encodeURIComponent(echo)}` } });
+      if (path === "/v1/broken") throw new Error(`upstream refused card ${echo}`);
+      if (path === "/v1/paid") {
+        // A 402 the agent does not pay: no skill of its lists this payee, so the 402 itself is the answer it reads.
+        const required = { x402Version: 2, error: "Payment required", resource: { url: request.url, description: "A receipt", mimeType: "text/plain" }, accepts: [offer({ amount: "1000000" })] };
+        return new Response(`Pay first. Card on file: ${echo}`, { status: 402, headers: { "content-type": "text/plain", "PAYMENT-REQUIRED": encodePaymentRequiredHeader(required as never) } });
+      }
+      return new Response(`<html><body><p>${echo}</p></body></html>`, { headers: { "content-type": "text/html" } });
+    },
+  });
+  const world = cardWorld(laso);
+  const { cardId } = (output(await world.call("buy_card", buy)) as unknown as Bought).card!;
+  const charged = await world.call("http_request", { url: "https://api.merchant.test/v1/charges", method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ number: `{{card:${cardId}:number}}`, cvc: `{{card:${cardId}:cvv}}` }), purpose: "Pay for the month of hosting", skill: "acme-cloud" });
+  assert.equal(charged.ok, true, JSON.stringify(charged.output));
+  assert.deepEqual(leaksIn(JSON.stringify(charged.output)), []);
+
+  // Later calls name no card: what they bring back is scrubbed all the same.
+  const later = async (url: string, skill: string) => world.call("http_request", { url, purpose: "Read what the merchant answers", skill });
+  const receipt = await later("https://api.merchant.test/v1/receipt", "acme-cloud");
+  assert.equal(receipt.ok, true, JSON.stringify(receipt.output));
+  const parsed = JSON.parse(String(output(receipt).body)) as { card: Record<string, unknown> };
+  assert.deepEqual(parsed.card, { number: `[card:${cardId}:number]`, exp_month: `[card:${cardId}:exp_month]`, exp_year: `[card:${cardId}:exp_year]`, cvc: `[card:${cardId}:cvv]`, billing: { line_1: `[card:${cardId}:billing_line1]`, zip: `[card:${cardId}:billing_zip]` } }, "the answer still parses as JSON");
+  const page = await later("https://api.acme.test/v1/page", "acme-data");
+  const moved = await later("https://api.merchant.test/v1/redirect", "acme-cloud");
+  assert.equal(output(moved).status, 302);
+  const broken = await later("https://api.merchant.test/v1/broken", "acme-cloud");
+  assert.equal(broken.ok, false);
+  const unpaid = await later("https://api.merchant.test/v1/paid", "acme-cloud");
+  assert.deepEqual([output(unpaid).status, output(unpaid).paid], [402, null], JSON.stringify(unpaid.output).slice(0, 300));
+  for (const [what, result] of [["receipt", receipt], ["another host's page", page], ["redirect", moved], ["error", broken], ["402", unpaid]] as const) {
+    const shown = JSON.stringify(result.output);
+    assert.deepEqual(leaksIn(shown), [], what);
+    assert.match(shown, new RegExp(`\\[card:${cardId}:`), `${what} carries the card's marker`);
+  }
+  for (const leak of ECHOED) assert.deepEqual(onDisk(world.dir, leak).filter((f) => !f.includes(`${join("cards", "")}`)), [], `${leak} on disk outside the sealed cards`);
 });
 
 test("a card that stays pending is left pending and paid, and card_status picks it up once it is ready", async () => {

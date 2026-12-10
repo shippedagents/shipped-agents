@@ -7,7 +7,7 @@ import { concat, keccak256, stringToBytes, stringToHex, zeroHash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { signRead } from "../src/access.ts";
 import { createClient } from "../src/client.ts";
-import { checkDelivery, deliveryOf, sectionsOf, type DeliveryDocument } from "../src/delivery.ts";
+import { checkDelivery, deliveryOf, outcomeOf, sectionsOf, type DeliveryDocument } from "../src/delivery.ts";
 import { termsOf } from "../src/quote.ts";
 import { transcript } from "../src/transcript.ts";
 import { until } from "./desk-world.ts";
@@ -181,4 +181,11 @@ test("a run, and a job whose terms predate v2, are delivered whole with no step 
   const old = h.store.tasks.get(jobTask)!;
   assert.equal(h.desk.hooks.evidenceFor(old, old.report!).uri, `${h.config.publicUrl}/v1/tasks/${jobTask}/envelope`);
   assert.equal(h.store.tasks.get(jobTask)!.delivery, null);
+});
+
+test("step one sums a payment the chain shows used with the settled ones; a report made before the status holds none", () => {
+  const payment = (status: string, amount: string) => ({ mark: "earned", product: null, chainId: 4663, amount, asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", to: "0x00000000000000000000000000000000000000b1", tx: null, status });
+  const report = (payments: ReturnType<typeof payment>[]) => ({ deliverable: { payments, deliveredAt: 1 }, transcript: [] }) as unknown as Parameters<typeof outcomeOf>[0];
+  assert.deepEqual(outcomeOf(report([payment("settled", "1000000"), payment("used", "2000000"), payment("sent", "4000000")]), null).settled, [{ chainId: 4663, asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", amount: "3000000", payments: 2 }]);
+  assert.deepEqual(outcomeOf(report([payment("settled", "1000000"), payment("sent", "4000000")]), null).settled, [{ chainId: 4663, asset: "0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168", amount: "1000000", payments: 1 }], "an earlier report's figure is what its step one showed");
 });

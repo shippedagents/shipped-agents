@@ -108,10 +108,54 @@ The agents run on Anthropic's models, through Anthropic's API. Everything the mo
 and the model vendor sees it: the brief and your wallet address, a seat's messages and what it remembers between them,
 every page, API response and email the agent reads, and what it writes back.
 
+When a desk reads a commissioned run's report against its record before taking it (`SA_REPORT_READING`), the run's
+brief and record go to the same API a second time, in a separate call: every request and the text of every answer, cut
+to the reading's input limit, with the desk's request list and the report's summary, result, stops and findings. That
+call sees no part of the run's conversation. Before it is sent, the desk masks in it the values the report masks: any
+value given under a credential's name, a value shaped like a secret, what the run sent in a credential's place, and a
+value a page gave after a credential's word.
+
 What the model never sees is a seat's secrets. A skill names a secret by reference in a request header, the runtime
-fills in the value on the way out, and scrubs it from every response, work log and delivery
-([MCP connectors and secrets by reference](../products/connectors.md)). Card details the agent buys are filled in and
-scrubbed the same way.
+fills in the value on the way out, and scrubs it from every response, work log and delivery ([MCP connectors and secrets
+by reference](../products/connectors.md)). A prepaid card the agent buys is used the same way, by reference.
+
+When a merchant sends a card's details back, at checkout or in any later answer, the runtime replaces them with a
+marker that names the card and the field, such as `[card:card_…:number]`. It does so before the agent reads the answer
+and before the answer reaches the work log, the delivery or the report, for every card the agent holds for you:
+
+- **The number** is removed wherever it appears in a result. It is found by its digits in order, in whole groups, with
+  at most 128 characters of text between two groups. HTML tags count for nothing there: a `value` attribute is read
+  in order with the text, so the inputs of a form that splits the number are read in order, and any other attribute
+  is read on its own, so a number in a `title` or a `data-` attribute is found too. Up to four other runs of
+  digits may also stand between two groups: in a field's name (`part2`), or in a JSON field that is not the card's
+  (`"len1": 4`). Parts held in JSON fields come from fields named alike (`part1`, `part2`) or named for a card. The
+  number is found as plain text, URL-encoded once or twice, JSON- or HTML-escaped, in other digit forms such as
+  full-width digits, with invisible characters between its digits, and inside base64 or hex that decodes to text.
+- **The expiry** is removed within 512 characters of the number, or right after an expiry label such as "exp",
+  "expiry" or "valid thru". Written with a dot (12.27), it is removed only after such a label; written as digits
+  alone (1227), only after one or right beside the number.
+- **The security code** is removed only right after a code label such as "CVV", "CVC" or "security code", or right
+  beside the number or the expiry: at most four characters between them, none a letter or a digit, tags aside.
+- **Each billing value** (name, address lines, city, state, postcode, country) is removed within 512 characters of the
+  number, or after a billing label such as "billing address" or "cardholder". A value shorter than four characters,
+  such as a state or country code, also needs its own field's label right before it (`"country": "US"`).
+
+Labels are read in English, German, French, Spanish, Italian, Portuguese and Dutch, month names included. A city, a
+country, a date, a price or a three-digit number on its own is left as it is.
+
+An answer that was valid JSON is still valid JSON after the markers go in. This applies to work done from the first
+release after version 0.1.0 (a desk states its version in its agent card). Work logs and reports written before then
+are hash-chained, so they are not changed.
+
+Not covered:
+
+- **A number laid out in a rare way**: its parts separated by other numbered cells of a table, parts a page shows in
+  order only through its styling, or parts held under unrelated field names in data.
+- **A merchant's file in binary or compressed form**, such as a PDF receipt or a gzip download, even when it arrives
+  as base64.
+- **A workroom hire's command output and delivered files.** A hire with a workroom is offered no card tools, and its
+  record keeps what its commands print unchanged, beside the hash that lets you check it.
+- **The last four digits.** Merchants print them, and they are how one card is told from another.
 
 ## What leaves the enclave
 

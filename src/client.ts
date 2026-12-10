@@ -195,7 +195,8 @@ const PAID_STATES: Record<string, string> = {
   refunded: "The payment went back to the wallet that paid.",
 };
 export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility">> & { notice?: string | null }) => {
-  if (task.state === "failed" && task.error) return `The task stopped: ${task.error}`;
+  // A failed job's notice says where giving it up stands: on its way, landed with the amount, or past its deadline.
+  if (task.state === "failed" && task.error) return `The task stopped: ${task.error}${task.product === "job" && task.notice ? ` ${task.notice}` : ""}`;
   // A job delivered in two steps: step one, the release and each ending say what they leave the client with. A
   // delivered job with a notice has settled and waits on a payback, which the notice describes.
   const ending = endingLine(task);
@@ -765,7 +766,8 @@ export function createClient(options: ClientOptions = {}) {
     if (!result.verdict.ok) throw new CheckFailed("report", `The report failed verification (${result.verdict.failures.join(", ")}), so the files it names were not fetched. Read it with report.`);
     const named = result.report?.deliverable.workroom?.files;
     if (!named) throw new ShippedError("no_files", `Task ${taskId} delivered no files.`);
-    const answer = await api.send("GET", `/v1/tasks/${taskId}/files`, { headers: proof, raw: true, timeout: 60_000 + named.size / 1000 });
+    // A minute and a second a megabyte, in whole seconds: an abort signal takes whole milliseconds only.
+    const answer = await api.send("GET", `/v1/tasks/${taskId}/files`, { headers: proof, raw: true, timeout: (60 + Math.ceil(named.size / 1_000_000)) * 1000 });
     const tar = answer.bytes ?? new Uint8Array();
     if (tar.byteLength !== named.size || (await sha256Hex(tar)) !== named.sha256) throw new CheckFailed("files", `The files the desk sent are not the ones task ${taskId}'s report names: their size or sha256 differs.`);
     return { tar, size: named.size, sha256: named.sha256, entries: named.entries, verdict: result.verdict };
@@ -780,7 +782,7 @@ export function createClient(options: ClientOptions = {}) {
     const { task, raw, envelopeRaw, deliveryRaw } = await readRaw(taskId, headers);
     const f = await facts();
     const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw });
-    if (!offline.report) return { verdict: verdictOf(offline.checks, [], []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
+    if (!offline.report) return { verdict: verdictOf(offline.checks, offline.notChecked, []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
     let ledger: PublicClient | null = null;
     try {
       ledger = chain();
@@ -792,7 +794,7 @@ export function createClient(options: ClientOptions = {}) {
       ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw }) : { checks: [], notChecked: [], warnings: [] },
       runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks(offline.report!, { evidence, verifyQuote: options.verifyQuote, allowUnattested })),
     ]);
-    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
     return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
   }
 

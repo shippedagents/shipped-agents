@@ -8,8 +8,9 @@
 import { formatUnits, type Hash } from "viem";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
-import type { Line, Step } from "../../src/lines.ts";
-import { usageOf } from "../../src/prices.ts";
+import type { Line } from "../../src/lines.ts";
+import { Unmetered, usageOf, worstUsage } from "../../src/prices.ts";
+import { exchangesOf, type Exchange } from "../../src/exchanges.ts";
 import { checkReport, evidenceOf, type Evidence } from "../../src/reportcheck.ts";
 import { BASE, chainName, chainRegistry, USDC_BASE } from "../../src/chains.ts";
 import { amountOf } from "../sweep.ts";
@@ -25,7 +26,7 @@ export type Payment = { mark: string | null; product: string | null; chainId: nu
 
 /** A start's report as its desk served it: the parts the combined report reads. */
 export interface Served {
-  deliverable: { summary: string; body: string; stuck: string[]; payments: Payment[]; ledgerHead: Hash };
+  deliverable: { summary: string; body: string; stuck: string[]; payments: Payment[]; ledgerHead: Hash; run?: { findings: { title: string; text: string }[]; stops: { finding: { title: string; text: string } | null }[] } };
   transcript: Line[];
 }
 
@@ -105,55 +106,7 @@ export function accountFor(starts: readonly StartRun[], ledger: readonly Paid[])
 export const paymentsOf = (placed: readonly Placed[]): (Payment & { start: number; attempt: string | null })[] =>
   placed.map((p) => ({ mark: p.desk?.mark ?? "commissioned", product: p.desk?.product ?? null, chainId: BASE, amount: p.entry.amount, asset: USDC_BASE, to: p.entry.payee, via: p.desk?.via ?? null, purpose: p.desk?.purpose ?? "", tx: p.entry.tx, status: p.entry.status, start: p.start, attempt: p.attempt }));
 
-/** One request a start made and what came back, read from its transcript. */
-export interface Exchange {
-  n: number;
-  method: string;
-  url: string;
-  /** The product's answer; 402 for a payment the run did not make. Null when nothing came back. */
-  status: number | null;
-  contentType: string | null;
-  body: string | null;
-  paid: { amount: string; to: string; status: string; tx: string | null } | null;
-  /** Why the run did not pay what a 402 asked. */
-  refused: string | null;
-  asked: string[];
-  /** The code of a request that got no answer from the product. */
-  error: string | null;
-  detail: string | null;
-}
-
-type Output = { status?: unknown; contentType?: unknown; body?: unknown; paid?: { amount?: string; to?: string; status?: string; tx?: string | null } | null; refused?: unknown; asked?: string[]; error?: unknown; detail?: unknown; answer?: { status?: number; body?: string | null; contentType?: string | null } };
-
-export function exchangesOf(lines: readonly (Step | Line)[]): Exchange[] {
-  const calls = new Map<string, { method: string; url: string }>();
-  const out: Exchange[] = [];
-  for (const line of lines) {
-    if (line.type === "tool_call" && line.name === "http_request") {
-      const input = (line.input ?? {}) as { method?: string; url?: string };
-      calls.set(line.id, { method: (input.method ?? "GET").toUpperCase(), url: input.url ?? "" });
-    }
-    if (line.type !== "tool_result" || line.name !== "http_request") continue;
-    const call = calls.get(line.id);
-    if (!call) continue;
-    const o = (line.output ?? {}) as Output;
-    const waiting = !line.ok && o.error === "waiting_for_funds";
-    const text = (v: unknown) => (typeof v === "string" ? v : null);
-    out.push({
-      n: out.length + 1,
-      ...call,
-      status: line.ok ? (typeof o.status === "number" ? o.status : null) : waiting ? 402 : null,
-      contentType: line.ok ? text(o.contentType) : (o.answer?.contentType ?? null),
-      body: line.ok ? text(o.body) : (o.answer?.body ?? null),
-      paid: line.ok && o.paid ? { amount: String(o.paid.amount ?? ""), to: String(o.paid.to ?? ""), status: String(o.paid.status ?? ""), tx: o.paid.tx ?? null } : null,
-      refused: line.ok ? text(o.refused) : null,
-      asked: o.asked ?? [],
-      error: line.ok ? null : String(o.error ?? "error"),
-      detail: line.ok ? null : text(o.detail),
-    });
-  }
-  return out;
-}
+export { exchangesOf, type Exchange } from "../../src/exchanges.ts";
 
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -506,6 +459,16 @@ export interface ModelApi {
   create(params: MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal; timeout?: number; maxRetries?: number }): Promise<BetaMessage>;
 }
 
+/**
+ * A start's own words: its summary and findings when it delivered findings (the desk's request list would only repeat
+ * the answers above), else its summary, body and stuck list.
+ */
+function ownWords(d: Served["deliverable"]): string {
+  if (!d.run) return `${d.summary}\n${d.body}\n${d.stuck.map((l) => `- ${l}`).join("\n")}`;
+  const findings = [...d.run.stops.flatMap((s) => (s.finding ? [s.finding] : [])), ...d.run.findings];
+  return `${d.summary}\n${findings.map((f) => `- ${f.title} ${f.text}`).join("\n")}`;
+}
+
 /** What the model reads: the docs pages and the answers, numbered as the report numbers them, and the starts' own reports. */
 export function promptOf(results: readonly StartResult[], starts: readonly StartRun[], limit = 400_000): string {
   const pages = new Map<string, string>();
@@ -515,7 +478,7 @@ export function promptOf(results: readonly StartResult[], starts: readonly Start
       if (x.body && isHtml(x) && ok(x.status) && !pages.has(x.url)) pages.set(x.url, pageText(x.body).slice(0, 40_000));
       else if (!isHtml(x)) answers.push(`[start ${r.n}, request ${x.n}] ${x.method} ${x.url} -> ${x.status ?? `not answered (${x.error})`}${x.paid ? `, after a payment of ${x.paid.amount}` : ""}${x.asked.length ? `\n402 asked: ${x.asked.join("; ")}` : ""}${x.body ? `\n${x.body.slice(0, 4_000)}` : ""}`);
     }
-  const reports = starts.filter((s) => s.report).map((s) => `[start ${s.n}'s own report]\n${s.report!.deliverable.summary}\n${s.report!.deliverable.body}\n${s.report!.deliverable.stuck.map((l) => `- ${l}`).join("\n")}`);
+  const reports = starts.filter((s) => s.report).map((s) => `[start ${s.n}'s own report]\n${ownWords(s.report!.deliverable)}`);
   const text = ["# Docs pages", ...[...pages].map(([url, t]) => `[page ${url}]\n${t}`), "", "# Answers", ...answers, "", "# The starts' own reports", ...reports].join("\n\n");
   return text.length > limit ? `${text.slice(0, limit)}\n[the rest is left out for length]` : text;
 }
@@ -529,8 +492,18 @@ export async function disagreementsOf({ api, model, results, starts, spend }: { 
   const messages: MessageCreateParamsNonStreaming["messages"] = [{ role: "user", content: promptOf(results, starts) }];
   let dropped: { item: Disagreement; why: string }[] = [];
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const message = await api.create({ model, max_tokens: 16_000, system: SYSTEM, messages, thinking: { type: "adaptive" }, output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA } } } as MessageCreateParamsNonStreaming, { timeout: 300_000, maxRetries: 1 });
-    if (message.usage) spend(usageOf(message, model).costNanos);
+    const params = { model, max_tokens: 16_000, system: SYSTEM, messages, thinking: { type: "adaptive" }, output_config: { effort: "medium", format: { type: "json_schema", schema: SCHEMA } } } as MessageCreateParamsNonStreaming;
+    const message = await api.create(params, { timeout: 300_000, maxRetries: 1 });
+    if (message.usage) {
+      try {
+        spend(usageOf(message, model).costNanos);
+      } catch (error) {
+        if (!(error instanceof Unmetered)) throw error;
+        // Counted at a bound on what the call could cost before the panel stops.
+        spend(worstUsage(message, model, params).costNanos);
+        throw error;
+      }
+    }
     const text = message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("");
     const parsed = (() => {
       try {

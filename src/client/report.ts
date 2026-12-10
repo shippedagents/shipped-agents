@@ -5,6 +5,7 @@ import { PRIVATE_SUMMARY, SEALED_SUMMARY, type Deliverable, type Envelope } from
 import { verifyLines, type Line } from "../lines.ts";
 import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
 import { readRegistry } from "../registry.ts";
+import { checkRun } from "../runreport.ts";
 import type { TaskView } from "../shapes.ts";
 
 /** One thing verified about a report: passed or failed, with what was compared. */
@@ -89,22 +90,23 @@ export interface Expected {
  * describes, its parts hash as they say, the transcript chains to the delivery, the attestation covers both, and it is
  * the report of this task.
  */
-export function offlineChecks(raw: string, envelopeRaw: string, expected: Expected): { checks: Check[]; report: Report | null; envelope: Envelope | null } {
+export function offlineChecks(raw: string, envelopeRaw: string, expected: Expected): { checks: Check[]; notChecked: Verdict["notChecked"]; report: Report | null; envelope: Envelope | null } {
   const checks: Check[] = [];
+  const notChecked: Verdict["notChecked"] = [];
   const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
   let envelope: Envelope;
   try {
     envelope = JSON.parse(envelopeRaw) as Envelope;
   } catch {
     add("envelope", false, "The public envelope is not JSON.");
-    return { checks, report: null, envelope: null };
+    return { checks, notChecked, report: null, envelope: null };
   }
   let report: Report;
   try {
     report = parseReport(raw);
   } catch (error) {
     add("envelope", false, `The report cannot be read: ${(error as Error).message}`);
-    return { checks, report: null, envelope };
+    return { checks, notChecked, report: null, envelope };
   }
   const d = report.deliverable;
   const head = report.transcript.at(-1)!;
@@ -158,6 +160,14 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
     add("workroom", off.length === 0, off.length ? `The deliverable's workroom section differs from the record in ${off.join(", ")}.` : "The deliverable's files, check results and sentences are the ones the record and the terms give.");
   }
 
+  // A run's request list, payments and stops are the desk's rendering of its record, so they are rendered again here,
+  // by the renderer version that wrote them. The agent's findings are not what this check covers.
+  if (d.run) {
+    const problems = checkRun({ body: d.body, stuck: d.stuck, payments: d.payments, run: d.run }, report.transcript);
+    if (problems === null) notChecked.push({ name: "run", detail: `This report's request list was written by a renderer version this client cannot re-render (${String(d.run.format)}).` });
+    else add("run", problems.length === 0, problems.length ? `The desk's parts of the report (its request list, payments and stops) differ from what its work log records: ${problems.join(" ")}` : "The request list, the payments and where the run stopped, which the desk wrote, are the ones the work log records.");
+  }
+
   const data = attestedData(report.deliverableHash, head.hash);
   add("attestation", report.attestation.reportData === data, report.attestation.reportData === data ? "The attestation's report data covers this deliverable and this transcript." : "The attestation's report data covers another deliverable or transcript.");
 
@@ -176,7 +186,7 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
     const problems = checkDelivery(expected.delivery, raw);
     add("delivery", problems.length === 0, problems.length ? `The report differs from step one: ${problems.join(" ")}` : "The report is the one step one binds, and holds every count step one showed, section by section.");
   }
-  return { checks, report, envelope };
+  return { checks, notChecked, report, envelope };
 }
 
 const evidencePosted = parseAbiItem("event EvidencePosted(uint256 indexed deedId, address indexed by, string uri, bytes32 contentHash)");
@@ -256,7 +266,8 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
   }
 
   const settled = d.payments.filter((p) => p.status === "settled" && p.tx);
-  for (const p of d.payments.filter((p) => p.status !== "settled" && p.status !== "failed")) warnings.push(`A payment of ${p.amount} to ${p.to} was still ${p.status} when the report was made.`);
+  const standing: Record<string, string> = { used: "collected: the chain showed its authorization used, and no transaction that used it was found", sent: "signed and handed to the seller, and not shown used", pending: "authorized and not yet signed" };
+  for (const p of d.payments.filter((p) => p.status !== "settled" && p.status !== "failed")) warnings.push(`A payment of ${p.amount} to ${p.to} was ${standing[p.status] ?? `still ${p.status}`} when the report was made.`);
   const elsewhere = settled.filter((p) => p.chainId !== chainId);
   if (elsewhere.length) notChecked.push({ name: "other_chains", detail: `${elsewhere.length} settled ${elsewhere.length === 1 ? "payment is" : "payments are"} on chain ${[...new Set(elsewhere.map((p) => p.chainId))].join(", ")}, which this check does not read. To check them against the agent's public ledger, run npm run cli -- verify ledger ${d.agentId} in a checkout of the repository.` });
   const here = settled.filter((p) => p.chainId === chainId);

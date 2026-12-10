@@ -23,7 +23,8 @@ import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
-import { workerSettings } from "./worker.ts";
+import { hasDelivery } from "./runs.ts";
+import { sent, workerSettings } from "./worker.ts";
 import { shellSettings } from "./workroom/launcher.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -121,6 +122,15 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
   const termsOf = (task: TaskRow) => termsOfRow(store.quotes.get(baseOf(task).quote_id)!);
   const busy = new Set<string>();
+  /**
+   * The settlements and openings a payment started without a caller waiting on them, so a stopping desk can let them
+   * finish.
+   */
+  const going = new Set<Promise<unknown>>();
+  const background = (work: Promise<unknown>) => {
+    const tracked: Promise<unknown> = work.finally(() => going.delete(tracked));
+    going.add(tracked);
+  };
   const shellSet = shellSettings(config.env);
   const shell = shellSet.on;
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
@@ -823,11 +833,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
 
   function kick(taskId: string) {
     const task = store.tasks.get(taskId);
-    if (task?.state === "opening") void advance(task).catch((error: Error) => log.error("desk: advance failed", { task: taskId, error }));
+    if (task?.state !== "opening") return;
+    background(advance(task).catch((error: Error) => log.error("desk: advance failed", { task: taskId, error })));
+  }
+
+  /** Resolves once nothing a payment started is still going: its settlement, the opening after it, their sends and receipts. */
+  async function idle(): Promise<void> {
+    while (going.size > 0) await Promise.all(going);
   }
 
   function drive(paymentId: string) {
-    void till.drive(paymentId).catch((error: Error) => log.warn("till: movement will be retried", { payment: paymentId, error }));
+    background(till.drive(paymentId).catch((error: Error) => log.warn("till: movement will be retried", { payment: paymentId, error })));
   }
 
   /**
@@ -907,6 +923,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       await failOpening(task, reason);
       return store.tasks.get(taskId)!;
     }
+    // The task fails only once the concede is sent; the worker tells the client the amount once its block is final.
     if (task.job_id) {
       const agent = pool.get(task.agent_id)!;
       await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason.slice(0, 200))).catch((error: Error) => {
@@ -918,7 +935,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       await holdings.end(task.agent_id, { reason, grace: true });
       return store.tasks.get(taskId)!;
     }
-    store.tasks.move(taskId, task.state, "failed", { error: reason });
+    store.tasks.move(taskId, task.state, "failed", { error: reason, ...(task.job_id ? { notice: sent(hasDelivery(store.db, taskId)), attempts: 0, next_at: 0 } : {}) });
     await failed(store.tasks.get(taskId)!, reason);
     await endEngagement(store.tasks.get(taskId)!);
     return store.tasks.get(taskId)!;
@@ -1024,7 +1041,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, quote, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, quote, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

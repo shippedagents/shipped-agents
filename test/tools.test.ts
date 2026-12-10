@@ -105,12 +105,15 @@ test("a seller's word that it settled is checked against the chain, and the chai
 
 test("a seller that says the payment failed cannot free the cap before its authorization expires", async () => {
   const failedClaim = mockSeller([offer({ amount: "2000000", maxTimeoutSeconds: 60 })], { success: false, errorReason: "invalid_payload", transaction: "", network: "eip155:4663" });
-  const { call, book, ctx } = context({}, { seller: failedClaim });
+  let ahead = 0;
+  const { call, book, ctx } = context({}, { seller: failedClaim, chainTime: () => Math.floor(Date.now() / 1000) + ahead });
   const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Liar", skill: "acme-data" });
   assert.match(String((output(result).paid as { detail: string }).detail), /reports the payment failed.*until/s);
   assert.equal(book.payments()[0]!.status, "sent");
   const { resolve } = await import("../src/payments.ts");
-  const later = await resolve(ctx.reads, book, book.payments()[0]!, ctx.account.address, Math.floor(Date.now() / 1000) + 120);
+  assert.equal((await resolve(ctx.reads, book, book.payments()[0]!, ctx.account.address)).status, "sent", "the chain is not past its expiry yet");
+  ahead = 120;
+  const later = await resolve(ctx.reads, book, book.payments()[0]!, ctx.account.address);
   assert.equal(later.status, "failed");
   assert.match(later.detail, /expired/);
 });
@@ -291,6 +294,10 @@ test("time_left reads the run's clock and budget", async () => {
   assert.equal(left.deadline, new Date((at + 7_200) * 1000).toISOString());
   const late = context({ budget: () => budget, now: () => at + 5_500 });
   assert.match(String(output(await late.call("time_left", {})).advice), /Wrap up now/);
+  // A count a checkpoint holds as null, as JSON keeps a NaN, leaves nothing of its part of the budget.
+  const unread = JSON.parse(JSON.stringify({ ...budget, input: { used: Number.NaN, limit: 4_000_000 } })) as Budget;
+  const none = output(await context({ budget: () => unread, now: () => at }).call("time_left", {}));
+  assert.deepEqual([none.inputTokensLeft, none.outputTokensLeft], [0, 199_500]);
 });
 
 test("job_evidence posts on the task's own job, at most five times, and survives a restart", async () => {

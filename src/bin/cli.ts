@@ -233,7 +233,8 @@ const nextFor = (task: TaskView, { quoteId, funded = false }: Shown) => {
     case "refunded":
       return task.product === "job" ? `Shipped's registry holds the refund for the client's wallet. Withdraw it from that wallet: ${CLI} withdraw` : null;
     case "failed":
-      return task.product === "job" && task.jobId ? `The job was given up on Shipped, so its registry holds what the job held for the client: the price if it was funded, and the agent's bond if it was posted. Withdraw it from the client's wallet: ${CLI} withdraw` : null;
+      if (!(task.product === "job" && task.jobId)) return null;
+      return task.outcome ? `Shipped's registry holds the client's share of the job. Withdraw it from the client's wallet: ${CLI} withdraw` : `The job is not settled on Shipped yet; the notice says where it stands. Once it is, withdraw from the client's wallet: ${CLI} withdraw`;
     default:
       return null;
   }
@@ -246,8 +247,8 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     ["Product", task.product],
     ["State", state],
     ["Fund by", task.state === "awaiting_funds" && task.fund?.agreement.fundBy ? `${time(task.fund.agreement.fundBy)}, or the agent does not take the job` : null],
-    // While a hire is being recorded, the state line already carries the notice.
-    ["Notice", task.state === "opening" ? null : task.notice],
+    // While a hire is being recorded, and once a job has failed, the state line already carries the notice.
+    ["Notice", task.state === "opening" || (task.state === "failed" && task.product === "job") ? null : task.notice],
     ["Agent", task.agentId],
     ["Client", task.client],
     ["Engagement", task.engagementId],

@@ -76,7 +76,9 @@ const pay = async (client: PrivateKeyAccount, body: Record<string, unknown>) => 
   const q = await d.quote({ client: client.address, ...body });
   const res = await d.payer(client)(`http://desk.test/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, q) }) });
   const { task } = (await res.json()) as { task: { id: string } };
-  await until(() => d.store.tasks.get(task.id)?.state === "working", `the ${String(body.product)} to start`);
+  // The payment's settlement and the task's opening go on after the answer; the desk says when they are done.
+  await d.desk.idle();
+  assert.equal(d.store.tasks.get(task.id)?.state, "working", `the ${String(body.product)} started`);
   return task.id;
 };
 const moved = (taskId: string, state: string) =>

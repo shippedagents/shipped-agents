@@ -5,7 +5,8 @@ import { z } from "zod";
 import type { Config } from "./config.ts";
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
-import { usageOf } from "./prices.ts";
+import type { Note } from "./log.ts";
+import { contextOf, past, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
 import type { ToolSpec } from "./tools.ts";
 import type { Transcript } from "./transcript.ts";
@@ -18,8 +19,10 @@ export interface RunLimits {
   startedAt: number;
   /** When the run is stopped, delivered or not. */
   cutoff: number;
-  /** When the model is told to wrap up: 80% of the way from the start to the cutoff. */
+  /** When the model is told to wrap up: 80% of the way from the start to the cutoff, earlier by any checks' reserve. */
   wrapUpAt: number;
+  /** When the model is told to deliver now: two minutes before the cutoff, or earlier for a report its checks can send back. */
+  finalAt?: number;
   deadline: number | null;
 }
 
@@ -44,31 +47,37 @@ export interface Run {
   research: boolean;
   mcp?: McpSetup;
   /**
-   * Replaces stored secret values in everything the run keeps: tool results before the model reads them, the model's
-   * replies before they are checkpointed. The transcript is given its own.
+   * Replaces stored secret values in everything the run keeps: tool results before the model reads them, named by the
+   * tool that gave them, and the model's replies before they are checkpointed. The transcript is given its own.
    */
-  redact?: (value: unknown) => unknown;
+  redact?: (value: unknown, tool?: string) => unknown;
   /** Where the conversation is saved after every turn; a run with a saved state resumes from it. */
   checkpoint?: Checkpoint;
   limits?: RunLimits;
   /** Aborting stops the run at the next safe point: a model call is cut, a tool call is let finish. */
   signal?: AbortSignal;
-  /** Called with every model response, for usage metering. */
-  onTurn?: (turn: number, message: BetaMessage) => void;
+  /** Called with every model response and what it is charged, for usage metering. */
+  onTurn?: (turn: number, message: BetaMessage, used: TurnUsage) => void;
+  /** The run's lines for the operator's log, such as a model the price table does not list. */
+  log?: Note;
   /** Called after every checkpoint, so the tools' view of the budget stays current. */
   onState?: (state: RunState) => void;
   delivered?: () => boolean;
   now?: () => number;
+  /** What the runtime asks for when it asks the model to deliver, in the hire's own terms. */
+  asks?: { nudge: string; final: string };
 }
 
 /**
  * How a run ended. `delivered`: the model called deliver. `end_turn`: it stopped without delivering. `budget`: it ran
  * out of turns or tokens and did not deliver when asked. `deadline`: the cutoff came first. `aborted`: the runtime is
- * shutting down; the run resumes from its checkpoint. `refusal`: the model declined.
+ * shutting down; the run resumes from its checkpoint. `refusal`: the model declined. `unmetered`: a response's usage
+ * could not be metered; its turn is charged a bound on what it could have used. `unreadable`: the run's own saved
+ * counts are not whole numbers, so it stops before the model is asked again.
  */
 export interface Outcome {
   text: string;
-  stop: "delivered" | "end_turn" | "budget" | "deadline" | "aborted" | "refusal";
+  stop: "delivered" | "end_turn" | "budget" | "deadline" | "aborted" | "refusal" | "unmetered" | "unreadable";
   refusal: string | null;
 }
 
@@ -162,6 +171,8 @@ const ENDINGS: Record<Outcome["stop"], string> = {
   deadline: "The run reached its cutoff before a delivery.",
   aborted: "The runtime stopped. The run resumes from its checkpoint.",
   refusal: "The model declined to continue.",
+  unmetered: "The run stopped because the model service reported usage the desk could not measure.",
+  unreadable: "The run stopped because the desk could not read its own record of what the run had used.",
 };
 
 let calls = 0;
@@ -185,7 +196,7 @@ export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcr
     }
   }
   transcript.add({ type: "tool_result", id, name: spec.name, ok: result.ok, output: result.output });
-  return result.ok && spec.view ? { ok: true, output: spec.view(result.output) } : result;
+  return spec.view ? { ok: result.ok, output: spec.view(result.output) } : result;
 }
 
 export const toolsFor = (specs: ToolSpec[], research: boolean): BetaToolUnion[] => [
@@ -212,13 +223,6 @@ function freeze(run: Run, meter: boolean): FrozenRequest {
 const fresh = (run: Run, now: number, meter: boolean): RunState => ({ version: 1, messages: [{ role: "user", content: run.prompt }], started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: now, request: freeze(run, meter), dropped: [] });
 
 const count = (n: number) => n.toLocaleString("en");
-
-/** The tokens the model read on one turn: its last iteration's, when the server ran more than one. */
-function contextOf(message: BetaMessage): number {
-  const u = message.usage.iterations?.at(-1) ?? message.usage;
-  const created = "cache_creation_input_tokens" in u ? (u.cache_creation_input_tokens ?? 0) : 0;
-  return u.input_tokens + (u.cache_read_input_tokens ?? 0) + created;
-}
 
 /** An assistant turn the server paused in the middle of its own tool use; sending it back resumes it. */
 const pausedOn = (message: BetaMessageParam) => Array.isArray(message.content) && ["server_tool_use", "mcp_tool_use"].includes((message.content.at(-1) as { type?: string } | undefined)?.type ?? "");
@@ -273,10 +277,18 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     const now = run.now ?? (() => Math.floor(Date.now() / 1000));
     const scrub = run.redact ?? ((value: unknown) => value);
     // Cut after scrubbing, so a secret is never split where the scrubber cannot recognise it.
-    const reply = (output: unknown, isError: boolean) => ({ content: bounded(scrub(JSON.stringify(output)) as string), isError });
+    const reply = (output: unknown, isError: boolean, tool: string) => ({ content: bounded(scrub(JSON.stringify(output), tool) as string), isError });
     const specs = new Map(run.tools.map((spec) => [spec.name, spec]));
     const limits = run.limits;
     const state = run.checkpoint?.load() ?? fresh(run, now(), settings.meter === true);
+    // A saved count that is not a whole number, such as the null JSON keeps for a NaN, stops the run before the model is
+    // asked again: counting on from 0 would let it run past its limits. Counts an older checkpoint lacks start at 0.
+    for (const key of ["input", "output", "cacheRead", "costNanos"] as const) {
+      const n = state[key];
+      if ((n === undefined && (key === "cacheRead" || key === "costNanos")) || (Number.isSafeInteger(n) && n! >= 0)) continue;
+      run.log?.(`the run's saved ${key} is ${JSON.stringify(n)}, not a count, so the run stopped`, "error");
+      return { text: "", stop: "unreadable", refusal: null };
+    }
     // A checkpoint written before requests were frozen: freeze what this process would send.
     state.request ??= freeze(run, settings.meter === true);
     state.dropped ??= [];
@@ -348,19 +360,32 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       }
 
       state.turns++;
-      const used = usageOf(message, settings.model);
+      let used: TurnUsage;
+      let unmetered: Unmetered | null = null;
+      try {
+        used = usageOf(message, settings.model, run.log);
+        state.context = contextOf(message);
+      } catch (error) {
+        if (!(error instanceof Unmetered)) throw error;
+        // Charged a bound on what the request could use before the run stops, so every total that reads it stays one.
+        unmetered = error;
+        used = worstUsage(message, settings.model, params, settings.compactAt);
+      }
       state.input += used.input + used.cacheRead + used.write5m + used.write1h;
       state.output += used.output;
       state.cacheRead = (state.cacheRead ?? 0) + used.cacheRead;
       state.costNanos = (state.costNanos ?? 0) + used.costNanos;
-      state.context = contextOf(message);
       // Thinking blocks are signed and go back byte for byte; everything else loses any secret value it carries.
       const content = message.content.map((b) => (b.type === "thinking" || b.type === "redacted_thinking" ? b : (scrub(b) as BetaContentBlock)));
       state.messages.push({ role: "assistant", content: content as BetaMessageParam["content"] } as BetaMessageParam);
       state.truncated = message.stop_reason === "max_tokens";
       save();
-      run.onTurn?.(state.turns, message);
+      run.onTurn?.(state.turns, message, used);
       logBlocks(message, content);
+      if (unmetered) {
+        run.log?.(unmetered.message, "error");
+        return { text: "", stop: "unmetered", refusal: null };
+      }
 
       const text = content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();
       if (message.stop_reason === "refusal") return { text, stop: "refusal", refusal: message.stop_details?.category ?? "unspecified" };
@@ -380,7 +405,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       if (!overflow && (final() || state.notices.includes("nudge"))) return { text, stop: "end_turn", refusal: null };
       state.messages.push({ role: "user", content: "Continue the task." });
       if (overflow) goFinal("The conversation has reached the model's context limit.");
-      else notify("nudge", "Your turn ended without a delivery, and the task stays open until deliver is called. If the work is done, call deliver with the full result. If you are blocked, call deliver with what you have and list in stuck what is missing.");
+      else notify("nudge", `Your turn ended without a delivery, and the task stays open until deliver is called. ${run.asks?.nudge ?? "If the work is done, call deliver with the full result. If you are blocked, call deliver with what you have and list in stuck what is missing."}`);
       save();
       return null;
     }
@@ -388,15 +413,15 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     function budgetNotices(at: number) {
       const l = limits!;
       if (final()) return;
-      if (state.turns >= l.turns || state.input >= l.inputTokens || state.output >= l.outputTokens) {
-        const which = state.turns >= l.turns ? `its ${plural(l.turns, "model turn")}` : state.input >= l.inputTokens ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
+      if (past(state.turns, l.turns, true) || past(state.input, l.inputTokens, true) || past(state.output, l.outputTokens, true)) {
+        const which = past(state.turns, l.turns, true) ? `its ${plural(l.turns, "model turn")}` : past(state.input, l.inputTokens, true) ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
         goFinal(`This task has used ${which}.`);
-      } else if (l.cutoff - at <= 120) {
+      } else if (at >= (l.finalAt ?? l.cutoff - 120)) {
         goFinal("This task is about to reach its cutoff.");
       } else if (at >= l.wrapUpAt) {
         const minutes = Math.max(1, Math.round((l.cutoff - at) / 60));
         notify("wrap_up", `Most of the time for this task is gone: about ${minutes} minutes are left before the run is cut off at ${new Date(l.cutoff * 1000).toISOString()}${l.deadline ? ` (the client's deadline is ${new Date(l.deadline * 1000).toISOString()})` : ""}. Wrap up: finish the step you are on, then call deliver. Whatever is not delivered by the cutoff is lost.`);
-      } else if (state.input >= l.inputTokens * 0.8 || state.output >= l.outputTokens * 0.8 || state.turns >= l.turns * 0.8) {
+      } else if (past(state.input, l.inputTokens * 0.8, true) || past(state.output, l.outputTokens * 0.8, true) || past(state.turns, l.turns * 0.8, true)) {
         notify("budget_80", "Four fifths of this task's model budget is used. Plan to deliver within the next few turns; time_left shows what remains.");
       }
     }
@@ -409,7 +434,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     }
 
     function goFinal(why: string) {
-      notify("final", `${why} Call deliver now with what you have: the full result so far in body and, in stuck, everything that is unfinished. Only deliver is accepted from here on; other calls are refused.`);
+      notify("final", `${why} ${run.asks?.final ?? "Call deliver now with what you have: the full result so far in body and, in stuck, everything that is unfinished."} Only deliver is accepted from here on; other calls are refused.`);
     }
 
     /**
@@ -494,21 +519,21 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const spec = specs.get(use.name);
       const refuse = (error: string, detail: string) => {
         run.transcript.add({ type: "tool_result", id: use.id, name: use.name, ok: false, output: { error, detail } });
-        return reply({ error, detail }, true);
+        return reply({ error, detail }, true, use.name);
       };
       if (state.truncated) return refuse("cut_off", "Your reply hit the output limit, so this call's input was cut off and it was not run. Make the call smaller (split long bodies across notes, for example) and call again.");
       if (!spec) return refuse("unknown_tool", `There is no tool called ${use.name} in this task. Use one of the tools you were given.`);
       if (delivered() && use.name !== "deliver") return refuse("delivered", "This task is delivered. Stop now.");
       if (final() && use.name !== "deliver") return refuse("budget_exhausted", ONLY_DELIVER);
       const { ok, output } = await invoke(spec, use.input, run.transcript, use.id);
-      return reply(output, !ok);
+      return reply(output, !ok, use.name);
     }
 
     /** A call the last process started and never saw finish: what the transcript or the tool can tell, never a rerun. */
     async function recovered(use: { id: string; name: string; input: unknown }) {
       const logged = run.transcript.lines().findLast((l) => l.type === "tool_result" && l.id === use.id);
       const spec = specs.get(use.name);
-      if (logged && logged.type === "tool_result") return reply(logged.ok && spec?.view ? spec.view(logged.output) : logged.output, !logged.ok);
+      if (logged && logged.type === "tool_result") return reply(spec?.view ? spec.view(logged.output) : logged.output, !logged.ok, use.name);
       const parsed = spec?.input.safeParse(use.input);
       let output: unknown = { interrupted: true, note: "This call was cut off by a restart and was not repeated. It may or may not have taken effect: check before doing it again." };
       if (spec?.recover && parsed?.success) {
@@ -519,7 +544,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         }
       }
       run.transcript.add({ type: "tool_result", id: use.id, name: use.name, ok: true, output });
-      return reply(output, false);
+      return reply(output, false, use.name);
     }
 
     /** Which server an MCP result came from: its call is in the same reply, or in a paused one before it. */
@@ -559,6 +584,9 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     }
   }
 }
+
+/** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */
+export const claudeMessages = (config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 2 })) => client.beta.messages as unknown as MessagesApi;
 
 export function claudeDriver(config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 4 })): Driver {
   const { maxTokens, compactAt, meter } = modelSettings(config.env);

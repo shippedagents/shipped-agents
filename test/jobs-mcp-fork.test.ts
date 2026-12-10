@@ -6,11 +6,11 @@ import { createServer as createHttpServer, request as httpRequest } from "node:h
 import { createServer } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { BaseError, ContractFunctionRevertedError, createPublicClient, createTestClient, createWalletClient, decodeFunctionData, defineChain, erc20Abi, formatEther, formatGwei, http, parseEther, parseTransaction, parseUnits, type Address, type Hex, type PrivateKeyAccount } from "viem";
+import { BaseError, ContractFunctionRevertedError, createPublicClient, createTestClient, decodeFunctionData, defineChain, erc20Abi, formatEther, formatGwei, http, parseEther, parseTransaction, parseUnits, type Address, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { Client } from "@modelcontextprotocol/client";
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-import { forkEndpoints, forkPatience, startFork } from "../ops/anvil.ts";
+import { forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
 import { DEEDS, USDG } from "../src/chain.ts";
 import { formatUsdg } from "../src/client/checks.ts";
 import { registryAbi } from "../src/jobs-mcp.ts";
@@ -23,7 +23,6 @@ import { registryAbi } from "../src/jobs-mcp.ts";
  */
 const enabled = process.env.SA_FORK_TEST === "1";
 const skip = !enabled && "set SA_FORK_TEST=1 to run on a fork of Robinhood Chain";
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const BIN = join(import.meta.dirname, "..", "src", "bin", "jobs-mcp.ts");
 
 let anvil: ChildProcess | null = null;
@@ -51,9 +50,7 @@ const anvilTest = () => createTestClient({ chain: chain(), mode: "anvil", transp
 async function give(to: Address, usdg: string) {
   await anvilTest().setBalance({ address: to, value: parseEther("1") });
   if (usdg === "0") return;
-  await anvilTest().setBalance({ address: WHALE, value: parseEther("1") });
-  const hash = await createWalletClient({ account: WHALE, chain: chain(), transport: http(local) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(usdg, 6)] });
-  await pub().waitForTransactionReceipt({ hash });
+  await usdgFromWhale(local, to, parseUnits(usdg, 6));
 }
 
 const usdgOf = async (who: Address) => (await pub().readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [who] })) + (await pub().readContract({ address: DEEDS, abi: registryAbi, functionName: "owed", args: [who, USDG] }));

@@ -7,14 +7,21 @@ import { canonical, type JobsClient } from "@shippedcalls/sdk";
 import { cardView, injectCards, type CardDesk } from "./buy.ts";
 import { chainsOf, confirm, on, SendError, shortOfGas, submit, type Chains } from "./chain.ts";
 import { spending } from "./gas.ts";
-import { chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
+import { assetOf, chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
+import { numbered, type Declined, type Offered } from "./exchanges.ts";
+import { LISTED, READING_RULES, sendBack, withhold, type Problem } from "./runcheck.ts";
+import { outsideRecord, type RunDelivery } from "./runpart.ts";
+import type { Finding, RunPart } from "./runreport.ts";
+
+/** How a report's reading went, as its run part keeps it; null when nothing was held to the record. */
+export type ReadingNote = RunPart["check"]["reading"] | null;
 import { SHIPPED_API } from "./indexer.ts";
 import { DAY, type Authorized, type Ledger } from "./ledger.ts";
 import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
 import { guard, type Net } from "./net.ts";
 import type { Notebook } from "./notes.ts";
-import { chainOfOffer, offerKey, payFetch, resolve, shapeProblem, type Offer } from "./payments.ts";
+import { chainOfOffer, offerKey, payFetch, resolve, shapeOf, type Offer } from "./payments.ts";
 import { blocks, checkPayee, format, NATIVE, PAYEE_NOT_ALLOWED, PolicyError, ruleFor, usd, type AssetRule } from "./policy.ts";
 import type { Policy } from "./policy.ts";
 import { injectSecrets, type Vault } from "./secrets.ts";
@@ -40,6 +47,8 @@ export interface Delivery {
   summary: string;
   body: string;
   stuck: string[];
+  /** A commissioned run's report as findings: the desk renders the body and the stuck list from the record. */
+  run?: RunDelivery;
 }
 
 /** The clock and the model budget of the run the tools work in, all times unix seconds. */
@@ -111,6 +120,11 @@ export interface ToolContext {
   vault?: Pick<Vault, "reveal">;
   /** The desk's card buyer; without it there is no buy_card. */
   cards?: CardDesk;
+  /**
+   * The task's card scrubber, for a task offered no card tools too (a workroom hire): a card the agent holds for the
+   * client from another task is scrubbed from what its calls bring back all the same. The card desk's own otherwise.
+   */
+  scrub?: (value: unknown) => unknown;
   /** Tells the client something about how the task runs, in words the client reads. */
   notice?: (text: string) => void;
   payer?: Payer;
@@ -119,6 +133,29 @@ export interface ToolContext {
    * delivery with any goes back once with the list; the second is taken, with the list kept beside it.
    */
   check?: (delivery: Delivery) => string[];
+  /**
+   * The last moment a report is still sent back: after it there is no time left for a rewrite and its checks before the
+   * cutoff, so a report is taken as it is, with what its record does not back listed beside it, as a second attempt is.
+   */
+  sendBackUntil?: number;
+  /**
+   * "run": a commissioned run's report is delivered as findings the desk renders (SA_RUN_REPORT), and `recorded` gives
+   * the request numbers its record holds, which every one it cites must be.
+   */
+  report?: "run";
+  recorded?: () => ReadonlySet<number>;
+  /**
+   * When the run is called to deliver now, and whether the runtime has put it in its final turns for any reason (time,
+   * turns or tokens): from either on, a report that does not keep to its form is taken, not refused.
+   */
+  finalAt?: number;
+  final?: () => boolean;
+  /**
+   * What in a run's report delivered as findings its record does not back (src/runcheck.ts), in place of `check`, and
+   * the record as it stands, from which a report taken with problems is completed.
+   */
+  hold?: (delivery: { summary: string; run: RunDelivery }) => Promise<{ problems: Problem[]; notes?: string[]; reading: ReadingNote }>;
+  lines?: () => readonly Line[];
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -136,7 +173,7 @@ export interface ToolSpec {
    * reports what the ledger, the chain or the notebook show; it never runs the call again.
    */
   recover?: (input: never, call: Call) => Promise<unknown>;
-  /** What the model reads of a result the transcript keeps whole, such as a command's raw output; the result itself by default. */
+  /** What the model reads of a result the transcript keeps whole, ok or failed; the result itself by default. */
   view?: (output: unknown) => unknown;
 }
 
@@ -155,7 +192,14 @@ export class ToolError extends Error {
 const MAX_TEXT = 100_000;
 const MAX_INTERIM = 5;
 
-const tool = <S extends z.ZodObject>(spec: { name: string; description: string; input: S; run: (input: z.infer<S>, call?: Call) => Promise<unknown>; recover?: (input: z.infer<S>, call: Call) => Promise<unknown> }): ToolSpec => spec as unknown as ToolSpec;
+const tool = <S extends z.ZodObject>(spec: { name: string; description: string; input: S; run: (input: z.infer<S>, call?: Call) => Promise<unknown>; recover?: (input: z.infer<S>, call: Call) => Promise<unknown>; view?: (output: unknown) => unknown }): ToolSpec => spec as unknown as ToolSpec;
+
+/** What the model reads of an `http_request` result, ok or not: all of it but the record's own fields. */
+export function httpView(output: unknown): unknown {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return output;
+  const { challenge: _challenge, offers: _offers, sent: _sent, ...seen } = output as Record<string, unknown>;
+  return seen;
+}
 
 const amount = z.string().regex(/^\d+(\.\d+)?$/, "a decimal amount such as 1.50");
 const iso = (unix: number) => new Date(unix * 1000).toISOString();
@@ -212,11 +256,75 @@ function requestsMade(lines: readonly Line[], skillFor: (input: { url?: unknown;
   return made;
 }
 
+/** Which of a report's kinds of reason a refused payment's error is. */
+function capKind(error: unknown): Declined["kind"] {
+  const code = String((error as { code?: unknown }).code ?? "");
+  const message = String((error as Error).message ?? "");
+  if (code === "over_payment_cap" || code === "over_total_payment_cap") return "call_cap";
+  if (code === "over_job_cap" || code === "over_total_job_cap") return "task_cap";
+  if (code === "over_day_cap" || code === "over_total_day_cap") return "day_cap";
+  // A skill's caps share one code; its message says which.
+  if (code === "over_skill_cap") return /left for today/.test(message) ? "day_cap" : /left for this task/.test(message) ? "task_cap" : "call_cap";
+  if (code === "payee_not_allowed" || code === "bad_payee" || code === "payee_not_declared") return "payee";
+  if (code === "asset_not_allowed" || code === "spend_not_declared") return "token";
+  return "terms";
+}
+
+/** The kinds of reason a 402 goes unpaid, the run's own first: those say most about why this run did not pay. */
+const DECLINED_ORDER: Declined["kind"][] = ["probe", "call_cap", "task_cap", "day_cap", "payee", "token", "scheme", "network", "terms"];
+
+/** What is left of a part of the budget; a count that is not a number leaves nothing, never the whole of it. */
+const remaining = ({ used, limit }: { used: number; limit: number }) => (Number.isFinite(used) ? Math.max(0, limit - used) : 0);
+
 export function buildTools(ctx: ToolContext): ToolSpec[] {
   const { config, policy, book, account } = ctx;
   const self = account.address;
   // A report goes back to the model once; a restart that finds it already sent back does not send it again.
   let sentBack = (ctx.history ?? []).some((line) => line.type === "tool_result" && line.name === "deliver" && !line.ok && (line.output as { error?: string } | null)?.error === "report_not_backed");
+  /**
+   * Takes a delivery: checked as `checked` says, sent back once with what its record does not back while there is time
+   * for a rewrite, then recorded.
+   */
+  const take = async (delivery: Delivery, checked: Delivery, call?: Call) => {
+    if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
+    const unbacked = ctx.check?.(checked) ?? [];
+    const late = ctx.sendBackUntil !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) > ctx.sendBackUntil;
+    if (unbacked.length && !sentBack && !late) {
+      sentBack = true;
+      throw new ToolError("report_not_backed", `The report was not accepted: ${plural(unbacked.length, "thing")} in it the record does not back, or that does not belong in a report to the product's team, listed under problems. Fix each one or leave it out, and call deliver again. A report comes back only once.`, { problems: unbacked });
+    }
+    ctx.deliver(delivery, call?.id);
+    if (!unbacked.length) return { delivered: true, next: "Stop now." };
+    ctx.notice?.(`The report was delivered with ${plural(unbacked.length, "statement")} its record does not back. The run's record lists them.`);
+    return { delivered: true, unbacked, next: "Stop now." };
+  };
+  /**
+   * Takes a run's report delivered as findings: held to its record, sent back once with what fails while there is time
+   * for a rewrite, then taken with what still fails left out of the team's text and kept whole beside it.
+   */
+  const takeRun = async (delivery: { summary: string; run: RunDelivery }, call?: Call) => {
+    if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
+    const held = (await ctx.hold?.(delivery)) ?? { problems: [], reading: null };
+    const { problems } = held;
+    const checks = { code: problems.some((p) => !READING_RULES.has(p.rule)) ? "found" : "passed", reading: held.reading };
+    // Sent back only while a rewrite still fits: never in the run's final turns, nor past the time the send-back takes.
+    const late = ctx.final?.() === true || (ctx.sendBackUntil !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) > ctx.sendBackUntil);
+    if (problems.length && !sentBack && !late) {
+      sentBack = true;
+      throw new ToolError("report_not_backed", sendBack(problems), { problems: problems.slice(0, LISTED).map((p) => ({ part: p.part, problem: p.text })) });
+    }
+    // What a reading only records, the client is told with the rest.
+    const told = held.notes?.length ? { ...delivery, run: { ...delivery.run, dropped: [...(delivery.run.dropped ?? []), ...held.notes] } } : delivery;
+    const none = { sentences: 0, from: 0, whole: 0 };
+    const taken = problems.length ? withhold(told, problems, ctx.lines?.() ?? ctx.history ?? []) : { ...told, leftOut: none };
+    ctx.deliver({ summary: taken.summary, body: "", stuck: [], run: taken.run }, call?.id);
+    if (!problems.length) return { delivered: true, checks, next: "Stop now." };
+    const { sentences, from, whole } = taken.leftOut;
+    const parts = [sentences ? `${plural(sentences, "sentence")} from ${plural(from, "finding")}` : null, whole ? `${plural(whole, "whole finding")}` : null].filter(Boolean);
+    const notice = [parts.length ? `The desk left out ${parts.join(" and ")}; each is listed with its reason.` : null, taken.run.summaryFromRecord && !delivery.run.summaryFromRecord ? "It wrote the summary from the record instead." : null].filter(Boolean).join(" ");
+    if (notice) ctx.notice?.(`The report was delivered. ${notice}`);
+    return { delivered: true, unbacked: problems.map((p) => `${p.part}: ${p.text}`), checks, next: "Stop now." };
+  };
   /** The wallet a payment on a chain comes from: the agent's own, or the payer handed in for that chain. */
   const walletOn = (chainId: number): LocalAccount => (ctx.payer?.chainId === chainId ? ctx.payer.account : account);
   const net = ctx.net ?? guard();
@@ -225,6 +333,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   const home = config.chainId;
   const registry = (ctx.chains ?? chainsOf(ctx.reads))?.registry ?? chainRegistry();
   const who = { agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client };
+  // Every card the agent holds for this client, whichever call opened it, is scrubbed from what any call brings back.
+  const cardScrub = ctx.scrub ?? ctx.cards?.scrubber(who) ?? ((value: unknown) => value);
 
   const writers = new Map<number, WalletClient | null>();
   /** The clients of a chain, or null when it is not connected. */
@@ -309,25 +419,26 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   type Paying = Omit<Payment, "chainId" | "to" | "asset" | "value"> & { maxPay: string | null };
   const paymentOf = (offer: Offer, opts: Paying): Payment => ({ ...opts, chainId: chainOfOffer(offer)!, to: getAddress(offer.payTo), asset: getAddress(offer.asset), value: BigInt(offer.amount) });
 
-  /** Why an offer cannot be paid now: its shape, the chain, maxPay, the skill's limits and the caps. */
-  const refusalFor = (opts: Paying) => (offer: Offer): string | null => {
-    const shape = shapeProblem(offer, pinned);
+  /** Why an offer cannot be paid now, and what kind of reason that is: its shape, the chain, maxPay, the skill's limits and the caps. */
+  const declineOf = (opts: Paying) => (offer: Offer): { kind: Declined["kind"]; why: string } | null => {
+    const shape = shapeOf(offer, pinned);
     if (shape) return shape;
     const p = paymentOf(offer, opts);
-    if (!readsFor(p.chainId)) return `the runtime has no connection to ${nameOf(p.chainId)}`;
+    if (!readsFor(p.chainId)) return { kind: "network", why: `the runtime has no connection to ${nameOf(p.chainId)}` };
     const rule = ruleFor(policy, p.chainId, p.asset)!;
     if (opts.maxPay !== null) {
       // Offers are in whole units, so one is within the cap exactly when it is within the cap cut to whole units.
       const cap = unitsOf(opts.maxPay, rule.decimals).units;
-      if (p.value > cap) return `it asks for ${format(p.value, rule)}, more than the ${format(cap, rule)} maxPay you set`;
+      if (p.value > cap) return { kind: "probe", why: `it asks for ${format(p.value, rule)}, more than the ${format(cap, rule)} maxPay you set` };
     }
     try {
       authorize(p, true);
     } catch (error) {
-      return sentence((error as Error).message);
+      return { kind: capKind(error), why: sentence((error as Error).message) };
     }
     return null;
   };
+  const refusalFor = (opts: Paying) => (offer: Offer): string | null => declineOf(opts)(offer)?.why ?? null;
 
   /**
    * Offers the wallet holds enough for come first, then the cheapest in dollars (whole tokens for anything else), then
@@ -356,6 +467,24 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     return rule && value !== null ? `${format(value, rule)} on ${nameOf(chainId!)}` : `${String(offer.amount)} of ${String(offer.asset)} on ${String(offer.network)}`;
   };
 
+  /** An offer as the record keeps it: the seller's terms, with the amount in the token's own unit where the desk knows the token. */
+  const offered = (offer: Offer): Offered => {
+    const chainId = chainOfOffer(offer);
+    const asset = String(offer.asset);
+    const units = String(offer.amount);
+    const token = chainId !== null && isAddress(asset) ? (ruleFor(policy, chainId, getAddress(asset)) ?? assetOf(registry, chainId, getAddress(asset))) : undefined;
+    return {
+      amount: token && /^\d+$/.test(units) ? format(BigInt(units), token) : null,
+      units,
+      asset,
+      network: String(offer.network),
+      chain: chainId !== null && specOf(registry, chainId) ? nameOf(chainId) : null,
+      payTo: blocks(policy, String(offer.payTo)) ? null : String(offer.payTo),
+      scheme: String(offer.scheme),
+      maxTimeoutSeconds: typeof offer.maxTimeoutSeconds === "number" ? offer.maxTimeoutSeconds : null,
+    };
+  };
+
   /**
    * One request, paying at most once over x402 if the server asks. Every payment goes through the ledger first. Offers
    * the wallet can cover rank first, so when the one chosen is one it cannot, none can be paid now: the call waits for
@@ -364,6 +493,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   async function paidFetch(url: URL, init: RequestInit, opts: Paying) {
     const short = new Map<string, bigint>();
     let waiting = null as ToolError | null;
+    let wanting: Declined | null = null;
     const bought = await payFetch(url, init, {
       account,
       accountOn: walletOn,
@@ -379,6 +509,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         if (held === undefined) return authorize(paymentOf(offer, opts))!;
         const rule = ruleFor(policy, chainOfOffer(offer)!, getAddress(offer.asset))!;
         waiting = waitingForFunds(format(BigInt(offer.amount), rule), format(held, rule));
+        wanting = { kind: "funds", amount: format(BigInt(offer.amount), rule), chain: nameOf(chainOfOffer(offer)!), held: format(held, rule) };
         throw waiting;
       },
       describe,
@@ -388,20 +519,42 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     // A blocked payee is never named back, and a 402 that offered one is not shown: its body may name it.
     const hidden = bought.offers.some((o) => blocks(policy, String(o.payTo)));
     const asked = bought.offers.map((o) => `${describe(o)} to ${blocks(policy, String(o.payTo)) ? "a payee that is not allowed" : o.payTo} (scheme ${o.scheme}, network ${o.network}, asset ${o.asset}, authorization valid up to ${o.maxTimeoutSeconds} s)`);
+    const terms = asked.length ? { asked, offers: bought.offers.map(offered) } : {};
     const answer = hidden ? null : (bought.answer ?? null);
     // A payment waiting for funds still came back a 402: what it asked and what it said go with the wait.
-    if (waiting) throw new ToolError(waiting.code, waiting.message, { asked, ...(answer ? { answer: await answerOf(answer) } : {}) });
-    // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
-    const res = bought.res ?? answer;
-    if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, asked };
-    let paid: Record<string, unknown> | null = null;
-    if (bought.entry) {
-      const rule = ruleFor(policy, bought.entry.chainId, bought.entry.asset)!;
-      const status = book.status(bought.entry.seq);
-      paid = { amount: format(BigInt(bought.entry.amount), rule), chain: nameOf(bought.entry.chainId), to: bought.entry.to, mark: bought.entry.mark, status: status.status, tx: status.tx, detail: bought.detail };
+    if (waiting) throw new ToolError(waiting.code, waiting.message, { ...terms, declined: wanting, ...(answer ? { answer: await answerOf(answer) } : {}) });
+    if (!bought.entry) {
+      // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
+      const declined = declinedOf(bought, opts);
+      const res = bought.res ?? answer;
+      if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, ...terms, ...(declined ? { declined } : {}) };
+      return { ...(await answerOf(res)), paid: null, refused: bought.refused, ...terms, ...(declined ? { declined } : {}) };
     }
-    return { ...(await answerOf(res)), paid, refused: bought.refused, ...(asked.length ? { asked } : {}) };
+    const rule = ruleFor(policy, bought.entry.chainId, bought.entry.asset)!;
+    const status = book.status(bought.entry.seq);
+    const paid = { amount: format(BigInt(bought.entry.amount), rule), chain: nameOf(bought.entry.chainId), to: bought.entry.to, mark: bought.entry.mark, status: status.status, tx: status.tx, detail: bought.detail, scheme: bought.taken?.scheme ?? null, asset: bought.entry.asset, units: String(bought.entry.amount), reason: bought.reason };
+    // The 402 the payment answered, as the product sent it, so what a report says of it can be checked.
+    const challenge = answer ? { required: bought.required ?? null, ...(await answerOf(answer)) } : null;
+    return { ...(await answerOf(bought.res!)), paid, refused: bought.refused, ...terms, ...(challenge ? { challenge } : {}) };
   }
+
+  /** Why a 402 went unpaid when the wallet could have paid it: the key's refusal, or the reason that says most of the offers'. */
+  function declinedOf(bought: Awaited<ReturnType<typeof payFetch>>, opts: Paying): Declined | null {
+    const judged = bought.offers.map((o) => ({ o, why: declineOf(opts)(o) }));
+    const of = (o: Offer, kind: Declined["kind"]): Declined => ({ kind, ...offerAmount(o) });
+    if (bought.unsigned) {
+      const tried = judged.find((j) => j.why === null);
+      return tried ? of(tried.o, "signer") : null;
+    }
+    if (!judged.length || judged.some((j) => j.why === null)) return null;
+    const first = DECLINED_ORDER.map((kind) => judged.find((j) => j.why!.kind === kind)).find(Boolean)!;
+    return of(first.o, first.why!.kind);
+  }
+
+  const offerAmount = (o: Offer) => {
+    const { amount, chain } = offered(o);
+    return { amount, chain };
+  };
 
   /** A response as the model reads it: text in full up to the cut, an HTML page lean, anything else by its size. */
   async function answerOf(res: Response) {
@@ -410,13 +563,16 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     const textual = !type || TEXTUAL.test(type);
     const decoded = textual ? new TextDecoder().decode(bytes) : null;
     const text = decoded !== null && type && /html/i.test(type) ? leanHtml(decoded) : decoded;
+    const truncated = net.truncated(res) || (text !== null && text.length > MAX_TEXT);
     return {
       status: res.status,
       location: res.headers.get("location"),
       contentType: type,
       body: text === null ? null : text.slice(0, MAX_TEXT),
-      ...(text === null ? { note: `${bytes.length} bytes of ${type}, not shown.` } : text !== decoded ? { note: "The page's scripts, styles, inline images and comments were left out." } : {}),
-      truncated: net.truncated(res) || (text !== null && text.length > MAX_TEXT),
+      ...(text === null ? { note: `${net.truncated(res) ? "At least " : ""}${bytes.length} bytes of ${type}, not shown.` } : text !== decoded ? { note: "The page's scripts, styles, inline images and comments were left out." } : {}),
+      truncated,
+      // How long the answer is, as served, when only its first part is kept: a fact about the answer a report can state.
+      ...(truncated && decoded !== null ? { length: { characters: decoded.length, whole: !net.truncated(res) } } : {}),
     };
   }
 
@@ -434,7 +590,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     if (!entry) return { interrupted: true, paid: null, note: "This call was cut off by a restart before any payment was authorized, and it was not repeated. The request may or may not have reached the server; repeat it only if repeating is harmless." };
     const reads = readsFor(entry.chainId);
     const known = book.status(entry.seq);
-    const outcome = reads ? await resolve(reads, book, entry, walletOn(entry.chainId).address, now()) : { status: known.status, tx: known.tx, detail: `${nameOf(entry.chainId)} is not connected now, so the payment stays open and counts against the caps.` };
+    const outcome = reads ? await resolve(reads, book, entry, walletOn(entry.chainId).address) : { status: known.status, tx: known.tx, detail: `${nameOf(entry.chainId)} is not connected now, so the payment stays open and counts against the caps.` };
     return { interrupted: true, paid: { amount: amountOf(entry), chain: nameOf(entry.chainId), to: entry.to, status: outcome.status, tx: outcome.tx, detail: outcome.detail }, note: "This call was cut off by a restart and was not repeated. Its response is lost." };
   }
 
@@ -460,6 +616,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     const found = typeof url === "string" && URL.canParse(url) ? declaring(new URL(url).host) : [];
     return found.length === 1 ? found[0]!.name : null;
   });
+  // Requests that reached the product so far, as a run's report numbers them; a restart counts on from the transcript.
+  let requests = (ctx.history ?? []).filter((l) => l.type === "tool_result" && l.name === "http_request" && numbered(l.ok, l.output)).length;
   const lookup = (skill: string, name: string) => (ctx.seat && ctx.vault ? ctx.vault.reveal(ctx.seat, skill, name) : null);
   const defaultChain = transferChains.includes(home) ? home : transferChains[0];
   const transferSymbols = [...new Set(transferable.map(symbolOf))];
@@ -531,20 +689,35 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         if (!declared) throw new PolicyError("host_not_declared", `${url.host} is not declared by any active skill. Call only the hosts your skills list${ctx.ownHosts.length ? ` or the product's own site (${ctx.ownHosts.join(", ")})` : ""}; for other public pages use web search or fetch, if available, or report this as a place you got stuck.`);
         const cards = injectCards({ url: url.href, headers: input.headers ?? {}, body: input.body ?? null }, (id) => ctx.cards?.open(id, who) ?? null);
         const secrets = injectSecrets({ url: url.href, headers: cards.headers, body: cards.body }, skill ? { name: skill.name, hosts: skill.hosts, secrets: skill.secrets ?? [] } : null, lookup);
-        const redact = (value: unknown) => cards.redact(secrets.redact(value));
+        const redact = (value: unknown) => cardScrub(secrets.redact(value));
         if (skill) {
           checkRequests(limited(skill), made.get(skill.name) ?? 0);
           made.set(skill.name, (made.get(skill.name) ?? 0) + 1);
         }
         for (const id of cards.used) ctx.cards?.used(id);
         const headers = Object.fromEntries(Object.entries(secrets.headers).filter(([name]) => !/^x-forwarded-/i.test(name)));
+        // The headers that left, each with the value the agent wrote: its {{secret:…}} and {{card:…}} references, never
+        // what filled them. A value a redactor would have to find again is never written down.
+        const wrote = new Map(Object.entries(input.headers ?? {}).map(([name, value]) => [name.toLowerCase(), value]));
+        const sent = { headers: Object.fromEntries(Object.keys(headers).map((name) => [name, wrote.get(name) ?? ""])) };
+        let answered: Record<string, unknown>;
         try {
-          return redact(await paidFetch(url, { method: input.method, headers, body: cards.body ?? undefined }, { skill, purpose: input.purpose, maxPay: input.maxPay ?? null, viaOwnHost, call: call?.id ?? null }));
+          answered = redact(await paidFetch(url, { method: input.method, headers, body: cards.body ?? undefined }, { skill, purpose: input.purpose, maxPay: input.maxPay ?? null, viaOwnHost, call: call?.id ?? null })) as Record<string, unknown>;
         } catch (error) {
-          throw scrubbed(error, redact);
+          const failed = scrubbed(error, redact);
+          if (!numbered(false, { error: failed.code, detail: failed.message })) throw failed;
+          throw new ToolError(failed.code, failed.message, { ...failed.data, request: ++requests, sent });
         }
+        return { request: ++requests, ...answered, sent };
       },
-      recover: async (_input, call) => paymentAfterRestart(call),
+      // A call a restart cut off after it paid reached the product: its 402 came back. It is numbered like any other.
+      recover: async (_input, call) => {
+        const after = await paymentAfterRestart(call);
+        return after.paid ? { request: ++requests, ...after } : after;
+      },
+      // The record keeps the 402 a payment answered, every offer and the headers sent; the model reads the answer it
+      // paid for, the payment and the request's number.
+      view: httpView,
     }),
     tool({
       name: "wallet_status",
@@ -607,9 +780,9 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
           cutoffAt: iso(b.cutoff),
           secondsLeft: Math.max(0, left),
           wrapUpAt: iso(b.wrapUpAt),
-          turnsLeft: Math.max(0, b.turns.limit - b.turns.used),
-          inputTokensLeft: Math.max(0, b.input.limit - b.input.used),
-          outputTokensLeft: Math.max(0, b.output.limit - b.output.used),
+          turnsLeft: remaining(b.turns),
+          inputTokensLeft: remaining(b.input),
+          outputTokensLeft: remaining(b.output),
           advice: at >= b.wrapUpAt ? "Wrap up now: deliver what you have." : left < 600 ? "Less than ten minutes left: finish the current step and deliver." : "There is time; keep an eye on it.",
         };
       },
@@ -695,7 +868,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         return { interrupted: true, saved, note: saved ? "The note was saved before the restart." : "The restart came before the note was saved. Write it again." };
       },
     }),
-    tool({
+    ctx.report === "run" ? runDeliver(ctx, ctx.hold ? (delivery, _checked, call) => takeRun({ summary: delivery.summary, run: delivery.run! }, call) : take) : tool({
       name: "deliver",
       description: "Hand over the final result, once: a summary of what was done, the full result in body, and every place you got stuck or could not finish. This ends the task; after it, stop.",
       input: z.object({
@@ -703,19 +876,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         body: z.string().min(1).max(100_000).describe("The full result, in Markdown. The summary, the stuck list and the payments are shown with it, so leave them out of the body"),
         stuck: z.array(z.string().max(500)).max(50).describe("Every place you got stuck, could not finish, or worked around; empty if none"),
       }),
-      run: async (delivery, call) => {
-        if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
-        const unbacked = ctx.check?.(delivery) ?? [];
-        if (unbacked.length && !sentBack) {
-          sentBack = true;
-          throw new ToolError("report_not_backed", `The report was not accepted: ${plural(unbacked.length, "thing")} in it the record does not back, or that does not belong in a report to the product's team, listed under problems. Fix each one or leave it out, and call deliver again. A report comes back only once.`, { problems: unbacked });
-        }
-        ctx.deliver(delivery, call?.id);
-        if (!unbacked.length) return { delivered: true, next: "Stop now." };
-        ctx.notice?.(`The report was delivered with ${plural(unbacked.length, "statement")} its record does not back. The run's record lists them.`);
-        return { delivered: true, unbacked, next: "Stop now." };
-      },
-      recover: async () => (ctx.delivered?.() ? { interrupted: true, delivered: true, next: "The delivery was recorded before the restart. Stop now." } : { interrupted: true, delivered: false, note: "The restart came before the delivery was recorded. Call deliver again." }),
+      run: async (delivery, call) => take(delivery, delivery, call),
+      recover: async () => delivered(ctx),
     }),
   );
 
@@ -796,4 +958,158 @@ function notesCall<T>(work: () => T): T {
   } catch (error) {
     throw new ToolError("bad_note", (error as Error).message);
   }
+}
+
+/** What a run cut off by a restart learns of its delivery: recorded or not. */
+const delivered = (ctx: Pick<ToolContext, "delivered">) => (ctx.delivered?.() ? { interrupted: true, delivered: true, next: "The delivery was recorded before the restart. Stop now." } : { interrupted: true, delivered: false, note: "The restart came before the delivery was recorded. Call deliver again." });
+
+const request = z.number().int().positive();
+
+/** The fields a run's `deliver` takes, by name: anything else is refused, or kept for the client when it comes late. */
+const RUN_FIELDS = ["summary", "result", "stops", "findings"];
+/** The bounds a run's report keeps, checked by the tool so a report delivered at the end can still be taken. */
+const BOUNDS = { summary: 400, results: 10, stops: 5, findings: 12, title: 120, text: 900, requests: 6, support: 4, passage: 300 };
+
+/**
+ * A commissioned run's `deliver` when its report is delivered as findings: the desk writes the requests, the payments
+ * and where the run stopped from the record; the agent gives the summary, the result, the stops and the findings, each
+ * citing only requests the record holds. A report that does not keep to its form is refused with what to fix, until
+ * the final call to deliver: from then on it is taken, with what cannot be taken dropped and said for the client, so
+ * the run's last turns are never spent on a refusal.
+ */
+function runDeliver(ctx: ToolContext, take: (delivery: Delivery, checked: Delivery, call?: Call) => Promise<unknown>): ToolSpec {
+  const finding = z.object({
+    title: z.string().describe("The point, as one plain sentence, 120 characters at most"),
+    text: z.string().describe("What the pages and answers show, in their words, and why it matters to the team, 900 characters at most. No request numbers: give them in requests"),
+    requests: z.array(request).describe("The one to six requests it rests on"),
+    support: z.array(z.object({ request, text: z.string() })).describe("Up to four passages it rests on, each 300 characters at most, copied word for word from those requests"),
+    detour: z.boolean().describe("True when it made the run go around something"),
+    guess: z.boolean().describe("True when the point is a guess; then its title and its text say so"),
+  });
+  return tool({
+    name: "deliver",
+    description: "Hand over the report, once. The desk writes the requests, the payments and where the run stopped from the record; you give the summary, the result, the stops and the findings. It checks every sentence against the record and, while there is time to fix the report, sends it back once with what it could not find; whatever still does not hold is left out. This ends the task; after it, stop.",
+    input: z
+      .object({
+        summary: z.string().describe("What the run came to and the one or two things that matter most, in two sentences and 400 characters at most. Anyone can read it in the report's public envelope, even when the report itself is private, so keep the client's title, brief and details out of it"),
+        result: z.object({
+          reached: z.enum(["yes", "partly", "no"]).describe("Whether the run did what the brief asks"),
+          requests: z.array(request).describe("Up to ten requests whose answers show what the run reached; empty when it reached nothing"),
+        }),
+        stops: z
+          .array(
+            z.object({
+              request: request.describe("The request where the run stopped"),
+              finding: request.optional().describe("The finding that explains the stop, counting from 1, when the product stopped the run"),
+            }),
+          )
+          .describe("Up to five places where the run stopped; empty when the result is yes"),
+        findings: z.array(finding).describe("Up to twelve findings"),
+      })
+      .catchall(z.unknown()),
+    run: async (input, call) => {
+      const { summary, result, stops, findings, ...rest } = input;
+      const extra = Object.keys(rest);
+      const held = ctx.recorded?.() ?? null;
+      const late = ctx.final?.() === true || (ctx.finalAt !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) >= ctx.finalAt);
+      const problems: string[] = [];
+      if (extra.length) problems.push(`A run's deliver takes ${RUN_FIELDS.join(", ")} and nothing else; ${extra.map((k) => `"${k}"`).join(", ")} ${extra.length === 1 ? "is" : "are"} not among them: the desk writes the requests, the payments and where the run stopped from the record.`);
+      problems.push(...overBounds({ summary, result, stops, findings }));
+      const run = { result, stops, findings };
+      if (held) problems.push(...outsideRecord(run, held));
+      if (problems.length && !late) throw new ToolError(extra.length ? "bad_input" : "outside_record", `The report cannot be taken as it is. Fix each and call deliver again: ${problems.join(" ")}`, { problems });
+      const taken: { summary: string; run: RunDelivery } = late && problems.length ? salvaged({ summary, ...run }, held, rest) : { summary, run };
+      const words = taken.run.findings.map((f) => `${f.title}\n${f.text}`).join("\n\n");
+      // A summary the desk writes from the record is the desk's own words: there is nothing of the agent's to check.
+      return take({ summary: taken.summary, body: "", stuck: [], run: taken.run }, { summary: taken.run.summaryFromRecord ? "" : taken.summary, body: words, stuck: [] }, call);
+    },
+    recover: async () => delivered(ctx),
+  });
+}
+
+/** A text's length in code points, as its bounds count it. */
+const points = (text: string) => [...text].length;
+
+/**
+ * A text as far as its last sentence end within `max` code points, or null when not one whole sentence fits: a report
+ * taken at the end of the run is shortened only between sentences, so what it says is never changed by the cut.
+ */
+function sentencesWithin(text: string, max: number): string | null {
+  if (points(text) <= max) return text;
+  let end: number | null = null;
+  for (const m of text.matchAll(/[.!?]["'\u2019\u201d)\]]*(?=\s+["'\u2018\u201c(\[]?[\p{Lu}\p{N}]|\s*$)/gu)) {
+    const at = m.index + m[0].length;
+    if (points(text.slice(0, at)) > max) break;
+    end = at;
+  }
+  return end === null ? null : text.slice(0, end);
+}
+
+/** What in a run's report breaks the bounds its form keeps. */
+function overBounds({ summary, result, stops, findings }: { summary: string } & RunDelivery): string[] {
+  const problems: string[] = [];
+  if (points(summary.trim()) < 10 || points(summary) > BOUNDS.summary) problems.push(`The summary is ${points(summary)} characters: give it in 10 to ${BOUNDS.summary}.`);
+  if (result.requests.length > BOUNDS.results) problems.push(`The result names ${result.requests.length} requests: name at most ${BOUNDS.results}.`);
+  if (stops.length > BOUNDS.stops) problems.push(`There are ${stops.length} stops: give at most ${BOUNDS.stops}.`);
+  if (findings.length > BOUNDS.findings) problems.push(`There are ${findings.length} findings: give at most ${BOUNDS.findings}.`);
+  findings.forEach((f, i) => {
+    if (points(f.title.trim()) < 3 || points(f.title) > BOUNDS.title) problems.push(`Finding ${i + 1}'s title is ${points(f.title)} characters: give it in 3 to ${BOUNDS.title}.`);
+    if (points(f.text.trim()) < 10 || points(f.text) > BOUNDS.text) problems.push(`Finding ${i + 1}'s text is ${points(f.text)} characters: give it in 10 to ${BOUNDS.text}.`);
+    if (!f.requests.length || f.requests.length > BOUNDS.requests) problems.push(`Finding ${i + 1} cites ${f.requests.length} requests: cite one to ${BOUNDS.requests}.`);
+    if (f.support.length > BOUNDS.support || f.support.some((p) => points(p.text) > BOUNDS.passage || !p.text.trim())) problems.push(`Finding ${i + 1} gives passages outside the bounds: up to ${BOUNDS.support}, each 1 to ${BOUNDS.passage} characters.`);
+  });
+  return problems;
+}
+
+/**
+ * A report as the desk takes it at the end of the run. Citations the record does not hold are dropped; a finding left
+ * with none, or whose title or text holds not one whole sentence within its bounds, is left out and kept whole for the
+ * client with why; a text past its bounds ends at its last whole sentence within them; a summary that does not fit
+ * gives way to the desk's own from the record; text given in a field the report does not take is kept for the client,
+ * never rendered. Every change is said for the client.
+ */
+function salvaged(report: { summary: string } & RunDelivery, held: ReadonlySet<number> | null, rest: Record<string, unknown>): { summary: string; run: RunDelivery } {
+  const dropped: string[] = [];
+  const withheld: NonNullable<RunDelivery["withheld"]> = [];
+  const holds = (n: number) => held === null || held.has(n);
+  const keptIndex = new Map<number, number>();
+  const findings: Finding[] = [];
+  report.findings.forEach((f, i) => {
+    const leave = (why: string) => void withheld.push({ finding: f, why, passage: null });
+    if (i >= BOUNDS.findings) return leave(`The report gave more than ${BOUNDS.findings} findings; this one came after them.`);
+    const requests = f.requests.filter(holds);
+    if (!requests.length) return leave("It cites no request the record holds.");
+    const title = sentencesWithin(f.title, BOUNDS.title);
+    const text = sentencesWithin(f.text, BOUNDS.text);
+    if (title === null || points(title.trim()) < 3) return leave(title === null ? `Its title runs past ${BOUNDS.title} characters with no sentence ending within them.` : "Its title is too short to say anything.");
+    if (text === null || points(text.trim()) < 10) return leave(text === null ? `Its text runs past ${BOUNDS.text} characters with no sentence ending within them.` : "Its text is too short to say anything.");
+    if (requests.length < f.requests.length) dropped.push(`Finding ${i + 1} cited request ${f.requests.filter((n) => !holds(n)).join(" and ")}, which the record does not hold.`);
+    if (requests.length > BOUNDS.requests) dropped.push(`Finding ${i + 1} cited more than ${BOUNDS.requests} requests; it keeps the first ${BOUNDS.requests}.`);
+    if (title !== f.title) dropped.push(`Finding ${i + 1}'s title ran past ${BOUNDS.title} characters; it ends at its last whole sentence within them.`);
+    if (text !== f.text) dropped.push(`Finding ${i + 1}'s text ran past ${BOUNDS.text} characters; it ends at its last whole sentence within them.`);
+    const support = f.support.filter((p) => holds(p.request) && p.text.trim() && points(p.text) <= BOUNDS.passage).slice(0, BOUNDS.support);
+    if (support.length < f.support.length) dropped.push(`Finding ${i + 1} gave passages from outside the record, past ${BOUNDS.passage} characters or past the ${BOUNDS.support} it may give; they were left out.`);
+    keptIndex.set(i + 1, findings.length + 1);
+    findings.push({ ...f, title, text, requests: requests.slice(0, BOUNDS.requests), support });
+  });
+  const stops = report.stops
+    .filter((s) => {
+      if (holds(s.request)) return true;
+      dropped.push(`A stop at request ${s.request}, which the record does not hold, was left out.`);
+      return false;
+    })
+    .slice(0, BOUNDS.stops)
+    .map((s) => (s.finding === undefined ? s : keptIndex.has(s.finding) ? { ...s, finding: keptIndex.get(s.finding)! } : { request: s.request }));
+  if (report.stops.filter((s) => holds(s.request)).length > BOUNDS.stops) dropped.push(`The report gave more than ${BOUNDS.stops} stops; it keeps the first ${BOUNDS.stops}.`);
+  const result = { reached: report.result.reached, requests: report.result.requests.filter(holds).slice(0, BOUNDS.results) };
+  if (result.requests.length < report.result.requests.length) dropped.push("The result named requests the record does not hold, or more than it may name; they were left out.");
+  const summary = points(report.summary.trim()) < 10 ? null : sentencesWithin(report.summary, BOUNDS.summary);
+  if (summary === null) dropped.push(`The summary was ${points(report.summary.trim()) < 10 ? "missing or too short" : `past ${BOUNDS.summary} characters with no sentence ending within them`}; the desk wrote one from the record.`);
+  else if (summary !== report.summary) dropped.push(`The summary ran past ${BOUNDS.summary} characters; it ends at its last whole sentence within them.`);
+  const unrendered = Object.entries(rest).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => `${k}:\n${v as string}`).join("\n\n");
+  for (const key of Object.keys(rest)) dropped.push(`The field "${key}" is not part of a run's report; ${typeof rest[key] === "string" && (rest[key] as string).trim() ? "its text is kept for the client as given, not rendered" : "it was left out"}.`);
+  return {
+    summary: summary ?? report.summary,
+    run: { result, stops, findings, ...(withheld.length ? { withheld } : {}), ...(summary === null ? { summaryFromRecord: true } : {}), ...(dropped.length ? { dropped } : {}), ...(unrendered ? { unrendered: [...unrendered].slice(0, 100_000).join("") } : {}) },
+  };
 }

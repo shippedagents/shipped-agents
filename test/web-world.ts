@@ -289,8 +289,8 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
     jobs,
     failJobs,
     owed,
-    stop: () => {
-      h.stop();
+    stop: async () => {
+      await h.stop();
       for (const path of new Set([built, dir])) rmSync(path, { recursive: true, force: true });
     },
   };

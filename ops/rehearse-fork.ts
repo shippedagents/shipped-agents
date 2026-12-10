@@ -57,8 +57,10 @@ import { checkSkill, toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { token3009Abi, token3009Runtime } from "../test/fixtures/token3009.ts";
 import { bytesText, leaks, routePaths } from "./marker-scan.ts";
-import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkStale, forkTrouble, portFree, startFork } from "./anvil.ts";
+import { anvilBin, exitWithParent, forkEndpoints, forkFailed, forkPatience, forkStale, forkTrouble, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { CANNED_PAYMENT, rulesOnly } from "./scripted.ts";
+import { conceded, SENT } from "../src/worker.ts";
+import { REORG_SECONDS } from "../src/payments.ts";
 
 // The desk's agents pay on the home chain only (its config says so too); the rotation on Base starts a desk of its own
 // that pays there. The script's own reads of the chains follow the same setting.
@@ -67,7 +69,6 @@ const PORT = Number(process.env.FORK_PORT ?? 8611);
 const API_PORT = PORT + 1;
 const LOCAL = `http://127.0.0.1:${PORT}`;
 const API = `http://127.0.0.1:${API_PORT}`;
-const WHALE: Address = "0x8366a39cc670b4001a1121b8f6a443a643e40951";
 const ROOT = join(import.meta.dirname, "..");
 const OUT = join(import.meta.dirname, "out");
 const FAIL = "Stop before delivering: this task is rehearsed as a failure.";
@@ -1280,7 +1281,9 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const { taskId, jobId } = await openJob(client, reviewer.address, { brief: `Collect the dataset and summarize it in one page. ${FAIL}` });
       const before = await owed(client.address);
       await drive(taskId, "failed", "the run to end without a delivery");
-      assert.equal(app.store.tasks.get(taskId)!.outcome, "conceded");
+      assert.equal(app.store.tasks.get(taskId)!.notice, SENT, "sent, and not yet said to be credited");
+      await finalConcede(taskId);
+      assert.equal(app.store.tasks.get(taskId)!.notice, conceded(11_000_000n, 10_000_000n, 1_000_000n), "the client is told the amount the registry credited, once its block is final");
       const ruled = await deed(jobId);
       assert.deepEqual([ruled.status, ruled.ruling], [SETTLED, RULING.conceded]);
       assert.equal((await owed(client.address)) - before, 11_000_000n, "everything the job held is credited to the client");
@@ -1559,7 +1562,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
 
       const conceded = await openJob(client, reviewer.address, { title: SECRET.title, brief: `${SECRET.brief} ${FAIL}` });
       await drive(conceded.taskId, "failed", "the private job's concession");
-      assert.equal(app.store.tasks.get(conceded.taskId)!.outcome, "conceded");
+      await finalConcede(conceded.taskId);
 
       const runQuote = (await call("/v1/quotes", { product: "run", client: client.address, docsUrl: `https://${SECRET.host}/start`, brief: SECRET.brief })) as Quoted;
       assert.equal(runQuote.terms.visibility, "parties", "a run is its client's alone unless asked otherwise");
@@ -1761,9 +1764,7 @@ step(`fork up at block ${await pub.getBlockNumber()}`);
 const fund = async (to: Address, eth: string, units: string) => {
   if (eth !== "0") await test.setBalance({ address: to, value: (await pub.getBalance({ address: to })) + parseEther(eth) });
   if (units === "0") return;
-  await test.setBalance({ address: WHALE, value: parseEther("1") });
-  const hash = await createWalletClient({ account: WHALE, chain, transport: http(LOCAL) }).writeContract({ address: USDG, abi: erc20Abi, functionName: "transfer", args: [to, parseUnits(units, 6)] });
-  await pub.waitForTransactionReceipt({ hash });
+  await usdgFromWhale(LOCAL, to, parseUnits(units, 6));
 };
 const usdgOf = (address: Address) => pub.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
 const deed = (id: string) => pub.readContract({ address: DEEDS, abi: deedsAbi, functionName: "getDeed", args: [BigInt(id)] });
@@ -2009,6 +2010,18 @@ const drive = (taskId: string, want: string, what: string) =>
     await app.till.push();
     return state(taskId) === want;
   }, () => `${what}: the task is ${state(taskId)}${app.store.tasks.get(taskId)!.error ? ` (${app.store.tasks.get(taskId)!.error})` : ""}`);
+/**
+ * Moves the fork past the depth its safe block lags by and its clock past the desk's reorganisation window, then runs
+ * the worker until it records the failed job's concede as final.
+ */
+const finalConcede = async (taskId: string) => {
+  await travel(REORG_SECONDS + 60);
+  await test.mine({ blocks: 64 });
+  await until(async () => {
+    await app.worker.tick();
+    return app.store.tasks.get(taskId)!.outcome === "conceded";
+  }, () => `the concede to be final: the task's notice is ${app.store.tasks.get(taskId)!.notice}`);
+};
 /** A task's payments in the agent's own ledger, with their outcome. */
 const ledgerOf = (agentId: bigint | string, taskId: string) => app.books(BigInt(agentId)).payments((e) => e.scope === `task:${taskId}`);
 /** The agent's public ledger as served: it must chain from entry 0 and hold every transaction given as settled. */

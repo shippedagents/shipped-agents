@@ -15,7 +15,7 @@ import type { QuoteVerdict } from "../src/evidence.ts";
 import { indexer, shippedRecords, type Indexer, type RecordOf } from "../src/indexer.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
 import { LEGEND, type Product } from "../src/marks.ts";
-import { mountRecord, pages, VERDICT_TTL, type PagesOptions } from "../src/pages.ts";
+import { mountRecord, pages, shownStatus, VERDICT_TTL, type PagesOptions } from "../src/pages.ts";
 import { policyOf } from "../src/policy.ts";
 import type { SkillRecord } from "../src/skills/seat.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -462,4 +462,8 @@ test("an agent's page shows no picture beside its hires, and its data names none
   const site = build();
   assert.doesNotMatch((await site.agentPage(ids.dev))!, /agent-figure|agent-core|<canvas|\/web\/kit\//);
   for (const e of (await site.agentData(ids.dev))!.hirers.flatMap((h) => h.engagements)) assert.ok(!("figure" in e));
+});
+
+test("a payment the chain shows used is shown paid, as a settled one is, and an open one pending", () => {
+  assert.deepEqual((["settled", "used", "sent", "pending"] as const).map(shownStatus), ["paid", "paid", "pending", "pending"]);
 });

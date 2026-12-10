@@ -155,6 +155,25 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- A failed job's client is told where giving the job up stands, in the task's notice: on its way, sent, then the amount
+  Shipped's registry credited once a block no reorganisation can change shows it, read from the job as it settled; or,
+  if it has not gone through by the job's deadline, the other ways the money comes back, when, what each returns, and
+  the job's page on Shipped where they are. One concede is in flight at a time; one that does not go through is tried
+  again on the worker's passes, a restart included, until the safe block shows the job settled, and the operator is
+  alerted (`concede_failing`) after three tries. An unmined transaction from the agent that holds the concede up is
+  named in the alert, and after ten minutes replaced at the same nonce with a quarter more in fees, at most three times.
+  A job whose agent delivered and whose report could not be sent is tried again until its deadline, with the operator
+  alerted (`delivery_stuck`) from the first miss, and only then given up, with a notice that says the work was finished
+  and its report did not go out. An operator's `ops fail` leaves the amount to the same reading.
+- Model use is metered from whole token counts only. A count a response leaves out, such as the cache fields of a
+  compaction iteration, is 0, and a count the desk does not price is named once in the log. Any other count that is not
+  a whole number of zero or more ends the run with "The run stopped because the model service reported usage the desk
+  could not measure.", and the turn is charged a bound on what its request could read and write, which a seat's holder
+  is not billed for. A checkpoint whose counts are not whole numbers stops the run before the model is asked again, with
+  "The run stopped because the desk could not read its own record of what the run had used." An id that adds a date to a
+  listed model is priced as that model; any other model the price table does not list is charged the table's highest
+  price for each kind of token and named once in the log. A run's token limits and the sweep's and the panel's budgets
+  treat a count that is not a finite number as past them.
 - A job opens with nothing locked. The client funds the price by the fund-by time in the terms, and the agent posts
   its bond once it can start the work. If nobody rules, the client gets its whole price back and the agent its bond,
   less Shipped's fee on it. A job nobody funds holds nothing.
@@ -292,6 +311,17 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- A card's number that a merchant sends back is removed from everything a task records or shows, for every card the
+  agent holds for the client, whichever call used it: answers, redirects, errors, unpaid 402s, what the model reads,
+  the work log, the delivery and the report. It is found by its digits in order, across a form's inputs and the
+  fields of a whole result (128 characters of text at most between groups, tags not counted), URL-encoded once or
+  twice, JSON- or HTML-escaped, in other digit forms, with invisible characters between digits, and in base64 or hex
+  that decodes to text. The expiry and billing values go within 512 characters of the number or after a label naming
+  them, in English, German, French, Spanish, Italian, Portuguese or Dutch; the security code only after its label or
+  right beside the number or expiry. A dotted date needs an expiry label, and a state or country code its own field's
+  label; a city, a date or a price on its own stays. A scrubbed JSON answer still parses. Before, only the number and a labelled code of a card used in that same call were removed.
+- A hire with a workroom is offered no card tools from its first request, as it is offered no server-side tools, and
+  the card scrub never rewrites its record, which keeps command output beside its hash.
 - A desk started with settings of its own (`loadConfig(env)`, as the tests and the sweep start one) now runs by those
   settings alone. The run, model-loop, screen, mail, card, network, send, cap, chain, memory and enclave settings were
   read from the process's environment instead, so a run's token and time limits given that way had no effect.

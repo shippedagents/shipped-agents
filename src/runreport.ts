@@ -1,0 +1,196 @@
+// A commissioned run's report as its product's team reads it, written by the desk from the run's record: every request
+// in order with what came back, each payment once on the line of the request it paid for, and where the run stopped
+// when it did not get as far as its brief asks. The agent's own words are its summary and its findings, each finding
+// tied to the requests it rests on. The desk renders the report with this module, and a reader re-renders it with the
+// same version of it to check that the desk's parts say what the record holds. No Node-only import, for readers in a
+// browser.
+import { exchangesOf } from "./exchanges.ts";
+import type { Line, Step } from "./lines.ts";
+import { exchangesOf as exchangesOfV1 } from "./runreport/v1/exchanges.ts";
+import { agentText, maskerOf, quoted, renderV1 } from "./runreport/v1/render.ts";
+import { shown as shownV1 } from "./runreport/v1/shown.ts";
+
+/** The renderer version this module writes. What a version writes never changes: a change is a new version. */
+export const RUN_REPORT_FORMAT = "shipped-agents/run-report/v1";
+
+export interface Finding {
+  title: string;
+  text: string;
+  requests: number[];
+  /** It made the run go around something. */
+  detour: boolean;
+  guess: boolean;
+  /** Passages it rests on, copied word for word from its requests. */
+  support: { request: number; text: string }[];
+}
+
+/**
+ * Why the run stopped, as the desk reads it from the record. The run's own: its wallet, the networks, tokens, schemes
+ * or terms it pays in, its caps, the agent's own limit on a call, a payee it does not pay, its paying key, its time.
+ * The product's: its robots.txt, or its host not answering.
+ */
+export type StopWhy = "funds" | "network" | "token" | "scheme" | "terms" | "call_cap" | "task_cap" | "day_cap" | "probe" | "payee" | "signer" | "time" | "robots" | "no_answer";
+
+export interface Stop {
+  request: number;
+  /** The finding that explains the stop, when the product stopped the run. */
+  finding: Finding | null;
+  why: StopWhy | null;
+}
+
+/**
+ * How a payment stood when the report was made, read from its authorization's state on its chain: settled, or used
+ * with no transaction found (both final); seen used at the latest block and not yet final; signed and not seen used;
+ * expired unused; never sent. A plain transfer is settled, signed (sent, not yet in a block) or expired (failed).
+ */
+export interface Standing {
+  state: "settled" | "used" | "seen" | "signed" | "expired" | "unsent";
+  /** The transaction the chain shows using the authorization, or a transfer's own. */
+  tx: string | null;
+  /** The transaction the seller named, when it named one. */
+  named: string | null;
+  /** The seller's own words, when its answer to the payment reported a failure. */
+  seller: string | null;
+}
+
+export interface RunPart {
+  format: string;
+  /** Whether the run did what its brief asks, and the requests whose answers show what it reached. */
+  result: { reached: "yes" | "partly" | "no"; requests: number[] };
+  stops: Stop[];
+  /** The findings the report shows: the stops' findings and those left out are not among them. */
+  findings: Finding[];
+  /**
+   * Each of the deliverable's payments, by its place there: the request it paid for, how the desk writes it, how it
+   * stood, and whether it was a signed authorization or a plain transfer, as the ledger has it.
+   */
+  payments: { payment: number; request: number | null; amount: string; chain: string; kind: "x402" | "transfer"; standing: Standing }[];
+  /** What the desk dropped to take the report at the end of the run (citations outside the record, overlong parts), for the client. */
+  dropped?: string[];
+  /** Text the agent gave in a field the report does not take, kept for the client as it was, not rendered. */
+  unrendered?: string;
+  /** Findings left out of the report after it came back once, whole, with why and the passage that showed it. */
+  withheld: { finding: Finding; why: string; passage: { request: number; text: string } | null }[];
+  /** How the desk checked the report before it took it. */
+  check: {
+    sentBack: boolean;
+    code: "passed" | "found";
+    /** `coverage`: whether the reading read the report in full, in part (one half of its findings) or not at all. */
+    reading: { readings: number; model: string | null; outcome: "passed" | "found" | "not_run"; why: string | null; coverage?: "full" | "part" | "none" };
+    /** "desk" when the agent's summary was left out and the desk wrote one from the record. */
+    summary: "written" | "desk";
+  };
+}
+
+/** A payment as the deliverable lists it: its ledger entry at delivery. */
+export interface PaymentLike {
+  amount: string;
+  asset: string;
+  chainId: number;
+  to: string;
+  tx: string | null;
+  status: string;
+}
+
+type Lines = readonly (Step | Line)[];
+
+const same = (a: string | null | undefined, b: string | null | undefined) => Boolean(a && b && a.toLowerCase() === b.toLowerCase());
+const pathOf = (url: string) => {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+};
+
+/** Each version this module renders, by the format a run part names. Each is frozen: a change is a new version. */
+const RENDERERS: Record<string, { render: typeof renderV1; exchangesOf: typeof exchangesOfV1 }> = { [RUN_REPORT_FORMAT]: { render: renderV1, exchangesOf: exchangesOfV1 } };
+
+/** The report's body below its summary, and its stuck list, as the version the part names renders them. */
+export function renderRun(record: Lines, payments: readonly PaymentLike[], part: RunPart): { body: string; stuck: string[] } {
+  const version = RENDERERS[part.format];
+  if (!version) throw new Error(`No renderer for ${part.format}.`);
+  return version.render(record, payments, part);
+}
+
+/** What masks credentials in the team's text, the agent's summary and findings included, as the report masks them. */
+export const maskerFor = (record: Lines) => maskerOf(exchangesOfV1(record));
+
+/** The agent's own words as a Markdown body takes them: masked, on one line, nothing in them read as markup. */
+export function agentWords(record: Lines): (text: string) => string {
+  const mask = maskerFor(record);
+  return (text) => agentText(text, mask);
+}
+
+/**
+ * The agent's summary as plain text, for the public envelope and any page that shows it as text: masked, on one line,
+ * controls written out, and its Markdown taken down to the words it marks (a link to its text, an image to its alt,
+ * code and emphasis to their content, tags and heading marks gone).
+ */
+export function summaryWords(record: Lines): (text: string) => string {
+  const mask = maskerFor(record);
+  return (text) =>
+    shownV1(
+      mask(text)
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/(^|\s)#{1,6}\s+/g, "$1")
+        .replace(/(\*\*|__|`+)(.*?)\1/g, "$2")
+        .replace(/\s+/g, " ")
+        .trim(),
+    );
+}
+
+/**
+ * The summary the desk writes from the record when the agent's is left out: neither the payment nor the stop again.
+ * It goes on the public envelope, so its path is masked and quoted like every other.
+ */
+export function fallbackSummary(record: Lines, part: Pick<RunPart, "result">): string {
+  if (part.result.reached === "partly") return "The run reached part of what it set out to do; where it stopped and why are below.";
+  const x = part.result.reached === "yes" ? exchangesOf(record).find((e) => e.request === part.result.requests.at(-1)) : undefined;
+  if (x && x.status !== null) return `${quoted(x.method)} ${quoted(maskerFor(record)(pathOf(x.url)), "code")} answered ${x.status}.`;
+  return "The run did not reach a successful answer; where it stopped and why are below.";
+}
+
+/** The requests whose answers the record holds only in part, by number. */
+export const heldInPart = (record: Lines) => exchangesOf(record).filter((x) => x.request !== null && x.truncated).map((x) => x.request!);
+
+/** The ledger status a payment's standing belongs with. */
+const STATUSES: Record<Standing["state"], string[]> = { settled: ["settled"], used: ["used"], seen: ["sent"], signed: ["sent", "pending"], expired: ["failed"], unsent: ["failed"] };
+
+/**
+ * Whether the desk's parts of a run's report (its request list, payments and stops) say what its record holds: its
+ * body and stuck list are what the version that wrote them makes of the record and the run part, and each payment is
+ * the one its request's result records, with the transaction the seller named and the seller's own words as that
+ * result has them. Null when this module has no such version, so it cannot re-render the report; otherwise the
+ * differences found.
+ */
+export function checkRun(deliverable: { body: string; stuck: readonly string[]; payments: readonly PaymentLike[]; run: RunPart }, record: Lines): string[] | null {
+  const part = deliverable.run;
+  const version = RENDERERS[part.format];
+  if (!version) return null;
+  const problems: string[] = [];
+  const rendered = version.render(record, deliverable.payments, part);
+  if (rendered.body !== deliverable.body) problems.push("Its body is not the one the desk renders from the record.");
+  if (rendered.stuck.length !== deliverable.stuck.length || rendered.stuck.some((s, i) => s !== deliverable.stuck[i])) problems.push("Its stuck list is not the one its findings and stops give.");
+  const exchanges = version.exchangesOf(record);
+  const listed = part.payments.map((p) => p.payment).sort((a, b) => a - b);
+  if (listed.length !== deliverable.payments.length || listed.some((p, i) => p !== i)) problems.push("Its payments are not each listed once against the record.");
+  for (const p of part.payments) {
+    const payment = deliverable.payments[p.payment];
+    if (!payment) continue;
+    const standsRight = STATUSES[p.standing.state].includes(payment.status) && (p.standing.state !== "settled" || same(p.standing.tx, payment.tx));
+    if (!standsRight) problems.push(`Payment ${p.payment + 1} stands otherwise in the ledger than the report says.`);
+    if (p.request === null) continue;
+    const paid = exchanges.find((x) => x.request === p.request)?.paid;
+    const matches = paid && same(paid.to, payment.to) && (paid.units === undefined || paid.units === payment.amount) && (paid.asset === undefined || same(paid.asset, payment.asset)) && paid.amount === p.amount && paid.chain === p.chain;
+    if (!matches) problems.push(`Payment ${p.payment + 1} is not the one request ${p.request}'s result records.`);
+    if (paid && p.standing.named !== null && !same(p.standing.named, paid.tx)) problems.push(`Payment ${p.payment + 1}: the seller did not name that transaction in request ${p.request}'s result.`);
+    if (paid && (p.standing.seller ?? null) !== (paid.reason ?? null)) problems.push(`Payment ${p.payment + 1}: the seller's words are not the ones request ${p.request}'s result records.`);
+  }
+  for (const n of [...part.result.requests, ...part.stops.map((s) => s.request), ...part.findings.flatMap((f) => f.requests)]) {
+    if (!exchanges.some((x) => x.request === n)) problems.push(`It cites request ${n}, which the record does not have.`);
+  }
+  return [...new Set(problems)];
+}

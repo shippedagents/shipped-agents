@@ -1,0 +1,71 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { Hash } from "viem";
+import { outsideRecord, recorded, runReportOf, type LedgerPayment, type RunDelivery } from "../src/runpart.ts";
+import { checkRun } from "../src/runreport.ts";
+import { envelope, js, NAMED, OTHER, PAYEE, record, request, TX, USDC } from "./runreport.fixture.ts";
+
+const NONCE = `0x${"11".repeat(32)}` as Hash;
+const ledgered = (over: Partial<LedgerPayment>): LedgerPayment => ({ amount: "1000", asset: USDC, chainId: 8453, to: PAYEE, tx: null, status: "sent", call: null, sent: null, reason: null, ...over });
+/** The tool call that made the fixture's paid request, which ties its payment to it. */
+const PAID_CALL = (record.find((s) => s.type === "tool_result" && (s.output as { request?: number }).request === 5) as { id: string }).id;
+const delivery = (run: Partial<RunDelivery> = {}): { summary: string; run: RunDelivery } => ({ summary: "The block endpoint answered once paid; its session_id is sess_4f9a2c1d8e7b6a50.", run: { result: { reached: "no", requests: [] }, stops: [{ request: 6 }, { request: 12, finding: 1 }], findings: [js, envelope], ...run } });
+const build = (payments: LedgerPayment[], over: Partial<Parameters<typeof runReportOf>[0]> = {}) =>
+  runReportOf({ lines: record, delivery: delivery(), payments, sentBack: false, unbacked: false, timeUp: false, amountOf: () => "1 USDC", chainOf: () => "Base", ...over });
+
+test("a delivery's report: the desk's parts rendered from the record, the stop's finding out of the list, and a client's check passes it", () => {
+  const payments = [ledgered({ call: PAID_CALL, tx: NAMED, sent: { authorization: { nonce: NONCE, validBefore: 1 }, tx: NAMED as Hash } })];
+  const report = build(payments);
+  assert.deepEqual(report.run.findings, [envelope], "the finding that explains a stop is said there, not again");
+  assert.deepEqual(report.run.stops.map((s) => [s.request, s.why, s.finding?.title ?? null]), [[6, "funds", null], [12, null, js.title]]);
+  assert.match(report.body, /^## Where the run stopped\n\nRequest 6, POST .*The paying wallet held no funds on Base, so this run did not pay\./);
+  assert.equal(report.summary, "The block endpoint answered once paid; its session_id is [masked].", "the agent's summary masked, as plain text for the envelope");
+  assert.deepEqual(checkRun({ body: report.body, stuck: report.stuck, payments, run: report.run }, record), []);
+});
+
+test("each payment stands as the ledger has it after the chain was read again, tied to its request, the seller's word kept as its own", () => {
+  const authorization = (used?: "seen" | "final") => ({ authorization: { nonce: NONCE, validBefore: 1 }, tx: NAMED as Hash, ...(used ? { used } : {}) });
+  const standing = (p: LedgerPayment) => build([p]).run.payments[0]!;
+  const tied = (over: Partial<LedgerPayment>) => standing(ledgered({ call: PAID_CALL, ...over }));
+  assert.deepEqual(tied({ status: "settled", tx: TX, sent: authorization() }), { payment: 0, request: 5, amount: "0.001 USDC", chain: "Base", kind: "x402", standing: { state: "settled", tx: TX, named: null, seller: null } });
+  assert.deepEqual(tied({ status: "used", sent: authorization("final") }).standing, { state: "used", tx: null, named: NAMED, seller: null });
+  assert.deepEqual(tied({ status: "sent", sent: authorization("seen") }).standing.state, "seen");
+  assert.deepEqual(tied({ status: "sent", sent: authorization() }).standing, { state: "signed", tx: null, named: NAMED, seller: null });
+  assert.equal(tied({ status: "failed", sent: authorization(), reason: "the signed authorization expired unused" }).standing.state, "expired");
+  assert.equal(tied({ status: "failed", sent: authorization(), reason: "never sent: the seller refused the call before it was paid" }).standing.state, "unsent", "a payment never sent is left out, whatever was signed");
+  assert.equal(tied({ status: "failed", sent: authorization(), reason: "the authorization could not be signed" }).standing.state, "unsent");
+  assert.equal(tied({ status: "failed", sent: null }).standing.state, "unsent");
+  assert.equal(standing(ledgered({ status: "failed", to: OTHER, tx: TX, sent: { tx: TX as Hash, nonce: 3 }, reason: `reverted in ${TX}` })).standing.state, "expired", "a transfer that did not go through");
+  const transfer = standing(ledgered({ status: "sent", to: OTHER, tx: TX, sent: { tx: TX as Hash, nonce: 3 } }));
+  assert.deepEqual([transfer.request, transfer.kind, transfer.amount, transfer.standing], [null, "transfer", "1 USDC", { state: "signed", tx: TX, named: null, seller: null }]);
+});
+
+test("the desk gives a stop's reason from the record, and the run's time only at its last request, cut by time, when it was no error", () => {
+  const whys = (stops: number[], timeUp: boolean, lines = record) => runReportOf({ lines, delivery: delivery({ stops: stops.map((request) => ({ request })), findings: [] }), payments: [], sentBack: false, unbacked: false, timeUp, amountOf: () => "", chainOf: () => "" }).run.stops.map((s) => s.why);
+  assert.deepEqual(whys([3, 6, 7, 12], false), ["robots", "funds", "no_answer", null]);
+  assert.deepEqual(whys([3, 6, 7, 12], true), ["robots", "funds", "no_answer", null], "the last request answered 400: an error is the product's, never the run's time");
+  const ending = [...record, ...request("https://api.acme.example/v1/next", true, { request: 13, status: 200, contentType: "application/json", body: "{}", truncated: false })];
+  assert.deepEqual(whys([4, 13], true, ending), [null, "time"], "only the last request, and only when the run was cut by time");
+  assert.deepEqual(whys([13], false, ending), [null]);
+});
+
+test("a delivery is held to the record: every request it cites is one the record holds, and every stop's finding one it gives", () => {
+  const held = recorded(record);
+  assert.deepEqual([...held].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(outsideRecord(delivery().run, held), []);
+  assert.deepEqual(outsideRecord(delivery({ result: { reached: "partly", requests: [13] }, stops: [{ request: 6, finding: 3 }], findings: [{ ...js, support: [{ request: 40, text: "x" }] }] }).run, held), [
+    "Request 13 is not in the record: cite only the numbers your requests' results carry.",
+    "Request 40 is not in the record: cite only the numbers your requests' results carry.",
+    "The stop at request 6 names finding 3, and there are 1.",
+  ]);
+});
+
+test("the report says how the desk checked it: sent back or not, what the code checks found, and that no reading ran", () => {
+  const { check } = build([], { sentBack: true, unbacked: true }).run;
+  assert.deepEqual(check, { sentBack: true, code: "found", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports" }, summary: "written" });
+});
+
+test("the summary goes on the envelope as plain text: masked, its Markdown taken down to the words, never escaped", () => {
+  const plain = runReportOf({ lines: record, delivery: { summary: "See [the **docs**](https://docs.acme.example/) at https://docs.acme.example/, `GET /v1/block` and <b>sess_4f9a2c1d8e7b6a50</b>.\n# Done", run: delivery().run }, payments: [], sentBack: false, unbacked: false, timeUp: false, amountOf: () => "", chainOf: () => "" }).summary;
+  assert.equal(plain, "See the docs at https://docs.acme.example/, GET /v1/block and [masked] . Done");
+});

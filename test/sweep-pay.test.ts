@@ -10,7 +10,7 @@ import { getAddress, verifyTypedData, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
-import { certificates, main, paidText, paymentsFor, payCaps, payModeOf, preflightText, sweepNet, walletFor } from "../ops/sweep.ts";
+import { certificates, main, paidText, paymentsFor, payCaps, payModeOf, preflightText, sweepNet, walletFor, wouldPass } from "../ops/sweep.ts";
 import { askedIn, planOf } from "../ops/sweep/preflight.ts";
 import { BASE_USDC, serveFaulty } from "../ops/sweep/faulty.ts";
 import { freePort } from "./anvil.ts";
@@ -149,7 +149,7 @@ test("only a 402 from the product's own site names terms, read through the desk'
   assert.deepEqual(terms.named.map((n) => [n.url, n.amount]), [["https://api.seller.example/v1/quote", "1000"], ["https://seller.example/v1/other", "3000"]]);
 });
 
-test("each payment takes its transaction from Base, and an authorization that expired unused stops counting", async () => {
+test("each payment's state is read from its authorization at a block no reorganisation will change, and its transaction from the logs", async () => {
   const { ledger } = setup();
   const payer = privateKeyToAccount(generatePrivateKey()).address;
   const base = { at: "2026-12-03T00:00:00.000Z", product: "p", model: "m", url: API, payee: PAYEE, amount: "100000", block: "100", status: "signed" as const, tx: null };
@@ -160,21 +160,82 @@ test("each payment takes its transaction from Base, and an authorization that ex
   const asked: { from: bigint; to: bigint }[] = [];
   const readAt: (bigint | undefined)[] = [];
   const reads = {
-    getBlock: async () => ({ number: 5_000n, timestamp: BigInt(NOW - 5) }),
+    getBlock: async ({ blockTag }: { blockTag?: string }) => (blockTag === "safe" ? { number: 4_900n, timestamp: BigInt(NOW - 30) } : { number: 5_000n, timestamp: BigInt(NOW - 5) }),
     getLogs: async ({ args, fromBlock, toBlock }: { args: { nonce: Hash }; fromBlock: bigint; toBlock: bigint }) => {
       asked.push({ from: fromBlock, to: toBlock });
       return args.nonce === used ? [{ transactionHash: `0x${"ab".repeat(32)}` }] : [];
     },
-    readContract: async ({ blockNumber }: { blockNumber?: bigint }) => {
+    readContract: async ({ args, blockNumber }: { args: [Address, Hash]; blockNumber?: bigint }) => {
       readAt.push(blockNumber);
-      return false;
+      return args[1] === used;
     },
   };
   const after = await settle(ledger, reads as never, payer, NOW);
   assert.deepEqual(after.map((e) => [e.status, e.tx]), [["settled", `0x${"ab".repeat(32)}`], ["unused", null], ["signed", null]]);
-  assert.deepEqual(asked[0], { from: 101n, to: 2_101n });
-  assert.deepEqual(readAt, [5_000n], "the state is read at the block past the expiry");
+  assert.deepEqual(asked, [{ from: 101n, to: 600n }], "the logs are read only for the used one, in a span the endpoint takes");
+  assert.deepEqual(readAt, [4_900n, 4_900n, 4_900n], "each state is read at the safe block, whose time is known");
   assert.equal(ledger.committed(), 200_000n);
+});
+
+test("a log search the endpoint refuses decides nothing: a used authorization is settled all the same", async () => {
+  const { ledger } = setup();
+  const payer = privateKeyToAccount(generatePrivateKey()).address;
+  const used = nonce();
+  ledger.add({ at: "2026-12-03T00:00:00.000Z", product: "p", model: "m", url: API, payee: PAYEE, amount: "100000", block: "100", status: "signed", tx: null, nonce: used, validBefore: NOW - 200 });
+  const reads = {
+    getBlock: async ({ blockTag }: { blockTag?: string }) => (blockTag === "safe" ? { number: 4_900n, timestamp: BigInt(NOW - 30) } : { number: 5_000n, timestamp: BigInt(NOW - 5) }),
+    getLogs: async () => {
+      throw new Error("method eth_getLogs is not available on this endpoint");
+    },
+    readContract: async () => true,
+  };
+  assert.deepEqual((await settle(ledger, reads as never, payer, NOW)).map((e) => [e.status, e.tx]), [["settled", null]]);
+});
+
+test("the sweep's ledger finds a transaction on an endpoint that takes log spans narrower than 125 blocks", async () => {
+  const { ledger } = setup();
+  const payer = privateKeyToAccount(generatePrivateKey()).address;
+  const used = nonce();
+  ledger.add({ at: "2026-12-03T00:00:00.000Z", product: "p", model: "m", url: API, payee: PAYEE, amount: "100000", block: "100", status: "signed", tx: null, nonce: used, validBefore: NOW - 200 });
+  const reads = {
+    getBlock: async ({ blockTag }: { blockTag?: string }) => (blockTag === "safe" ? { number: 4_900n, timestamp: BigInt(NOW - 30) } : { number: 5_000n, timestamp: BigInt(NOW - 5) }),
+    getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
+      if (toBlock - fromBlock + 1n > 50n) throw new Error("block range exceeds 50");
+      return fromBlock <= 2_345n && 2_345n <= toBlock ? [{ transactionHash: `0x${"cd".repeat(32)}` }] : [];
+    },
+    readContract: async () => true,
+  };
+  assert.deepEqual((await settle(ledger, reads as never, payer, NOW)).map((e) => [e.status, e.tx]), [["settled", `0x${"cd".repeat(32)}`]]);
+});
+
+test("a use only the latest block shows stays signed and counts; the safe block showing it settles the payment", async () => {
+  const payer = privateKeyToAccount(generatePrivateKey()).address;
+  const { ledger } = setup();
+  ledger.add({ at: "2026-12-03T00:00:00.000Z", product: "p", model: "m", url: API, payee: PAYEE, amount: "100000", block: "100", status: "signed", tx: null, nonce: nonce(), validBefore: NOW + 300 });
+  const reads = (safe: bigint) => ({
+    getBlock: async ({ blockTag }: { blockTag?: string }) => (blockTag === "safe" ? { number: safe, timestamp: BigInt(NOW - 30) } : { number: 5_000n, timestamp: BigInt(NOW - 5) }),
+    getLogs: async () => [{ transactionHash: `0x${"ef".repeat(32)}`, blockNumber: 4_950n }],
+    readContract: async ({ blockNumber }: { blockNumber: bigint }) => blockNumber >= 4_950n,
+  });
+  assert.deepEqual((await settle(ledger, reads(4_900n) as never, payer, NOW)).map((e) => e.status), ["signed"]);
+  assert.equal(ledger.committed(), 100_000n);
+  assert.deepEqual((await settle(ledger, reads(4_960n) as never, payer, NOW)).map((e) => [e.status, e.tx]), [["settled", `0x${"ef".repeat(32)}`]]);
+});
+
+test("the sweep's ledger frees an expired authorization only once a block no reorganisation will change is past its expiry", async () => {
+  const payer = privateKeyToAccount(generatePrivateKey()).address;
+  const reads = (safe: number) => ({
+    getBlock: async ({ blockTag }: { blockTag?: string }) => (blockTag === "safe" ? { number: 4_900n, timestamp: BigInt(safe) } : { number: 5_000n, timestamp: BigInt(NOW - 5) }),
+    getLogs: async () => [],
+    readContract: async () => false,
+  });
+  const entry = { at: "2026-12-03T00:00:00.000Z", product: "p", model: "m", url: API, payee: PAYEE, amount: "100000", nonce: nonce(), validBefore: NOW - 200, block: "100", status: "signed" as const, tx: null };
+  const unsafe = setup().ledger;
+  unsafe.add(entry);
+  assert.deepEqual((await settle(unsafe, reads(NOW - 201) as never, payer, NOW)).map((e) => e.status), ["signed"], "the latest block is past it, the safe one not yet");
+  const past = setup().ledger;
+  past.add({ ...entry, nonce: nonce() });
+  assert.deepEqual((await settle(past, reads(NOW - 200) as never, payer, NOW)).map((e) => e.status), ["unused"]);
 });
 
 test("an expired authorization is freed only past a margin on this clock and past its expiry on the chain", async () => {
@@ -308,6 +369,24 @@ test("a rehearsal on a fork of Base runs only the planted products and never loa
     const products = join(home, "products.json");
     writeFileSync(products, JSON.stringify({ products: [] }));
     for (const set of ["tune", "score"]) await assert.rejects(main(["--pay", "fork", "--set", set, "--products", products, "--out", join(home, "out")]), /--pay fork rehearses on the planted products only/);
+  });
+});
+
+test("the sweep and the panel stop before a run whose worst case could pass the budget, and before any when a total is not a number", () => {
+  assert.equal(wouldPass(14_000_000_000, 1_000_000_000, 15), false, "landing on the budget is within it");
+  assert.equal(wouldPass(14_000_000_001, 1_000_000_000, 15), true);
+  for (const [spent, worst, budget] of [[Number.NaN, 1_000_000_000, 15], [0, Number.NaN, 15], [0, 1_000_000_000, Number.NaN], [Number.POSITIVE_INFINITY, 0, 15]]) {
+    assert.equal(wouldPass(spent!, worst!, budget!), true, `${spent} spent, ${worst} at worst, ${budget} dollars`);
+  }
+});
+
+test("a sweep starts only on a budget in dollars and a kept total in nanodollars, before it reads a key or runs anything", async () => {
+  await withHome(async (home) => {
+    const out = join(home, "out");
+    await assert.rejects(main(["--out", out, "--budget", "lots"]), /^Error: --budget is the most the sweep's model use may cost, in US dollars\.$/);
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, "spend.json"), JSON.stringify({ budgetUsd: 250, totalNanos: null, runs: [] }));
+    await assert.rejects(main(["--out", out]), /spend\.json gives the model use so far as null, not a whole number of nanodollars, so no budget can be held to it\.$/);
   });
 });
 

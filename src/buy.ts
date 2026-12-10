@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { erc20Abi, formatUnits, getAddress, isAddress, type Address, type LocalAccount } from "viem";
+import { cardScrubber } from "./card-scrub.ts";
 import { on, type Chains } from "./chain.ts";
 import { BASE, chainRegistry, domainOf, USDC_BASE, type Registry } from "./chains.ts";
 import { DAY, type Authorized, type Ledger } from "./ledger.ts";
@@ -10,7 +11,6 @@ import type { Net } from "./net.ts";
 import { chainOfOffer, PaymentError, payFetch, shapeProblem, type Offer } from "./payments.ts";
 import { checkCard, DOLLAR_DECIMALS, parseDollars, PolicyError, usd, type CardLimits, type Policy } from "./policy.ts";
 import { writeAtomic, type Sealer } from "./seal.ts";
-import { redactor } from "./secrets.ts";
 
 export type Verdict = "accepted" | "not_accepted" | "unknown";
 
@@ -312,6 +312,8 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
   const read = (id: string): Stored => JSON.parse(sealer.open(readFileSync(fileOf(id)), label(id)).toString("utf8")) as Stored;
   const write = (stored: Stored) => writeAtomic(fileOf(stored.record.id), sealer.seal(Buffer.from(JSON.stringify(stored)), label(stored.record.id)));
   const records = new Map<string, CardRecord>();
+  /** Details already opened, so a scrubber is not rebuilt from the sealed files each time. */
+  const secrets = new Map<string, CardSecret>();
   for (const file of readdirSync(dir)) {
     const id = /^(card_[0-9a-f]{16})\.sealed$/.exec(file)?.[1];
     if (!id) continue;
@@ -523,6 +525,29 @@ export function cardDesk({ account, chains, dataDir, sealer, settings = cardSett
     },
 
     /**
+     * Scrubs the details of every card that ever became usable for one agent and client from whatever the task records
+     * or shows: answers, errors, tool results, its work log and its delivery (src/card-scrub.ts says what and where).
+     * It takes in a card bought mid-task the next time it runs.
+     */
+    scrubber(who: { agentId: string; client: Address }) {
+      let known = "";
+      let scrub: (value: unknown) => unknown = (value) => value;
+      return (value: unknown) => {
+        const cards = [...records.values()].filter((r) => owns(r, who) && r.last4 !== null);
+        const ids = cards.map((c) => c.id).join(",");
+        if (ids !== known) {
+          scrub = cardScrubber(cards.flatMap((c) => {
+            const secret = secrets.get(c.id) ?? read(c.id).secret;
+            if (secret) secrets.set(c.id, secret);
+            return secret ? [{ id: c.id, secret }] : [];
+          }));
+          known = ids;
+        }
+        return scrub(value);
+      };
+    },
+
+    /**
      * What the card wallet needs to buy the next card: USDC on Base for one card at the limit, and no gas, since
      * it pays by signed authorizations only. Read from the chain.
      */
@@ -581,30 +606,11 @@ const decoded = (value: string) => {
   }
 };
 
-/** Scrubs a card's number in its usual spellings, and its code wherever it follows a cvv, cvc or security code label. */
-function cardRedactor(cards: { id: string; secret: CardSecret }[]): (value: unknown) => unknown {
-  if (cards.length === 0) return (value) => value;
-  const numbers = redactor(cards.flatMap(({ id, secret }) => {
-    const n = secret.number;
-    const groups = n.match(/.{1,4}/g)!;
-    return [n, groups.join(" "), groups.join("-")].map((form) => ({ name: `card:${id}:number`, value: form }));
-  }));
-  const codes = cards.map(({ id, secret }) => ({ id, pattern: new RegExp(`((?:cvv2?|cvc2?|cid|csc|security[ _-]?code)[\\\\"']*\\s*[:=]\\s*[\\\\"']*)${secret.cvv}(?!\\d)`, "gi") }));
-  const scrub = (text: string) => codes.reduce((t, c) => t.replace(c.pattern, `$1[card:${c.id}:cvv]`), text).replace(/\[secret:(card:[A-Za-z0-9_]+:number)\]/g, "[$1]");
-  const walk = (value: unknown): unknown => {
-    if (typeof value === "string") return scrub(value);
-    if (Array.isArray(value)) return value.map(walk);
-    if (value instanceof Error) return new Error(scrub(value.message));
-    if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [scrub(k), walk(v)]));
-    return value;
-  };
-  return (value) => walk(numbers(value));
-}
-
 /**
  * Fills `{{card:ID:FIELD}}` references in a request's header values and body with a card's details, and only toward
  * the card's own merchant host over https on the standard port. A reference in the URL, to an unknown card or field,
- * or toward any other host is refused. `redact` then scrubs the card's number and code from whatever comes back.
+ * or toward any other host is refused. What comes back is scrubbed by the task's card scrubber (`scrubber` on the
+ * card desk), which knows every card the agent holds for the client, these included.
  */
 export function injectCards(request: { url: string; headers: Record<string, string>; body: string | null }, open: (id: string) => { host: string; secret: CardSecret } | null) {
   if (ANY_CARD.test(request.url) || ANY_CARD.test(decoded(request.url))) throw new CardError("card_in_url", "Card details never go in a URL. Put {{card:ID:FIELD}} in a header value or the body.");
@@ -635,5 +641,5 @@ export function injectCards(request: { url: string; headers: Record<string, stri
     headers[name] = fill(value, `${name} header`);
   }
   const body = request.body === null ? null : fill(request.body, "body");
-  return { headers, body, used: [...used.keys()], redact: cardRedactor([...used.values()]) };
+  return { headers, body, used: [...used.keys()] };
 }

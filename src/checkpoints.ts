@@ -30,7 +30,7 @@ export const CHECKPOINT_PURPOSE = "deliverable";
  */
 export type PublicEntry = { agentId: string; seq: number; at: number; prev: Hash; hash: Hash } & (
   | { type: "authorized"; kind: Kind; label: Mark | null; product: string | null; payee: Address; chainId: number; asset: Address; amount: string; client: Address | null; via: Address | null; card: boolean; purpose: Hash; scope: Hash }
-  | { type: "sent"; ref: number; tx: Hash | null }
+  | { type: "sent"; ref: number; tx: Hash | null; used?: true }
   | { type: "settled"; ref: number; tx: Hash }
   | { type: "failed"; ref: number; reason: Hash }
 );
@@ -79,7 +79,9 @@ function publicBody(agentId: string, entry: Entry, key: Uint8Array): Body {
       scope: mac(key, `scope:${agentId}:${entry.scope}`),
     };
   }
-  if (entry.type === "sent") return { ...base, type: "sent", ref: entry.ref, tx: (entry as { tx?: Hash }).tx ?? null };
+  // An authorization used at a block no reorganisation will change, its transaction not found: the money moved for good.
+  // A use only the latest block shows can still be undone, so it is not published. Earlier entries carry no field.
+  if (entry.type === "sent") return { ...base, type: "sent", ref: entry.ref, tx: (entry as { tx?: Hash }).tx ?? null, ...((entry as { used?: unknown }).used === "final" ? { used: true as const } : {}) };
   if (entry.type === "settled") return { ...base, type: "settled", ref: entry.ref, tx: entry.tx };
   return { ...base, type: "failed", ref: entry.ref, reason: commitment(key, `reason:${agentId}:${entry.seq}`, entry.reason) };
 }
@@ -280,7 +282,8 @@ export interface SkillChain {
 /** For a record kept with no skill chain, as a desk's numbers page keeps one: every head is the empty chain's. */
 const NO_SKILLS: SkillChain = { head: () => EMPTY_SKILLS, export: () => "" };
 
-export type PaymentStatus = "pending" | "sent" | "settled" | "failed";
+/** `used`: a block no reorganisation will change shows the authorization used, so the money moved, and no transaction that used it is found. */
+export type PaymentStatus = "pending" | "sent" | "used" | "settled" | "failed";
 
 export interface RecordPayment {
   agentId: string;
@@ -370,7 +373,7 @@ export function openRecord({ db, books, key, agents, enclave, chainId, identity,
             agentId, e.seq, e.at, e.kind, e.label, e.product, e.payee, e.chainId, e.asset, e.amount, e.client, e.via,
           );
         } else if (e.type === "sent") {
-          run("update record_payments set status = 'sent', tx = coalesce(?, tx) where agent_id = ? and seq = ? and status in ('pending', 'sent')", e.tx, agentId, e.ref);
+          run("update record_payments set status = ?, tx = coalesce(?, tx) where agent_id = ? and seq = ? and status in ('pending', 'sent', 'used')", e.used ? "used" : "sent", e.tx, agentId, e.ref);
         } else {
           run("update record_payments set status = ?, tx = coalesce(?, tx), closed_at = ? where agent_id = ? and seq = ?", e.type, e.type === "settled" ? e.tx : null, e.at, agentId, e.ref);
         }

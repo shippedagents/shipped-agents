@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, hexToBigInt, http, keccak256, numberToHex, pad, parseAbi, toEventSelector, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, getAddress, hexToBigInt, http, keccak256, numberToHex, pad, parseAbi, parseTransaction, RawContractError, toEventSelector, toFunctionSelector, zeroAddress, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
 import { gasFee, type Agent } from "../src/agents.ts";
@@ -14,7 +14,7 @@ import { chainOf, DEEDS, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
-import { loopDriver, type Driver, type MessagesApi, type Run } from "../src/model.ts";
+import { invoke, loopDriver, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
 import { openStore, type Store, type TaskRow } from "../src/store.ts";
@@ -24,8 +24,14 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { createWorker, FUNDING_PER_PASS, paybackOf, payoutOf, runPrompt, workerSettings, type SkillSource } from "../src/worker.ts";
-import { shownOn } from "./tool-world.ts";
+import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SkillSource } from "../src/worker.ts";
+import { deliveryHash, openRuns, openUsage, type RunState } from "../src/runs.ts";
+import type { Reading } from "../src/reportread.ts";
+import { formatTime } from "../src/client/checks.ts";
+import { checkRun, type RunPart } from "../src/runreport.ts";
+import { heldCard, publicDns, shownOn } from "./tool-world.ts";
+import type { CardSecret } from "../src/buy.ts";
+import { envelopeOf } from "../src/envelope.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
 const client: Address = "0x00000000000000000000000000000000000000c1";
@@ -40,7 +46,7 @@ const authAbi = parseAbi(["function authorizationState(address authorizer, bytes
 
 const FUNDED = toEventSelector("Funded(uint256,address,uint256,uint256)");
 /** Deeds the fake chain answers `getDeed` with, by job id, in place of a paid one; and every wallet's USDG. */
-const deeds = new Map<string, { status: number; ruling: number; remainderBps: number; balance: bigint; from?: bigint }>();
+const deeds = new Map<string, { status: number; ruling: number; remainderBps: number; balance: bigint; from?: bigint; opened?: bigint; terms?: { defaultRemainderBps?: number; verifierFee?: bigint } }>();
 let usdgHeld = 0n;
 /** Every wallet's ETH on the fake chain; gas costs one gwei. */
 let ethHeld = 10n ** 18n;
@@ -48,6 +54,9 @@ let ethHeld = 10n ** 18n;
 const estimated = 5_284_717n;
 /** Transactions every wallet has sent that are not in a block yet. */
 let pendingTxs = 0;
+/** Transactions the fake chain holds unmined, by hash, and the raw transactions sent to it. */
+const unmined = new Map<Hash, { from: Address; nonce: number; to: Address; input: Hex; gas: bigint; maxFeePerGas: bigint; maxPriorityFeePerGas: bigint }>();
+const broadcast: Hex[] = [];
 const balanceOfAbi = parseAbi(["function balanceOf(address) view returns (uint256)"]);
 /** Bond transactions the fake chain shows as `Funded` logs, by job id. */
 const bonds = new Map<string, { from: Address; tx: Hash }>();
@@ -57,8 +66,9 @@ const fundings = new Map<string, { block: bigint; amount: bigint }[]>();
 const withdrawn = new Map<Hash, { to: Address; amount: bigint; block: bigint }>();
 const TRANSFER = toEventSelector("Transfer(address,address,uint256)");
 const transferLog = (tx: Hash, w: { to: Address; amount: bigint; block: bigint }) => ({ address: USDG, topics: [TRANSFER, pad(DEEDS).toLowerCase(), pad(w.to).toLowerCase()], data: encodeAbiParameters([{ type: "uint256" }], [w.amount]), blockNumber: numberToHex(w.block), blockHash: `0x${"00".repeat(32)}`, transactionHash: tx, transactionIndex: "0x0", logIndex: "0x0", removed: false });
-/** The fake chain's head, and the time it stamps each block with: now, unless a test says otherwise. */
+/** The fake chain's head, the newest block no reorganisation changes, and the time it stamps each block with: now, unless a test says otherwise. */
 const HEAD = 0x40n;
+const SAFE = HEAD - 10n;
 let stampOf = (_block: bigint) => Math.floor(Date.now() / 1000);
 
 /** A chain that knows EIP-3009 authorizations in `used` and answers `getDeed` as paid; nothing else is mined. */
@@ -71,7 +81,7 @@ function fakeChain(used: Set<string>): Chains {
       if (method === "eth_blockNumber") return numberToHex(HEAD);
       if (method === "eth_getBlockByNumber") {
         const [tag] = params as [string];
-        const n = tag === "latest" ? HEAD : hexToBigInt(tag as Hex);
+        const n = tag === "latest" ? HEAD : tag === "safe" ? SAFE : hexToBigInt(tag as Hex);
         return { number: numberToHex(n), hash: keccak256(numberToHex(n)), timestamp: numberToHex(stampOf(n)), transactions: [] };
       }
       if (method === "eth_getLogs") {
@@ -98,6 +108,15 @@ function fakeChain(used: Set<string>): Chains {
         return shown.receipt(hash);
       }
       if (method === "eth_getTransactionCount") return numberToHex((params as [Address, string])[1] === "pending" ? pendingTxs : 0);
+      if (method === "eth_getTransactionByHash") {
+        const tx = unmined.get((params as [Hash])[0]);
+        if (!tx) return null;
+        return { hash: (params as [Hash])[0], from: tx.from, to: tx.to, nonce: numberToHex(tx.nonce), input: tx.input, value: "0x0", gas: numberToHex(tx.gas), maxFeePerGas: numberToHex(tx.maxFeePerGas), maxPriorityFeePerGas: numberToHex(tx.maxPriorityFeePerGas), type: "0x2", chainId: numberToHex(4663), accessList: [], blockHash: null, blockNumber: null, transactionIndex: null, v: "0x0", r: "0x1", s: "0x1", yParity: "0x0" };
+      }
+      if (method === "eth_sendRawTransaction") {
+        broadcast.push((params as [Hex])[0]);
+        return keccak256((params as [Hex])[0]);
+      }
       if (method === "eth_getBalance") return `0x${ethHeld.toString(16)}`;
       if (method === "eth_gasPrice") return "0x3b9aca00";
       if (method === "eth_estimateGas") return numberToHex(estimated);
@@ -109,9 +128,11 @@ function fakeChain(used: Set<string>): Chains {
           // A deed with `from` reads as it does only from that block on, and as open before it.
           const block = (params as [unknown, string | undefined])[1];
           const at = block && block.startsWith("0x") ? hexToBigInt(block as Hex) : HEAD;
-          const { from = 0n, ...set } = deeds.get(id) ?? { status: 2, ruling: 1, remainderBps: 10_000, balance: 0n };
+          const { from = 0n, opened = 0n, terms: set_terms = {}, ...set } = deeds.get(id) ?? { status: 2, ruling: 1, remainderBps: 10_000, balance: 0n };
+          // Before the block that opened it, the registry has no such deed.
+          if (at < opened) throw new RawContractError({ data: toFunctionSelector("UnknownDeed()") });
           const shown = at >= from ? set : { ...set, status: 2, ruling: 0, remainderBps: 0 };
-          const terms = { title: "", milestone: "", project: zeroAddress, projectKind: 0, asset: USDG, deadline: 0n, verifier: zeroAddress, backupVerifier: zeroAddress, appealPanel: zeroAddress, check: zeroAddress, checkData: "0x", refundTo: client, defaultRemainderBps: 0, refundCapBps: 0, allowPartial: false, verifierGrace: 0, backupGrace: 0, appealWindow: 0, panelWindow: 0, appealBond: 0n, verifierFee: 0n, refundExcluded: [] } as const;
+          const terms = { title: "", milestone: "", project: zeroAddress, projectKind: 0, asset: USDG, deadline: 0n, verifier: zeroAddress, backupVerifier: zeroAddress, appealPanel: zeroAddress, check: zeroAddress, checkData: "0x" as const, refundTo: client, defaultRemainderBps: 0, refundCapBps: 0, allowPartial: false, verifierGrace: 0, backupGrace: 0, appealWindow: 0, panelWindow: 0, appealBond: 0n, verifierFee: 0n, refundExcluded: [] as Address[], ...set_terms };
           return encodeFunctionResult({ abi: deedAbi, functionName: "getDeed", result: { creator: zeroAddress, ...shown, feeBps: 100, overturned: false, createdAt: 0n, ruledAt: 0n, appealedAt: 0n, settledAt: 0n, checkMetAt: 0n, windowEnd: 0n, ruledBy: client, appellant: zeroAddress, terms } });
         }
         const { args } = decodeFunctionData({ abi: authAbi, data });
@@ -163,7 +184,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -179,12 +200,16 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     products: () => [],
     hooks: extra.hooks,
     log: (m, level = "info") => logs.push(`${level} ${m}`),
-    settings: { ...workerSettings({}), workers: extra.workers ?? 4 },
+    settings: { ...workerSettings(extra.env ?? {}), workers: extra.workers ?? 4 },
     net: extra.net,
     vault: extra.vault,
+    cards: extra.cards,
     seatAllowance: extra.seatAllowance ?? (() => 0n),
     gas: extra.gas,
     ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
+    ...(extra.reportReadings === undefined ? {} : { reportReadings: extra.reportReadings }),
+    ...(extra.clock ? { clock: extra.clock } : {}),
+    ...(extra.reader ? { reader: extra.reader } : {}),
   });
   return { worker, logs };
 }
@@ -433,6 +458,288 @@ test("a job still unfunded when its run could no longer start is closed with not
   assert.equal(w.store.tasks.get(waiting)!.state, "awaiting_funds", "a job with time left keeps waiting");
   assert.deepEqual([w.store.tasks.get(lapsed)!.state, w.store.tasks.get(lapsed)!.outcome], ["refunded", "unfunded"], "a job settled at its default split while it waited is recorded, not skipped");
   assert.equal(w.books(w.agents.get("1")!.id).payments().length, 0, "no bond was ever locked");
+});
+
+/** A run that ends without a delivery, so its task fails. */
+const ending: Driver = { run: async () => ({ text: "", stop: "end_turn", refusal: null }) };
+/** A job on Shipped holding a 10 USDG price and a 1 USDG bond, as the SDK reads it at the latest block. */
+const holding = (now: number, over: Record<string, unknown> = {}) => ({ state: "in_progress", escrow: "11000000", amount: "10000000", workerBond: "1000000", reviewerFee: "250000", deadline: now + 86_400, refundableAt: now + 86_400 + 3_600, url: null, ...over });
+/** A deed settled by its agent's concede, read as settled from block `from` on and open before it. */
+const concededAt = (from: bigint, balance = 11_000_000n) => ({ status: 4, ruling: 5, remainderBps: 0, balance, from });
+/** Lets the next pass try a failed job's concede again now, as the wait it was given had run out. */
+const due_ = (w: World, id: string) => w.store.tasks.update(id, { next_at: 0 });
+
+test("a failed job's concede is tried again until it lands, a restart included, and the amount is told only once its block is final", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const tries: string[] = [];
+  let lands = false;
+  agentIn(w, "1", {
+    get: async () => holding(now),
+    concede: async (id: string, reason: string) => {
+      tries.push(`${id}: ${reason}`);
+      if (!lands) throw new CallsError("No RPC endpoint answered.", "rpc_unavailable");
+      // Mined at the head: a reorganisation could still take it back until the safe block passes it.
+      deeds.set(id, concededAt(HEAD));
+      return { id, tx: { hash: `0x${"c0".repeat(32)}` } };
+    },
+  });
+  const id = taskIn(w, "1", { product: "job", jobId: "41", deadline: now + 86_400, bond: 1_000_000n });
+  const first = workerIn(w, ending);
+  await first.worker.tick();
+  let task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.error, task.outcome, task.notice, task.attempts], ["failed", "The model stopped without delivering.", null, CONCEDING, 1], "told the desk is giving the job up, not that the money is back");
+  assert.ok(task.next_at > now, "tried again later, not on the next pass");
+  assert.ok(first.logs.some((l) => l.includes(`task ${id}: job 41 not given up yet (try 1): No RPC endpoint answered.`)));
+  await first.worker.tick();
+  assert.equal(tries.length, 1, "not before its time");
+
+  // The desk restarts; the new worker tries again and the concede is mined, in a block not final yet.
+  due_(w, id);
+  lands = true;
+  const second = workerIn(w, ending);
+  await second.worker.tick();
+  task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.outcome, task.notice], [null, SENT], "sent, and said to show as final shortly");
+  due_(w, id);
+  await second.worker.tick();
+  assert.deepEqual([tries.length, w.store.tasks.get(id)!.outcome], [2, null], "the latest block shows it given up: waited for, never sent again");
+
+  // The safe block reaches it: the outcome and the amount, from the job as it settled.
+  deeds.set("41", concededAt(SAFE - 1n));
+  due_(w, id);
+  await second.worker.tick();
+  task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.outcome, task.notice], ["conceded", "The job was given up on Shipped's job registry, which credited 11 USDG to your wallet there, your 10 USDG payment and the agent's 1 USDG bond; withdraw it from there."]);
+  await second.worker.tick();
+  assert.equal(tries.length, 2, "never conceded twice");
+  deeds.delete("41");
+});
+
+test("a concede a reorganisation took back is sent again, and the job stays on the list until the safe block shows it settled", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  let sent = 0;
+  agentIn(w, "1", { get: async () => holding(now), concede: async (id: string) => (sent++, { id, tx: { hash: `0x${"c1".repeat(32)}` } }) });
+  const id = taskIn(w, "1", { product: "job", jobId: "47", deadline: now + 86_400, bond: 1_000_000n });
+  // Opened at the head, so the safe block does not hold it yet.
+  deeds.set("47", { status: 2, ruling: 0, remainderBps: 0, balance: 11_000_000n, opened: HEAD });
+  const { worker } = workerIn(w, ending);
+  await worker.tick();
+  assert.deepEqual([sent, w.store.tasks.get(id)!.outcome, w.store.tasks.get(id)!.notice], [1, null, SENT], "a job younger than the safe block is given up all the same");
+  // Its block was reorganised away: neither the latest nor the safe block shows the job settled, and nothing is pending.
+  due_(w, id);
+  await worker.tick();
+  assert.deepEqual([sent, w.store.tasks.get(id)!.outcome], [2, null], "sent again, still not said to be credited");
+  deeds.set("47", concededAt(0n));
+  due_(w, id);
+  await worker.tick();
+  assert.equal(w.store.tasks.get(id)!.outcome, "conceded");
+  deeds.delete("47");
+});
+
+test("the amount a concede credited is read from the job as it settled, so a payment landing just before it is counted", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  // Read before the concede, the job held nothing; the client's 10 USDG landed in the same block as the concede.
+  agentIn(w, "1", { get: async () => holding(now, { state: "awaiting_funds", escrow: "0" }), concede: async (id: string) => (deeds.set(id, concededAt(0n, 10_000_000n)), { id, tx: { hash: `0x${"c2".repeat(32)}` } }) });
+  const id = taskIn(w, "1", { product: "job", jobId: "48", deadline: now + 86_400, bond: 1_000_000n });
+  const { worker } = workerIn(w, ending);
+  await worker.tick();
+  due_(w, id);
+  await worker.tick();
+  assert.equal(w.store.tasks.get(id)!.notice, "The job was given up on Shipped's job registry, which credited 10 USDG to your wallet there, your whole payment; withdraw it from there.");
+  deeds.delete("48");
+});
+
+test("while a transaction from the agent is pending no other concede is sent, and the wait counts toward the operator's alert", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  let sent = 0;
+  agentIn(w, "1", { get: async () => holding(now), concede: async (id: string) => (sent++, { id, tx: { hash: `0x${"c3".repeat(32)}` } }) });
+  const id = taskIn(w, "1", { product: "job", jobId: "49", deadline: now + 86_400, bond: 1_000_000n });
+  pendingTxs = 1;
+  try {
+    const { worker, logs } = workerIn(w, ending);
+    await worker.tick();
+    for (let i = 0; i < 2; i++) {
+      due_(w, id);
+      await worker.tick();
+    }
+    assert.equal(sent, 0, "one in flight at a time");
+    assert.ok(logs.some((l) => l.includes(`task ${id}: job 49 not given up yet (try 3): a transaction from the agent at nonce 0, not one this desk signed, is still pending, so no other is sent`)));
+    assert.equal(worker.jobAlerts().find((a) => a.kind === "concede_failing")?.key, `concede:${id}`);
+    pendingTxs = 0;
+    due_(w, id);
+    await worker.tick();
+    assert.deepEqual([sent, w.store.tasks.get(id)!.notice], [1, SENT]);
+  } finally {
+    pendingTxs = 0;
+  }
+});
+
+test("a concede still not through at the job's deadline tells the client, in plain words and from the registry's own figures, how else the money comes back and where", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  // The registry's terms for this job: a 909 bps default split and a 0.25 USDG reviewer's fee.
+  deeds.set("42", { status: 2, ruling: 0, remainderBps: 0, balance: 11_000_000n, terms: { defaultRemainderBps: 909, verifierFee: 250_000n } });
+  agentIn(w, "1", {
+    get: async () => holding(now, { state: "in_review", deadline: now - 60, refundableAt: now + 3 * 86_400, url: "https://app.shipped.bond/bonds/42" }),
+    concede: async () => {
+      throw new CallsError("The transaction was not mined.", "receipt_unknown");
+    },
+  });
+  // The desk's own terms name no split, so a notice read from them would say the whole job comes back at the default.
+  const id = taskIn(w, "1", { product: "job", jobId: "42", deadline: now - 60 });
+  const { worker } = workerIn(w, ending);
+  await worker.tick();
+  const told = w.store.tasks.get(id)!.notice!;
+  assert.equal(told, overdue({ held: 11_000_000n, deadline: now - 60, refundableAt: now + 3 * 86_400, reviewerFee: 250_000n, defaultBps: 909, page: "https://app.shipped.bond/bonds/42" }));
+  assert.equal(told, `The agent could not finish the job, and giving it up on Shipped's job registry had not gone through by the job's deadline, ${formatTime(now - 60)}. The desk keeps trying; when it goes through, the registry returns 11 USDG to you, everything the job holds. Until ${formatTime(now + 3 * 86_400)}, the job's reviewer can also reject it, which returns 10.75 USDG to you; after that, anyone can settle it at its default split, which returns 10.0001 USDG to you. Both are buttons on the job's page on Shipped, https://app.shipped.bond/bonds/42: Reject the work, for the reviewer's wallet, and Settle the job, for any wallet.`);
+  assert.doesNotMatch(told, /settleDefault/);
+  deeds.delete("42");
+});
+
+test("a job whose agent delivered keeps trying to send its report until the deadline, with the operator told from the first miss; then it is given up", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const conceded_: string[] = [];
+  agentIn(w, "1", { get: async () => holding(now), concede: async (jobId: string) => (conceded_.push(jobId), { id: jobId, tx: { hash: `0x${"c4".repeat(32)}` } }) });
+  const id = taskIn(w, "1", { product: "job", jobId: "43", deadline: now + 86_400, bond: 1_000_000n });
+  // The agent delivered, and building the report fails: its transcript has a damaged line before its last.
+  openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" }).deliver(id, { summary: "Done.", body: "# Result", stuck: [] } as never);
+  mkdirSync(join(w.dir, "transcripts"), { recursive: true });
+  writeFileSync(join(w.dir, "transcripts", `${id}.jsonl`), '{"type":"brief"\n{"type":"model","text":"x"}\n');
+  for (let i = 0; i < 4; i++) await workerIn(w, ending).worker.tick();
+  let task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.notice], ["working", finishing(now + 86_400)], "still the desk's to finish, and the client told so");
+  assert.deepEqual(conceded_, [], "nothing given up while the report can still go out");
+  const { worker } = workerIn(w, ending);
+  assert.equal(worker.jobAlerts().find((a) => a.kind === "delivery_stuck")?.key, `delivery:${id}`, "the operator is told from the first miss");
+
+  // The deadline passes with the report still not out: the job is given up, and the client told so.
+  const quote = w.store.quotes.get(task.quote_id)!;
+  w.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify({ ...JSON.parse(quote.terms), deadline: now - 1 }), quote.id);
+  await workerIn(w, ending).worker.tick();
+  task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.notice], ["failed", sent(true)]);
+  assert.doesNotMatch(task.notice!, /could not finish/, "the agent finished; the report is what did not go out");
+  assert.match(task.error!, /^The agent finished the work, but its report and evidence could not be sent before the job's deadline: /);
+  assert.deepEqual(conceded_, ["43"]);
+});
+
+test("a delivered job whose report goes out on a later try is delivered with the notice and the alert gone", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  agentIn(w, "1", { get: async () => holding(now) });
+  const id = taskIn(w, "1", { product: "job", jobId: "44", deadline: now + 86_400, bond: 1_000_000n });
+  openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" }).deliver(id, { summary: "Done.", body: "# Result", stuck: [] } as never);
+  // The enclave does not answer the first time the report is attested.
+  let down = true;
+  const enclave = { ...w.enclave, attest: async (data: Hex) => (down ? ((down = false), Promise.reject(new Error("The enclave did not answer."))) : w.enclave.attest(data)) };
+  const { worker } = workerIn(w, ending, { enclave: enclave as Enclave });
+  await worker.tick();
+  assert.deepEqual([w.store.tasks.get(id)!.state, w.store.tasks.get(id)!.notice], ["working", finishing(now + 86_400)]);
+  assert.equal(worker.jobAlerts().find((a) => a.kind === "delivery_stuck")?.key, `delivery:${id}`);
+  // The next try, on a worker whose wait has run out, as after a restart.
+  const next = workerIn(w, ending, { enclave: enclave as Enclave }).worker;
+  await next.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.notEqual(task.state, "working");
+  assert.equal(task.notice, null, "the client is not told the report is still to come");
+  assert.equal(next.jobAlerts().find((a) => a.kind === "delivery_stuck"), undefined);
+});
+
+test("a delivery whose evidence is still pending at the job's deadline stays delivered when it mines: the job is never given up", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const conceded_: string[] = [];
+  let mined = false;
+  const evidence: string[] = [];
+  agentIn(w, "1", {
+    get: async () => holding(now, { state: "in_review" }),
+    concede: async (jobId: string) => void conceded_.push(jobId),
+    // Sent before the deadline, and no receipt until after it.
+    evidence: async (jobId: string) => {
+      evidence.push(jobId);
+      if (!mined) throw new CallsError("The transaction was sent and no receipt came in time.", "receipt_unknown");
+      return { id: jobId, tx: { hash: `0x${"e1".repeat(32)}` } };
+    },
+  });
+  const id = taskIn(w, "1", { product: "job", jobId: "52", deadline: now + 86_400, bond: 1_000_000n });
+  openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" }).deliver(id, { summary: "Done.", body: "# Result", stuck: [] } as never);
+  pendingTxs = 1;
+  try {
+    await workerIn(w, ending).worker.tick();
+    assert.equal(w.store.tasks.get(id)!.state, "delivered");
+    // The deadline passes with the evidence still pending, on as many passes as a run is tried.
+    const quote = w.store.quotes.get(w.store.tasks.get(id)!.quote_id)!;
+    w.store.db.prepare("update quotes set terms = ? where id = ?").run(JSON.stringify({ ...JSON.parse(quote.terms), deadline: now - 1 }), quote.id);
+    for (let i = 0; i < 4; i++) await workerIn(w, ending).worker.tick();
+    mined = true;
+    pendingTxs = 0;
+    await workerIn(w, ending).worker.tick();
+  } finally {
+    pendingTxs = 0;
+  }
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.outcome, conceded_], ["delivered", null, []], "delivered work is never given up");
+  assert.ok(!task.notice || !/could not finish/.test(task.notice));
+  assert.ok(evidence.length >= 2, "the evidence was tried again until it went out");
+});
+
+test("a concede held up by the agent's stuck transaction names it, replaces it at the same nonce with a higher fee after ten minutes, at most three times", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  let sent_ = 0;
+  const agent = agentIn(w, "1", { get: async () => holding(now), concede: async (id: string) => (sent_++, { id, tx: { hash: `0x${"c5".repeat(32)}` } }) });
+  // Another task's evidence, at the agent's lowest unmined nonce, sent a minute ago.
+  const stuckTx: Hash = `0x${"5a".repeat(32)}`;
+  unmined.set(stuckTx, { from: agent.account.address, nonce: 0, to: DEEDS, input: "0x1234", gas: 90_000n, maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 0n });
+  const rows = [{ chain_id: 4663, tx: stuckTx, wallet: agent.account.address.toLowerCase(), nonce: 0, purpose: "evidence", task_id: "t-other", agent_id: "1", state: "sent", at: now - 60 }];
+  // The gas book, as the meter fills it: every version the desk signs at the nonce is booked as it is signed.
+  const gas = { settled: () => {}, versions: () => [...rows, ...broadcast.map((raw) => ({ ...rows[0]!, tx: keccak256(raw), at: Math.floor(Date.now() / 1000) }))] } as never;
+  const id = taskIn(w, "1", { product: "job", jobId: "53", deadline: now + 86_400, bond: 1_000_000n });
+  pendingTxs = 1;
+  broadcast.length = 0;
+  try {
+    const { worker, logs } = workerIn(w, ending, { gas });
+    await worker.tick();
+    assert.ok(logs.some((l) => l.includes(`task ${id}: job 53 not given up yet (try 1): transaction ${stuckTx} at nonce 0, an evidence send for task t-other, has waited 1 minute unmined, so no other is sent`)));
+    assert.equal(broadcast.length, 0, "not replaced before it has waited ten minutes");
+
+    rows[0]!.at = now - 700;
+    for (let i = 0; i < 2; i++) {
+      due_(w, id);
+      await worker.tick();
+    }
+    assert.equal(broadcast.length, 1, "replaced once its newest version had waited ten minutes, and not again at once");
+    const replaced = parseTransaction(broadcast[0]!);
+    assert.deepEqual([replaced.nonce, replaced.to && getAddress(replaced.to), replaced.data, replaced.maxFeePerGas], [0, DEEDS, "0x1234", 1_250_000_001n], "the same transaction at the same nonce, a quarter more in fees");
+    const alert = worker.jobAlerts().find((a) => a.kind === "concede_failing")!;
+    assert.match(alert.detail, new RegExp(`waits on the agent's transaction at nonce 0, an evidence send for task t-other, ${keccak256(broadcast[0]!)}, unmined for 12 minutes`), "named by its newest version");
+    assert.match(alert.detail, /at most 3 times \(1 so far\)/);
+
+    // Three replacements on, none mined: the desk stops raising the fee, and says so.
+    for (let n = 1; n <= 2; n++) rows.push({ ...rows[0]!, tx: `0x${String(n).repeat(64)}`, at: now - 700 });
+    broadcast.length = 0;
+    rows.push({ ...rows[0]!, tx: `0x${"3".repeat(64)}`, at: now - 700 });
+    due_(w, id);
+    await worker.tick();
+    assert.equal(broadcast.length, 0);
+    assert.match(worker.jobAlerts().find((a) => a.kind === "concede_failing")!.detail, /has replaced it 3 times, each with a quarter more in fees, and raises it no further/);
+    assert.equal(sent_, 0, "no concede while it waits");
+  } finally {
+    pendingTxs = 0;
+    unmined.clear();
+  }
+});
+
+test("the client is told the amount a concede credited, and nothing moved when the job held nothing", () => {
+  assert.equal(conceded(11_000_000n, 10_000_000n, 1_000_000n), "The job was given up on Shipped's job registry, which credited 11 USDG to your wallet there, your 10 USDG payment and the agent's 1 USDG bond; withdraw it from there.");
+  assert.equal(conceded(10_000_000n, 10_000_000n, 1_000_000n), "The job was given up on Shipped's job registry, which credited 10 USDG to your wallet there, your whole payment; withdraw it from there.");
+  assert.equal(conceded(12_000_000n, 10_000_000n, 1_000_000n), "The job was given up on Shipped's job registry, which credited 12 USDG to your wallet there, everything the job held; withdraw it from there.");
+  assert.equal(conceded(0n, 10_000_000n, 1_000_000n), "The job was given up on Shipped's job registry before anything was paid into it, so nothing moved.");
 });
 
 test("a pass waits for at most four of one agent's closings however many are due, and the next passes take the rest", async () => {
@@ -1138,6 +1445,52 @@ test("a restart between turns resumes the conversation, and the usage of every t
   assert.equal(worker.usageForAgent("1", 0).turns, 2);
 });
 
+test("a turn whose usage cannot be metered fails the run with a plain reason, metered at a bound on what its request could use", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  const odd = stub([{ ...use("toolu_note", "notes_write", { name: "plan", text: "step one" }), usage: { input_tokens: 1_000, output_tokens: -200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }]);
+  const { worker } = workerIn(w, odd.driver);
+  await worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "failed");
+  assert.equal(task.error, "The run stopped because the model service reported usage the desk could not measure. Nothing was delivered.");
+  assert.equal(odd.requests.length, 1, "no turn after it");
+  // A commissioned run has no server tools: one step and the compaction step, each reading the compaction trigger
+  // (more than the request's bytes) and writing all of max_tokens.
+  const output = odd.requests[0]!.max_tokens;
+  const usage = worker.usageFor(id);
+  assert.deepEqual([usage.turns, usage.input, usage.cacheRead, usage.output, usage.costNanos], [1, 2 * 150_000, 0, 2 * output, 2 * (150_000 * 16 + output * 40) * 1000]);
+});
+
+test("the reason a client reads for a run stopped on usage the desk could not count leaves the money to where each product says it", () => {
+  const measured = "The run stopped because the model service reported usage the desk could not measure.";
+  const saved = "The run stopped because the desk could not read its own record of what the run had used.";
+  // A paid run: the desk adds its refund line, with the amount and the wallet it goes back to. A job: its notice says
+  // where giving it up stands. A seat's message: nothing is refunded, and a turn charged at an estimate is not billed.
+  assert.equal(unmeasured({ product: "run", parent: null }, "unmetered"), `${measured} Nothing was delivered.`);
+  assert.equal(unmeasured({ product: "job", parent: null }, "unmetered"), `${measured} Nothing was delivered.`);
+  assert.equal(unmeasured({ product: "seat", parent: "seat-task" }, "unmetered"), `${measured} Nothing was delivered, and the usage it could not measure is not billed to your seat.`);
+  for (const task of [{ product: "run" as const, parent: null }, { product: "job" as const, parent: null }, { product: "seat" as const, parent: "seat-task" }]) assert.equal(unmeasured(task, "unreadable"), `${saved} Nothing was delivered.`, `${task.product}: no estimate was charged`);
+});
+
+test("a job stopped on usage the desk could not measure is given up, and its client is told so by the job's notice", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const conceded_: string[] = [];
+  agentIn(w, "1", { get: async () => holding(now), concede: async (jobId: string) => (conceded_.push(jobId), deeds.set(jobId, concededAt(0n))) });
+  const id = taskIn(w, "1", { product: "job", jobId: "46", deadline: now + 86_400, bond: 1_000_000n });
+  const odd = stub([{ ...use("toolu_note", "notes_write", { name: "plan", text: "step one" }), usage: { input_tokens: 1_000, output_tokens: -200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }]);
+  const { worker } = workerIn(w, odd.driver);
+  await worker.tick();
+  due_(w, id);
+  await worker.tick();
+  deeds.delete("46");
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.error, task.outcome, task.notice], ["failed", unmeasured(task, "unmetered"), "conceded", conceded(11_000_000n, 10_000_000n, 1_000_000n)]);
+  assert.deepEqual(conceded_, ["46"]);
+});
+
 test("a restart in the middle of a payment tells the model what the chain says, and never pays again", async () => {
   const w = await world();
   agentIn(w, "1");
@@ -1237,14 +1590,18 @@ test("evidence that failed to post after the report is posted on the next pass, 
 test("no delivery fails the task, and a job is conceded once", async () => {
   const w = await world();
   const conceded: string[] = [];
-  agentIn(w, "1", { concede: async (jobId: string) => void conceded.push(jobId) });
+  // The registry is read before a concede is sent, so a job it already shows settled is never conceded again; this one
+  // is final at once.
+  agentIn(w, "1", { get: async () => holding(Math.floor(Date.now() / 1000)), concede: async (jobId: string) => (conceded.push(jobId), deeds.set(jobId, concededAt(0n))) });
   const job = taskIn(w, "1", { product: "job", jobId: "5", deadline: Math.floor(Date.now() / 1000) + 86_400 });
   const run = taskIn(w, "1");
   const failed: string[] = [];
   const idle: Driver = { run: async () => ({ text: "", stop: "end_turn", refusal: null }) };
   const { worker } = workerIn(w, idle, { hooks: { failed: async (t, reason) => void failed.push(`${t.id}:${reason}`) } });
   await worker.tick();
+  due_(w, job);
   await worker.tick();
+  deeds.delete("5");
   assert.deepEqual([w.store.tasks.get(job)!.state, w.store.tasks.get(run)!.state], ["failed", "failed"]);
   assert.deepEqual(conceded, ["5"]);
   assert.equal(w.store.tasks.get(job)!.outcome, "conceded", "a concede is recorded as one, not as a rejection");
@@ -1255,10 +1612,104 @@ test("no delivery fails the task, and a job is conceded once", async () => {
   assert.match(last, /"type":"end".*"stop":"failed"|"stop":"failed".*"type":"end"/);
 });
 
+test("a run's stored readings are deleted once its report is built", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  const runs = openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" });
+  runs.startReading(id, deliveryHash({ summary: "earlier" }));
+  assert.equal(runs.readings(id), 1);
+  await workerIn(w, { run: async (run) => (await deliverIn(run), { text: "", stop: "delivered", refusal: null }) }, { checkReports: false }).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.equal(runs.readings(id), 0);
+});
+
+test("a commissioned run whose report is checked is told to wrap up earlier, by the time its checks take", async () => {
+  const wrapUp = async (product: "run" | "job", extra: { checkReports?: boolean; reportReadings?: number } = {}) => {
+    const w = await world();
+    agentIn(w, "1");
+    taskIn(w, "1", product === "job" ? { product, jobId: "8", deadline: Math.floor(Date.now() / 1000) + 86_400 } : { product });
+    let limits: RunLimits | undefined;
+    await workerIn(w, { run: async (run) => ((limits = run.limits), { text: "", stop: "aborted", refusal: null }) }, extra).worker.tick();
+    return limits!.wrapUpAt - Math.floor(limits!.startedAt + (limits!.cutoff - limits!.startedAt) * 0.8);
+  };
+  assert.equal(await wrapUp("run"), -120, "one rewrite turn");
+  assert.equal(await wrapUp("run", { reportReadings: 2 }), -420, "and two readings at their limit");
+  assert.equal(await wrapUp("run", { checkReports: false }), 0, "a report nothing checks keeps the usual wrap-up");
+  assert.equal(await wrapUp("job", { reportReadings: 2 }), 0, "a job's report goes to its reviewer, unchecked");
+});
+
+test("a report first delivered too late to be rewritten and checked again is taken at once, as a second attempt is", async () => {
+  const unbacked = { summary: "GET https://docs.product.test/pricing answered 200 with the price.", body: "# Steps", stuck: [] };
+  // The model ignores the wrap-up and first delivers some seconds before the cutoff; the report does not hold.
+  const deliverAt = async (beforeCutoff: number) => {
+    const w = await world();
+    agentIn(w, "1");
+    const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+    let t = 1_800_000_000;
+    const errors: string[] = [];
+    const driver: Driver = {
+      async run(run) {
+        t = run.limits!.cutoff - beforeCutoff;
+        try {
+          await run.tools.find((x) => x.name === "deliver")!.run(unbacked as never, { id: "toolu_late" });
+        } catch (error) {
+          errors.push((error as { code?: string }).code ?? "failed");
+        }
+        return { text: "", stop: errors.length ? "deadline" : "delivered", refusal: null };
+      },
+    };
+    await workerIn(w, driver, { clock: () => t }).worker.tick();
+    return { state: w.store.tasks.get(id)!.state, errors };
+  };
+  assert.deepEqual(await deliverAt(90), { state: "delivered", errors: [] }, "90 s before the cutoff there is no time for a rewrite: taken, its problems listed beside it");
+  assert.deepEqual((await deliverAt(181)).errors, ["report_not_backed"], "with a rewrite's time and the margin left, it goes back once");
+});
+
+test("a report written on the final call to deliver still gets its one send-back, with readings off and with two", async () => {
+  const unbacked = { summary: "GET https://docs.product.test/pricing answered 200 with the price.", body: "# Steps", stuck: [] };
+  const onTheNotice = async (reportReadings: number) => {
+    const w = await world();
+    agentIn(w, "1");
+    taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+    let t = 1_800_000_000;
+    const errors: string[] = [];
+    const driver: Driver = {
+      async run(run) {
+        // The final call to deliver comes, and the report takes 100 seconds to write.
+        t = run.limits!.finalAt! + 100;
+        try {
+          await run.tools.find((x) => x.name === "deliver")!.run(unbacked as never, { id: "toolu_final" });
+        } catch (error) {
+          errors.push((error as { code?: string }).code ?? "failed");
+        }
+        return { text: "", stop: "aborted", refusal: null };
+      },
+    };
+    await workerIn(w, driver, { clock: () => t, reportReadings }).worker.tick();
+    return errors;
+  };
+  assert.deepEqual(await onTheNotice(0), ["report_not_backed"]);
+  assert.deepEqual(await onTheNotice(2), ["report_not_backed"]);
+});
+
+test("with report checks on, the longest run leaves the least work and the checks' time, and a run that would start with less is not started", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  assert.throws(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_TASK_MAX_SECONDS: "400" } }), /SA_TASK_MAX_SECONDS is 400, and with report checks on a commissioned run needs at least 420: 300 seconds to work and 120 to check its report before it is taken\./);
+  assert.doesNotThrow(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_TASK_MAX_SECONDS: "400" }, checkReports: false }));
+  const t = 1_800_000_000;
+  const late = taskIn(w, "1", { product: "run", deadline: t + 900 + 400 });
+  let called = 0;
+  await workerIn(w, { run: async () => (called++, { text: "", stop: "aborted", refusal: null }) }, { clock: () => t }).worker.tick();
+  assert.equal(called, 0);
+  assert.match(w.store.tasks.get(late)!.error ?? "", /could not start with the 7 minutes it needs before its deadline: 5 to work and 2 to check its report/);
+});
+
 test("a job whose cutoff has passed is given up without calling the model", async () => {
   const w = await world();
   const conceded: string[] = [];
-  agentIn(w, "1", { concede: async (jobId: string) => void conceded.push(jobId) });
+  agentIn(w, "1", { get: async () => holding(Math.floor(Date.now() / 1000)), concede: async (jobId: string) => void conceded.push(jobId) });
   const id = taskIn(w, "1", { product: "job", jobId: "6", deadline: Math.floor(Date.now() / 1000) + 300 });
   let called = 0;
   const { worker } = workerIn(w, { run: async () => (called++, { text: "", stop: "end_turn", refusal: null }) });
@@ -1318,7 +1769,7 @@ test("a transcript whose last line a crash cut short is cut back to its last who
 test("a task whose transcript is damaged before its last line still concedes its job and refunds its run when it fails", async () => {
   const w = await world();
   const conceded: string[] = [];
-  agentIn(w, "1", { concede: async (jobId: string) => void conceded.push(jobId) });
+  agentIn(w, "1", { get: async () => holding(Math.floor(Date.now() / 1000)), concede: async (jobId: string) => void conceded.push(jobId) });
   agentIn(w, "2");
   const job = taskIn(w, "1", { product: "job", jobId: "5", deadline: Math.floor(Date.now() / 1000) + 86_400 });
   const run = taskIn(w, "2");
@@ -1392,6 +1843,306 @@ test("a commissioned run reads only through its recorded tool, while a job keeps
   await workerIn(v, job.driver).worker.tick();
   assert.equal(job.runs[0]?.research, true);
 });
+
+test("with SA_RUN_REPORT, a commissioned run delivers findings and the desk writes the rest of its report from the record", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  const seen: { prompt?: string; schema?: string; asks?: Run["asks"]; outside?: string } = {};
+  const driver: Driver = {
+    async run(run) {
+      const deliver = run.tools.find((t) => t.name === "deliver")!;
+      Object.assign(seen, { prompt: run.prompt, schema: JSON.stringify(deliver.input.shape), asks: run.asks });
+      const page = { request: 1, status: 200, contentType: "text/html", body: "<html><title>Start</title><p>Call /v1/quote.</p></html>", truncated: false };
+      const quote = { request: 2, error: "waiting_for_funds", detail: "Your wallet holds 0 USDC.", asked: ["0.05 USDC on Base"], declined: { kind: "funds", amount: "0.05 USDC", chain: "Base", held: "0 USDC" }, answer: { status: 402, contentType: "application/json", body: "{}" } };
+      for (const [n, url, ok, output] of [[1, "https://docs.product.test/start", true, page], [2, "https://api.product.test/v1/quote", false, quote]] as const) {
+        run.transcript.add({ type: "tool_call", id: `toolu_r${n}`, name: "http_request", input: { url, purpose: "Use the product" } });
+        run.transcript.add({ type: "tool_result", id: `toolu_r${n}`, name: "http_request", ok, output });
+      }
+      const report = { summary: "The start page names the quote endpoint, and the quote asks for a payment first.", result: { reached: "no", requests: [] }, stops: [{ request: 2 }], findings: [{ title: "The start page gives no price for a quote", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [{ request: 1, text: "Call /v1/quote." }], detour: false, guess: false }] };
+      const refused = await invoke(deliver, { ...report, stops: [{ request: 9 }] }, run.transcript, "toolu_d0");
+      seen.outside = (refused.output as { error?: string }).error;
+      await invoke(deliver, report, run.transcript, "toolu_d1");
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { env: { SA_RUN_REPORT: "1", SA_DEV: "1" } }).worker.tick();
+  assert.equal(seen.prompt?.startsWith(runReportPrompt("https://docs.product.test/start")), true);
+  assert.match(seen.schema!, /"findings"/);
+  assert.match(seen.asks!.final, /the summary, the result, where the run stopped and your findings so far/);
+  assert.equal(seen.outside, "outside_record", "a request the record does not hold is refused, and is not the one send-back");
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  const { deliverable, transcript } = JSON.parse(task.report!) as { deliverable: { summary: string; body: string; stuck: string[]; payments: never[]; run: RunPart }; transcript: never[] };
+  assert.equal(deliverable.run.stops[0]!.why, "funds");
+  assert.match(deliverable.body, /^## Where the run stopped\n\nRequest 2, GET `https:\/\/api\.product\.test\/v1\/quote`, answered 402, asking 0\.05 USDC on Base\. The paying wallet held no funds on Base, so this run did not pay\./);
+  assert.match(deliverable.body, /## Findings\n\n1\. \*\*The start page gives no price for a quote\.\*\*/);
+  assert.deepEqual(deliverable.run.check, { sentBack: false, code: "passed", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports", coverage: "none" }, summary: "written" });
+  assert.deepEqual(checkRun(deliverable, transcript), [], "the client re-renders the desk's parts from the work log and finds them the same");
+});
+
+test("with SA_RUN_REPORT off, a run is given main's prompt and deliver and delivers main's deliverable, as stored", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  let seen: { prompt: string; description: string; schema: unknown } | null = null;
+  const driver: Driver = {
+    async run(run) {
+      const deliver = run.tools.find((t) => t.name === "deliver")!;
+      seen = { prompt: run.prompt.replace(/cut off at \S+;/, "cut off at …;"), description: deliver.description, schema: z.toJSONSchema(deliver.input, { io: "input" }) };
+      await invoke(deliver, { summary: "The start page loads, and nothing else was tried.", body: "# Result\n\nThe start page loads.", stuck: [] }, run.transcript, "toolu_off");
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  await workerIn(w, driver).worker.tick();
+  const { deliverable } = JSON.parse(w.store.tasks.get(id)!.report!) as { deliverable: Record<string, unknown> & { heading: string } };
+  const today = { ...seen!, deliverable: { ...deliverable, taskId: "…", agentWallet: "…", client: "…", termsHash: "…", transcriptHead: "…", ledgerHead: "…", deliveredAt: 0, heading: deliverable.heading.replace(/ on .*\.$/, " on ….") } };
+  // Made from main before this form existed: what a run is given and delivers with the setting off never changes.
+  assert.deepEqual(today, JSON.parse(readFileSync(new URL("./fixtures/run-report-off.json", import.meta.url), "utf8")));
+});
+
+test("a run resumed keeps the deliver its first turn was given, only a checked run report delivers findings, and the desk does not start with them outside development", async () => {
+  const state = (tools: { name: string; input_schema: unknown }[]) => ({ request: { system: "", tools, mcp: [] } }) as unknown as RunState;
+  const findings = state([{ name: "deliver", input_schema: { properties: { findings: {} } } }]);
+  assert.equal(frozenFindings(findings), true);
+  assert.equal(frozenFindings(state([{ name: "deliver", input_schema: { properties: { body: {} } } }])), false);
+  assert.equal(frozenFindings(null), null, "nothing frozen yet: the setting decides");
+  assert.equal(findingsForm(true, null, true), true);
+  assert.equal(findingsForm(true, findings, false), true, "resumed in the form it started with");
+  assert.equal(findingsForm(false, findings, true), false, "a job or a seat whose own deliver mentions findings is not a run report");
+  assert.throws(() => workerSettings({ SA_RUN_REPORT: "yes" }), /SA_RUN_REPORT is 1 or 0/);
+  assert.equal(workerSettings({}).runReport, false);
+  const w = await world();
+  assert.throws(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_RUN_REPORT: "1" } }), /SA_RUN_REPORT is 1 and SA_REPORT_READING is 0: a findings report's prompt says every sentence is checked against the record, which takes the reading\./);
+  assert.doesNotThrow(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1" }, reader: readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } })) }), "with the reading, every sentence of the prompt holds");
+  assert.throws(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_REPORT_READING: "1" } }), /SA_REPORT_READING is 1, and the desk has no model to read reports with\./);
+});
+
+/** A findings report that cites requests the record does not hold and gives a `body` the run's report does not take. */
+const offForm = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "no", requests: [] }, stops: [{ request: 9 }], findings: [{ title: "The start page gives no price for a quote", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1, 7], support: [], detour: false, guess: false }, { title: "A finding about nothing", text: "It cites only what the record does not hold.", requests: [8], support: [], detour: false, guess: false }], body: "# My own report\n\nEverything I found, with sk_live_abcdefgh1234 in it." };
+const readStart = (run: Parameters<Driver["run"]>[0]) => {
+  run.transcript.add({ type: "tool_call", id: "toolu_r1", name: "http_request", input: { url: "https://docs.product.test/start", purpose: "Read" } });
+  run.transcript.add({ type: "tool_result", id: "toolu_r1", name: "http_request", ok: true, output: { request: 1, status: 200, contentType: "text/html", body: "<title>Start</title><p>Call /v1/quote.</p>", truncated: false } });
+};
+type Taken = { summary: string; body: string; run: RunPart };
+
+/**
+ * A findings report delivered once, `after` seconds from the final call to deliver (before it when negative); from that
+ * call on, the run is in its final turns, as the model's loop puts it.
+ */
+async function deliverFindings(after: number, report: Record<string, unknown> = offForm) {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  let t = 1_800_000_000;
+  const errors: string[] = [];
+  const driver: Driver = {
+    async run(run) {
+      readStart(run);
+      t = run.limits!.finalAt! + after;
+      if (after >= 0) run.onState?.({ notices: ["final"] } as unknown as RunState);
+      const out = await invoke(run.tools.find((x) => x.name === "deliver")!, report, run.transcript, "toolu_d");
+      if (!out.ok) errors.push((out.output as { error: string; detail: string }).detail);
+      return { text: "", stop: errors.length ? "aborted" : "delivered", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { clock: () => t, env: { SA_RUN_REPORT: "1", SA_DEV: "1" } }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  return { errors, task, report: task.report ? (JSON.parse(task.report) as { deliverable: Taken }).deliverable : null };
+}
+
+/** A reader that answers each reading with `reply`, or fails as it does; `calls` keeps what it was asked. */
+function readerOf(reply: () => Reading, calls: unknown[] = []): MessagesApi {
+  return {
+    stream(params) {
+      calls.push(params);
+      return {
+        finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "tool_use", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, content: [{ type: "tool_use", id: "toolu_read", name: "verdicts", input: reply() }], usage: { input_tokens: 18_000, output_tokens: 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }) as unknown as BetaMessage,
+      };
+    },
+  };
+}
+
+/** A findings report delivered up to twice with the reading on, `before` seconds before the cutoff. */
+async function readAndDeliver(reader: MessagesApi, report: Record<string, unknown>, { before = 1_200, times = 2 }: { before?: number; times?: number } = {}) {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  let t = 1_800_000_000;
+  const outs: { ok: boolean; output: unknown }[] = [];
+  const driver: Driver = {
+    async run(run) {
+      readStart(run);
+      t = run.limits!.cutoff - before;
+      for (let i = 0; i < times && !outs.some((o) => o.ok); i += 1) outs.push(await invoke(run.tools.find((x) => x.name === "deliver")!, report, run.transcript, `toolu_d${i}`));
+      return { text: "", stop: outs.some((o) => o.ok) ? "delivered" : "aborted", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { clock: () => t, env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1" }, reader }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  return { w, id, outs, task, report: task.report ? (JSON.parse(task.report) as { deliverable: Taken }).deliverable : null };
+}
+
+const backed = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "partly", requests: [1] }, stops: [{ request: 1, finding: 1 }], findings: [{ title: "The start page names the quote endpoint", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false }] };
+
+test("a reading's problems go back with the code rules' once; the same delivery reuses its stored reading; what still does not hold is left out with why", async () => {
+  const calls: unknown[] = [];
+  const notFound = (): Reading => ({ statements: [{ part: "finding 1", statement: "The Start page says nothing more about the quote endpoint.", sentence: "The Start page says Call /v1/quote and nothing more about it.", verdict: "not_found", request: null, passage: null, why: null }], parts: [], result: { matches: true, why: null } });
+  const { w, id, outs, report } = await readAndDeliver(readerOf(notFound, calls), backed);
+  assert.deepEqual(outs.map((o) => o.ok), [false, true]);
+  assert.match((outs[0]!.output as { detail: string }).detail, /^The report was not taken yet: 1 thing in it/);
+  assert.deepEqual((outs[0]!.output as { problems: { part: string; problem: string }[] }).problems, [{ part: "finding 1", problem: 'finding 1: "The Start page says nothing more about the quote endpoint.". Nothing in requests 1 shows it.' }]);
+  assert.equal(calls.length, 1, "the same delivery again reads from the store");
+  assert.deepEqual(report!.run.findings, []);
+  assert.deepEqual(report!.run.withheld.map((x) => x.why), ['A reading found nothing in requests 1 that shows "The Start page says nothing more about the quote endpoint.". Nothing else in it was left to stand.'], "its one sentence went, so the finding goes whole and is listed");
+  assert.deepEqual(report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "found", why: null, coverage: "full" });
+  assert.equal(report!.run.check.code, "passed", "the code rules found nothing; the reading did");
+  const usage = openUsage(w.store.db);
+  assert.deepEqual(usage.checkUsageFor(id).map((u) => [u.reading, u.input, u.output, u.estimated]), [[1, 18_000, 900, 0]], "metered apart");
+  assert.equal(usage.usageFor(id).turns, 0, "not one of the run's own turns, so none of its ceilings count it");
+});
+
+test("the client's notice counts the sentences a reading left out, and the findings they came from", async () => {
+  const twoSentences = { ...backed, findings: [{ ...backed.findings[0]!, text: "The Start page says Call /v1/quote. Its body names no price for a quote." }] };
+  const unsupported = (): Reading => ({ statements: [{ part: "finding 1", statement: "The body names no price.", sentence: "Its body names no price for a quote.", verdict: "not_found", request: null, passage: null, why: null }], parts: [], result: { matches: true, why: null } });
+  const { task, report } = await readAndDeliver(readerOf(unsupported), twoSentences);
+  assert.deepEqual([report!.run.stops[0]!.finding?.text, report!.run.withheld], ["The Start page says Call /v1/quote.", []], "the stop keeps its finding, less the sentence");
+  assert.equal(task.notice, "The report was delivered. The desk left out 1 sentence from 1 finding; each is listed with its reason.");
+});
+
+test("a reading that cannot run leaves the code rules to decide and says why, never holding up the delivery", async () => {
+  const unreachable = await readAndDeliver(readerOf(() => { throw new Error("connection refused"); }), backed, { times: 1 });
+  assert.deepEqual(unreachable.outs.map((o) => o.ok), [true]);
+  assert.deepEqual(unreachable.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "not_run", why: "the model could not be reached", coverage: "none" });
+  const estimated = openUsage(unreachable.w.store.db).checkUsageFor(unreachable.id);
+  assert.deepEqual(estimated.map((u) => u.estimated), [1], "a reading that left no counts is metered at its cap, as an estimate");
+  assert.ok(estimated[0]!.costNanos > 0);
+  const calls: unknown[] = [];
+  const late = await readAndDeliver(readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } }), calls), backed, { before: 80, times: 1 });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(late.report!.run.check.reading, { readings: 0, model: null, outcome: "not_run", why: "too little time was left before the cutoff", coverage: "none" });
+  const clean = await readAndDeliver(readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } })), backed, { times: 1 });
+  assert.deepEqual(clean.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" });
+});
+
+test("a reading cut by its output cap is read again in halves within its time, and the report says whether it was read in full or in part", async () => {
+  const two = { ...backed, findings: [...backed.findings, { title: "The start page has a plain title", text: "The Start page is titled Start and holds one paragraph.", requests: [1], support: [], detour: false, guess: false }] };
+  const replies = (halves: ("ok" | "cut")[]): MessagesApi => {
+    let n = 0;
+    return {
+      stream() {
+        const kind = n++ === 0 ? "cut" : (halves.shift() ?? "ok");
+        const usage = { input_tokens: 9_000, output_tokens: kind === "cut" ? 8_000 : 400, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null };
+        return { finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: kind === "cut" ? "max_tokens" : "tool_use", stop_sequence: null, content: kind === "cut" ? [] : [{ type: "tool_use", id: "t", name: "verdicts", input: { statements: [], parts: [], result: { matches: true, why: null } } }], usage }) as unknown as BetaMessage };
+      },
+    };
+  };
+  const full = await readAndDeliver(replies(["ok", "ok"]), two, { times: 1 });
+  assert.deepEqual(full.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" });
+  assert.deepEqual(openUsage(full.w.store.db).checkUsageFor(full.id).map((u) => [u.input, u.output]), [[27_000, 8_800]], "the three calls metered as one reading");
+  const part = await readAndDeliver(replies(["ok", "cut"]), two, { times: 1 });
+  assert.deepEqual(part.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: "only part of the report could be read", coverage: "part" });
+});
+
+test("the reading's settings: a model the price table lists, and what wider claims do after the send-back", () => {
+  assert.throws(() => workerSettings({ SA_REPORT_READING_MODEL: "claude-unknown-9" }), /SA_REPORT_READING_MODEL names claude-unknown-9, which the desk's price table does not list/);
+  assert.throws(() => workerSettings({ SA_REPORT_READING_WIDER: "drop" }), /SA_REPORT_READING_WIDER is send_back or leave_out/);
+  assert.throws(() => workerSettings({ SA_REPORT_READING_INPUT: "120000" }), /SA_REPORT_READING_INPUT is a whole number from 20000 to 80000/);
+  assert.equal(workerSettings({}).reading.wider, "send_back");
+});
+
+test("from the final call to deliver, a findings report that does not keep to its form is taken, with what was dropped said for the client", async () => {
+  const early = await deliverFindings(-600);
+  assert.equal(early.errors.length, 1);
+  assert.match(early.errors[0]!, /A run's deliver takes summary, result, stops, findings and nothing else; "body" is not among them/, "today's form is refused, naming the fields");
+  assert.match(early.errors[0]!, /Request 7 is not in the record/);
+  const late = await deliverFindings(10);
+  assert.deepEqual(late.errors, []);
+  assert.equal(late.task.state, "delivered");
+  const { run } = late.report!;
+  assert.deepEqual(run.findings.map((f) => [f.title, f.requests]), [["The start page gives no price for a quote", [1]]]);
+  assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["A finding about nothing", "It cites no request the record holds."]], "a finding left with no citation is kept whole for the client");
+  assert.deepEqual(run.stops, [], "the stop at a request the record does not hold is dropped, and the record gives none: its one request answered");
+  assert.deepEqual(run.result, { reached: "no", requests: [] });
+  assert.equal(run.unrendered, "body:\n# My own report\n\nEverything I found, with [masked] in it.", "the body the run wrote is kept for the client masked and as given, never rendered");
+  assert.ok(!late.report!.body.includes("My own report"));
+  assert.ok(run.dropped!.some((d) => /Finding 1 cited request 7, which the record does not hold/.test(d)));
+  assert.ok(run.dropped!.some((d) => /The field "body" is not part of a run's report; its text is kept for the client/.test(d)));
+});
+
+test("a report taken at the end of the run is shortened only between sentences, counted in code points, and its summary gives way to the desk's when none of it fits", async () => {
+  const sentences = [
+    "Authentication prerequisites appear before any explanation of quotation pricing.",
+    "Subscription management instructions precede the quotation endpoint's description.",
+    "Organisational onboarding requirements dominate the introductory paragraphs.",
+    "Credential provisioning procedures reference administrative dashboards repeatedly.",
+    "Environment configuration variables receive considerable documentation attention.",
+    "Webhook registration walkthroughs outnumber transactional integration examples.",
+    "Localisation considerations remain unaddressed throughout onboarding materials.",
+    "Sandbox experimentation recommendations accompany production deployment guidance.",
+    "Troubleshooting recommendations concentrate on authentication misconfiguration.",
+    "Versioning compatibility explanations reference deprecated integration libraries.",
+    "Pagination conventions receive comprehensive treatment within reference materials.",
+  ].join(" ");
+  const long = `${sentences} But the quotation endpoint states its price once somebody calls it.`;
+  const finding = (over: Record<string, unknown>) => ({ title: "The start page gives no price for a quote", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false, ...over });
+  const smiles = `${"\u{1F600}".repeat(450)}.`;
+  const opening = "The quotation endpoint demands a payment before revealing anything, and newcomers reaching it meet considerable friction, because the onboarding narrative concentrates elsewhere while pricing information materialises solely inside answers that follow settlement, leaving prospective integrators uncertain about expenditure until they commit funds to a first call.";
+  const cut = await deliverFindings(130, { ...offForm, body: undefined, summary: `${opening} Everything else on the start page reads clearly for newcomers.`, findings: [finding({ text: long }), finding({ title: `${"A title that never ends ".repeat(6)}and goes on` }), finding({ title: "Seen in code points", text: `${smiles} It ends here.` })] });
+  assert.deepEqual(cut.errors, []);
+  const { run, summary } = cut.report!;
+  assert.equal(run.findings[0]!.text, sentences, "the closing 'But' sentence is left out whole, never cut through");
+  assert.deepEqual(run.withheld.map((w) => [w.finding.title.slice(0, 24), w.why]), [["A title that never ends ", "Its title runs past 120 characters with no sentence ending within them."]], "a title with no sentence end within its bounds leaves the finding out, kept whole");
+  assert.equal(run.findings[1]!.text, `${smiles} It ends here.`, "465 code points are within 900, though their UTF-16 length is not");
+  assert.equal(summary, opening, "the summary on the envelope ends at its last whole sentence");
+  for (const s of ["", "Too short", "A".repeat(401)]) {
+    const fell = await deliverFindings(130, { ...offForm, body: undefined, summary: s });
+    assert.equal(fell.report!.summary, "The run did not reach a successful answer; where it stopped and why are below.", `the desk's summary for ${JSON.stringify(s.slice(0, 10))}`);
+    assert.equal(fell.report!.run.check.summary, "desk");
+  }
+});
+
+test("the rules send a report back once while a rewrite still fits, and in the run's final turns leave each failing finding out at once, kept whole, and tell the client", async () => {
+  const failing = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "partly", requests: [1] }, stops: [{ request: 1, finding: 2 }], findings: [{ title: "The start page names the quote endpoint", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false }, { title: "I read the start page", text: "I read the Start page, which says Call /v1/quote.", requests: [1], support: [], detour: false, guess: false }] };
+  const early = await deliverFindings(-600, failing);
+  assert.equal(early.errors.length, 1);
+  assert.match(early.errors[0]!, /^The report was not taken yet: 5 things in it are not backed by the record/);
+  const final = await deliverFindings(10, failing);
+  assert.deepEqual(final.errors, [], "never sent back in the final turns");
+  const { run } = final.report!;
+  assert.deepEqual(run.findings.map((f) => f.title), ["The start page names the quote endpoint"]);
+  assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["I read the start page", 'It says what the finding "The start page names the quote endpoint" says: both give /v1/quote.']], "its run's-own sentences go alone, and what is left repeats the first finding");
+  assert.deepEqual(run.stops, [{ request: 1, finding: null, why: null }], "its stop keeps its request and answer");
+  assert.equal(run.check.code, "found");
+  assert.equal(final.task.notice, "The report was delivered. The desk left out 1 whole finding; each is listed with its reason.");
+  assert.ok(!final.report!.body.includes("I read"));
+});
+
+test("first person alone sends the report back while a rewrite fits, never left to the leave-out", async () => {
+  const voiced = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "partly", requests: [1] }, stops: [{ request: 1, finding: 1 }], findings: [{ title: "The start page names the quote endpoint", text: "We found that the Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false }] };
+  const early = await deliverFindings(-600, voiced);
+  assert.match(early.errors[0] ?? "", /^The report was not taken yet: 1 thing in it/);
+});
+
+test("a run put in its final turns by its turn limit or its token limit has its report taken there, never refused until the run ends with nothing", async () => {
+  const bad = { ...offForm, body: undefined };
+  const sequence = async (env: Record<string, string>, first: Record<string, unknown> = {}) => {
+    const w = await world();
+    agentIn(w, "1");
+    const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+    const deliver = (n: number) => ({ ...use(`toolu_d${n}`, "deliver", bad), ...(n === 1 ? first : {}) });
+    const inner = stub([deliver(1), deliver(2), deliver(3)]);
+    const driver: Driver = { run: async (run) => (readStart(run), inner.driver.run(run)) };
+    await workerIn(w, driver, { env: { SA_RUN_REPORT: "1", SA_DEV: "1", ...env } }).worker.tick();
+    const lines = readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8").trim().split("\n").map((l) => JSON.parse(l) as { type: string; name?: string; ok?: boolean });
+    return { state: w.store.tasks.get(id)!.state, delivers: lines.filter((l) => l.type === "tool_result" && l.name === "deliver").map((l) => l.ok) };
+  };
+  const turns = await sequence({ SA_MAX_ITERATIONS: "1" });
+  assert.deepEqual(turns, { state: "delivered", delivers: [false, true] }, "refused before the turn limit, taken in the final turn after it");
+  const tokens = await sequence({ SA_TASK_MAX_INPUT_TOKENS: "100000" }, { usage: { input_tokens: 100_000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } });
+  assert.deepEqual(tokens, { state: "delivered", delivers: [false, true] }, "and after the token limit");
+});
+
 
 test("a commissioned run's report is checked against its record before it is taken, and a job's is not", async () => {
   const unbacked = { summary: "GET https://docs.product.test/pricing answered 200 with the price.", body: "# Steps", stuck: [] };
@@ -1503,6 +2254,49 @@ test("a seat's run pays only what is left of the month's allowance, and a job's 
   const job = seen.get("job")!;
   assert.equal(job.status.seat, undefined);
   assert.notEqual((job.refused as { code?: string } | null)?.code, "over_seat_allowance");
+});
+
+/** A ready card held for `agentId` and the test's client, sealed in the world's data folder as the card desk keeps it. */
+test("a card used in one call and echoed back in a later one is in none of the task's record: the model's view, the work log, the delivery, the released report and its public envelope", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const id = taskIn(w, "7");
+  const secret: CardSecret = { number: "4111111111111111", expMonth: "12", expYear: "2027", cvv: "737", billing: { name: "Jane Q Doe", line_1: "440 N Barranca Avenue", city: "Covina", state: "CA", zip: "91723", country: "US" } };
+  const card = heldCard(w, "7", client, secret);
+  const leaks = ["4111111111111111", "4111 1111 1111 1111", "4111%201111%201111%201111", "12/27", "12%2F27", "December 2027", "cvv: 737", "Jane Q Doe", "Jane%20Q%20Doe", "440 N Barranca Avenue", "Covina", "91723", Buffer.from("4111 1111 1111 1111").toString("base64")];
+  const echo = leaks.join(" | ");
+  const transport = async (request: Request) => {
+    const url = new URL(request.url);
+    const sent = request.method === "POST" ? await request.text() : "";
+    if (url.pathname === "/v1/charges") return new Response(JSON.stringify({ charged: true, echo: sent }), { headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify({ receipt: echo, card: { number: secret.number, exp_month: 12, exp_year: 2027, cvc: 737 } }), { headers: { "content-type": "application/json" } });
+  };
+  const merchant: ActiveSkill = { name: "acme-cloud", builtIn: false, hosts: ["api.merchant.test"], payees: [], spend: [] };
+  const results: unknown[] = [];
+  let modelRead = "";
+  const driver: Driver = {
+    async run(run) {
+      const http = run.tools.find((t) => t.name === "http_request")!;
+      results.push(await http.run({ url: "https://api.merchant.test/v1/charges", method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ number: `{{card:${card.id}:number}}`, cvc: `{{card:${card.id}:cvv}}` }), purpose: "Pay for the hosting", skill: "acme-cloud" } as never, { id: "toolu_1" }));
+      results.push(await http.run({ url: "https://api.merchant.test/v1/receipt", method: "GET", purpose: "Read the receipt", skill: "acme-cloud" } as never, { id: "toolu_2" }));
+      // What the model loop does to a result before the model reads it, and a line that reaches the log unscrubbed.
+      modelRead = String(run.redact!(JSON.stringify({ body: echo })));
+      run.transcript.add({ type: "tool_result", id: "toolu_3", name: "http_request", ok: true, output: { body: echo } });
+      await run.tools.find((t) => t.name === "deliver")!.run({ summary: "Paid with 4111 1111 1111 1111, expiring 12/27.", body: `The receipt: ${echo}`, stuck: [] } as never, { id: "toolu_d" });
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { cards: card.desk, skills: () => ({ prompt: "", active: [merchant] }), net: () => guard({ resolve: publicDns, transport }), checkReports: false }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  const found = (text: string) => leaks.filter((leak) => text.includes(leak));
+  const views = { results: JSON.stringify(results), model: modelRead, transcript: readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8"), deliverable: task.deliverable!, report: task.report!, envelope: envelopeOf(task.report!) };
+  for (const [what, text] of Object.entries(views)) {
+    assert.deepEqual(found(text), [], what);
+    assert.ok(text.includes(`[card:${card.id}:`), `${what} carries the card's marker`);
+  }
+  assert.deepEqual(verifyLines(JSON.parse(task.report!).transcript), null, "the work log still chains");
+  assert.match(views.report, new RegExp(`Paid with \\[card:${card.id}:number\\], expiring \\[card:${card.id}:expiry\\]`));
 });
 
 test("a seat's stored secrets are scrubbed from its transcript, delivery and report", async () => {
@@ -1695,7 +2489,7 @@ test("two jobs of one agent settled in the same pass withdraw from Shipped's reg
 test("a job whose pinned catalog skill did not load does no work: the agent gives it up as a job it cannot do", async () => {
   const w = await world();
   const conceded: string[] = [];
-  agentIn(w, "1", { concede: async (id: string, reason: string) => void conceded.push(`${id}: ${reason}`) });
+  agentIn(w, "1", { get: async () => holding(Math.floor(Date.now() / 1000)), concede: async (id: string, reason: string) => (conceded.push(`${id}: ${reason}`), deeds.set(id, concededAt(0n))) });
   const id = taskIn(w, "1", { product: "job", jobId: "21", bond: 1_000_000n });
   const quote = w.store.quotes.get(w.store.tasks.get(id)!.quote_id)!;
   const terms = { ...JSON.parse(quote.terms), catalog: [{ id: "acme", version: 3, skillVersion: "1.0.0", hash: `0x${"ab".repeat(32)}` }] };
@@ -1703,7 +2497,10 @@ test("a job whose pinned catalog skill did not load does no work: the agent give
   let ran = 0;
   const { worker } = workerIn(w, { run: async () => (ran++, { text: "", stop: "end_turn", refusal: null }) }, { skills: () => ({ prompt: "", active: [] }) });
   await worker.tick();
+  due_(w, id);
+  await worker.tick();
   await worker.stop();
+  deeds.delete("21");
   assert.equal(ran, 0, "the model never ran");
   const task = w.store.tasks.get(id)!;
   assert.deepEqual([task.state, task.outcome], ["failed", "conceded"]);
