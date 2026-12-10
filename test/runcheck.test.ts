@@ -205,9 +205,9 @@ test("4: a product's own words about records, truncation, wallets, briefs and nu
   assert.deepEqual(zone("The zones route says a long value is truncated at 255 characters."), []);
   assert.deepEqual(zone("The zones route says long values are truncated."), [], "the product's own truncation");
   const bare = [...record, ...request("https://api.acme.example/v1/zones", true, json(13, { records: [{ type: "A", ttl: 300 }] }))];
-  assert.deepEqual(rules(report({ findings: [finding({ title: "The zones route lists its records", text: "The zones route lists each record with a TTL, and the record keeps its type.", requests: [13] })] }), bare), [], "a product whose answers are records");
+  assert.deepEqual(rules(report({ findings: [finding({ title: "The zones route lists its records", text: "The zones route lists each record with a TTL, and the record keeps its type.", requests: [13] })] }), bare), ["U3"], "the word alone is not the phrase");
   const named = [...record, ...request("https://iq.example/docs", true, page(13, "IQ Brief", "IQ Brief returns summaries."))];
-  assert.deepEqual(rules(report({ findings: [finding({ title: "The IQ Brief page names one route", text: "The IQ Brief page says the brief endpoint returns summaries.", requests: [13] })] }), named), [], "a product named for its briefs");
+  assert.deepEqual(rules(report({ findings: [finding({ title: "The IQ Brief page names one route", text: "The IQ Brief page says the brief endpoint returns summaries.", requests: [13] })] }), named), ["U4"]);
   const errors = [...record, ...request("https://docs.acme.example/errors", true, page(13, "Errors", "When a call fails, nothing was charged; retry it."))];
   assert.deepEqual(rules(report({ findings: [finding({ title: "The Errors page says a failed call is free", text: "The Errors page says that when a call fails nothing was charged.", requests: [13] })] }), errors), [], "a phrase the product's own page holds");
   assert.deepEqual(one({ text: "The Overview page says the wallet holds each asset under its own key." }), []);
@@ -218,13 +218,12 @@ test("4: a product's own words about records, truncation, wallets, briefs and nu
   assert.deepEqual(one({ text: "Request 1 gives the base URL https://api.acme.example." }).filter((r) => r === "S3"), ["S3"]);
 });
 
-test("5: reworded claims are held too: statuses to what the cited requests answered, dollar amounts, silence, unclear, likely, counts in words, the payer's funds, quotes to the page they name", () => {
+test("5: reworded claims are held too: statuses to what the cited requests answered, dollar amounts, silence, likely, counts in words, the payer's funds, quotes to the page they name", () => {
   const table = [...record, ...request("https://docs.acme.example/errors", true, page(13, "Errors", "503 means the service is down."))];
   assert.deepEqual(rules(report({ findings: [finding({ title: "The Errors page lists 503", text: "The Errors page answered 503 when asked for its table.", requests: [13] })] }), table), ["F1"]);
   assert.deepEqual(one({ title: "The block endpoint asks $0.009", text: "The block endpoint asks $0.009 a call.", requests: [5] }), ["F1"]);
   assert.deepEqual(one({ title: "The block endpoint asks $0.001", text: "The block endpoint asks $0.001 a call.", requests: [5] }), []);
   assert.deepEqual(one({ text: "The documentation is silent on what a call costs, though the Overview page gives the base URL." }), ["R1"]);
-  assert.deepEqual(one({ text: "It is unclear whether the Overview page's base URL https://api.acme.example serves every route." }), ["G1"]);
   assert.deepEqual(one({ text: "The Overview page likely gives the only base URL https://api.acme.example." }), ["G1"]);
   assert.deepEqual(one({ title: "The models route lists its models", text: "The models route lists ten models by name.", requests: [13] }, withModels), ["C1"]);
   assert.deepEqual(one({ title: "The models route lists its models", text: "The models route lists six models by name.", requests: [13] }, withModels), []);
@@ -254,4 +253,44 @@ test("8: the rules and the report read a stop's time the same way", () => {
 test("9: a guess not marked as one is asked to be marked or left out, never to lose its hedge", () => {
   const [g] = holdToRecord(report({ findings: [finding({ text: "The Overview page probably gives the only base URL https://api.acme.example." })] }), record);
   assert.equal(g!.text, 'Finding 1 hedges ("probably") and is not marked as a guess. Mark it as a guess in its title and its text, or leave it out.');
+});
+
+test("second read 1: a gap in the product's pages and a hedge the product itself makes are not the run's guess", () => {
+  assert.deepEqual(one({ title: "The plain route leaves retries open", text: "GET /v1/plain answered 400 `missing_symbol`, so it is unclear whether to retry with the same symbol.", requests: [12] }), []);
+  const payments = (text: string) => [...record, ...request("https://docs.acme.example/payments", true, page(13, "Payments", text))];
+  const limits = (said: string, body: string) => rules(report({ findings: [finding({ title: "Rate limits may change", text: said, requests: [13] })] }), payments(body));
+  assert.deepEqual(limits("The Payments page says rate limits are likely to change.", "Rate limits may change."), [], "given as the page's");
+  assert.deepEqual(limits("Rate limits on the Payments route are likely to change.", "Rate limits are likely to change."), [], "the word is the product's");
+  assert.deepEqual(limits("Rate limits on the Payments route are likely to change.", "Rate limits may change."), ["G1"]);
+});
+
+test("second read 2: a sentence left out takes the finding with it when what is left points back at it or loses its fact", () => {
+  const take = (text: string) => {
+    const r = report({ findings: [finding({ title: "The plain route names its error", text, requests: [12] })] });
+    return withhold(r, holdToRecord(r, record), record).run;
+  };
+  const dangling = take("We got 400 `missing_symbol` from GET /v1/plain. This leaves callers of /v1/plain unsure which symbol to send.");
+  assert.deepEqual([dangling.findings.length, dangling.withheld?.[0]?.why], [0, "It was written in the first person. What was left would not stand on its own."]);
+  const factless = take("We got 400 `missing_symbol` from GET /v1/plain. A newcomer has nothing more to go on.");
+  assert.equal(factless.findings.length, 0, "the only cited fact went with the sentence");
+  const stands = take("We sent no symbol at first. GET /v1/plain answered 400 `missing_symbol` without naming the symbols it takes.");
+  assert.deepEqual(stands.findings.map((f) => f.text), ["GET /v1/plain answered 400 `missing_symbol` without naming the symbols it takes."]);
+});
+
+test("second read 3 and 4: the later of two findings that say the same thing, and a finding that says only what the request list shows, are left out", () => {
+  const twins = report({ findings: [finding(), finding({ title: "The Overview page gives the base URL", text: "The Overview page names the base URL https://api.acme.example and says nothing more of it." })] });
+  const taken = withhold(twins, holdToRecord(twins, record), record).run;
+  assert.deepEqual([taken.findings.map((f) => f.title), taken.withheld?.map((w) => w.finding.title)], [["The Overview page names the base URL"], ["The Overview page gives the base URL"]]);
+  const listOnly = report({ findings: [finding({ title: "The plain route answered 400", text: "GET /v1/plain answered 400 with missing_symbol as its error.", requests: [12] })] });
+  assert.deepEqual(withhold(listOnly, holdToRecord(listOnly, record), record).run.findings, []);
+});
+
+test("second read 5: a sentence that takes the title's place is held to what a title is held to", () => {
+  const take = (text: string) => {
+    const r = report({ findings: [finding({ title: "The block endpoint works", text, requests: [5] })] });
+    return withhold(r, holdToRecord(r, record), record).run;
+  };
+  assert.equal(take("The block endpoint gave its result after the paid call. Its answer holds the result as hex.").findings.length, 1);
+  assert.equal(take("The block endpoint, once paid, gave its result as a hex string under data and a session token beside it, as the docs describe. Its answer holds the result as hex.").findings.length, 0, "too long for a title");
+  assert.equal(take("The block endpoint matched its documented answer. Its answer holds the result as hex.").findings.length, 0, "says only that it worked");
 });

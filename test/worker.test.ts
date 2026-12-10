@@ -2014,6 +2014,12 @@ test("the rules send a report back once while a rewrite still fits, and in the r
   assert.ok(!final.report!.body.includes("I read"));
 });
 
+test("first person alone sends the report back while a rewrite fits, never left to the leave-out", async () => {
+  const voiced = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "partly", requests: [1] }, stops: [{ request: 1, finding: 1 }], findings: [{ title: "The start page names the quote endpoint", text: "We found that the Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false }] };
+  const early = await deliverFindings(-600, voiced);
+  assert.match(early.errors[0] ?? "", /^The report was not taken yet: 1 thing in it/);
+});
+
 test("a run put in its final turns by its turn limit or its token limit has its report taken there, never refused until the run ends with nothing", async () => {
   const bad = { ...offForm, body: undefined };
   const sequence = async (env: Record<string, string>, first: Record<string, unknown> = {}) => {

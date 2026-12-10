@@ -23,16 +23,20 @@ export interface Problem {
   sentence: { in: "title" | "text"; at: number } | null;
 }
 
+/** A sentence that opens by pointing back at the one before it. */
+const CONNECTIVE = /^(?:This|That|It|These|Those|So|But|However|Then)\b/;
+
 /** The rules whose problems are listed first when a report goes back: what is not the product's, then facts. */
 const ORDER = ["U1", "U2", "U3", "U4", "U5", "F1", "F2", "R5", "C1", "S2", "R1", "R2", "R3", "R4", "S1", "S3", "S4", "S5", "G1", "G2", "P1", "P2", "P3", "P4", "P5", "L1"];
 /** At most this many problems are listed when a report goes back. */
 export const LISTED = 20;
 /**
- * The rules that leave a whole finding out when they still hold after the send-back: what it states is not backed, or
- * is the run's and not the product's. The others leave out the one sentence they are about (a finding left with none
- * goes), or leave the finding as written and say so to the client.
+ * The rules that leave a whole finding out when they still hold after the send-back: what it states is not backed, is
+ * the run's and not the product's, says what an earlier finding says (the later of the two goes), or says only what the
+ * request list shows. The others leave out the one sentence they are about (a finding left with none, or with what is
+ * left pointing at nothing, goes), or leave the finding as written and say so to the client.
  */
-const WHOLE = new Set(["F1", "F2", "R1", "R2", "R3", "R4", "R5", "S2", "C1", "G1", "G2", "U1", "U2", "U3", "U4"]);
+const WHOLE = new Set(["F1", "F2", "R1", "R2", "R3", "R4", "R5", "S2", "C1", "G1", "G2", "U1", "U2", "U3", "U4", "P2", "P4"]);
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 /** Case, spaces and quote marks folded away, so `price: "$1"` in a finding meets `"price":"$1"` in an answer. */
@@ -104,11 +108,16 @@ const WHOLE_DOCS = /\b(?:the|its)\s+(?:docs|documentation|site|website)\s+(?:nev
 const UNDOCUMENTED = /\bnot documented\b|\bundocumented\b/i;
 /** A page named in a sentence: a quoted or capitalised title before "page", a code span, an address or a path. */
 const PAGE = /\b(?:[A-Z][\w-]*\s+){1,4}(?:page|pages|guide|reference)\b|“[^”]+”\s+page|"[^"]+"\s+page|`[^`]+`|https?:\/\/|(?<![\w])\/[a-z]/;
+/** A docs page named by its title: "the Quickstart page", "the Quickstart and API reference pages". */
+const PAGE_NAMED = /\b(?:[A-Z][\w-]*\s+){1,4}(?:page|pages|guide|reference)\b|“[^”]+”\s+page|"[^"]+"\s+page/;
 const ONLY_IN = /\bonly\s+(?:on|in)\s+(?:the\s+)?/i;
 const WHOLE_PAGE = /\bdominated by\b|\ball of\b|\bthe only\b/i;
 const RULE_FROM_ONE = /\bevery (?:answer|call|response|time)\b|\balways\b|\bby design\b/i;
 const EVERY_PAGE = /\bevery page\b/i;
-const GUESS = /\b(?:a guess|probably|presumably|likely|not tested|untested|unconfirmed|seems to|(?:it is )?unclear (?:whether|if))\b/i;
+const GUESS = /\b(?:a guess|probably|presumably|likely|not tested|untested|unconfirmed|seems to)\b/gi;
+/** A sentence that gives a page or an answer as the one saying what follows: "the Payments page says ...". */
+const SAYS = /\b(?:says?|said|states?|stated|notes?|warns?|reads|tells?|writes?)\b/i;
+const SAYER = /\b(?:page|pages|guide|reference|docs|documentation|answer|response|error|header|body)\b/i;
 // Each phrase is the run's: its own wallet and payment, its reading and tools, its brief. A product's wallet that
 // holds something, or a product that truncates its own answers, is the product's and passes.
 const RUN_WALLET = /\bthe paying wallet\b|\bthe run's wallet\b|\b(?:our|my) wallet\b|\bthe wallet's balance\b|\bthe balance fell\b|\bthe wallet (?:held|had)\b|\bthe payer'?s (?:funds|balance|wallet)\b/gi;
@@ -214,20 +223,16 @@ function unbackedIn(sentences: readonly string[], own: string, xs: readonly Exch
   return [...new Set(out)];
 }
 
-/**
- * The first phrase of the run's own a text holds, or null: never one the requests' own bytes hold, and never "the record"
- * or "the brief" when those requests use the word themselves (a DNS API's records, a product named for its briefs).
- */
+/** Whether a sentence gives one of the product's facts: a quote or code span, a URL, a path, a status or an amount. */
+function hasFact(sentence: string): boolean {
+  const own = ownWords(sentence);
+  return quotesIn([sentence]).length > 0 || [URLS, STATUS, TOKENS, DOLLARS].some((r) => new RegExp(r.source, "i").test(own)) || /(?<![\w/:.@])\/[A-Za-z0-9_\-.{}:]+/.test(own);
+}
+
+/** The first phrase of the run's own a text holds, or null: never a phrase the requests' own bytes hold. */
 function runPhrase(pattern: RegExp, text: string, bytes: string): string | null {
   const folded = fold(bytes);
-  const own = (word: string) => new RegExp(`\\b${word}s?\\b`, "i").test(bytes);
-  for (const m of text.matchAll(pattern)) {
-    const hit = m[0];
-    if (folded.includes(fold(hit))) continue;
-    const noun = /^the (record|brief)$/i.exec(hit)?.[1];
-    if (noun && own(noun)) continue;
-    return hit;
-  }
+  for (const m of text.matchAll(pattern)) if (!folded.includes(fold(m[0]))) return m[0];
   return null;
 }
 
@@ -326,7 +331,8 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     for (const u of units) {
       const sentence = ownWords(u.text);
       const scope = u.at!.in === "title" ? `${sentence} ${ownText1}` : sentence;
-      const whole = WHOLE_DOCS.exec(sentence) ?? (UNDOCUMENTED.test(sentence) && !PAGE.test(scope) ? UNDOCUMENTED.exec(sentence) : null) ?? (ONLY_IN.test(sentence) && (scope.match(/\bpages?\b/gi) ?? []).length < 2 ? ONLY_IN.exec(sentence) : null);
+      const titleCovered = u.at!.in === "title" && PAGE_NAMED.test(ownText1);
+      const whole = titleCovered ? null : WHOLE_DOCS.exec(sentence) ?? (UNDOCUMENTED.test(sentence) && !PAGE.test(scope) ? UNDOCUMENTED.exec(sentence) : null) ?? (ONLY_IN.test(sentence) && (scope.match(/\bpages?\b/gi) ?? []).length < 2 ? ONLY_IN.exec(sentence) : null);
       if (whole) add1("R1", `Finding ${k} says "${flat(u.text).slice(0, 120)}" of the whole docs. Name the pages it is about, or leave it out.`, `It says "${flat(u.text).slice(0, 120)}" of the docs as a whole, not of pages it names.`);
       const absent = ABSENCE.test(sentence);
       if ((absent || WHOLE_PAGE.test(sentence)) && partial.length) add1("R2", `Finding ${k} says something is missing from ${partial[0]!.url}, which is longer than the part the record holds; that supports no claim of what the rest holds.`, "It says something is missing from an answer the record holds only in part.");
@@ -350,10 +356,19 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
       }
     }
 
-    // G1, G2: a guess, marked as one.
-    const hedge = GUESS.exec(own)?.[0];
+    // G1, G2: a guess, marked as one. A hedge counts only as the run's own: never when the sentence gives a page or an
+    // answer as the one saying it, nor when the cited bytes hold the word.
+    const hedgeIn = (unit: string) => {
+      const said = ownWords(unit);
+      if (SAYS.test(said) && (SAYER.test(said) || namedIn(unit, cited).length > 0)) return null;
+      for (const m of said.matchAll(GUESS)) if (!new RegExp(`\\b${escaped(m[0])}\\b`, "i").test(bytes)) return m[0];
+      return null;
+    };
+    const titleHedge = hedgeIn(f.title);
+    const textHedge = textSentences.map(hedgeIn).find((h) => h !== null) ?? null;
+    const hedge = titleHedge ?? textHedge;
     if (!f.guess && hedge) add1("G1", `Finding ${k} hedges ("${hedge}") and is not marked as a guess. Mark it as a guess in its title and its text, or leave it out.`, `It hedges ("${hedge}") and was not marked as a guess.`);
-    else if (f.guess && GUESS.test(f.text) && !GUESS.test(f.title)) add1("G1", `Finding ${k}'s title states as fact what its text calls a guess. Mark it as a guess in both, or leave the guess out.`, "Its title states as fact what its text calls a guess.");
+    else if (f.guess && textHedge && !titleHedge) add1("G1", `Finding ${k}'s title states as fact what its text calls a guess. Mark it as a guess in both, or leave the guess out.`, "Its title states as fact what its text calls a guess.");
     else if (f.guess && !hedge) add1("G2", `Finding ${k} is marked as a guess and reads as fact. Say in its title and its text that it is a guess, or leave it out.`, "It was marked as a guess and reads as fact.");
 
     // U1 to U4: what is the run's, not the product's; never a phrase the requests it cites hold.
@@ -499,13 +514,25 @@ export function withhold(delivery: { summary: string; run: RunDelivery }, proble
       else for (let j = p.sentence.at; j < (p.rule === "S3" ? textSentences.length : p.sentence.at + 1); j += 1) if (!out.has(j)) out.set(j, p);
     }
     const kept = textSentences.filter((_, j) => !out.has(j));
-    const first = titleOut ?? out.values().next().value;
-    if (!kept.length || (titleOut && kept.length < 2)) return void withheld.push({ finding: f, why: `${first!.why} Nothing else in it was left to stand.`, passage: null });
+    if (!out.size && !titleOut) {
+      renumbered.set(k, findings.length + 1);
+      return void findings.push(f);
+    }
+    const first = titleOut ?? out.values().next().value!;
+    const leave = (what: string) => void withheld.push({ finding: f, why: `${first.why} ${what}`, passage: null });
+    if (!kept.length || (titleOut && kept.length < 2)) return leave("Nothing else in it was left to stand.");
+    // What is left must stand on its own: no sentence that points back at one left out, and the cited fact kept.
+    const dangling = [...out.keys()].some((j) => j + 1 < textSentences.length && !out.has(j + 1) && CONNECTIVE.test(textSentences[j + 1]!)) || (titleOut !== undefined && CONNECTIVE.test(kept[0]!));
+    const droppedFact = (titleOut !== undefined && hasFact(f.title)) || [...out.keys()].some((j) => hasFact(textSentences[j]!));
+    const keptFact = (titleOut === undefined && hasFact(f.title)) || kept.some(hasFact);
+    if (dangling || (droppedFact && !keptFact)) return leave("What was left would not stand on its own.");
+    // A sentence that takes the title's place is held to what a title is held to.
+    if (titleOut && (words(kept[0]!).length > 15 || (WORKED.test(kept[0]!) && !CONTRAST.test(kept.join(" "))))) return leave("The sentence that would take its title's place does not make one.");
     for (const [j, p] of out) notes.push(`In the finding "${f.title}", "${textSentences[j]}" was left out: ${p.why}`);
     const title = titleOut ? kept.shift()! : f.title;
     if (titleOut) notes.push(`The finding "${f.title}" lost its title: ${titleOut.why} Its first sentence stands as its title.`);
     renumbered.set(k, findings.length + 1);
-    findings.push(out.size || titleOut ? { ...f, title, text: kept.join(" ") } : f);
+    findings.push({ ...f, title, text: kept.join(" ") });
   });
   let result = run.result;
   let stops = run.stops.map((s) => (s.finding === undefined ? s : renumbered.has(s.finding) ? { ...s, finding: renumbered.get(s.finding)! } : { request: s.request }));
