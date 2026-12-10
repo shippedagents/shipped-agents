@@ -2003,13 +2003,13 @@ const travel = async (seconds: number) => {
 const nowS = () => Math.floor(Date.now() / 1000);
 const state = (taskId: string) => app.store.tasks.get(taskId)!.state;
 /** Runs the desk's loops by hand until the task reaches `want`. */
-const drive = (taskId: string, want: string, what: string) =>
+const drive = (taskId: string, want: string, what: string, ms?: number) =>
   until(async () => {
     await app.desk.tick();
     await app.worker.tick();
     await app.till.push();
     return state(taskId) === want;
-  }, () => `${what}: the task is ${state(taskId)}${app.store.tasks.get(taskId)!.error ? ` (${app.store.tasks.get(taskId)!.error})` : ""}`);
+  }, () => `${what}: the task is ${state(taskId)}${app.store.tasks.get(taskId)!.error ? ` (${app.store.tasks.get(taskId)!.error})` : ""}`, ms);
 /**
  * Moves the fork past the depth its safe block lags by and its clock past the desk's reorganisation window, then runs
  * the worker until it records the failed job's concede as final.
@@ -2053,7 +2053,11 @@ const agreementOf = (accepted: Accepted) => ({ ...accepted.fund.agreement, amoun
 /** Quotes, signs and accepts a job, and funds its price after checking it, unless told not to. */
 async function openJob(client: PrivateKeyAccount, reviewer: Address, { fundIt = true, ...options }: { fundIt?: boolean; brief?: string; seconds?: number; amount?: string; title?: string } = {}) {
   const quote = (await call("/v1/quotes", job(client.address, reviewer, options))) as Quoted;
-  const accepted = (await call(`/v1/quotes/${quote.quoteId}/accept`, { signature: await sign(client, quote) })) as Accepted;
+  const answered = (await call(`/v1/quotes/${quote.quoteId}/accept`, { signature: await sign(client, quote) })) as Omit<Accepted, "fund"> & { fund: Accepted["fund"] | null };
+  // The desk answers before the job is open when its first try meets an error it takes as passing, such as the fork's
+  // RPC not answering, and tries again after a wait; the task then carries the agreement the answer would have.
+  if (!answered.fund) await drive(answered.task.id, "awaiting_funds", "the job to open on the desk's next try", 300_000);
+  const accepted: Accepted = { ...answered, fund: answered.fund ?? ((await call(`/v1/tasks/${answered.task.id}`)).fund as Accepted["fund"]) };
   if (fundIt) {
     const checked = await shipped(client).jobs.check(accepted.fund.jobId, agreementOf(accepted));
     assert.ok(checked.ok, JSON.stringify(checked.problems));
