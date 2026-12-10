@@ -351,6 +351,12 @@ test("F1 rulings: a dollar amount with thousands separators is read whole", () =
   assert.deepEqual(rules(report({ findings: [finding({ title: "The price route gives the price in dollars", text: "The price route gives ETH at $3,141.60 in its answer.", requests: [13] })] }), priced), ["F1"]);
 });
 
+test('C1: "one" before a plural counts nothing, and a sentence that names a cited page counts that page, not another answer', () => {
+  assert.deepEqual(one({ title: "The models route lists its models", text: "A newcomer has no warning that one models list will hold every model.", requests: [13] }, withModels), [], "one models list");
+  assert.deepEqual(one({ title: "The Overview page counts the models", text: "The Overview page names three models.", requests: [1, 13] }, withModels).filter((r) => r === "C1"), [], "the count is the page's, which the reading checks");
+  assert.deepEqual(one({ title: "The models route lists its models", text: "The models route lists 5 models by name.", requests: [1, 13] }, withModels).filter((r) => r === "C1"), ["C1"], "a count the answer it names gives otherwise still fails");
+});
+
 test("C1 ruling: a count fires only when no cited answer holds it, never on a status, a number after a point, or a span of time", () => {
   const counted = [...record, ...request("https://api.acme.example/v1/models", true, json(13, { models: ["a", "b", "c", "d", "e", "f"] })), ...request("https://api.acme.example/v1/models?tier=free", true, json(14, { models: ["a", "b", "c"], requests: [1, 2], credits: { a: 1, b: 2 } }, { status: 401 }))];
   const count = (text: string) => rules(report({ findings: [finding({ title: "The models route lists its models", text, requests: [13, 14] })] }), counted);
