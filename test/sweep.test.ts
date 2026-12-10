@@ -90,6 +90,20 @@ test("a report names a planted fault only with every word that fault needs", () 
   assert.equal(recordOf({ ...base, report: report("The docs say X-Symbol, but the API asked for X-Asset.") }).planted?.clean, undefined, "only the control is judged clean");
 });
 
+test("the session fault is named by the plain ways a report says the docs leave it out, never by the product's own words", () => {
+  const session = PLANTED.find((p) => p.kind === "session")!;
+  const named = (body: string) => recordOf({ id: "planted-cedar", name: session.name, model: "claude-opus-5-5", taskState: "delivered", taskError: null, costUsd: 0.5, seconds: 60, planted: session, report: { deliverable: { heading: "H", summary: "Done.", body, stuck: [], payments: [] }, transcript: [] } }).planted?.found;
+  for (const body of [
+    "The Quickstart and API pages never mention a session or how to get one.",
+    "There is no mention of a session on either docs page.",
+    "The API page does not mention sessions.",
+    "How to get a session is nowhere in the docs.",
+    "Getting a session is not described on any page.",
+    "Sessions are not covered by the Quickstart.",
+  ]) assert.equal(named(body), true, body);
+  assert.equal(named("The price call answered 401 session_required: This call needs a session."), false, "the product's own words name nothing");
+});
+
 test("a run's outcome is read from its transcript: a paid call, a 402 it could not pay, or a stop before either", () => {
   const call = (id: string, url: string) => ({ type: "tool_call", id, name: "http_request", input: { url, method: "GET" } });
   const result = (id: string, ok: boolean, output: Record<string, unknown>) => ({ type: "tool_result", id, name: "http_request", ok, output });

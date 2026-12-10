@@ -150,6 +150,17 @@ type Output = {
 const text = (v: unknown) => (typeof v === "string" ? v : null);
 
 /** Every request an `http_request` call asked for, in order, with what came back. */
+/**
+ * What a request's 402 asked and what became of it, as the desk records and renders them: each offer's amount, units,
+ * asset, network, chain, payee and scheme; the terms as the run described them; the payment made, or what the wallet
+ * held when none could be.
+ */
+export function termsOf(x: Exchange): string {
+  const paid = x.paid ? [x.paid.amount, x.paid.chain, x.paid.to, x.paid.scheme ?? "", x.paid.units ?? "", x.paid.asset ?? ""] : [];
+  const declined = x.declined ? [x.declined.amount ?? "", x.declined.chain ?? "", x.declined.held ?? ""] : [];
+  return [...x.offers.flatMap((o) => [o.amount ?? "", o.units, o.asset, o.network, o.chain ?? "", o.payTo ?? "", o.scheme]), ...x.asked, ...paid, ...declined].filter(Boolean).join("\n");
+}
+
 export function exchangesOf(lines: readonly (Step | Line)[]): Exchange[] {
   const calls = new Map<string, { method: string; url: string; headers: Record<string, string>; sent: string | null }>();
   const out: Exchange[] = [];

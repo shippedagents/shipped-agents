@@ -5,13 +5,13 @@ import { createHash } from "node:crypto";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
-import { exchangesOf, type Exchange } from "./exchanges.ts";
+import { exchangesOf, termsOf, type Exchange } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import type { MessagesApi } from "./model.ts";
 import { chargedAt, usageOf, type TurnUsage } from "./prices.ts";
 import { sentencesOf, type Problem } from "./runcheck.ts";
 import type { RunDelivery } from "./runpart.ts";
-import { maskerFor, renderRun, RUN_REPORT_FORMAT, type Finding } from "./runreport.ts";
+import { maskerFor, notPaid, requestEntries, requestList, type Finding } from "./runreport.ts";
 
 type Lines = readonly (Step | Line)[];
 
@@ -192,10 +192,11 @@ export function recordText(lines: Lines, bytes: number): string {
   const challenges = numbered.map((x) => (x.challenge ? mask(x.challenge.body ?? "") : null));
   const fence = fenceFor([...texts, ...challenges.filter((c): c is string => c !== null)]);
   const head = `The record's fence code: ${fence}`;
+  const unpaid = notPaid(lines);
   const framed = numbered.map((x, i) => {
     const when = at.has(x.call) ? new Date(at.get(x.call)! * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : "time not recorded";
     const answered = x.status === null ? `no answer (${x.error ?? "none"})` : `${x.status}, ${x.contentType ?? "no content type"}, ${x.truncated ? "read in part" : "read whole"}`;
-    const line = mask(`[request ${x.request}, ${when}] ${x.method} ${x.url} -> ${answered}`);
+    const line = mask(`[request ${x.request}, ${when}] ${x.method} ${x.url} -> ${answered}${unpaid.has(x.request!) ? `\n[not paid: ${unpaid.get(x.request!)}]` : ""}`);
     const before402 = challenges[i] === null ? "" : `\n[the 402 before payment]\n<<answer ${fence}>>\n${challenges[i]}\n<<end ${fence}>>`;
     return { open: `${line}${before402}\n<<answer ${fence}>>\n`, close: `\n<<end ${fence}>>` };
   });
@@ -207,14 +208,6 @@ export function recordText(lines: Lines, bytes: number): string {
     return `${f.open}${text}${f.close}`;
   })];
   return blocks.join("\n\n");
-}
-
-/** The desk's request list, as the report renders it from the record. */
-function requestList(lines: Lines, run: RunDelivery): string {
-  const part = { format: RUN_REPORT_FORMAT, result: run.result, stops: [], findings: [], payments: [], withheld: [], check: { sentBack: false, code: "passed" as const, reading: { readings: 0, model: null, outcome: "not_run" as const, why: null }, summary: "written" as const } };
-  const { body } = renderRun(lines, [], part);
-  const at = body.indexOf("## Requests, in order");
-  return at === -1 ? body : body.slice(at);
 }
 
 /** The agent's parts, numbered as the reader names them back: all of them, or the findings `only` names (from 1). */
@@ -242,7 +235,7 @@ export function readerRequest({ model, brief, lines, delivery, inputCap, only }:
   const free = inputCap - tokensOf(READER) - tokensOf(JSON.stringify(FORMAT)) - 200;
   const parts = cutTo(partsText(delivery, mask, only), Math.floor(free * 0.25) * 2);
   const briefText = cutTo(`The client's brief:\n${mask(brief)}`, Math.floor(free * 0.05) * 2);
-  const list = cutTo(`The desk's request list:\n${requestList(lines, delivery.run)}`, Math.floor(free * 0.2) * 2);
+  const list = cutTo(`The desk's request list:\n${requestList(lines, delivery.run.result)}`, Math.floor(free * 0.2) * 2);
   const room = free - Math.floor(free * 0.25) - tokensOf(briefText) - tokensOf(list);
   const record = `The record:\n${recordText(lines, Math.max(0, room) * 2)}`;
   return {
@@ -346,7 +339,12 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
   const problems: Problem[] = [];
   const notes: string[] = [];
   let unverified = 0;
-  const seen = (x: Exchange | undefined, passage: string | null) => x !== undefined && passage !== null && passage.trim() !== "" && fold(visibleText(x)).includes(fold(passage));
+  // What a request holds: its answer, the 402's terms as the desk records them, and the desk's own line for it. A
+  // passage the reading gives must be in what a person sees of the answer; a quote the code checks, anywhere in it.
+  const listed = requestEntries(lines);
+  const desk = (x: Exchange) => `${termsOf(x)}\n${listed.get(x.request!) ?? ""}`;
+  const holds = (x: Exchange) => `${x.body ?? ""}\n${answerText(x)}\n${desk(x)}`;
+  const seen = (x: Exchange | undefined, passage: string | null) => x !== undefined && passage !== null && passage.trim() !== "" && fold(`${visibleText(x)}\n${desk(x)}`).includes(fold(passage));
   for (const s of reading.statements) {
     const part = s.part.trim();
     const quoted = `"${s.statement.trim().slice(0, 200)}"`;
@@ -366,14 +364,14 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
       if (!at || passage.trim().split(/\s+/).length < 4) return false;
       const quotes = [...at.text.matchAll(/"([^"\n]{3,})"|`([^`\n]{2,})`/g)].map((m) => m[1] ?? m[2]!);
       const own = byRequest.get(s.request!);
-      return !quotes.some((q) => fold(q).includes(fold(passage)) || (own !== undefined && fold(`${own.body ?? ""}\n${answerText(own)}`).includes(fold(q))));
+      return !quotes.some((q) => fold(q).includes(fold(passage)) || (own !== undefined && fold(holds(own)).includes(fold(q))));
     };
     if (hidden) add("RN", `${part}: ${quoted}. Request ${s.request} holds it only in text not shown on the page: "${s.passage!.trim().slice(0, 300)}".`, `A reading found ${quoted} in request ${s.request} only in text a person does not see on the page.`, false, { request: s.request!, text: s.passage!.trim().slice(0, 300) });
     else if (verdict === "contradicted") add("RC", `${part}: ${quoted}. Request ${s.request} says otherwise: "${s.passage!.trim().slice(0, 300)}".`, `A reading found that request ${s.request} says otherwise.`, !sure(s.passage!), { request: s.request!, text: s.passage!.trim().slice(0, 300) });
     else if (verdict === "not_found") {
       const list = finding ? `requests ${finding.requests.join(", ")}` : "the record";
       const cited = finding ? finding.requests.map((n) => byRequest.get(n)).filter((x): x is Exchange => x !== undefined) : [];
-      const verified = at !== null && [...at.text.matchAll(/"([^"\n]{3,})"|`([^`\n]{2,})`/g)].some((m) => cited.some((x) => fold(`${x.body ?? ""}\n${answerText(x)}`).includes(fold(m[1] ?? m[2]!))));
+      const verified = at !== null && [...at.text.matchAll(/"([^"\n]{3,})"|`([^`\n]{2,})`/g)].some((m) => cited.some((x) => fold(holds(x)).includes(fold(m[1] ?? m[2]!))));
       add("RN", `${part}: ${quoted}. Nothing in ${list} shows it.`, `A reading found nothing in ${list} that shows ${quoted}.`, verified);
     } else if (verdict === "wider") add("RW", `${part}: ${quoted} reaches past what was read: ${s.why ?? "the requests do not show that much"}`, `A reading found that ${quoted} reaches past what was read: ${s.why ?? "the requests do not show that much"}`, !leaveOut);
     else add("RG", `${part}: ${quoted} states a guess as fact: ${s.why ?? "the requests do not show it"}`, `A reading found that ${quoted} states a guess as fact: ${s.why ?? "the requests do not show it"}`, !leaveOut);

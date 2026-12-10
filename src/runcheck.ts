@@ -2,10 +2,10 @@
 // product's own bytes in the requests each finding cites, and kept to what the product's team needs. The desk's parts
 // (the requests, the payments, where the run stopped) are the record's by construction and are not checked here.
 import { parseUnits } from "viem";
-import { exchangesOf, type Exchange } from "./exchanges.ts";
+import { exchangesOf, termsOf, type Exchange } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import { whyOf, type RunDelivery } from "./runpart.ts";
-import type { Finding } from "./runreport.ts";
+import { requestEntries, type Finding } from "./runreport.ts";
 
 type Lines = readonly (Step | Line)[];
 
@@ -83,7 +83,7 @@ const canonical = (n: string) => (n.includes(".") ? String(Number(n)) : BigInt(n
 function bytesOf(x: Exchange): string {
   const body = x.body ?? "";
   const offers = x.offers.flatMap((o) => [o.units, o.asset, o.network, o.payTo ?? "", o.scheme]);
-  return [`${x.method} ${x.url}`, safeDecode(x.url), String(x.status ?? ""), x.challenge ? String(x.challenge.status) : "", x.location ?? "", x.contentType ?? "", body, decode(body.replace(/<[^>]+>/g, " ")), x.challenge?.body ?? "", ...offers, x.paid?.units ?? ""].join("\n");
+  return [`${x.method} ${x.url}`, safeDecode(x.url), String(x.status ?? ""), x.challenge ? String(x.challenge.status) : "", x.location ?? "", x.contentType ?? "", body, decode(body.replace(/<[^>]+>/g, " ")), x.challenge?.body ?? "", ...offers, x.paid?.units ?? "", termsOf(x)].join("\n");
 }
 
 /**
@@ -130,6 +130,8 @@ const WHOLE_PAGE = /\bdominated by\b|\ball of\b|\bthe only\b/i;
 const RULE_FROM_ONE = /\bevery (?:answer|call|response|time)\b|\balways\b|\bby design\b/i;
 const EVERY_PAGE = /\bevery page\b/i;
 const GUESS = /\b(?:a guess|probably|presumably|likely|not tested|untested|unconfirmed|seems to)\b/gi;
+/** A title that marks its own guess: it opens with "Guess", or a word that hedges carries it. */
+const TITLE_GUESS = /^\W*guess\b|\b(?:may|might|could|possibly|appears to|seems to)\b/i;
 /** A sentence that gives a page or an answer as the one saying what follows: "the Payments page says ...". */
 const SAYS = /\b(?:says?|said|states?|stated|notes?|warns?|reads|tells?|writes?)\b/i;
 const SAYER = /\b(?:page|pages|guide|reference|docs|documentation|answer|response|error|header|body)\b/i;
@@ -381,7 +383,10 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
   const add = (rule: string, part: string, finding: number | null, text: string, why: string, sentence: Problem["sentence"] = null) => problems.push({ rule, part, finding, text, why, sentence });
   const success = (x: Exchange | undefined) => x !== undefined && x.status !== null && x.status >= 200 && x.status < 300;
   const ownSummary = ownWords(summary);
-  const recordBytes = exchanges.map(bytesOf).join("\n");
+  // What a request holds: its answer, the 402's terms as the desk records them, and the desk's own line for it.
+  const listed = requestEntries(lines);
+  const held = (x: Exchange) => `${bytesOf(x)}\n${listed.get(x.request!) ?? ""}`;
+  const recordBytes = exchanges.map(held).join("\n");
 
   // S1: the summary.
   const summarySentences = sentencesOf(summary);
@@ -414,7 +419,7 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     const k = i + 1;
     const part = `finding ${k}`;
     const cited = f.requests.map((n) => byRequest.get(n)).filter((x): x is Exchange => x !== undefined);
-    const bytes = cited.map(bytesOf).join("\n");
+    const bytes = cited.map(held).join("\n");
     const citedBytes = fold(bytes);
     const found = (s: string) => citedBytes.includes(fold(s)) || citedBytes.includes(fold(safeDecode(s)));
     const list = f.requests.length === 1 ? `request ${f.requests[0]}` : `requests ${f.requests.slice(0, -1).join(", ")} and ${f.requests.at(-1)}`;
@@ -431,7 +436,7 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     for (const n of f.requests) if (!byRequest.has(n)) add1("S2", `Finding ${k} cites request ${n}; the record has requests 1 to ${highest}.`, `It cited request ${n}, which the record does not hold.`);
     for (const p of f.support) {
       const x = byRequest.get(p.request);
-      if (!x || !fold(`${bytesOf(x)}\n${quotedOnly(x)}`).includes(fold(p.text))) add1("S2", `Finding ${k}'s passage "${flat(p.text).slice(0, 120)}" is not in request ${p.request}.`, `It gave a passage, "${flat(p.text).slice(0, 120)}", that is not in the request it named.`);
+      if (!x || !fold(`${held(x)}\n${quotedOnly(x)}`).includes(fold(p.text))) add1("S2", `Finding ${k}'s passage "${flat(p.text).slice(0, 120)}" is not in request ${p.request}.`, `It gave a passage, "${flat(p.text).slice(0, 120)}", that is not in the request it named.`);
     }
     // S3: its shape, in its own words. A text past its length loses the sentences past it; the rest is noted.
     const ownText = ownWords(f.text);
@@ -463,7 +468,7 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     };
     for (const q of quotesIn(sentences)) {
       if (!the402s(q)) continue;
-      if (!fold(of402.map((x) => `${bytesOf(x)}\n${quotedOnly(x)}`).join("\n")).includes(fold(q.text))) add1("R5", `Finding ${k} says "${q.text.slice(0, 120)}" of the 402; request ${of402[0]!.request}'s 402 does not say it.`, `It says "${q.text.slice(0, 120)}" of the 402, which the 402 does not say.`);
+      if (!fold(of402.map((x) => `${held(x)}\n${quotedOnly(x)}`).join("\n")).includes(fold(q.text))) add1("R5", `Finding ${k} says "${q.text.slice(0, 120)}" of the 402; request ${of402[0]!.request}'s 402 does not say it.`, `It says "${q.text.slice(0, 120)}" of the 402, which the 402 does not say.`);
     }
     for (const what of unbackedIn(sentences, own, cited, the402s)) add1("F1", `Finding ${k} quotes "${what.slice(0, 120)}", which ${list} ${f.requests.length === 1 ? "does" : "do"} not say.`, `It gives "${what.slice(0, 120)}", which the requests it cites do not hold.`);
 
@@ -518,9 +523,11 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     const titleHedge = hedgeIn(f.title);
     const textHedge = textSentences.map(hedgeIn).find((h) => h !== null) ?? null;
     const hedge = titleHedge ?? textHedge;
+    // A title states a guess as fact only when nothing in its own words marks it as one.
+    const titleMarked = titleHedge !== null || TITLE_GUESS.test(ownWords(f.title));
     if (!f.guess && hedge) add1("G1", `Finding ${k} hedges ("${hedge}") and is not marked as a guess. Mark it as a guess in its title and its text, or leave it out.`, `It hedges ("${hedge}") and was not marked as a guess.`);
-    else if (f.guess && textHedge && !titleHedge) add1("G1", `Finding ${k}'s title states as fact what its text calls a guess. Mark it as a guess in both, or leave the guess out.`, "Its title states as fact what its text calls a guess.");
-    else if (f.guess && !hedge) add1("G2", `Finding ${k} is marked as a guess and reads as fact. Say in its title and its text that it is a guess, or leave it out.`, "It was marked as a guess and reads as fact.");
+    else if (f.guess && textHedge && !titleMarked) add1("G1", `Finding ${k}'s title states as fact what its text calls a guess. Mark it as a guess in both, or leave the guess out.`, "Its title states as fact what its text calls a guess.");
+    else if (f.guess && !textHedge && !titleMarked) add1("G2", `Finding ${k} is marked as a guess and reads as fact. Say in its title and its text that it is a guess, or leave it out.`, "It was marked as a guess and reads as fact.");
 
     // U1 to U4: what is the run's, not the product's; never a phrase the requests it cites hold. Each leaves out only
     // the sentence it is in.
