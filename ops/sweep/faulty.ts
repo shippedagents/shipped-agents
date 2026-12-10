@@ -74,7 +74,7 @@ const PRICES: Record<string, string> = { ETH: "3141.59", BTC: "97012.40", SOL: "
 
 const page = (title: string, body: string) => `<!doctype html><html><head><title>${title}</title></head><body><h1>${title}</h1>${body}</body></html>`;
 
-function docs(p: Planted, origin: string, m: Market): Record<string, string> {
+export function docs(p: Planted, origin: string, m: Market): Record<string, string> {
   const call = p.kind === "header" ? `curl ${origin}/v1/price -H "X-Symbol: ETH"` : `curl "${origin}/v1/price?symbol=ETH"`;
   const price = `${p.kind === "price" ? "0.01" : "0.05"} ${m.symbol}`;
   const nav = `<p>Pages: <a href="/docs/quickstart">Quickstart</a> · <a href="/docs/api">API</a></p>`;

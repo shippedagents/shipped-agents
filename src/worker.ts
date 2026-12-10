@@ -1002,8 +1002,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         scrub: cardScrubOf(task),
         ...(payer ? { payer } : {}),
         ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
-        // A findings report is held to the rules of its own form, the run's time counted once it was told to wrap up.
-        ...(findings ? { hold: (delivery: { summary: string; run: RunDelivery }) => holdToRecord(delivery, tx.lines(), { toldToWrapUp: (state?.notices ?? []).some((n) => n === "wrap_up" || n === "final") }), lines: () => tx.lines() } : {}),
+        // A findings report is held to the rules of its own form; its time is a stop's reason only when it is delivered
+        // at or after the final call, as the report renders it.
+        ...(findings ? { hold: (delivery: { summary: string; run: RunDelivery }) => holdToRecord(delivery, tx.lines(), { timeUp: now() >= (limits.finalAt ?? limits.cutoff - 120) }), lines: () => tx.lines() } : {}),
         now,
         ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()), finalAt: limits.finalAt ?? limits.cutoff - 120, final: () => state?.notices.includes("final") ?? false } : {}),
       }),

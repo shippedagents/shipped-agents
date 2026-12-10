@@ -311,8 +311,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     const taken = problems.length ? withhold(delivery, problems, ctx.lines?.() ?? ctx.history ?? []) : delivery;
     ctx.deliver({ summary: taken.summary, body: "", stuck: [], run: taken.run }, call?.id);
     if (!problems.length) return { delivered: true, next: "Stop now." };
-    const left = taken.run.withheld?.length ?? 0;
-    const notice = [left ? `The desk found no support in the record for ${plural(left, "of its findings", "of its findings")}, so it left ${left === 1 ? "it" : "them"} out; the report lists ${left === 1 ? "it" : "them"} in full with its checks.` : null, taken.run.summaryFromRecord ? "It wrote the summary from the record instead." : null].filter(Boolean).join(" ");
+    const left = (taken.run.withheld?.length ?? 0) - (delivery.run.withheld?.length ?? 0);
+    const notice = [left ? `The desk left out ${plural(left, "finding")}; each is listed with its reason.` : null, taken.run.summaryFromRecord && !delivery.run.summaryFromRecord ? "It wrote the summary from the record instead." : null].filter(Boolean).join(" ");
     if (notice) ctx.notice?.(`The report was delivered. ${notice}`);
     return { delivered: true, unbacked: problems.map((p) => `${p.part}: ${p.text}`), next: "Stop now." };
   };

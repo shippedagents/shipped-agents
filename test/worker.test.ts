@@ -2002,15 +2002,15 @@ test("the rules send a report back once while a rewrite still fits, and in the r
   const failing = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "partly", requests: [1] }, stops: [{ request: 1, finding: 2 }], findings: [{ title: "The start page names the quote endpoint", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false }, { title: "I read the start page", text: "I read the Start page, which says Call /v1/quote.", requests: [1], support: [], detour: false, guess: false }] };
   const early = await deliverFindings(-600, failing);
   assert.equal(early.errors.length, 1);
-  assert.match(early.errors[0]!, /^The report was not taken yet: 2 things in it are not backed by the record/);
+  assert.match(early.errors[0]!, /^The report was not taken yet: 4 things in it are not backed by the record/);
   const final = await deliverFindings(10, failing);
   assert.deepEqual(final.errors, [], "never sent back in the final turns");
   const { run } = final.report!;
   assert.deepEqual(run.findings.map((f) => f.title), ["The start page names the quote endpoint"]);
-  assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["I read the start page", "Leave out the run's own reading and tools: \"I read\"."]]);
+  assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["I read the start page", "It speaks of the run's own reading or tools."]]);
   assert.deepEqual(run.stops, [{ request: 1, finding: null, why: null }], "its stop keeps its request and answer");
   assert.equal(run.check.code, "found");
-  assert.equal(final.task.notice, "The report was delivered. The desk found no support in the record for 1 of its findings, so it left it out; the report lists it in full with its checks.");
+  assert.equal(final.task.notice, "The report was delivered. The desk left out 1 finding; each is listed with its reason.");
   assert.ok(!final.report!.body.includes("I read"));
 });
 

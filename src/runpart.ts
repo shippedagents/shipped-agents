@@ -64,10 +64,11 @@ function standingOf(p: LedgerPayment, x: Exchange | undefined): { standing: Stan
 
 /**
  * The desk's reason for a stop, from the record: the product's (robots.txt, no answer), the run's own, or its time, only
- * at the last request when the run was in fact cut by time and that request was not an error. Otherwise none: the stop
- * gives its request and answer alone.
+ * at the last request when the run was in fact cut by time (it delivered at or after the final call) and that request
+ * was not an error. Otherwise none: the stop gives its request and answer alone. The rules ask for a finding at exactly
+ * the stops this gives no reason for.
  */
-function whyOf(x: Exchange | undefined, last: number | null, timeUp: boolean): StopWhy | null {
+export function whyOf(x: Exchange | undefined, last: number | null, timeUp: boolean): StopWhy | null {
   if (!x) return null;
   if (x.error === "blocked_host") return "robots";
   if (x.declined) return x.declined.kind;
