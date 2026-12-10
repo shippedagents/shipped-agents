@@ -24,6 +24,7 @@ import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTe
 import { memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
 import { assetOf, chainName, chainRegistry } from "./chains.ts";
 import { checksReserve, deliverBy, MIN_RUN, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
+import { holdToRecord } from "./runcheck.ts";
 import { recorded, runReportOf, type RunDelivery } from "./runpart.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
@@ -98,7 +99,7 @@ The report goes to the product's team as it stands. The desk writes its factual 
 - stops, unless the result is yes: each request where the run stopped, and the finding that explains it when the product stopped it.
 - findings: what the team should know that the request list does not show: a page and an answer that disagree, something a newcomer needs that the pages it names do not give, an answer that says too little, a step the docs do not prepare for. One point a finding, said once, with the requests it rests on and the passages it rests on, copied word for word from those requests. Something that worked or matched is not a finding: the summary gives the result. Mark a finding that made the run go around something. A guess is a finding of its own, marked as a guess.
 
-The desk checks every sentence you write against the record and sends the report back once with what it cannot find. So:
+The desk checks every sentence you write against the record. While there is time to fix the report, it sends it back once with what it cannot find; whatever still does not hold is left out of the report. So:
 - Say what a page or an answer says in its own words, and name the page or the endpoint. Quote exactly, or do not quote.
 - Say that something is missing only of pages you read whole, and name them: "the price is not documented on the Quickstart or API page". Never say it of the docs or the site as a whole. An answer read only in part supports no claim that something is missing from it.
 - One answer is one answer: no "every", "always", "only" or "by design" that the requests do not show. Count exactly, or do not count.
@@ -762,8 +763,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * run resumed keeps the deliver its first turn was given, whatever the setting is now.
    */
   const deliversFindings = (task: TaskRow, terms: Terms, saved: RunState | null) => findingsForm(reportChecked(task, terms), saved, settings.runReport);
-  // A findings report's stops and findings are not yet held to its record: outside development the desk does not start with it.
-  if (settings.runReport && !config.dev) throw new Error("SA_RUN_REPORT is 1, and a findings report's stops and findings are not yet held to its record: leave it at 0 outside development.");
+  // The run's prompt says the desk checks every sentence against the record: its code rules hold quotes, numbers and
+  // claims of absence, and every other statement waits on the reading. Until then the desk does not start with it.
+  if (settings.runReport && !config.dev) throw new Error("SA_RUN_REPORT is 1, and the desk does not yet check every statement of a findings report against its record: leave it at 0 outside development.");
 
   /**
    * A job's acceptance checks as its stored private part names them, read only when that part hashes to the `private`
@@ -1000,6 +1002,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         scrub: cardScrubOf(task),
         ...(payer ? { payer } : {}),
         ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
+        // A findings report is held to the rules of its own form; its time is a stop's reason only when it is delivered
+        // at or after the final call, as the report renders it.
+        ...(findings ? { hold: (delivery: { summary: string; run: RunDelivery }) => holdToRecord(delivery, tx.lines(), { timeUp: now() >= (limits.finalAt ?? limits.cutoff - 120) }), lines: () => tx.lines() } : {}),
         now,
         ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()), finalAt: limits.finalAt ?? limits.cutoff - 120, final: () => state?.notices.includes("final") ?? false } : {}),
       }),

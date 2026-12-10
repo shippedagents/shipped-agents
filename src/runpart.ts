@@ -18,7 +18,7 @@ export interface RunDelivery {
   dropped?: string[];
   /** Text the agent gave in a field the report does not take, kept for the client unrendered. */
   unrendered?: string;
-  /** Findings the desk left out to take the report, kept whole with why. */
+  /** Findings the desk left out, kept whole with why: to take a late report, or after the report came back once. */
   withheld?: RunPart["withheld"];
   /** The agent's summary could not be taken: the desk writes one from the record. */
   summaryFromRecord?: boolean;
@@ -64,10 +64,11 @@ function standingOf(p: LedgerPayment, x: Exchange | undefined): { standing: Stan
 
 /**
  * The desk's reason for a stop, from the record: the product's (robots.txt, no answer), the run's own, or its time, only
- * at the last request when the run was in fact cut by time and that request was not an error. Otherwise none: the stop
- * gives its request and answer alone.
+ * at the last request when the run was in fact cut by time (it delivered at or after the final call) and that request
+ * was not an error. Otherwise none: the stop gives its request and answer alone. The rules ask for a finding at exactly
+ * the stops this gives no reason for.
  */
-function whyOf(x: Exchange | undefined, last: number | null, timeUp: boolean): StopWhy | null {
+export function whyOf(x: Exchange | undefined, last: number | null, timeUp: boolean): StopWhy | null {
   if (!x) return null;
   if (x.error === "blocked_host") return "robots";
   if (x.declined) return x.declined.kind;
