@@ -223,6 +223,19 @@ function unbackedIn(sentences: readonly string[], own: string, xs: readonly Exch
   return [...new Set(out)];
 }
 
+/** The facts a text gives: quotes and code spans, URLs, addresses and hashes, paths, numbers and field names. */
+function factsOf(text: string): Set<string> {
+  const own = ownWords(text);
+  return new Set([
+    ...quotesIn(sentencesOf(text)).map((q) => fold(q.text)),
+    ...(own.match(URLS) ?? []).map((u) => u.replace(/[.,;:!?]+$/, "")),
+    ...(own.match(/\b0x[0-9a-fA-F]{6,}\b/g) ?? []).map((h) => h.toLowerCase()),
+    ...(own.replace(URLS, " ").match(/(?<![\w/:.@])\/[A-Za-z0-9_\-.{}:]+(?:\/[A-Za-z0-9_\-.{}:]*)*/g) ?? []).map((p) => p.replace(/[.,;:]+$/, "")),
+    ...(own.match(/(?<![\w.])\d+(?:\.\d+)?(?!\w)/g) ?? []).map(canonical),
+    ...(own.match(/\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b|\b[a-z]+[A-Z][A-Za-z0-9]*\b/g) ?? []),
+  ]);
+}
+
 /** Whether a sentence gives one of the product's facts: a quote or code span, a URL, a path, a status or an amount. */
 function hasFact(sentence: string): boolean {
   const own = ownWords(sentence);
@@ -271,6 +284,7 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
 
   const summaryContent = summarySentences.map((s) => content(s));
   const findingContent = run.findings.map((f) => content(`${f.title} ${f.text}`));
+  const findingFacts = run.findings.map((f) => new Set([...factsOf(f.title), ...factsOf(f.text)]));
   const seenSentences = new Map<string, string>();
   for (const s of summarySentences) if (words(s).length >= 6) seenSentences.set(fold(s), "the summary");
 
@@ -417,8 +431,13 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     // P5 is about the title: a title that says only that something worked goes, and the finding with it unless its text
     // gives another sentence to stand as its title.
     if (WORKED.test(f.title) && !CONTRAST.test(all)) add1("P5", `Finding ${k} says only that something worked or matched. The summary gives the result; findings are what the team should know or change.`, "Its title said only that something worked or matched.", { in: "title", at: 0 });
-    // P2 and P4 are about the finding as a whole; after the send-back it stands as written, and the client is told.
-    for (let j = 0; j < i; j += 1) if (overlap(findingContent[i]!, findingContent[j]!) >= THRESHOLDS.sameFindings) add1("P2", `Findings ${j + 1} and ${k} say the same thing; keep one.`, `It says much of what the finding "${run.findings[j]!.title.slice(0, 80)}" says.`);
+    // P2 and P4 are about the finding as a whole. Two findings are one point only when the later one's words overlap the
+    // earlier's and every fact it gives is the earlier's too: a second fact about the same endpoint is a second point.
+    for (let j = 0; j < i; j += 1) {
+      if (overlap(findingContent[i]!, findingContent[j]!) < THRESHOLDS.sameFindings || [...findingFacts[i]!].some((x) => !findingFacts[j]!.has(x))) continue;
+      const shared = findingFacts[i]!.size ? [...findingFacts[i]!].slice(0, 5) : [...findingContent[i]!].filter((w) => findingContent[j]!.has(w)).slice(0, 6);
+      add1("P2", `Findings ${j + 1} and ${k} say the same thing; keep one.`, `It says what the finding "${run.findings[j]!.title.slice(0, 80)}" says: both give ${shared.join(", ")}.`);
+    }
     if (f.requests.length === 1 && cited.length === 1) {
       // What the request list gives for it: the call, the answer's status, type and title, and an excerpt of the answer.
       const x = cited[0]!;

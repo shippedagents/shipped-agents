@@ -4,7 +4,7 @@ import type { Step } from "../src/lines.ts";
 import { holdToRecord, LISTED, sendBack, withhold, type Problem } from "../src/runcheck.ts";
 import { runReportOf, type RunDelivery } from "../src/runpart.ts";
 import type { Finding } from "../src/runreport.ts";
-import { record, request } from "./runreport.fixture.ts";
+import { offer, record, request } from "./runreport.fixture.ts";
 
 const finding = (over: Partial<Finding> = {}): Finding => ({ title: "The Overview page names the base URL", text: "The Overview page gives the base URL https://api.acme.example and says nothing more of it.", requests: [1], support: [], detour: false, guess: false, ...over });
 const report = (over: Partial<RunDelivery> = {}, summary = "The block endpoint answered once paid, and the quote endpoint asked for a payment."): { summary: string; run: RunDelivery } => ({ summary, run: { result: { reached: "partly", requests: [5] }, stops: [{ request: 6 }], findings: [finding()], ...over } });
@@ -293,4 +293,27 @@ test("second read 5: a sentence that takes the title's place is held to what a t
   assert.equal(take("The block endpoint gave its result after the paid call. Its answer holds the result as hex.").findings.length, 1);
   assert.equal(take("The block endpoint, once paid, gave its result as a hex string under data and a session token beside it, as the docs describe. Its answer holds the result as hex.").findings.length, 0, "too long for a title");
   assert.equal(take("The block endpoint matched its documented answer. Its answer holds the result as hex.").findings.length, 0, "says only that it worked");
+});
+
+test("third read: two findings about one endpoint are one point only when the later one's facts are all the earlier one's", () => {
+  const SITE = "0x1111111111111111111111111111111111111111";
+  const ASKED = "0x2222222222222222222222222222222222222222";
+  const priced = [
+    ...record,
+    ...request("https://docs.acme.example/pricing", true, page(13, "Pricing", `Price: 0.01 USDG a call, paid to ${SITE}.`)),
+    ...request("https://api.acme.example/v1/price", true, json(14, { usd: "1" }, { challenge: { required: { x402Version: 2 }, status: 402, contentType: "application/json", body: "{}", truncated: false }, offers: [offer({ amount: "0.05 USDG", units: "50000", payTo: ASKED })] })),
+  ];
+  const f = (title: string, text: string) => finding({ title, text, requests: [13, 14] });
+  const price = f("The Pricing page and the 402 disagree on the price", "The Pricing page and the 402 disagree on the price of GET /v1/price: 0.01 USDG against 0.05 USDG.");
+  const payee = f("The Pricing page and the 402 disagree on the payee", `The Pricing page and the 402 disagree on the payee of GET /v1/price: ${SITE} against ${ASKED}.`);
+  const both = report({ findings: [price, payee] }, "The price call answered once paid.");
+  const problems = holdToRecord(both, priced);
+  assert.deepEqual(problems.map((p) => p.rule), []);
+  assert.equal(withhold(both, problems, priced).run.findings.length, 2);
+  const again = f("The 402 asks more than the Pricing page gives", "The 402 for GET /v1/price asks 0.05 USDG where the Pricing page gives 0.01 USDG.");
+  const twice = report({ findings: [price, again] }, "The price call answered once paid.");
+  const repeat = holdToRecord(twice, priced);
+  assert.deepEqual(repeat.map((p) => p.rule), ["P2"]);
+  assert.equal(repeat[0]!.why, 'It says what the finding "The Pricing page and the 402 disagree on the price" says: both give 402, /v1/price, 0.05, 0.01.');
+  assert.deepEqual(withhold(twice, repeat, priced).run.findings.map((x) => x.title), [price.title]);
 });
