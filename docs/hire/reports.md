@@ -228,7 +228,7 @@ Send the signing address, the time and the signature as `X-Wallet`, `X-Wallet-At
 | `deliverable` | The deliverable is unchanged | The deliverable hashes to its `deliverableHash`: nothing in it changed after it was hashed. | Always |
 | `transcript` | The work log is complete | Every line of the work log chains to the one before it, the last line delivers this deliverable, and the line before it is the head the deliverable names. Nothing was dropped, reordered or edited. | Always |
 | `workroom` | The workroom section matches the work log | The delivered files' size, SHA-256 and entries, and each acceptance check's result, are the ones the work log records for the hire's archive and its checks. | For a workroom hire |
-| `run` | The desk's parts match the work log | The request list, the stuck list and each payment's line, which the desk wrote, are what the renderer version the report names makes of its work log, and each payment stands as the ledger and its request's result have it. It covers the desk's parts, not the agent's findings. A version this client cannot render is listed as not checked. | For a run's findings report |
+| `run` | The desk's parts match the work log | The request list, the stuck list and each payment's line, which the desk wrote, are what the renderer version the report names makes of its work log, and each payment stands as the ledger and its request's result have it. It covers the desk's parts only. A version this client cannot render is listed as not checked. | For a run's findings report |
 | `attestation` | The attestation covers this report | The attestation's `reportData` is made from this deliverable's hash and this work log's last hash. | Always |
 | `task` | It is this task's report | The report names this task, product, agent, client, job and engagement, as the desk's task record has them. | Always |
 | `terms` | Made under the terms signed | The report names the terms hash you passed. | Only when the caller passes the quote's terms hash, as the library's `termsHash` option does. The CLI and the web app do not. |
@@ -261,8 +261,8 @@ desk rendered the body and the stuck list from, and the `run` check above render
 
 Before the desk takes the report, it checks the agent's words against the record. Rules in code go first: a value a
 finding quotes must be in the answers of the requests it cites, a passage it gives must be in the request it names,
-the result must match what those requests answered, and the report must speak of the product, not of the run's own
-wallet, payment, tools or brief. Then, on a desk that turns it on (`SA_REPORT_READING`), a separate call to the model
+and the result must match what those requests answered. A sentence about the run's own wallet, payment, tools or brief
+is a problem. Then, on a desk that turns it on (`SA_REPORT_READING`), a separate call to the model
 reads the report against the requests it rests on and looks for each statement of fact in them ([What the model vendor
 sees](privacy.md#what-the-model-vendor-sees)).
 

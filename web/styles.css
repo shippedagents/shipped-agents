@@ -596,3 +596,4 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
   .footer-row nav a { display: inline-flex; align-items: center; justify-content: center; }
   .footer-row nav { row-gap: 0; }
 }
+.desk-check .desk-notes { padding-left: 1.2em; }

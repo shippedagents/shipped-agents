@@ -792,7 +792,19 @@ export function createClient(options: ClientOptions = {}) {
     const { task, raw, envelopeRaw, deliveryRaw, report: served } = await readRaw(taskId, headers);
     const f = await facts();
     const run = Boolean((served as { deliverable?: { run?: unknown } } | null)?.deliverable?.run);
-    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw }, run ? await (options.runCheck ?? importRunCheck)() : undefined);
+    // The run check is loaded for a run's report alone. When it cannot be, the report is still read and every other
+    // check made; this one is listed as not made, with why.
+    let runCheck: RunCheck | undefined;
+    let missing: string | undefined;
+    if (run) {
+      try {
+        runCheck = await (options.runCheck ?? importRunCheck)();
+      } catch (error) {
+        const why = String((error as Error)?.message ?? error).split("\n")[0]!.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").trim().slice(0, 200);
+        missing = `The check of the desk's parts could not be loaded${why ? `: ${why}` : ""}. Read the report again to try once more.`;
+      }
+    }
+    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw }, runCheck, missing);
     if (!offline.report) return { verdict: verdictOf(offline.checks, offline.notChecked, []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
     let ledger: PublicClient | null = null;
     try {

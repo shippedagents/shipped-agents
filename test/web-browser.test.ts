@@ -431,6 +431,37 @@ it("a run's findings report shows the desk's own check of it under the checks, a
   await context.close();
 });
 
+it("a run check that cannot be fetched leaves the report and its panel readable, says the check was not made, and a reload makes it", async () => {
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  let blocked = 0;
+  await page.route(/\/web\/run-check\.[A-Z0-9]+\.js$/, (route) => (blocked++ === 0 ? route.abort("failed") : route.fallback()));
+  await fillRun(page);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  await world.deliver(id, { run: { requests: record.slice(1), part: checkedPart() } });
+  await page.getByRole("link", { name: "Read the report" }).click({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Sign and read the report" }).click();
+  await page.locator("aside .desk-check").getByRole("heading", { level: 2, name: "How the desk checked this report" }).waitFor({ timeout: 20_000 });
+  assert.ok(((await page.locator(".prose").textContent()) ?? "").length > 0, "the team's text is shown");
+  const failed = (await page.locator(".verdict").textContent()) ?? "";
+  assert.match(failed, /could not be checked here\. They are listed below, and none of them counts as passed\./, "listed as not made, never passed");
+  assert.match(failed, /The check of the desk's parts could not be loaded/);
+  // Loaded again, the page fetches the check once more and makes it.
+  await page.reload();
+  const sign = page.getByRole("button", { name: "Sign and read the report" });
+  const passed = page.getByRole("heading", { level: 2, name: /checks passed/ });
+  await sign.or(passed).first().waitFor({ timeout: 20_000 });
+  if (await sign.isVisible()) await sign.click();
+  await passed.waitFor({ timeout: 20_000 });
+  assert.doesNotMatch((await page.locator(".verdict").textContent()) ?? "", /could not be loaded/, "made on the next load");
+  assert.ok(blocked >= 2, "fetched again on the next load");
+  assert.deepEqual(problems.filter((p) => !/run-check/.test(p)), []);
+  await context.close();
+});
+
 it("a seat bought, opened and messaged, with a skill folder checked before it is sent", async () => {
   await world.addAgent("seat");
   const client = await world.wallet({ usdgUnits: 10_000_000n });

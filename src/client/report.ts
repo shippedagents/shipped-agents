@@ -96,7 +96,7 @@ export interface Expected {
  * describes, its parts hash as they say, the transcript chains to the delivery, the attestation covers both, and it is
  * the report of this task. A run's report is re-rendered with `runCheck`; without it, that check is listed as not made.
  */
-export function offlineChecks(raw: string, envelopeRaw: string, expected: Expected, runCheck?: RunCheck): { checks: Check[]; notChecked: Verdict["notChecked"]; report: Report | null; envelope: Envelope | null } {
+export function offlineChecks(raw: string, envelopeRaw: string, expected: Expected, runCheck?: RunCheck, runCheckMissing?: string): { checks: Check[]; notChecked: Verdict["notChecked"]; report: Report | null; envelope: Envelope | null } {
   const checks: Check[] = [];
   const notChecked: Verdict["notChecked"] = [];
   const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
@@ -170,7 +170,7 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
   // by the renderer version that wrote them. The agent's findings are not what this check covers.
   if (d.run) {
     const problems = runCheck ? runCheck({ body: d.body, stuck: d.stuck, payments: d.payments, run: d.run }, report.transcript) : undefined;
-    if (problems === undefined) notChecked.push({ name: "run", detail: "The desk's parts of this run's report were not re-rendered here. Pass checkRun from src/runreport.ts as runCheck." });
+    if (problems === undefined) notChecked.push({ name: "run", detail: runCheckMissing ?? "The desk's parts of this run's report were not re-rendered here. Pass checkRun from src/runreport.ts as runCheck." });
     else if (problems === null) notChecked.push({ name: "run", detail: `This report's request list was written by a renderer version this client cannot re-render (${String(d.run.format)}).` });
     else add("run", problems.length === 0, problems.length ? `The desk's parts of the report (its request list, payments and stops) differ from what its work log records: ${problems.join(" ")}` : "The request list, the payments and where the run stopped, which the desk wrote, are the ones the work log records.");
   }

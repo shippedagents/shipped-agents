@@ -217,7 +217,7 @@ function DeskCheck({ run }: { run: RunPart }) {
       {run.dropped?.length ? (
         <div class="stack-sm">
           <h3>Notes from the desk</h3>
-          <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+          <ul class="stack-sm desk-notes">
             {run.dropped.map((note, i) => (
               <li key={i}>{shown(note)}</li>
             ))}

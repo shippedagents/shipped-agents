@@ -210,6 +210,15 @@ test("a run's findings report is re-rendered with the run check, which the clien
   assert.equal(read.verdict.checks.find((c) => c.name === "run")?.ok, true);
   const checkout = await createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, fetch: h.fetcher() }).report(findings, { allowUnattested: true });
   assert.equal(checkout.verdict.checks.find((c) => c.name === "run")?.ok, true, "without a loader, the client imports it from the checkout");
+  // A loader that fails leaves the report readable: every other check is made, and this one is listed as not made.
+  let tries = 0;
+  const flaky = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, fetch: h.fetcher(), runCheck: async () => (tries++ === 0 ? Promise.reject(new Error("Failed to fetch\u0007 the module\nat line 2")) : checkRun) });
+  const failed = await flaky.report(findings, { allowUnattested: true });
+  assert.ok(failed.report, "the report is read");
+  assert.deepEqual(failed.verdict.notChecked.find((c) => c.name === "run"), { name: "run", detail: "The check of the desk's parts could not be loaded: Failed to fetch  the module. Read the report again to try once more." });
+  assert.equal(failed.verdict.checks.some((c) => c.name === "run"), false, "never passed silently");
+  const again = await flaky.report(findings, { allowUnattested: true });
+  assert.deepEqual([tries, again.verdict.checks.find((c) => c.name === "run")?.ok], [2, true], "the next read tries again");
   h.store.db.prepare("delete from rate_buckets").run();
 });
 
