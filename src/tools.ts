@@ -392,6 +392,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     purpose: string;
     viaOwnHost: boolean;
     call: string | null;
+    /** A call at no charge a 402 offered: only an x402 call pays one. */
+    zero?: boolean;
   }
 
   /** The skill's limits, then the policy, in the ledger's single step. With `dry`, the same checks and no record. */
@@ -400,7 +402,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     checkPayee(policy, { chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to }, from);
     checkSkillSpend(p.skill ? limited(p.skill) : null, { chainId: p.chainId, asset: p.asset, to: p.to, amount: p.value }, p.skill ? skillSpent(p.skill, p.chainId, p.asset) : { job: 0n, day: 0n });
     const marked = markOf(p.to, hirer, ctx.products);
-    const auth = { kind: "payment" as const, agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client, mark: p.viaOwnHost ? ("commissioned" as const) : marked.mark, product: marked.product?.id ?? null, skill: p.skill?.name ?? null, purpose: p.purpose, chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to, call: p.call };
+    const auth = { kind: "payment" as const, agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client, mark: p.viaOwnHost ? ("commissioned" as const) : marked.mark, product: marked.product?.id ?? null, skill: p.skill?.name ?? null, purpose: p.purpose, chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to, call: p.call, ...(p.zero ? { zero: true } : {}) };
     if (dry) {
       book.preview(policy, from, auth);
       return null;
@@ -416,12 +418,13 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     return domain ? { ...domain, symbol: rule!.symbol } : null;
   };
 
-  type Paying = Omit<Payment, "chainId" | "to" | "asset" | "value"> & { maxPay: string | null };
-  const paymentOf = (offer: Offer, opts: Paying): Payment => ({ ...opts, chainId: chainOfOffer(offer)!, to: getAddress(offer.payTo), asset: getAddress(offer.asset), value: BigInt(offer.amount) });
+  type Paying = Omit<Payment, "chainId" | "to" | "asset" | "value" | "zero"> & { maxPay: string | null };
+  // An offer of zero reaches here only once shapeOf passed it: exact, EIP-3009, in a pinned token under its own domain.
+  const paymentOf = (offer: Offer, opts: Paying): Payment => ({ ...opts, chainId: chainOfOffer(offer)!, to: getAddress(offer.payTo), asset: getAddress(offer.asset), value: BigInt(offer.amount), zero: BigInt(offer.amount) === 0n });
 
   /** Why an offer cannot be paid now, and what kind of reason that is: its shape, the chain, maxPay, the skill's limits and the caps. */
   const declineOf = (opts: Paying) => (offer: Offer): { kind: Declined["kind"]; why: string } | null => {
-    const shape = shapeOf(offer, pinned);
+    const shape = shapeOf(offer, pinned, { zero: true });
     if (shape) return shape;
     const p = paymentOf(offer, opts);
     if (!readsFor(p.chainId)) return { kind: "network", why: `the runtime has no connection to ${nameOf(p.chainId)}` };

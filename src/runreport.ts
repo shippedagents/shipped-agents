@@ -212,6 +212,7 @@ export function fallbackSummary(record: Lines, part: Pick<RunPart, "result" | "s
   const at = stop ? numbered.get(stop.request) : [...numbered.values()].at(-1);
   if (part.result.reached === "yes") {
     const x = numbered.get(part.result.requests.at(-1) ?? -1);
+    if (x?.paid && /^0+$/.test(x.paid.units ?? "")) return `The paid call succeeded: ${call(x)} offered a call at no charge on ${quoted(x.paid.chain)}, the run took it, and it answered ${x.status}.`;
     if (x?.paid) return `The paid call succeeded: ${call(x)} asked ${quoted(x.paid.amount)} on ${quoted(x.paid.chain)}, was paid, and answered ${x.status}.`;
     if (x) return `The run did what the brief asks: ${call(x)} ${answered(x)}.`;
   }

@@ -7,7 +7,7 @@ import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/
 import { USDG } from "../src/chain.ts";
 import { BASE, chainRegistry, domainOf, USDC_BASE } from "../src/chains.ts";
 import { ledger, LedgerError } from "../src/ledger.ts";
-import { firstLog, passHeads, REORG_SECONDS, resolve, strictSigner, usedSearches } from "../src/payments.ts";
+import { firstLog, passHeads, REORG_SECONDS, resolve, shapeOf, shapeProblem, strictSigner, usedSearches } from "../src/payments.ts";
 import { policyOf, type AssetRule } from "../src/policy.ts";
 import type { ActiveSkill } from "../src/tools.ts";
 import { baseOffer, cleanup, context, dataSkill, mockSeller, offer, output, seller, settleOnChain, tempDir, USDC_RULE, USDG_RULE } from "./tool-world.ts";
@@ -21,6 +21,16 @@ const paysBoth = spending(USDG_RULE, USDC_RULE);
 const ask = { url: "https://api.acme.test/rows", purpose: "Rows the brief needs" };
 const paidOf = (result: { output: unknown }) => output(result).paid as { amount: string; chain: string; status: string; to: string } | null;
 const authorizationTypes = { TransferWithAuthorization: [{ name: "from", type: "address" }, { name: "to", type: "address" }, { name: "value", type: "uint256" }, { name: "validAfter", type: "uint256" }, { name: "validBefore", type: "uint256" }, { name: "nonce", type: "bytes32" }] } as const;
+
+test("an offer of zero is signed only where the caller takes one: a run's call takes it, a card's purchase does not", () => {
+  const pinned = (chainId: number, asset: Address) => (chainId === 4663 && getAddress(asset) === getAddress(USDG) ? { name: "Global Dollar", version: "1", symbol: "USDG" } : null);
+  const zero = offer({ amount: "0" }) as Parameters<typeof shapeOf>[0];
+  assert.equal(shapeOf(zero, pinned, { zero: true }), null);
+  assert.deepEqual(shapeOf(zero, pinned), { kind: "terms", why: "it asks for no valid amount" });
+  assert.equal(shapeProblem(zero, pinned), "it asks for no valid amount", "the card purchase's check");
+  assert.equal(shapeOf({ ...zero, amount: "-0" }, pinned, { zero: true })?.why, "it asks for no valid amount");
+  assert.equal(shapeOf({ ...zero, scheme: "upto" }, pinned, { zero: true })?.kind, "scheme");
+});
 
 test("a seller offering one payment on two chains is paid once, on the chain the float is on", async () => {
   const funded = new Map([[USDG.toLowerCase(), 10_000_000n]]);

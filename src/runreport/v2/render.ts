@@ -380,11 +380,11 @@ export function otherWays(x: Exchange): number {
   return upto.length + others.length + zeros.length;
 }
 
-/** The sentence after what a 402 asked: what else it offered, a call at no charge said as one, never taken. */
+/** The sentence after what a 402 asked: what else it offered, a call at no charge said as one. */
 function alsoSentence(x: Exchange): string | null {
   const { upto, zeros } = offersOf(x);
   const named = otherOffers(x).slice(upto.length);
-  const zero = zeros.length ? `a call at no charge (${zeros.map((g, i) => (i === 0 ? offerName(g.offer, x) : `the same on ${networkOf(g.offer)}`)).join(", and ")}), which this run did not take: it signs no payment of zero` : null;
+  const zero = zeros.length ? `a call at no charge (${zeros.map((g, i) => (i === 0 ? offerName(g.offer, x) : `the same on ${networkOf(g.offer)}`)).join(", and ")})${x.paid ? "" : ", which this run did not take"}` : null;
   // Each part may hold an "and" of its own, so the last is set off by a comma.
   const items = [...named, ...(zero ? [zero] : [])];
   return items.length ? `The 402 also offered ${items.length < 2 ? items[0] : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`}.` : null;
