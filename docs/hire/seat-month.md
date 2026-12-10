@@ -40,6 +40,28 @@ raised by the top-ups paid during that month:
 Usage is billed in arrears: each renewal quote bills the usage since the last bill, less any top-up credit, and the
 usage statement below itemises it. Nothing is taken from your wallet without your signature on a quote or a top-up.
 
+### Your own caps
+
+Because usage is billed on the next renewal, the allowances are also the most one month can add to that bill. You can
+set lower ones when you take or renew a seat, and one across all your seats:
+
+| Cap | What it holds | Without it |
+| --- | --- | --- |
+| `model` | This seat's model use in a month. At most the desk's `seats.modelCap`. | The desk's cap. |
+| `spend` | What this seat's agent spends in a month. At most the desk's `seats.spendCap`. | The desk's cap. |
+| `allSeats` | Model use and spending of every seat your wallet holds on the desk, each counted over its current month. | No cap across your seats. |
+
+The caps that apply go into the terms you sign, in their private part: your signature covers them, and the public
+terms do not show what you budget. The quote, the CLI's confirmation and the web app's review step show them before
+your wallet signs. The desk holds a month to them exactly as to its own: the warning at 80%, new messages refused at the
+cap, scheduled runs skipped and mail not waking the seat, and a run's purchases held to what is left. A cap across your
+seats stops new work on every one of them; when several of your seats name one, the lowest applies. If the desk lowers
+its own caps, the lower of the two applies. A top-up raises a seat's allowances and the cap across your seats by what
+it pays for. A renewal keeps the seat's caps unless its request names new ones.
+
+`seat status` shows the month's `usage` against the caps that apply, with `allSeats` beside them when you set a cap
+across your seats, and the usage statement adds `allSeats` for all of them together.
+
 <!-- tabs -->
 
 #### Web app

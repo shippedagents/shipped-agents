@@ -15,6 +15,15 @@ All notable changes to this project are recorded here. The format follows
   library checks the quote is for the agent chosen before signing, the CLI takes `--agent`, the MCP server's hiring
   tools take `agent`, the web app's Engagement step offers the free agents under The agent, and the agents page opens
   on this desk's agents.
+- A seat's client can cap its month's usage: `caps` in a seat quote request, with `model` and `spend` per seat (each
+  more than 0 and at most the desk's `seats.modelCap` and `seats.spendCap`) and `allSeats` across every seat its wallet
+  holds, each counted over its current month. Every seat quote's private part now carries the caps that apply, the
+  client's or the desk's, so the signature covers them without publishing them, and a renewal keeps them unless it
+  names new ones. The desk holds a month to the lower of its terms' caps and its own, top-ups included, with the same
+  warning at 80%, refusal at the cap and purchases held to what is left; a cap across seats stops new work on all of
+  them. The client library and the CLI check the caps before signing and state them with the billing in arrears they
+  bound (`--model-cap`, `--spend-cap`, `--all-seats-cap`); the MCP server's `quote` and `take_seat` take them; the web
+  app's Wallet step sets them and Review and sign shows them; seat status and the usage statement add `allSeats`.
 - A Release image workflow, started by hand on `main` with a release's name: it builds the desk's image twice from
   scratch with the command in Releasing the enclave, pushes it to `ghcr.io/shippedagents/shipped-agents` only when the
   two match, and prints the digest the release file pins.

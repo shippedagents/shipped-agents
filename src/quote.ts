@@ -59,7 +59,7 @@ const caps = z
     allSeats: capAmount.optional().describe("The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month."),
   })
   .optional()
-  .describe("Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms carry the caps that apply, yours or the desk's, so your signature covers them. A renewal keeps the seat's caps unless it names new ones.");
+  .describe("Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms' private part carries the caps that apply, yours or the desk's, so your signature covers them and the public terms do not show them. A renewal keeps the seat's caps unless it names new ones.");
 
 /** Terminal work on the client's files, in a workroom with no network: private to the parties, and offered only where the desk runs one. */
 const workroom = z

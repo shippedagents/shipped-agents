@@ -237,7 +237,7 @@ Example:
 ### `hire seat`
 
 ```text
-Usage: npm run cli -- hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>] [--agent <id>]
+Usage: npm run cli -- hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>] [--agent <id>] [--model-cap <usdg>] [--spend-cap <usdg>] [--all-seats-cap <usdg>]
 
 Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402 into
 the desk's till. The till releases the month's fee to the desk in steps as the month passes; if the seat ends early,
@@ -248,6 +248,12 @@ the unused part comes back to you. Then run the seat with npm run cli -- seat.
                         without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
+  --model-cap <usdg>    The most the seat's model use may come to in a month, at most the desk's own cap. Usage is
+                        billed on your next renewal, so this bounds that bill. The desk's cap without it.
+  --spend-cap <usdg>    The same for what the agent spends from its wallet.
+  --all-seats-cap <usdg>
+                        The most every seat this wallet holds may use together, each over its current month.
+                        A renewal keeps the seat's caps unless you pass new ones.
   --visibility <who>    parties, the default: you read the brief and the seat's reports, which the desk holds.
                         public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled

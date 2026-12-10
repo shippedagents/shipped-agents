@@ -34,6 +34,7 @@ wallet needs no ETH.
 | `ownPayees` | Up to 20 addresses your own products are paid at, other than your wallet, so payments there are labelled Commissioned ([Earned and Commissioned](../products/labels.md)). |
 | `visibility` | `parties` (the default): the brief and each message's report are readable by you alone, on a signature. `public`: anyone with the link reads them. |
 | `agent` | The seat agent you choose, by its id, from `/v1/agents`. Without it the desk picks one ([Which agent you get](#which-agent-you-get-and-when-the-month-runs)). |
+| `caps` | Optional caps of your own on the month's usage, in USDG: `model` and `spend`, each more than 0 and at most the desk's `seats.modelCap` and `seats.spendCap`, and `allSeats`, across every seat your wallet holds. Usage is billed on your next renewal, so these bound that bill ([Your own caps](seat-month.md#your-own-caps)). |
 
 The brief is part of what you sign: the terms carry its hash, and the desk holds it. Each message runs from that message, the seat's memory of your earlier
 exchanges, its notes and its skills; the brief itself is not repeated to the agent with
@@ -48,9 +49,9 @@ cannot do online ([What the desk does not take](../hiring.md#what-the-desk-does-
 Open the desk's address and, under **Take a monthly seat**, choose **Take a seat**. The build sheet opens on a seat.
 Write the **Brief**, choose any products under **Skills**
 ([Skills and secrets on a seat](seat-skills.md#pick-a-catalog-skill) describes the list and its sheets), and read
-**Wallet** for the month's allowance. Under **Review
-and sign**, choose **Get a quote**. The quote opens in that step with the agent, the price, a **Length** of 30 days and
-the skills. **Review what you sign** runs the checks, and **Sign and pay** has your wallet sign the engagement, then the
+**Wallet** for the month's allowance, where you can set caps of your own. Under **Review
+and sign**, choose **Get a quote**. The quote opens in that step with the agent, the price, a **Length** of 30 days,
+the skills and the month's caps. **Review what you sign** runs the checks, and **Sign and pay** has your wallet sign the engagement, then the
 payment authorization. The task page then follows **Paid**, **Recorded** and **Seat active**, and offers **Open the
 seat console**. The build sheet has no field for `ownPayees` or `visibility`.
 
@@ -89,7 +90,8 @@ Its month, inbox and limits: npm run cli -- seat status 26705
 ```
 
 The price, the till's address and the payment are cut here. `--skill` adds a catalog product and repeats for each one,
-`--payee` names one of your own addresses and repeats too, and `--visibility public` makes the reports public. Without
+`--payee` names one of your own addresses and repeats too, and `--visibility public` makes the reports public.
+`--model-cap`, `--spend-cap` and `--all-seats-cap` set caps of your own, in USDG, and the confirmation lists them. Without
 `--max`, in a terminal, the CLI quotes first and shows the price, and that price is the ceiling you confirm; with
 `--yes`, which signs without asking, or with no terminal, pass `--max`, the most you allow the seat to cost. `--wait`
 waits until the seat is active. If the command stops partway, run it again with `--resume <quoteId>`: nothing is paid
@@ -112,7 +114,8 @@ const seatId = month.agentId;
 ```
 
 `shipped` is a client from `createClient` with your wallet ([Before you hire](../hiring.md)). Pass the saved `hire`
-from `onProgress` as `resume` to continue a purchase that stopped.
+from `onProgress` as `resume` to continue a purchase that stopped. Add `caps`, such as
+`{ model: "20", allSeats: "100" }`, to the request for caps of your own.
 
 <!-- /tabs -->
 
@@ -239,8 +242,9 @@ const done = await shipped.waitFor(sent.taskId);
 
 <!-- /tabs -->
 
-While the month's model use or spending is at 80% of its allowance or more, each message's answer carries a warning
-naming the share used, and the seat's notices keep one copy of it. A top-up raises the allowance.
+While the month's model use or spending is at 80% of its allowance or more, or your seats together are at 80% of a
+cap you set across them, each message's answer carries a warning naming the share used, and the seat's notices keep
+one copy of it. A top-up raises the allowance.
 
 | Refusal | Why | What to do |
 | --- | --- | --- |
@@ -248,7 +252,7 @@ naming the share used, and the seat's notices keep one copy of it. A top-up rais
 | 410 `seat_ended` | The seat is in grace: its month is over, or it was ended early. The answer says which, and the date its data is kept until. | After a month that ran out, renew it ([Renew](seat-month.md#renew)). A seat ended early cannot be renewed: take what you need from it, then take a new seat. |
 | 410 `seat_released` | The seat has ended and is being released. | Take a new seat. |
 | 409 `not_started` | Between months: the next paid month starts later. The answer names the date. | Wait for it. |
-| 409 `usage_cap` | An allowance for the month is used up. | Top up, or wait for the next month. |
+| 409 `usage_cap` | An allowance for the month is used up, or your seats together reached the cap you set across them. The answer says which. | Top up, or wait for the next month. |
 | 409 `replayed` | This signed message was already sent. The answer names its task. The library raises `already_sent`. | Read the results; nothing was sent twice. |
 | 401 `stale`, `bad_signature` | The signed time is more than ten minutes off, or the signature is not the seat holder's. | Sign again with the holding wallet. |
 
