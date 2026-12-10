@@ -23,12 +23,18 @@ const HIGHEST = Object.fromEntries(KINDS.map((kind) => [kind, Math.max(...Object
 
 const DATED = /^(\d{8}|\d{4}-\d{2}-\d{2})$/;
 
+/** The models the price table lists by name. */
+export const PRICED_MODELS: readonly string[] = Object.keys(PRICES);
+
 /** A model's prices, its own or those of the longest listed name it adds a date to, or null when it matches none. */
 export function priceOf(model: string): Prices | null {
   if (PRICES[model]) return PRICES[model];
   const name = Object.keys(PRICES).filter((listed) => model.startsWith(`${listed}-`) && DATED.test(model.slice(listed.length + 1))).sort((a, b) => b.length - a.length)[0];
   return name ? PRICES[name]! : null;
 }
+
+/** The prices a model's use is charged at: its own, or the table's highest for each kind of token when it is not listed. */
+export const chargedAt = (model: string): Prices => priceOf(model) ?? HIGHEST;
 
 /** The largest context window Anthropic documents for any model: no step of a request reads more. */
 const CONTEXT_WINDOW = 1_000_000;

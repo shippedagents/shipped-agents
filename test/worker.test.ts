@@ -26,7 +26,7 @@ import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SkillSource } from "../src/worker.ts";
 import { deliveryHash, openRuns, openUsage, type RunState } from "../src/runs.ts";
-import type { Reading } from "../src/reportread.ts";
+import { READING_OUTPUT, readingBound, type Reading } from "../src/reportread.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { checkRun, type RunPart } from "../src/runreport.ts";
 import { heldCard, publicDns, shownOn } from "./tool-world.ts";
@@ -1957,7 +1957,7 @@ function readerOf(reply: () => Reading, calls: unknown[] = []): MessagesApi {
     stream(params) {
       calls.push(params);
       return {
-        finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "tool_use", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, content: [{ type: "tool_use", id: "toolu_read", name: "verdicts", input: reply() }], usage: { input_tokens: 18_000, output_tokens: 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }) as unknown as BetaMessage,
+        finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, content: [{ type: "text", text: JSON.stringify(reply()) }], usage: { input_tokens: 18_000, output_tokens: 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }) as unknown as BetaMessage,
       };
     },
   };
@@ -2015,8 +2015,7 @@ test("a reading that cannot run leaves the code rules to decide and says why, ne
   assert.deepEqual(unreachable.outs.map((o) => o.ok), [true]);
   assert.deepEqual(unreachable.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "not_run", why: "the model could not be reached", coverage: "none" });
   const estimated = openUsage(unreachable.w.store.db).checkUsageFor(unreachable.id);
-  assert.deepEqual(estimated.map((u) => u.estimated), [1], "a reading that left no counts is metered at its cap, as an estimate");
-  assert.ok(estimated[0]!.costNanos > 0);
+  assert.deepEqual(estimated.map((u) => [u.estimated, u.input, u.output, u.costNanos]), [[1, 80_000, READING_OUTPUT, readingBound("claude-opus-5-5", 80_000).costNanos]], "a reading that left no counts is metered at its bound, as an estimate");
   const calls: unknown[] = [];
   const late = await readAndDeliver(readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } }), calls), backed, { before: 80, times: 1 });
   assert.equal(calls.length, 0);
@@ -2027,13 +2026,13 @@ test("a reading that cannot run leaves the code rules to decide and says why, ne
 
 test("a reading cut by its output cap is read again in halves within its time, and the report says whether it was read in full or in part", async () => {
   const two = { ...backed, findings: [...backed.findings, { title: "The start page has a plain title", text: "The Start page is titled Start and holds one paragraph.", requests: [1], support: [], detour: false, guess: false }] };
-  const replies = (halves: ("ok" | "cut")[]): MessagesApi => {
+  const replies = (halves: ("ok" | "cut" | "invalid")[], first: "cut" | "invalid" = "cut"): MessagesApi => {
     let n = 0;
     return {
       stream() {
-        const kind = n++ === 0 ? "cut" : (halves.shift() ?? "ok");
+        const kind = n++ === 0 ? first : (halves.shift() ?? "ok");
         const usage = { input_tokens: 9_000, output_tokens: kind === "cut" ? 8_000 : 400, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null };
-        return { finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: kind === "cut" ? "max_tokens" : "tool_use", stop_sequence: null, content: kind === "cut" ? [] : [{ type: "tool_use", id: "t", name: "verdicts", input: { statements: [], parts: [], result: { matches: true, why: null } } }], usage }) as unknown as BetaMessage };
+        return { finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: kind === "cut" ? "max_tokens" : "end_turn", stop_sequence: null, content: kind === "cut" ? [] : [{ type: "text", text: kind === "invalid" ? '{"statements": "none"}' : JSON.stringify({ statements: [], parts: [], result: { matches: true, why: null } }) }], usage }) as unknown as BetaMessage };
       },
     };
   };
@@ -2042,6 +2041,10 @@ test("a reading cut by its output cap is read again in halves within its time, a
   assert.deepEqual(openUsage(full.w.store.db).checkUsageFor(full.id).map((u) => [u.input, u.output]), [[27_000, 8_800]], "the three calls metered as one reading");
   const part = await readAndDeliver(replies(["ok", "cut"]), two, { times: 1 });
   assert.deepEqual(part.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: "only part of the report could be read", coverage: "part" });
+  const shapeless = await readAndDeliver(replies(["ok", "ok"], "invalid"), two, { times: 1 });
+  assert.deepEqual(shapeless.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" }, "an answer not in the reader's shape is read again in halves, as a cut one is");
+  const never = await readAndDeliver(replies(["invalid", "invalid"], "invalid"), two, { times: 1 });
+  assert.deepEqual(never.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "not_run", why: "it could not be read whole or in halves", coverage: "none" }, "and never taken as a pass");
 });
 
 test("the reading's settings: a model the price table lists, and what wider claims do after the send-back", () => {

@@ -42,7 +42,7 @@ import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
 import { past, priceOf } from "../src/prices.ts";
-import { READING_INPUT, READING_OUTPUT } from "../src/reportread.ts";
+import { READING_INPUT, readingBound } from "../src/reportread.ts";
 import { guard, NetError, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
@@ -156,15 +156,13 @@ export interface Reading {
 }
 
 /**
- * The most a report's readings can cost: six calls (two readings, each one whole call and, when it is cut or refused,
- * two halves), each reading its whole input cap at the higher of the input and cache-write prices and writing its whole
- * output cap. A failed call is metered at its cap too, so this bounds what the desk meters.
+ * The most a report's readings can cost: six calls (two readings, each one whole call and, when it is cut, refused or
+ * not in the reader's shape, two halves), each at `readingBound`, the most the desk meters one reading call at.
  */
 export const READING_CALLS = 6;
 export function readingWorstNanos({ model, input = READING_INPUT }: Reading): number {
-  const price = priceOf(model);
-  if (!price) throw new Error(`No price for ${model} in src/prices.ts, so its readings cannot be held to the budget.`);
-  return READING_CALLS * Math.round((input * Math.max(price.input, price.write5m) + READING_OUTPUT * price.output) * 1000);
+  if (!priceOf(model)) throw new Error(`No price for ${model} in src/prices.ts, so its readings cannot be held to the budget.`);
+  return READING_CALLS * readingBound(model, input).costNanos;
 }
 
 /** The products a set names: the planted ones, a half of the list, or exactly the list given with --products, in its order. */
