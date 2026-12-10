@@ -376,7 +376,7 @@ const nothing = (held: string | undefined) => held !== undefined && /^0(\.0*)? /
  * The run's own reasons say so, with the run as their subject, so none reads as the product's doing; the product's
  * (robots.txt, no answer) are said by the stop's own line.
  */
-function whySentence(why: StopWhy, x: Exchange): string | null {
+export function whySentence(why: StopWhy, x: Exchange): string | null {
   const d = x.declined;
   const amount = d?.amount ? quoted(d.amount) : null;
   const chain = d?.chain ?? x.offers.find((o) => o.chain)?.chain ?? x.offers[0]?.network ?? null;

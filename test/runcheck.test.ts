@@ -90,6 +90,31 @@ test("G1 and G2: a guess said as one, and only a guess marked as one", () => {
   assert.deepEqual(one({ guess: true }), ["G2"]);
 });
 
+test("G1: a title that marks its own guess, by opening with it or by a word that hedges, does not state it as fact", () => {
+  const guessed = (title: string) => one({ guess: true, title, text: "This is a guess. The price the paid call returned equals the example on the Overview page, so it may never change." });
+  for (const title of [
+    "Guess: the paid price may be a fixed placeholder equal to the docs example",
+    "Guess: the price may be a fixed placeholder rather than a live one",
+    "Guess: the price may be fixed, since it matches the API page example",
+    "Guess: the price may be a fixed placeholder, as it equals the docs example",
+    "The price might be a fixed placeholder",
+    "The price could be the docs example",
+    "The price is possibly the docs example",
+    "The price appears to be fixed",
+    "The price seems to be fixed",
+  ]) assert.ok(!guessed(title).includes("G1"), title);
+  assert.ok(guessed("The price is a fixed placeholder").includes("G1"), "a title that asserts with no marker still does");
+  assert.ok(one({ guess: true, title: 'The page says "may" twice', text: "The Overview page gives the base URL https://api.acme.example and says nothing more of it." }).includes("G2"), "a quoted word marks nothing");
+});
+
+test("S2: a passage is held to what its request holds: its answer, the 402's terms as the desk records them, and the desk's own line for it", () => {
+  const passage = (text: string) => one({ title: "The quote asks for a payment", text: "The quote endpoint answered 402 and asked for a payment on Base.", requests: [6], support: [{ request: 6, text }] }).filter((r) => r === "S2");
+  assert.deepEqual(passage("0.05 USDC"), [], "the amount its 402 asked");
+  assert.deepEqual(passage("eip155:8453"), [], "the network its offer named");
+  assert.deepEqual(passage("held no funds on Base"), [], "the desk's line for it, with why it went unpaid");
+  assert.deepEqual(passage("0.07 USDC"), ["S2"], "an amount no request shows");
+});
+
 test("U1 to U5: what is the run's, not the product's", () => {
   assert.deepEqual(one({ text: "The paying wallet could not pay what the Overview page asked." }), ["U1"]);
   assert.deepEqual(rules(report({}, "The block endpoint answered once paid. The paying wallet held no funds on Base for the quote.")), [], "one no-funds sentence in the summary of a run stopped by its funds");

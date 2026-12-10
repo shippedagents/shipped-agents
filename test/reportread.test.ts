@@ -117,6 +117,19 @@ test("a found the desk cannot place is unverified and sends nothing back; one sh
   assert.deepEqual(found({ passage: "Free for everyone", statement: "The meta description says the plan is free for everyone.", sentence: "The meta description says the plan is free for everyone." }).problems, [], "a statement about the page's markup may rest on it");
 });
 
+test("a 402 the run could not pay says why, in the record and the request list the reading gets, and what it asked counts as evidence", () => {
+  const sent = readerRequest({ model: "claude-opus-5-5", brief: "b", lines: record, delivery: delivery(), inputCap: 80_000 });
+  const [, recordBlock, rest] = sent.messages[0]!.content.map((b) => b.text);
+  assert.match(recordBlock!, /\[request 6, [^\]]+\] POST https:\/\/api\.acme\.example\/v1\/quote -> 402[^\n]*\n\[not paid: The paying wallet held no funds on Base, so this run did not pay\.\]/);
+  assert.match(rest!, /^6\. POST `https:\/\/api\.acme\.example\/v1\/quote` [^\n]* answered 402, asking 0\.05 USDC [^\n]*\. Not paid\. The paying wallet held no funds on Base, so this run did not pay\.$/m);
+  const quote = delivery({ findings: [finding({ requests: [6], title: "The quote could not be paid", text: "The payment could not be made." })] });
+  const read = (s: Partial<Reading["statements"][number]>) => problemsOf(reading({ statements: [said({ sentence: "The payment could not be made.", statement: "The payment could not be made.", request: 6, ...s })] }), record, quote);
+  assert.deepEqual([read({ verdict: "found", passage: "held no funds on Base" }).unverified, read({ verdict: "found", passage: "held no funds on Base" }).problems], [0, []], "the desk's line for the request shows it");
+  assert.equal(read({ verdict: "found", passage: "0.05 USDC" }).unverified, 0, "so do the terms its 402 asked");
+  const [c] = read({ verdict: "contradicted", statement: "The quote asked 0.01 USDC.", sentence: "The payment could not be made.", passage: "0.05 USDC" }).problems;
+  assert.equal(c?.rule, "RC", "a contradiction may rest on the terms");
+});
+
 test("a reading is the JSON that ends the reader's turn, checked for its shape; anything else is unfinished, with what it used", async () => {
   const usage = { input_tokens: 18_000, output_tokens: 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null };
   const answering = (stop_reason: string, ...texts: string[]): MessagesApi => ({
