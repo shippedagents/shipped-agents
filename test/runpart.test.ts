@@ -13,12 +13,21 @@ const delivery = (run: Partial<RunDelivery> = {}): { summary: string; run: RunDe
 const build = (payments: LedgerPayment[], over: Partial<Parameters<typeof runReportOf>[0]> = {}) =>
   runReportOf({ lines: record, delivery: delivery(), payments, sentBack: false, unbacked: false, timeUp: false, amountOf: () => "1 USDC", chainOf: () => "Base", ...over });
 
+test("a finding given for a stop the run made for its own reason stays a finding, and the stop keeps the desk's reason", () => {
+  const own = build([], { delivery: delivery({ stops: [{ request: 6, finding: 1 }], findings: [envelope] }) });
+  assert.deepEqual(own.run.stops.map((s) => [s.request, s.why, s.finding]), [[6, "funds", null]]);
+  assert.deepEqual(own.run.findings, [envelope], "kept among the findings, not dropped");
+  assert.match(own.body, /^## Where the run stopped\n\nRequest 6, [^\n]*This run did not pay 0\.05 USDC on Base: its wallet held nothing there\.\n/);
+  const product = build([], { delivery: delivery({ stops: [{ request: 12, finding: 1 }], findings: [js] }) });
+  assert.deepEqual(product.run.stops.map((s) => [s.request, s.why, s.finding?.title ?? null]), [[12, null, js.title]], "a stop the product made still takes its finding");
+});
+
 test("a delivery's report: the desk's parts rendered from the record, the stop's finding out of the list, and a client's check passes it", () => {
   const payments = [ledgered({ call: PAID_CALL, tx: NAMED, sent: { authorization: { nonce: NONCE, validBefore: 1 }, tx: NAMED as Hash } })];
   const report = build(payments);
   assert.deepEqual(report.run.findings, [envelope], "the finding that explains a stop is said there, not again");
   assert.deepEqual(report.run.stops.map((s) => [s.request, s.why, s.finding?.title ?? null]), [[6, "funds", null], [12, null, js.title]]);
-  assert.match(report.body, /^## Where the run stopped\n\nRequest 6, POST .*The paying wallet held no funds on Base, so this run did not pay\./);
+  assert.match(report.body, /^## Where the run stopped\n\nRequest 6, POST .*This run did not pay 0\.05 USDC on Base: its wallet held nothing there\./);
   assert.equal(report.summary, "The block endpoint answered once paid; its session_id is [masked].", "the agent's summary masked, as plain text for the envelope");
   assert.deepEqual(checkRun({ body: report.body, stuck: report.stuck, payments, run: report.run }, record), []);
 });

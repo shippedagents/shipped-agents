@@ -2,7 +2,7 @@
 // product-issued token that has to stay out of the report, and the run's own refusals.
 import type { Offered } from "../src/exchanges.ts";
 import type { Step } from "../src/lines.ts";
-import { RUN_REPORT_FORMAT, type Finding, type PaymentLike, type RunPart, type Standing } from "../src/runreport.ts";
+import { RUN_REPORT_V1, type Finding, type PaymentLike, type RunPart, type Standing } from "../src/runreport.ts";
 
 export const USDC = "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913";
 export const PAYEE = "0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F";
@@ -62,7 +62,7 @@ export const js: Finding = { title: "The API Reference pages show their schemas 
 export const envelope: Finding = { title: "The answer leaves out the documented error field", text: 'The Overview says every answer is wrapped as `{ "data", "error", "meta" }`; the paid answer has only `data`.', requests: [1, 5], detour: false, guess: false, support: [] };
 
 export const part = (over: Partial<RunPart> = {}): RunPart => ({
-  format: RUN_REPORT_FORMAT,
+  format: RUN_REPORT_V1,
   result: { reached: "yes", requests: [5] },
   stops: [],
   findings: [js, envelope],

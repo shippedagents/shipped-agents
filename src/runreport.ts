@@ -7,11 +7,14 @@
 import { exchangesOf } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import { exchangesOf as exchangesOfV1 } from "./runreport/v1/exchanges.ts";
-import { agentText, maskerOf, quoted, renderV1, whySentence } from "./runreport/v1/render.ts";
+import { agentText, maskerOf, quoted, renderV1 } from "./runreport/v1/render.ts";
+import { offerName, otherWays, renderV2, tried, unpaidText, unpaidWhy, whyClause } from "./runreport/v2/render.ts";
 import { shown as shownV1 } from "./runreport/v1/shown.ts";
 
 /** The renderer version this module writes. What a version writes never changes: a change is a new version. */
-export const RUN_REPORT_FORMAT = "shipped-agents/run-report/v1";
+export const RUN_REPORT_FORMAT = "shipped-agents/run-report/v2";
+/** The versions before it, which a reader still re-renders by the version a report names. */
+export const RUN_REPORT_V1 = "shipped-agents/run-report/v1";
 
 export interface Finding {
   title: string;
@@ -95,16 +98,12 @@ export interface PaymentLike {
 type Lines = readonly (Step | Line)[];
 
 const same = (a: string | null | undefined, b: string | null | undefined) => Boolean(a && b && a.toLowerCase() === b.toLowerCase());
-const pathOf = (url: string) => {
-  try {
-    return new URL(url).pathname;
-  } catch {
-    return url;
-  }
-};
 
 /** Each version this module renders, by the format a run part names. Each is frozen: a change is a new version. */
-const RENDERERS: Record<string, { render: typeof renderV1; exchangesOf: typeof exchangesOfV1 }> = { [RUN_REPORT_FORMAT]: { render: renderV1, exchangesOf: exchangesOfV1 } };
+const RENDERERS: Record<string, { render: typeof renderV1; exchangesOf: typeof exchangesOfV1 }> = {
+  [RUN_REPORT_V1]: { render: renderV1, exchangesOf: exchangesOfV1 },
+  [RUN_REPORT_FORMAT]: { render: renderV2, exchangesOf: exchangesOfV1 },
+};
 
 /** The report's body below its summary, and its stuck list, as the version the part names renders them. */
 export function renderRun(record: Lines, payments: readonly PaymentLike[], part: RunPart): { body: string; stuck: string[] } {
@@ -121,9 +120,8 @@ export function notPaid(record: Lines): Map<number, string> {
   const out = new Map<number, string>();
   for (const x of exchangesOfV1(record)) {
     if (x.request === null || x.paid) continue;
-    const why = x.declined?.kind ?? (x.error === "waiting_for_funds" ? "funds" : null);
-    const sentence = why ? whySentence(why, x) : x.refused ? `This run did not pay: ${x.refused}` : null;
-    if (sentence) out.set(x.request, sentence);
+    const said = unpaidText(x);
+    if (said) out.set(x.request, said);
   }
   return out;
 }
@@ -180,15 +178,57 @@ export function summaryWords(record: Lines): (text: string) => string {
     );
 }
 
+const NUMBER_WORDS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+const counted = (n: number, word: string) => `${NUMBER_WORDS[n] ?? String(n)} ${word}${n === 1 ? "" : "s"}`;
+const listed = (items: readonly string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+
 /**
- * The summary the desk writes from the record when the agent's is left out: neither the payment nor the stop again.
- * It goes on the public envelope, so its path is masked and quoted like every other.
+ * The summary the desk writes from the record when the agent's is left out: the result first, as a person would say
+ * it, then the request it rests on, how far it got and why it stopped, in one or two sentences. It goes on the public
+ * envelope, so its request is masked and quoted like every other.
  */
-export function fallbackSummary(record: Lines, part: Pick<RunPart, "result">): string {
-  if (part.result.reached === "partly") return "The run reached part of what it set out to do; where it stopped and why are below.";
-  const x = part.result.reached === "yes" ? exchangesOf(record).find((e) => e.request === part.result.requests.at(-1)) : undefined;
-  if (x && x.status !== null) return `${quoted(x.method)} ${quoted(maskerFor(record)(pathOf(x.url)), "code")} answered ${x.status}.`;
-  return "The run did not reach a successful answer; where it stopped and why are below.";
+export function fallbackSummary(record: Lines, part: Pick<RunPart, "result" | "stops">): string {
+  const mask = maskerFor(record);
+  const numbered = new Map(exchangesOfV1(record).flatMap((x) => (x.request === null ? [] : [[x.request, x] as const])));
+  const call = (x: { method: string; url: string }) => {
+    let target = x.url;
+    try {
+      const url = new URL(x.url);
+      target = `${url.pathname}${url.search}`;
+    } catch {}
+    return quoted(`${x.method} ${mask(target)}`, "code");
+  };
+  const answered = (x: ReturnType<typeof exchangesOfV1>[number]) => {
+    if (x.error === "blocked_host") return "was not sent: the site's robots.txt asks general clients to stay off it";
+    if (x.status === null) return "got no answer";
+    let code: unknown = null;
+    try {
+      code = (JSON.parse(x.body ?? "") as { error?: unknown }).error;
+    } catch {}
+    return `answered ${x.status}${typeof code === "string" && /^[\w.-]{1,40}$/.test(code) ? ` with ${quoted(code, "code")}` : ""}`;
+  };
+  // Where the run stopped: its first stop, or else the last request it made.
+  const stop = [...part.stops].sort((a, b) => a.request - b.request)[0];
+  const at = stop ? numbered.get(stop.request) : [...numbered.values()].at(-1);
+  if (part.result.reached === "yes") {
+    const x = numbered.get(part.result.requests.at(-1) ?? -1);
+    if (x?.paid) return `The paid call succeeded: ${call(x)} asked ${quoted(x.paid.amount)} on ${quoted(x.paid.chain)}, was paid, and answered ${x.status}.`;
+    if (x) return `The run did what the brief asks: ${call(x)} ${answered(x)}.`;
+  }
+  // A 402 the run did not pay: the run reached the paid call, said in one sentence, partly reached or not, with what
+  // the 402 asked, how many other ways it offered (as the stop section names them) and why the run did not pay.
+  if (at && at.status === 402 && !at.paid && at.offers.length) {
+    const others = otherWays(at);
+    const why = unpaidWhy(at);
+    const reason = why ? whyClause(why, at) : null;
+    return `The run reached the paid call and did not pay it: ${call(at)} answered 402 asking ${offerName(tried(at)!)}${others ? `, with ${counted(others, "other way")} to pay` : ""}${reason ? `, and ${reason}` : ""}.`;
+  }
+  // Stopped anywhere else: what it reached, when partly, then where it stopped.
+  const reached = part.result.reached === "partly" ? part.result.requests.flatMap((n) => (n === at?.request ? [] : (numbered.get(n) ?? []))) : [];
+  const partly = reached.length ? `The run reached part of what the brief asks: ${listed(reached.map((x) => `${call(x)} ${answered(x)}`))}.` : null;
+  const stopped = at ? `${partly ? "It" : "The run"} stopped before any payment was asked: ${call(at)} ${answered(at)}.` : null;
+  const lines = [partly, stopped].filter((t): t is string => t !== null);
+  return lines.length ? lines.join(" ") : "The run made no request to the product.";
 }
 
 /** The requests whose answers the record holds only in part, by number. */

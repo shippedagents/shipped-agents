@@ -111,7 +111,7 @@ test("S2: a passage is held to what its request holds: its answer, the 402's ter
   const passage = (text: string) => one({ title: "The quote asks for a payment", text: "The quote endpoint answered 402 and asked for a payment on Base.", requests: [6], support: [{ request: 6, text }] }).filter((r) => r === "S2");
   assert.deepEqual(passage("0.05 USDC"), [], "the amount its 402 asked");
   assert.deepEqual(passage("eip155:8453"), [], "the network its offer named");
-  assert.deepEqual(passage("held no funds on Base"), [], "the desk's line for it, with why it went unpaid");
+  assert.deepEqual(passage("its wallet held nothing there"), [], "the desk's line for it, with why it went unpaid");
   assert.deepEqual(passage("0.07 USDC"), ["S2"], "an amount no request shows");
 });
 
@@ -123,6 +123,12 @@ test("F1: a value a finding quotes from a page must be in the page as text, neve
   assert.deepEqual(quoting('The Reference page script sets "window.fill".'), ["F1"], "so is a script");
   assert.deepEqual(quoting('The Reference page gives only "GET /v1/block" as the request.'), [], "what the page shows as text");
   assert.deepEqual(quoting("The Reference page gives only the request line.", [{ request: 13, text: '<div class="openapi-skeleton"></div>' }]), [], "a passage copied from the answer as it came");
+});
+
+test("S5: a stop the record explains with the run's own reason takes no finding in its place", () => {
+  const stopped = (request: number) => holdToRecord(report({ result: { reached: "no", requests: [] }, stops: [{ request, finding: 1 }], findings: [finding({ requests: [request] })] }), record).filter((p) => p.rule === "S5");
+  assert.match(stopped(6)[0]?.text ?? "", /^Stop 1 is at request 6, which the run did not get past for its own reason; the desk gives that reason from the record\./, "its wallet held nothing");
+  assert.deepEqual(stopped(7), [], "a host that did not answer is the product's, and may take a finding");
 });
 
 test("U1 to U5: what is the run's, not the product's", () => {

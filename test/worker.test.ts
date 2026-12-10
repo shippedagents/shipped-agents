@@ -1875,7 +1875,7 @@ test("with SA_RUN_REPORT, a commissioned run delivers findings and the desk writ
   assert.equal(task.state, "delivered");
   const { deliverable, transcript } = JSON.parse(task.report!) as { deliverable: { summary: string; body: string; stuck: string[]; payments: never[]; run: RunPart }; transcript: never[] };
   assert.equal(deliverable.run.stops[0]!.why, "funds");
-  assert.match(deliverable.body, /^## Where the run stopped\n\nRequest 2, GET `https:\/\/api\.product\.test\/v1\/quote`, answered 402, asking 0\.05 USDC on Base\. The paying wallet held no funds on Base, so this run did not pay\./);
+  assert.match(deliverable.body, /^## Where the run stopped\n\nRequest 2, GET `https:\/\/api\.product\.test\/v1\/quote`, answered 402, asking 0\.05 USDC on Base\. This run did not pay 0\.05 USDC on Base: its wallet held nothing there\./);
   assert.match(deliverable.body, /## Findings\n\n1\. \*\*The start page gives no price for a quote\.\*\*/);
   assert.deepEqual(deliverable.run.check, { sentBack: false, code: "passed", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports", coverage: "none" }, summary: "written" });
   assert.deepEqual(checkRun(deliverable, transcript), [], "the client re-renders the desk's parts from the work log and finds them the same");
@@ -2109,7 +2109,7 @@ test("a report taken at the end of the run is shortened only between sentences, 
   assert.equal(summary, opening, "the summary on the envelope ends at its last whole sentence");
   for (const s of ["", "Too short", "A".repeat(401)]) {
     const fell = await deliverFindings(130, { ...offForm, body: undefined, summary: s });
-    assert.equal(fell.report!.summary, "The run did not reach a successful answer; where it stopped and why are below.", `the desk's summary for ${JSON.stringify(s.slice(0, 10))}`);
+    assert.equal(fell.report!.summary, "The run stopped before any payment was asked: `GET /start` answered 200.", `the desk's summary for ${JSON.stringify(s.slice(0, 10))}, from its last request when no stop is given`);
     assert.equal(fell.report!.run.check.summary, "desk");
   }
 });
