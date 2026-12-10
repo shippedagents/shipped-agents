@@ -68,6 +68,9 @@ function standingOf(p: LedgerPayment, x: Exchange | undefined): { standing: Stan
  * was not an error. Otherwise none: the stop gives its request and answer alone. The rules ask for a finding at exactly
  * the stops this gives no reason for.
  */
+/** Whether a stop's reason is the run's own (its wallet, a cap, the terms it pays in, its time), not the product's. */
+export const runsOwn = (why: StopWhy | null) => why !== null && why !== "robots" && why !== "no_answer";
+
 export function whyOf(x: Exchange | undefined, last: number | null, timeUp: boolean): StopWhy | null {
   if (!x) return null;
   if (x.error === "blocked_host") return "robots";
@@ -95,13 +98,16 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tim
   const last = exchanges.findLast((x) => x.request !== null)?.request ?? null;
   const { run } = delivery;
   const mask = maskerFor(lines);
-  const explaining = new Set(run.stops.flatMap((s) => (s.finding === undefined ? [] : [s.finding - 1])));
+  // A finding explains a stop only where the stop is the product's; one at a stop of the run's own stays a finding.
+  const explaining = new Set(run.stops.flatMap((s) => (s.finding === undefined || runsOwn(whyOf(byRequest.get(s.request), last, timeUp)) ? [] : [s.finding - 1])));
   const part: RunPart = {
     format: RUN_REPORT_FORMAT,
     result: run.result,
     stops: run.stops.map((s) => {
       const finding = s.finding === undefined ? null : (run.findings[s.finding - 1] ?? null);
-      return { request: s.request, finding, why: finding ? null : whyOf(byRequest.get(s.request), last, timeUp) };
+      // A stop the record explains with the run's own reason keeps that reason, never a finding in its place.
+      const why = whyOf(byRequest.get(s.request), last, timeUp);
+      return runsOwn(why) ? { request: s.request, finding: null, why } : { request: s.request, finding, why: finding ? null : why };
     }),
     findings: run.findings.filter((_, i) => !explaining.has(i)),
     payments: payments.map((p, i) => {

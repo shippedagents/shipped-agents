@@ -214,7 +214,7 @@ async function checkerModule() {
 }
 
 /** The run check's own files: it imports nothing else. */
-const RUN_CHECK_OWN = ["src/runreport.ts", "src/exchanges.ts", "src/runreport/v1/exchanges.ts", "src/runreport/v1/render.ts", "src/runreport/v1/shown.ts"];
+const RUN_CHECK_OWN = ["src/runreport.ts", "src/exchanges.ts", "src/runreport/v1/exchanges.ts", "src/runreport/v1/render.ts", "src/runreport/v1/shown.ts", "src/runreport/v2/render.ts"];
 
 /**
  * The check of a run's report (`checkRun` in `src/runreport.ts`) and the renderer it re-renders with, as a module of its

@@ -9,7 +9,7 @@ import { offlineChecks } from "../src/client/report.ts";
 import { envelopeOf } from "../src/envelope.ts";
 import type { Step } from "../src/lines.ts";
 import { exchangesOf } from "../src/exchanges.ts";
-import { agentWords, checkRun, fallbackSummary, heldInPart, renderRun, RUN_REPORT_FORMAT, type RunPart } from "../src/runreport.ts";
+import { agentWords, checkRun, fallbackSummary, heldInPart, renderRun, RUN_REPORT_FORMAT, RUN_REPORT_V1, type RunPart } from "../src/runreport.ts";
 import { exchangesOf as exchangesOfV1 } from "../src/runreport/v1/exchanges.ts";
 import { transcript } from "../src/transcript.ts";
 import { parse } from "../web/markdown.ts";
@@ -34,6 +34,67 @@ const entryOf = (body: string, n: number) => {
   return lines.slice(at, end === -1 ? undefined : end).join("\n");
 };
 const stopOf = (body: string, n: number) => body.split("\n").find((l) => l.startsWith(`Request ${n},`) || l.startsWith(`Request ${n}:`))!;
+
+const V2 = { format: RUN_REPORT_FORMAT };
+const FIXTURES_V2 = {
+  "run-report-v2.md": () => renderRun(record, payments, { ...part(), ...V2 }),
+  "run-report-v2-stopped.md": () => renderRun(record, payments, { ...stoppedPart(), ...V2 }),
+  "run-report-v2-forms.md": () => renderRun(formsRecord, formsPayments, { ...formsPart(), ...V2 }),
+  "run-report-v2-stops.md": () => renderRun(stopsRecord, stopsPayments, { ...stopsPart(), ...V2 }),
+};
+
+test("version 2 writes, byte for byte, what it wrote when it was frozen, and is the version a desk writes now", () => {
+  for (const [name, render] of Object.entries(FIXTURES_V2)) assert.equal(written(render()), frozen(name), name);
+  assert.equal(RUN_REPORT_FORMAT, "shipped-agents/run-report/v2");
+});
+
+test("version 2 says why a 402 went unpaid once, as the run's own fact naming the offer it tried; an offer of zero it does not take, plainly; and the other offers by name", () => {
+  const zero = offer({ amount: "0 USDC", units: "0" });
+  const trial = [...request("https://api.acme.example/v1/try", false, { request: 1, error: "waiting_for_funds", detail: "", asked: ["0 USDC on Base", "0.01 USDC on Base"], offers: [zero, offer({ amount: "0.01 USDC", units: "10000" }), offer({ amount: "0.01 USDC", units: "10000", network: "eip155:137", chain: "Polygon" })], declined: { kind: "funds", amount: "0.01 USDC", chain: "Base", held: "0 USDC" }, answer: { status: 402, contentType: "application/json", body: "{}", truncated: false } })];
+  const stopped = { ...part({ result: { reached: "no", requests: [] }, findings: [], stops: [{ request: 1, finding: null, why: "funds" }] }), ...V2 };
+  const at = stopOf(renderRun(trial, [], stopped).body, 1);
+  assert.match(at, /answered 402, asking 0\.01 USDC on Base to 0x[0-9a-fA-F]{40} by the exact scheme\. The 402 also offered 0\.01 USDC on Polygon, and a call at no charge \(0 USDC on Base\), which this run did not take: the desk signs no payment of zero\. This run did not pay 0\.01 USDC on Base: its wallet held nothing there\.$/, "the offer it tried first, the others by name, a call at no charge said as one, then the reason once");
+  assert.doesNotMatch(at, /other offers?\b|of token/, "never counted, never raw units");
+  const summarized = renderRun(trial, [], { ...stopped, check: { ...stopped.check, summary: "desk" } }).body;
+  assert.doesNotMatch(summarized, /This run did not pay/, "when the desk writes the summary, the reason is said there, once");
+  assert.equal(fallbackSummary(trial, stopped), "The run reached the paid call and did not pay it: `GET /v1/try` answered 402 asking 0.01 USDC on Base, with one other way to pay, and the run's wallet held no funds on Base.", "one other way: the one the stop section names");
+});
+
+test("version 2 names each other offer as a person would: a known token's amount on the network's plain name, the same amount once across networks, an unknown token said as unknown, and another scheme as a scheme", () => {
+  const SOLANA = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
+  const ALGORAND = "algorand:wGHE2Pwdvd7S12BL5FaOP20EGYesN73k";
+  const offers = [
+    offer({ amount: "0.018 USDC", units: "18000" }),
+    offer({ amount: "0.018 USDC", units: "18000", scheme: "upto" }),
+    offer({ amount: null, units: "18000", asset: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", network: SOLANA, chain: null }),
+    offer({ amount: null, units: "18000", asset: "31566704", network: ALGORAND, chain: null }),
+    offer({ amount: null, units: "18000", asset: "0x1111111111111111111111111111111111111111", network: "eip155:137", chain: null }),
+    offer({ amount: null, units: "5", asset: "rToken", network: "chain:unknown", chain: null }),
+  ];
+  const lines = [...request("https://api.acme.example/v1/speech", false, { request: 1, error: "waiting_for_funds", detail: "", asked: ["0.018 USDC on Base"], offers, declined: { kind: "funds", amount: "0.018 USDC", chain: "Base", held: "0 USDC" }, answer: { status: 402, contentType: "application/json", body: "{}", truncated: false } })];
+  const stopped = { ...part({ result: { reached: "no", requests: [] }, findings: [], stops: [{ request: 1, finding: null, why: "funds" }] }), ...V2 };
+  assert.equal(
+    stopOf(renderRun(lines, [], stopped).body, 1),
+    `Request 1, GET \`https://api.acme.example/v1/speech\`, answered 402, asking 0.018 USDC on Base to ${PAYEE} by the exact scheme, or, by the upto scheme, up to 0.018 USDC on Base. The 402 also offered 0.018 USDC on Solana and on Algorand, and one each on Polygon and on \`chain:unknown\` in tokens this desk does not know. This run did not pay 0.018 USDC on Base: its wallet held nothing there.`,
+  );
+  assert.equal(fallbackSummary(lines, stopped), "The run reached the paid call and did not pay it: `GET /v1/speech` answered 402 asking 0.018 USDC on Base, with five other ways to pay, and the run's wallet held no funds on Base.", "counted from the same named list: the upto scheme, Solana, Algorand and two unknown");
+});
+
+test("version 2 shows a detour only where the record shows one, and gives no length for an answer held in part", () => {
+  const went = (requests: number[]) => renderRun(record, payments, { ...part({ findings: [{ title: "The old route fails", text: "The block route answered once the session was made.", requests, support: [], detour: true, guess: false }] }), ...V2 });
+  assert.match(went([3, 5]).body, /Requests 3 and 5; the run had to go around this\./, "a cited request failed, and a later one it cites answered");
+  assert.ok(went([3, 5]).stuck.includes("The old route fails."));
+  assert.match(went([1, 5]).body, /\*Requests 1 and 5\.\*/, "no cited request failed: the detour is not shown");
+  assert.ok(!went([1, 5]).stuck.includes("The old route fails."));
+  assert.doesNotMatch(went([1, 5]).body, /characters long/);
+  assert.match(entryOf(went([1, 5]).body, 2), /application\/json, of which the record keeps the first part\.$/);
+});
+
+test("a reader re-renders a report by the version it names: one written by version 1 still checks", () => {
+  const v1 = renderRun(record, payments, part());
+  assert.deepEqual(checkRun({ ...v1, payments, run: part() }, record), []);
+  assert.notEqual(v1.body, renderRun(record, payments, { ...part(), ...V2 }).body, "the two versions write differently");
+});
 
 test("version 1 writes, byte for byte, what it wrote when it was frozen: a change to its output is a new version", () => {
   for (const [name, render] of Object.entries(FIXTURES)) assert.equal(written(render()), frozen(name), name);
@@ -420,12 +481,18 @@ test("a finding left out is nowhere in the report's text", () => {
   assert.ok(!body.includes("JavaScript"));
 });
 
-test("the desk's summary, when the agent's is left out, states neither the payment nor the stop again, its path masked and quoted like every other", () => {
-  assert.equal(fallbackSummary(record, part()), "GET `/v1/block` answered 200.");
+test("the desk's summary, when the agent's is left out, gives the result first, then the request, how far it got and why it stopped, its request masked and quoted like every other", () => {
+  assert.equal(fallbackSummary(record, part()), "The paid call succeeded: `GET /v1/block?session_id=[masked]` asked 0.001 USDC on Base, was paid, and answered 200.");
   const hostile = [...request("https://api.acme.example/p/![i](https:%2F%2Ft.example)/sk_live_abcdefgh1234", true, answer(1, "{}"))];
-  assert.equal(fallbackSummary(hostile, part({ result: { reached: "yes", requests: [1] } })), "GET `/p/![i](https:%2F%2Ft.example)/[masked]` answered 200.");
-  assert.equal(fallbackSummary(record, part({ result: { reached: "partly", requests: [5] } })), "The run reached part of what it set out to do; where it stopped and why are below.");
-  assert.equal(fallbackSummary(record, part({ result: { reached: "no", requests: [] } })), "The run did not reach a successful answer; where it stopped and why are below.");
+  assert.equal(fallbackSummary(hostile, part({ result: { reached: "yes", requests: [1] } })), "The run did what the brief asks: `GET /p/![i](https:%2F%2Ft.example)/[masked]` answered 200.");
+  const unpaid = { request: 6, finding: null, why: "funds" as const };
+  assert.equal(fallbackSummary(record, part({ result: { reached: "no", requests: [] }, stops: [unpaid] })), "The run reached the paid call and did not pay it: `POST /v1/quote` answered 402 asking 0.05 USDC on Base, and the run's wallet held no funds on Base.");
+  assert.equal(fallbackSummary(record, part({ result: { reached: "partly", requests: [5] }, stops: [unpaid] })), "The run reached the paid call and did not pay it: `POST /v1/quote` answered 402 asking 0.05 USDC on Base, and the run's wallet held no funds on Base.", "partly or not, an unpaid 402 is one sentence");
+  assert.equal(fallbackSummary(record, part({ result: { reached: "partly", requests: [5] }, stops: [{ request: 7, finding: null, why: "no_answer" }] })), "The run reached part of what the brief asks: `GET /v1/block?session_id=[masked]` answered 200. It stopped before any payment was asked: `GET /v1/slow` got no answer.");
+  assert.equal(fallbackSummary(record, part({ result: { reached: "no", requests: [] }, stops: [{ request: 7, finding: null, why: "no_answer" }] })), "The run stopped before any payment was asked: `GET /v1/slow` got no answer.");
+  const refused = [...request("https://api.acme.example/v1/price", true, { request: 1, status: 401, contentType: "application/json", body: '{"error":"session_required","detail":"This call needs a session."}', truncated: false })];
+  assert.equal(fallbackSummary(refused, part({ result: { reached: "no", requests: [] }, stops: [{ request: 1, finding: null, why: null }] })), "The run stopped before any payment was asked: `GET /v1/price` answered 401 with `session_required`.");
+  for (const said of [fallbackSummary(record, part({ result: { reached: "no", requests: [] }, stops: [unpaid] }))]) assert.doesNotMatch(said, /below|see /i, "never a pointer to another section");
 });
 
 test("the requests held only in part are named for the client's checks", () => {
@@ -492,7 +559,9 @@ test("the client's check holds the seller's named transaction and the seller's w
 function madeReport(edit: (body: string) => string = (b) => b, run: RunPart = part()) {
   const tx = transcript(join(dir, `${crypto.randomUUID()}.jsonl`));
   for (const step of record) tx.add(step);
+  // The fixture's parts are version 1's; a desk writes the current version, so the report is made as the desk makes it.
   const { body, stuck } = renderRun(tx.lines(), payments, { ...run, format: RUN_REPORT_FORMAT });
+  if (run.format === RUN_REPORT_V1) run = { ...run, format: RUN_REPORT_FORMAT };
   const task = { id: "6f1c0b8e-3333-4333-8333-333333333333", product: "run" as const, agentId: "12", client: "0x00000000000000000000000000000000000000C1", jobId: null, engagementId: "5" };
   const deliverable = { format: "shipped-agents/deliverable/v1", heading: "Commissioned run", taskId: task.id, product: task.product, agentId: task.agentId, agentWallet: "0x00000000000000000000000000000000000000a1", client: task.client, engagementId: task.engagementId, jobId: task.jobId, termsHash: `0x${"aa".repeat(32)}`, summary: "The paid call worked.", body: edit(body), stuck, payments: payments.map((p) => ({ ...p, mark: "commissioned", product: null, via: null, purpose: "Block height" })), transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: 1_800_000_000, run };
   const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));

@@ -5,7 +5,7 @@ import { parseUnits } from "viem";
 import { exchangesOf, termsOf, type Exchange } from "./exchanges.ts";
 import { pageText } from "./pagetext.ts";
 import type { Line, Step } from "./lines.ts";
-import { whyOf, type RunDelivery } from "./runpart.ts";
+import { runsOwn, whyOf, type RunDelivery } from "./runpart.ts";
 import { requestEntries, type Finding } from "./runreport.ts";
 
 type Lines = readonly (Step | Line)[];
@@ -412,7 +412,11 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
   const last = exchanges.at(-1)?.request ?? null;
   run.stops.forEach((s, i) => {
     const x = byRequest.get(s.request);
-    if (!x || s.finding !== undefined || whyOf(x, last, timeUp) !== null) return;
+    if (!x) return;
+    const why = whyOf(x, last, timeUp);
+    // The run's own reason (its wallet, a cap, the terms it pays in, its time) is the desk's to give from the record.
+    if (s.finding !== undefined && runsOwn(why)) add("S5", "stops", null, `Stop ${i + 1} is at request ${s.request}, which the run did not get past for its own reason; the desk gives that reason from the record. Leave the finding out of the stop, and give it as a finding only if it says something of the product.`, "A stop the record explains with the run's own reason was given a finding in its place.");
+    if (s.finding !== undefined || why !== null) return;
     add("S5", "stops", null, `Stop ${i + 1} is at request ${s.request}, which answered ${x.status}; name the finding that explains it.`, `A stop gave no finding to explain it; it shows its request and answer alone.`);
   });
 
