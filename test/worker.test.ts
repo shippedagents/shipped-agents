@@ -1911,7 +1911,7 @@ test("a run resumed keeps the deliver its first turn was given, only a checked r
   assert.throws(() => workerSettings({ SA_RUN_REPORT: "yes" }), /SA_RUN_REPORT is 1 or 0/);
   assert.equal(workerSettings({}).runReport, false);
   const w = await world();
-  assert.throws(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_RUN_REPORT: "1" } }), /SA_RUN_REPORT is 1, and a findings report's stops and findings are not yet held to its record: leave it at 0 outside development\./);
+  assert.throws(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_RUN_REPORT: "1" } }), /SA_RUN_REPORT is 1, and the desk does not yet check every statement of a findings report against its record: leave it at 0 outside development\./);
 });
 
 /** A findings report that cites requests the record does not hold and gives a `body` the run's report does not take. */
@@ -1922,7 +1922,10 @@ const readStart = (run: Parameters<Driver["run"]>[0]) => {
 };
 type Taken = { summary: string; body: string; run: RunPart };
 
-/** A findings report delivered once, `after` seconds from the final call to deliver (before it when negative). */
+/**
+ * A findings report delivered once, `after` seconds from the final call to deliver (before it when negative); from that
+ * call on, the run is in its final turns, as the model's loop puts it.
+ */
 async function deliverFindings(after: number, report: Record<string, unknown> = offForm) {
   const w = await world();
   agentIn(w, "1");
@@ -1933,6 +1936,7 @@ async function deliverFindings(after: number, report: Record<string, unknown> = 
     async run(run) {
       readStart(run);
       t = run.limits!.finalAt! + after;
+      if (after >= 0) run.onState?.({ notices: ["final"] } as unknown as RunState);
       const out = await invoke(run.tools.find((x) => x.name === "deliver")!, report, run.transcript, "toolu_d");
       if (!out.ok) errors.push((out.output as { error: string; detail: string }).detail);
       return { text: "", stop: errors.length ? "aborted" : "delivered", refusal: null };
@@ -1954,7 +1958,8 @@ test("from the final call to deliver, a findings report that does not keep to it
   const { run } = late.report!;
   assert.deepEqual(run.findings.map((f) => [f.title, f.requests]), [["The start page gives no price for a quote", [1]]]);
   assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["A finding about nothing", "It cites no request the record holds."]], "a finding left with no citation is kept whole for the client");
-  assert.deepEqual(run.stops, [], "the stop at a request the record does not hold is dropped");
+  assert.deepEqual(run.stops, [], "the stop at a request the record does not hold is dropped, and the record gives none: its one request answered");
+  assert.deepEqual(run.result, { reached: "no", requests: [] });
   assert.equal(run.unrendered, "body:\n# My own report\n\nEverything I found, with [masked] in it.", "the body the run wrote is kept for the client masked and as given, never rendered");
   assert.ok(!late.report!.body.includes("My own report"));
   assert.ok(run.dropped!.some((d) => /Finding 1 cited request 7, which the record does not hold/.test(d)));
@@ -1962,22 +1967,51 @@ test("from the final call to deliver, a findings report that does not keep to it
 });
 
 test("a report taken at the end of the run is shortened only between sentences, counted in code points, and its summary gives way to the desk's when none of it fits", async () => {
-  const sentence = "The Start page says Call /v1/quote and nothing more about it. ";
-  const long = `${sentence.repeat(14)}But the quote endpoint names its price once it is called.`;
-  const finding = (over: Record<string, unknown>) => ({ title: "The start page gives no price for a quote", text: sentence.trim(), requests: [1], support: [], detour: false, guess: false, ...over });
+  const sentences = [
+    "Authentication prerequisites appear before any explanation of quotation pricing.",
+    "Subscription management instructions precede the quotation endpoint's description.",
+    "Organisational onboarding requirements dominate the introductory paragraphs.",
+    "Credential provisioning procedures reference administrative dashboards repeatedly.",
+    "Environment configuration variables receive considerable documentation attention.",
+    "Webhook registration walkthroughs outnumber transactional integration examples.",
+    "Localisation considerations remain unaddressed throughout onboarding materials.",
+    "Sandbox experimentation recommendations accompany production deployment guidance.",
+    "Troubleshooting recommendations concentrate on authentication misconfiguration.",
+    "Versioning compatibility explanations reference deprecated integration libraries.",
+    "Pagination conventions receive comprehensive treatment within reference materials.",
+  ].join(" ");
+  const long = `${sentences} But the quotation endpoint states its price once somebody calls it.`;
+  const finding = (over: Record<string, unknown>) => ({ title: "The start page gives no price for a quote", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false, ...over });
   const smiles = `${"\u{1F600}".repeat(450)}.`;
-  const cut = await deliverFindings(130, { ...offForm, body: undefined, summary: `${"The start page loads. ".repeat(18)}The quote endpoint asks for a payment, but only once called.`, findings: [finding({ text: long }), finding({ title: `${"A title that never ends ".repeat(6)}and goes on` }), finding({ title: "Seen in code points", text: `${smiles} It ends here.` })] });
+  const opening = "The quotation endpoint demands a payment before revealing anything, and newcomers reaching it meet considerable friction, because the onboarding narrative concentrates elsewhere while pricing information materialises solely inside answers that follow settlement, leaving prospective integrators uncertain about expenditure until they commit funds to a first call.";
+  const cut = await deliverFindings(130, { ...offForm, body: undefined, summary: `${opening} Everything else on the start page reads clearly for newcomers.`, findings: [finding({ text: long }), finding({ title: `${"A title that never ends ".repeat(6)}and goes on` }), finding({ title: "Seen in code points", text: `${smiles} It ends here.` })] });
   assert.deepEqual(cut.errors, []);
   const { run, summary } = cut.report!;
-  assert.equal(run.findings[0]!.text, sentence.repeat(14).trim(), "the closing 'But' sentence is left out whole, never cut through");
+  assert.equal(run.findings[0]!.text, sentences, "the closing 'But' sentence is left out whole, never cut through");
   assert.deepEqual(run.withheld.map((w) => [w.finding.title.slice(0, 24), w.why]), [["A title that never ends ", "Its title runs past 120 characters with no sentence ending within them."]], "a title with no sentence end within its bounds leaves the finding out, kept whole");
   assert.equal(run.findings[1]!.text, `${smiles} It ends here.`, "465 code points are within 900, though their UTF-16 length is not");
-  assert.equal(summary, "The start page loads. ".repeat(18).trim(), "the summary on the envelope ends at its last whole sentence");
+  assert.equal(summary, opening, "the summary on the envelope ends at its last whole sentence");
   for (const s of ["", "Too short", "A".repeat(401)]) {
     const fell = await deliverFindings(130, { ...offForm, body: undefined, summary: s });
     assert.equal(fell.report!.summary, "The run did not reach a successful answer; where it stopped and why are below.", `the desk's summary for ${JSON.stringify(s.slice(0, 10))}`);
     assert.equal(fell.report!.run.check.summary, "desk");
   }
+});
+
+test("the rules send a report back once while a rewrite still fits, and in the run's final turns leave each failing finding out at once, kept whole, and tell the client", async () => {
+  const failing = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "partly", requests: [1] }, stops: [{ request: 1, finding: 2 }], findings: [{ title: "The start page names the quote endpoint", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false }, { title: "I read the start page", text: "I read the Start page, which says Call /v1/quote.", requests: [1], support: [], detour: false, guess: false }] };
+  const early = await deliverFindings(-600, failing);
+  assert.equal(early.errors.length, 1);
+  assert.match(early.errors[0]!, /^The report was not taken yet: 2 things in it are not backed by the record/);
+  const final = await deliverFindings(10, failing);
+  assert.deepEqual(final.errors, [], "never sent back in the final turns");
+  const { run } = final.report!;
+  assert.deepEqual(run.findings.map((f) => f.title), ["The start page names the quote endpoint"]);
+  assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["I read the start page", "Leave out the run's own reading and tools: \"I read\"."]]);
+  assert.deepEqual(run.stops, [{ request: 1, finding: null, why: null }], "its stop keeps its request and answer");
+  assert.equal(run.check.code, "found");
+  assert.equal(final.task.notice, "The report was delivered. The desk found no support in the record for 1 of its findings, so it left it out; the report lists it in full with its checks.");
+  assert.ok(!final.report!.body.includes("I read"));
 });
 
 test("a run put in its final turns by its turn limit or its token limit has its report taken there, never refused until the run ends with nothing", async () => {

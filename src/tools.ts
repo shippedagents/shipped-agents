@@ -10,6 +10,7 @@ import { spending } from "./gas.ts";
 import { assetOf, chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { numbered, type Declined, type Offered } from "./exchanges.ts";
+import { LISTED, sendBack, withhold, type Problem } from "./runcheck.ts";
 import { outsideRecord, type RunDelivery } from "./runpart.ts";
 import type { Finding } from "./runreport.ts";
 import { SHIPPED_API } from "./indexer.ts";
@@ -146,6 +147,12 @@ export interface ToolContext {
    */
   finalAt?: number;
   final?: () => boolean;
+  /**
+   * What in a run's report delivered as findings its record does not back (src/runcheck.ts), in place of `check`, and
+   * the record as it stands, from which a report taken with problems is completed.
+   */
+  hold?: (delivery: { summary: string; run: RunDelivery }) => Problem[];
+  lines?: () => readonly Line[];
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -287,6 +294,27 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     if (!unbacked.length) return { delivered: true, next: "Stop now." };
     ctx.notice?.(`The report was delivered with ${plural(unbacked.length, "statement")} its record does not back. The run's record lists them.`);
     return { delivered: true, unbacked, next: "Stop now." };
+  };
+  /**
+   * Takes a run's report delivered as findings: held to its record, sent back once with what fails while there is time
+   * for a rewrite, then taken with what still fails left out of the team's text and kept whole beside it.
+   */
+  const takeRun = async (delivery: { summary: string; run: RunDelivery }, call?: Call) => {
+    if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
+    const problems = ctx.hold?.(delivery) ?? [];
+    // Sent back only while a rewrite still fits: never in the run's final turns, nor past the time the send-back takes.
+    const late = ctx.final?.() === true || (ctx.sendBackUntil !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) > ctx.sendBackUntil);
+    if (problems.length && !sentBack && !late) {
+      sentBack = true;
+      throw new ToolError("report_not_backed", sendBack(problems), { problems: problems.slice(0, LISTED).map((p) => ({ part: p.part, problem: p.text })) });
+    }
+    const taken = problems.length ? withhold(delivery, problems, ctx.lines?.() ?? ctx.history ?? []) : delivery;
+    ctx.deliver({ summary: taken.summary, body: "", stuck: [], run: taken.run }, call?.id);
+    if (!problems.length) return { delivered: true, next: "Stop now." };
+    const left = taken.run.withheld?.length ?? 0;
+    const notice = [left ? `The desk found no support in the record for ${plural(left, "of its findings", "of its findings")}, so it left ${left === 1 ? "it" : "them"} out; the report lists ${left === 1 ? "it" : "them"} in full with its checks.` : null, taken.run.summaryFromRecord ? "It wrote the summary from the record instead." : null].filter(Boolean).join(" ");
+    if (notice) ctx.notice?.(`The report was delivered. ${notice}`);
+    return { delivered: true, unbacked: problems.map((p) => `${p.part}: ${p.text}`), next: "Stop now." };
   };
   /** The wallet a payment on a chain comes from: the agent's own, or the payer handed in for that chain. */
   const walletOn = (chainId: number): LocalAccount => (ctx.payer?.chainId === chainId ? ctx.payer.account : account);
@@ -831,7 +859,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         return { interrupted: true, saved, note: saved ? "The note was saved before the restart." : "The restart came before the note was saved. Write it again." };
       },
     }),
-    ctx.report === "run" ? runDeliver(ctx, take) : tool({
+    ctx.report === "run" ? runDeliver(ctx, ctx.hold ? (delivery, _checked, call) => takeRun({ summary: delivery.summary, run: delivery.run! }, call) : take) : tool({
       name: "deliver",
       description: "Hand over the final result, once: a summary of what was done, the full result in body, and every place you got stuck or could not finish. This ends the task; after it, stop.",
       input: z.object({
@@ -951,7 +979,7 @@ function runDeliver(ctx: ToolContext, take: (delivery: Delivery, checked: Delive
   });
   return tool({
     name: "deliver",
-    description: "Hand over the report, once. The desk writes the requests, the payments and where the run stopped from the record; you give the summary, the result, the stops and the findings. It checks every sentence against the record and may send the report back once with what it could not find. This ends the task; after it, stop.",
+    description: "Hand over the report, once. The desk writes the requests, the payments and where the run stopped from the record; you give the summary, the result, the stops and the findings. It checks every sentence against the record and, while there is time to fix the report, sends it back once with what it could not find; whatever still does not hold is left out. This ends the task; after it, stop.",
     input: z
       .object({
         summary: z.string().describe("What the run came to and the one or two things that matter most, in two sentences and 400 characters at most. Anyone can read it in the report's public envelope, even when the report itself is private, so keep the client's title, brief and details out of it"),

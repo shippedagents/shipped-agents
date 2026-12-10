@@ -18,7 +18,7 @@ export interface RunDelivery {
   dropped?: string[];
   /** Text the agent gave in a field the report does not take, kept for the client unrendered. */
   unrendered?: string;
-  /** Findings the desk left out to take the report, kept whole with why. */
+  /** Findings the desk left out, kept whole with why: to take a late report, or after the report came back once. */
   withheld?: RunPart["withheld"];
   /** The agent's summary could not be taken: the desk writes one from the record. */
   summaryFromRecord?: boolean;
