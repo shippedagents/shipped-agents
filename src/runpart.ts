@@ -4,7 +4,7 @@
 import { exchangesOf, type Exchange } from "./exchanges.ts";
 import type { Sent, Status } from "./ledger.ts";
 import type { Line, Step } from "./lines.ts";
-import { agentWords, renderRun, RUN_REPORT_FORMAT, type Finding, type PaymentLike, type RunPart, type Standing, type StopWhy } from "./runreport.ts";
+import { renderRun, summaryWords, RUN_REPORT_FORMAT, type Finding, type PaymentLike, type RunPart, type Standing, type StopWhy } from "./runreport.ts";
 
 type Lines = readonly (Step | Line)[];
 
@@ -14,6 +14,10 @@ export interface RunDelivery {
   /** Where the run stopped, each with the finding that explains it, counting from 1, when the product stopped it. */
   stops: { request: number; finding?: number }[];
   findings: Finding[];
+  /** What the desk dropped to take a report at the end of the run, said for the client. */
+  dropped?: string[];
+  /** Text the agent gave in a field the report does not take, kept for the client unrendered. */
+  unrendered?: string;
 }
 
 /** A payment as the ledger has it at delivery, after the chain was read again. */
@@ -22,6 +26,8 @@ export interface LedgerPayment extends PaymentLike {
   /** The tool call that made it, which ties it to its request. */
   call: string | null;
   sent: Sent | null;
+  /** Why the ledger failed it, in the ledger's own words. */
+  reason: string | null;
 }
 
 /** The request numbers the record holds, for holding a delivery to them. */
@@ -45,19 +51,25 @@ function standingOf(p: LedgerPayment, x: Exchange | undefined): { standing: Stan
   const kind = transfer ? "transfer" : "x402";
   if (p.status === "settled") return { kind, standing: { state: "settled", tx: p.tx, named: null, seller } };
   if (p.status === "used") return { kind, standing: { state: "used", tx: null, named, seller } };
-  if (p.status === "failed") return { kind, standing: { state: p.sent ? "expired" : "unsent", tx: transfer ? p.tx : null, named: null, seller } };
+  // A failed payment's money never moved; only one whose authorization expired unused, or a transfer that did not go
+  // through, is said: one never sent or never signed is not.
+  if (p.status === "failed") return { kind, standing: { state: p.sent && (transfer || /expired/i.test(p.reason ?? "")) ? "expired" : "unsent", tx: transfer ? p.tx : null, named: null, seller } };
   const seen = p.sent !== null && "authorization" in p.sent && p.sent.used === "seen";
   return { kind, standing: { state: seen ? "seen" : "signed", tx: transfer ? p.tx : null, named, seller } };
 }
 
-/** The desk's reason for a stop, from the record: the product's (robots.txt, no answer) or the run's own. */
-function whyOf(x: Exchange | undefined, toldToWrapUp: boolean): StopWhy | null {
+/**
+ * The desk's reason for a stop, from the record: the product's (robots.txt, no answer), the run's own, or its time, only
+ * at the last request when the run was in fact cut by time and that request was not an error. Otherwise none: the stop
+ * gives its request and answer alone.
+ */
+function whyOf(x: Exchange | undefined, last: number | null, timeUp: boolean): StopWhy | null {
   if (!x) return null;
   if (x.error === "blocked_host") return "robots";
   if (x.declined) return x.declined.kind;
   if (x.error === "waiting_for_funds") return "funds";
   if (x.status === null) return "no_answer";
-  return toldToWrapUp ? "time" : null;
+  return timeUp && x.request === last && x.status < 400 ? "time" : null;
 }
 
 export interface RunReport {
@@ -72,9 +84,10 @@ export interface RunReport {
  * body and stuck list rendered from the record. `payments` are the deliverable's, in its order; `amountOf` and
  * `chainOf` write a payment no request made.
  */
-export function runReportOf({ lines, delivery, payments, sentBack, unbacked, toldToWrapUp, amountOf, chainOf }: { lines: Lines; delivery: { summary: string; run: RunDelivery }; payments: readonly LedgerPayment[]; sentBack: boolean; unbacked: boolean; toldToWrapUp: boolean; amountOf: (p: LedgerPayment) => string; chainOf: (chainId: number) => string }): RunReport {
+export function runReportOf({ lines, delivery, payments, sentBack, unbacked, timeUp, amountOf, chainOf }: { lines: Lines; delivery: { summary: string; run: RunDelivery }; payments: readonly LedgerPayment[]; sentBack: boolean; unbacked: boolean; timeUp: boolean; amountOf: (p: LedgerPayment) => string; chainOf: (chainId: number) => string }): RunReport {
   const exchanges = exchangesOf(lines);
   const byRequest = new Map(exchanges.flatMap((x) => (x.request === null ? [] : [[x.request, x] as const])));
+  const last = exchanges.findLast((x) => x.request !== null)?.request ?? null;
   const { run } = delivery;
   const explaining = new Set(run.stops.flatMap((s) => (s.finding === undefined ? [] : [s.finding - 1])));
   const part: RunPart = {
@@ -82,7 +95,7 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tol
     result: run.result,
     stops: run.stops.map((s) => {
       const finding = s.finding === undefined ? null : (run.findings[s.finding - 1] ?? null);
-      return { request: s.request, finding, why: finding ? null : whyOf(byRequest.get(s.request), toldToWrapUp) };
+      return { request: s.request, finding, why: finding ? null : whyOf(byRequest.get(s.request), last, timeUp) };
     }),
     findings: run.findings.filter((_, i) => !explaining.has(i)),
     payments: payments.map((p, i) => {
@@ -91,8 +104,10 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tol
       return { payment: i, request: x?.request ?? null, amount: x?.paid?.amount ?? amountOf(p), chain: x?.paid?.chain ?? chainOf(p.chainId), kind, standing };
     }),
     withheld: [],
+    ...(run.dropped?.length ? { dropped: run.dropped } : {}),
+    ...(run.unrendered ? { unrendered: run.unrendered } : {}),
     check: { sentBack, code: unbacked ? "found" : "passed", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports yet" }, summary: "written" },
   };
   const { body, stuck } = renderRun(lines, payments, part);
-  return { summary: agentWords(lines)(delivery.summary), body, stuck, run: part };
+  return { summary: summaryWords(lines)(delivery.summary), body, stuck, run: part };
 }

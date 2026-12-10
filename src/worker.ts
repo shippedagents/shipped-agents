@@ -96,9 +96,9 @@ The report goes to the product's team as it stands. The desk writes its factual 
 - summary: what the run came to and the one or two things that matter most, in two sentences at most. Leave out addresses and transactions: the request list gives them.
 - result: whether the run did what the brief asks (yes, partly or no), and the requests whose answers show what it reached.
 - stops, unless the result is yes: each request where the run stopped, and the finding that explains it when the product stopped it.
-- findings: what the team should know that the request list does not show: a page and an answer that disagree, something a newcomer needs that the docs do not give, an answer that says too little, a step the docs do not prepare for. One point a finding, said once, with the requests it rests on and the passages it rests on, copied word for word from those requests. Something that worked or matched is not a finding: the summary gives the result. Mark a finding that made the run go around something. A guess is a finding of its own, marked as a guess.
+- findings: what the team should know that the request list does not show: a page and an answer that disagree, something a newcomer needs that the pages it names do not give, an answer that says too little, a step the docs do not prepare for. One point a finding, said once, with the requests it rests on and the passages it rests on, copied word for word from those requests. Something that worked or matched is not a finding: the summary gives the result. Mark a finding that made the run go around something. A guess is a finding of its own, marked as a guess.
 
-The desk checks every sentence you write against the record and sends the report back once with what it cannot find; whatever still does not hold after that is left out of the report. So:
+The desk checks every sentence you write against the record and sends the report back once with what it cannot find. So:
 - Say what a page or an answer says in its own words, and name the page or the endpoint. Quote exactly, or do not quote.
 - Say that something is missing only of pages you read whole, and name them: "the price is not documented on the Quickstart or API page". Never say it of the docs or the site as a whole. An answer read only in part supports no claim that something is missing from it.
 - One answer is one answer: no "every", "always", "only" or "by design" that the requests do not show. Count exactly, or do not count.
@@ -109,6 +109,9 @@ export function frozenFindings(saved: RunState | null): boolean | null {
   const frozen = (saved?.request?.tools as { name?: string; input_schema?: unknown }[] | undefined)?.find((t) => t.name === "deliver");
   return frozen ? JSON.stringify(frozen.input_schema ?? {}).includes('"findings"') : null;
 }
+
+/** Whether a run delivers findings: only a checked run report, in the form its first turn froze, else as the setting says. */
+export const findingsForm = (checked: boolean, saved: RunState | null, setting: boolean) => checked && (frozenFindings(saved) ?? setting);
 
 /** What the runtime asks a run that delivers findings for, when it asks it to deliver. */
 const RUN_ASKS = {
@@ -758,7 +761,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * Whether a run delivers findings the desk renders (SA_RUN_REPORT): a checked run started while the setting is on. A
    * run resumed keeps the deliver its first turn was given, whatever the setting is now.
    */
-  const deliversFindings = (task: TaskRow, terms: Terms, saved: RunState | null) => frozenFindings(saved) ?? (settings.runReport && reportChecked(task, terms));
+  const deliversFindings = (task: TaskRow, terms: Terms, saved: RunState | null) => findingsForm(reportChecked(task, terms), saved, settings.runReport);
+  // A findings report's stops and findings are not yet held to its record: outside development the desk does not start with it.
+  if (settings.runReport && !config.dev) throw new Error("SA_RUN_REPORT is 1, and a findings report's stops and findings are not yet held to its record: leave it at 0 outside development.");
 
   /**
    * A job's acceptance checks as its stored private part names them, read only when that part hashes to the `private`
@@ -996,7 +1001,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(payer ? { payer } : {}),
         ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
         now,
-        ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()) } : {}),
+        ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()), finalAt: limits.finalAt ?? limits.cutoff - 120 } : {}),
       }),
       ...(set.library && !set.tools?.some((t) => t.name === "skill_read") ? [skillRead(set.library)] : []),
       ...(roomy
@@ -1174,14 +1179,19 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const lines = tx.lines();
     const delivers = lines.filter((l) => l.type === "tool_result" && l.name === "deliver");
     const registry = chains.registry ?? chainRegistry();
-    const notices = runs.load(task.id)?.notices ?? [];
+    // The run was cut by time when it delivered on or after the final call to deliver its cutoff set.
+    const limits = limitsOf(task, termsOf(task), runs.load(task.id));
+    const delivered = runs.delivery(task.id)!.at;
     return runReportOf({
       lines,
       delivery,
-      payments: entries.map((p) => ({ amount: p.amount, asset: p.asset, chainId: p.chainId, to: p.to, tx: p.tx, status: p.status, call: p.call ?? null, sent: book.status(p.seq).sent })),
+      payments: entries.map((p) => {
+        const status = book.status(p.seq);
+        return { amount: p.amount, asset: p.asset, chainId: p.chainId, to: p.to, tx: p.tx, status: p.status, call: p.call ?? null, sent: status.sent, reason: status.reason };
+      }),
       sentBack: delivers.some((l) => l.type === "tool_result" && !l.ok && (l.output as { error?: string }).error === "report_not_backed"),
       unbacked: delivers.some((l) => l.type === "tool_result" && l.ok && ((l.output as { unbacked?: unknown[] }).unbacked?.length ?? 0) > 0),
-      toldToWrapUp: notices.includes("wrap_up") || notices.includes("final"),
+      timeUp: delivered >= (limits.finalAt ?? limits.cutoff - 120),
       amountOf: (p) => {
         const token = ruleFor(policy, p.chainId, getAddress(p.asset)) ?? assetOf(registry, p.chainId, getAddress(p.asset));
         return token ? format(BigInt(p.amount), token) : `${p.amount} units of token ${p.asset}`;

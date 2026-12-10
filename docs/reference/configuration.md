@@ -153,7 +153,7 @@ dollars.
 | `SA_DEADLINE_MARGIN_SECONDS` | Desk, measured | `900` | How long before a job's or a commissioned run's deadline the work is cut, to leave time to post the report, in seconds: from 60 to 3599, less than the hour to the shortest job's deadline. With SA_SHELL=1, above 871 with SA_SHELL_ARCHIVE_MAX at 256: 300 seconds for a job's report after its checks, and time for what still runs after the cutoff, a model turn in flight and the packing of the delivered files. | `src/config.ts`, `src/worker.ts` |
 | `SA_FUND_BY_GRACE_SECONDS` | Desk, measured | `60` | How long after a job's fund-by time a payment that landed by then is still taken, in seconds: the desk looks at a waiting job every 20 seconds. From 20 to 600. | `src/config.ts` |
 | `SA_WORK_ATTEMPTS` | Desk, measured | `3` | How many times a run that keeps failing is resumed before its task fails. | `src/worker.ts` |
-| `SA_RUN_REPORT` | Desk, measured | `0` | 1 has a commissioned run deliver its summary, result, stops and findings, and the desk write the rest of its report (the requests, the payments and where the run stopped) from the record. For runs started after it is set; a run resumed keeps the form it started with. | `src/worker.ts` |
+| `SA_RUN_REPORT` | Desk, measured | `0` | 1 has a commissioned run deliver its summary, result, stops and findings, and the desk write the rest of its report (the requests, the payments and where the run stopped) from the record. For runs started after it is set; a run resumed keeps the form it started with. Keep it at 0 for now: a findings report's stops and findings are not yet held to its record, and outside development (SA_DEV) the desk refuses to start with 1. | `src/worker.ts` |
 
 ### Brief screening
 

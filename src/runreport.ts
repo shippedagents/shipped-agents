@@ -8,6 +8,7 @@ import { exchangesOf } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import { exchangesOf as exchangesOfV1 } from "./runreport/v1/exchanges.ts";
 import { agentText, maskerOf, quoted, renderV1 } from "./runreport/v1/render.ts";
+import { shown as shownV1 } from "./runreport/v1/shown.ts";
 
 /** The renderer version this module writes. What a version writes never changes: a change is a new version. */
 export const RUN_REPORT_FORMAT = "shipped-agents/run-report/v1";
@@ -64,6 +65,10 @@ export interface RunPart {
    * stood, and whether it was a signed authorization or a plain transfer, as the ledger has it.
    */
   payments: { payment: number; request: number | null; amount: string; chain: string; kind: "x402" | "transfer"; standing: Standing }[];
+  /** What the desk dropped to take the report at the end of the run (citations outside the record, overlong parts), for the client. */
+  dropped?: string[];
+  /** Text the agent gave in a field the report does not take, kept for the client as it was, not rendered. */
+  unrendered?: string;
   /** Findings left out of the report after it came back once, whole, with why and the passage that showed it. */
   withheld: { finding: Finding; why: string; passage: { request: number; text: string } | null }[];
   /** How the desk checked the report before it took it. */
@@ -110,10 +115,30 @@ export function renderRun(record: Lines, payments: readonly PaymentLike[], part:
 /** What masks credentials in the team's text, the agent's summary and findings included, as the report masks them. */
 export const maskerFor = (record: Lines) => maskerOf(exchangesOfV1(record));
 
-/** The agent's own words (its summary) as the team's text takes them: masked, on one line, nothing in them read as markup. */
+/** The agent's own words as a Markdown body takes them: masked, on one line, nothing in them read as markup. */
 export function agentWords(record: Lines): (text: string) => string {
   const mask = maskerFor(record);
   return (text) => agentText(text, mask);
+}
+
+/**
+ * The agent's summary as plain text, for the public envelope and any page that shows it as text: masked, on one line,
+ * controls written out, and its Markdown taken down to the words it marks (a link to its text, an image to its alt,
+ * code and emphasis to their content, tags and heading marks gone).
+ */
+export function summaryWords(record: Lines): (text: string) => string {
+  const mask = maskerFor(record);
+  return (text) =>
+    shownV1(
+      mask(text)
+        .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+        .replace(/<[^>]*>/g, " ")
+        .replace(/(^|\s)#{1,6}\s+/g, "$1")
+        .replace(/(\*\*|__|`+)(.*?)\1/g, "$2")
+        .replace(/\s+/g, " ")
+        .trim(),
+    );
 }
 
 /**

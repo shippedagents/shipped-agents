@@ -12,7 +12,7 @@ import { USDC_BASE } from "../src/chains.ts";
 import { checkDelivery } from "../src/delivery.ts";
 import { checkReport as checkEnvelope, envelopeOf } from "../src/envelope.ts";
 import { verifyLines, type Line, type Step } from "../src/lines.ts";
-import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, endpointOf, evidenceFor, resultOf, unbacked, type Disagreement, type ModelApi, type Served, type StartRun } from "../ops/sweep/combined.ts";
+import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, endpointOf, evidenceFor, promptOf, resultOf, unbacked, type Disagreement, type ModelApi, type Served, type StartRun } from "../ops/sweep/combined.ts";
 import { capsOf, CEILINGS, keepAttempt, leftOf, makeKey, modelsFor, panelBrief, panelFiles, panelMain, plantedSchedule, scheduleOf, startDeskCaps, START_CAPS, startKey, startsIn, startWorstNanos, worstLeft } from "../ops/sweep/panel.ts";
 import { payingAccount, payLedger, termsSeen, type Paid } from "../ops/sweep/pay.ts";
 import { readSpend, worstCaseNanos } from "../ops/sweep.ts";
@@ -595,4 +595,12 @@ test("a panel's payment goes through http_request and the x402 library to the pa
     assert.match(String(out.refused), why);
     assert.deepEqual([refused.shop.seen.length, refused.ledger.entries().length], [0, 0]);
   }
+});
+
+test("the panel's prompt reads a start's own words: its summary and findings when it delivered findings, never the body the desk rendered", () => {
+  const served = (run: Served["deliverable"]["run"]): StartRun => ({ n: 1, model: "m", report: { deliverable: { summary: "The quote asks for a payment.", body: "## Requests, in order\n\n1. GET `https://api.acme.test/v1/quote` answered 402.", stuck: ["The quote needs a payment."], payments: [], ledgerHead: `0x${"00".repeat(32)}`, ...(run ? { run } : {}) }, transcript: [] } });
+  const withFindings = promptOf([], [served({ findings: [{ title: "The quote names no price", text: "The Quote page says nothing of what a quote costs." }], stops: [{ finding: { title: "The quote needs a key", text: "The 401 names no header." } }] })]);
+  assert.match(withFindings, /The quote asks for a payment\.\n- The quote needs a key The 401 names no header\.\n- The quote names no price The Quote page says nothing/);
+  assert.doesNotMatch(withFindings, /Requests, in order|The quote needs a payment\./, "not the rendered body, nor the derived stuck list");
+  assert.match(promptOf([], [served(undefined)]), /Requests, in order/, "a report in today's form is read as before");
 });

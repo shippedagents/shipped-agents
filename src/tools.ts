@@ -11,6 +11,7 @@ import { assetOf, chainName, chainRegistry, domainOf, specOf } from "./chains.ts
 import type { Config } from "./config.ts";
 import { numbered, type Declined, type Offered } from "./exchanges.ts";
 import { outsideRecord, type RunDelivery } from "./runpart.ts";
+import type { Finding } from "./runreport.ts";
 import { SHIPPED_API } from "./indexer.ts";
 import { DAY, type Authorized, type Ledger } from "./ledger.ts";
 import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
@@ -139,6 +140,8 @@ export interface ToolContext {
    */
   report?: "run";
   recorded?: () => ReadonlySet<number>;
+  /** When the run is called to deliver now: from then on a report that does not keep to its form is taken, not refused. */
+  finalAt?: number;
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -921,50 +924,121 @@ const delivered = (ctx: Pick<ToolContext, "delivered">) => (ctx.delivered?.() ? 
 
 const request = z.number().int().positive();
 
+/** The fields a run's `deliver` takes, by name: anything else is refused, or kept for the client when it comes late. */
+const RUN_FIELDS = ["summary", "result", "stops", "findings"];
+/** The bounds a run's report keeps, checked by the tool so a report delivered at the end can still be taken. */
+const BOUNDS = { summary: 400, results: 10, stops: 5, findings: 12, title: 120, text: 900, requests: 6, support: 4, passage: 300 };
+
 /**
  * A commissioned run's `deliver` when its report is delivered as findings: the desk writes the requests, the payments
  * and where the run stopped from the record; the agent gives the summary, the result, the stops and the findings, each
- * citing only requests the record holds. Its own words are what the report's check reads.
+ * citing only requests the record holds. A report that does not keep to its form is refused with what to fix, until
+ * the final call to deliver: from then on it is taken, with what cannot be taken dropped and said for the client, so
+ * the run's last turns are never spent on a refusal.
  */
 function runDeliver(ctx: ToolContext, take: (delivery: Delivery, checked: Delivery, call?: Call) => Promise<unknown>): ToolSpec {
+  const finding = z.object({
+    title: z.string().describe("The point, as one plain sentence, 120 characters at most"),
+    text: z.string().describe("What the pages and answers show, in their words, and why it matters to the team, 900 characters at most. No request numbers: give them in requests"),
+    requests: z.array(request).describe("The one to six requests it rests on"),
+    support: z.array(z.object({ request, text: z.string() })).describe("Up to four passages it rests on, each 300 characters at most, copied word for word from those requests"),
+    detour: z.boolean().describe("True when it made the run go around something"),
+    guess: z.boolean().describe("True when the point is a guess; then its title and its text say so"),
+  });
   return tool({
     name: "deliver",
-    description: "Hand over the report, once. The desk writes the requests, the payments and where the run stopped from the record; you give the summary, the result, the stops and the findings. It checks every sentence against the record and may send the report back once with what it could not find; whatever still does not hold after that is left out. This ends the task; after it, stop.",
-    input: z.object({
-      summary: z.string().min(10).max(400).describe("What the run came to and the one or two things that matter most, in two sentences at most. Anyone can read it in the report's public envelope, even when the report itself is private, so keep the client's title, brief and details out of it"),
-      result: z.object({
-        reached: z.enum(["yes", "partly", "no"]).describe("Whether the run did what the brief asks"),
-        requests: z.array(request).max(10).describe("The requests whose answers show what the run reached; empty when it reached nothing"),
-      }),
-      stops: z
-        .array(
-          z.object({
-            request: request.describe("The request where the run stopped"),
-            finding: request.optional().describe("The finding that explains the stop, counting from 1, when the product stopped the run"),
-          }),
-        )
-        .max(5)
-        .describe("Where the run stopped; empty when the result is yes"),
-      findings: z
-        .array(
-          z.object({
-            title: z.string().min(3).max(120).describe("The point, as one plain sentence"),
-            text: z.string().min(10).max(900).describe("What the pages and answers show, in their words, and why it matters to the team. No request numbers: give them in requests"),
-            requests: z.array(request).min(1).max(6).describe("The requests it rests on"),
-            support: z.array(z.object({ request, text: z.string().min(1).max(300) })).max(4).describe("Passages it rests on, copied word for word from those requests"),
-            detour: z.boolean().describe("True when it made the run go around something"),
-            guess: z.boolean().describe("True when the point is a guess; then its title and its text say so"),
-          }),
-        )
-        .max(12),
-    }),
-    run: async ({ summary, ...run }, call) => {
-      const outside = ctx.recorded ? outsideRecord(run, ctx.recorded()) : [];
-      if (outside.length) throw new ToolError("outside_record", `The report cites what the record does not hold. Fix each and call deliver again: ${outside.join(" ")}`, { problems: outside });
-      // The agent's own words are what the check reads: the desk's parts are the record's by construction.
-      const words = run.findings.map((f) => `${f.title}\n${f.text}`).join("\n\n");
-      return take({ summary, body: "", stuck: [], run }, { summary, body: words, stuck: [] }, call);
+    description: "Hand over the report, once. The desk writes the requests, the payments and where the run stopped from the record; you give the summary, the result, the stops and the findings. It checks every sentence against the record and may send the report back once with what it could not find. This ends the task; after it, stop.",
+    input: z
+      .object({
+        summary: z.string().describe("What the run came to and the one or two things that matter most, in two sentences and 400 characters at most. Anyone can read it in the report's public envelope, even when the report itself is private, so keep the client's title, brief and details out of it"),
+        result: z.object({
+          reached: z.enum(["yes", "partly", "no"]).describe("Whether the run did what the brief asks"),
+          requests: z.array(request).describe("Up to ten requests whose answers show what the run reached; empty when it reached nothing"),
+        }),
+        stops: z
+          .array(
+            z.object({
+              request: request.describe("The request where the run stopped"),
+              finding: request.optional().describe("The finding that explains the stop, counting from 1, when the product stopped the run"),
+            }),
+          )
+          .describe("Up to five places where the run stopped; empty when the result is yes"),
+        findings: z.array(finding).describe("Up to twelve findings"),
+      })
+      .catchall(z.unknown()),
+    run: async (input, call) => {
+      const { summary, result, stops, findings, ...rest } = input;
+      const extra = Object.keys(rest);
+      const held = ctx.recorded?.() ?? null;
+      const late = ctx.finalAt !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) >= ctx.finalAt;
+      const problems: string[] = [];
+      if (extra.length) problems.push(`A run's deliver takes ${RUN_FIELDS.join(", ")} and nothing else; ${extra.map((k) => `"${k}"`).join(", ")} ${extra.length === 1 ? "is" : "are"} not among them: the desk writes the requests, the payments and where the run stopped from the record.`);
+      problems.push(...overBounds({ summary, result, stops, findings }));
+      const run = { result, stops, findings };
+      if (held) problems.push(...outsideRecord(run, held));
+      if (problems.length && !late) throw new ToolError(extra.length ? "bad_input" : "outside_record", `The report cannot be taken as it is. Fix each and call deliver again: ${problems.join(" ")}`, { problems });
+      const taken = late && problems.length ? salvaged({ summary, ...run }, held, rest) : { summary, run };
+      const words = taken.run.findings.map((f) => `${f.title}\n${f.text}`).join("\n\n");
+      return take({ summary: taken.summary, body: "", stuck: [], run: taken.run }, { summary: taken.summary, body: words, stuck: [] }, call);
     },
     recover: async () => delivered(ctx),
   });
+}
+
+/** What in a run's report breaks the bounds its form keeps. */
+function overBounds({ summary, result, stops, findings }: { summary: string } & RunDelivery): string[] {
+  const problems: string[] = [];
+  if (summary.trim().length < 10 || summary.length > BOUNDS.summary) problems.push(`The summary is ${summary.length} characters: give it in 10 to ${BOUNDS.summary}.`);
+  if (result.requests.length > BOUNDS.results) problems.push(`The result names ${result.requests.length} requests: name at most ${BOUNDS.results}.`);
+  if (stops.length > BOUNDS.stops) problems.push(`There are ${stops.length} stops: give at most ${BOUNDS.stops}.`);
+  if (findings.length > BOUNDS.findings) problems.push(`There are ${findings.length} findings: give at most ${BOUNDS.findings}.`);
+  findings.forEach((f, i) => {
+    if (f.title.trim().length < 3 || f.title.length > BOUNDS.title) problems.push(`Finding ${i + 1}'s title is ${f.title.length} characters: give it in 3 to ${BOUNDS.title}.`);
+    if (f.text.trim().length < 10 || f.text.length > BOUNDS.text) problems.push(`Finding ${i + 1}'s text is ${f.text.length} characters: give it in 10 to ${BOUNDS.text}.`);
+    if (!f.requests.length || f.requests.length > BOUNDS.requests) problems.push(`Finding ${i + 1} cites ${f.requests.length} requests: cite one to ${BOUNDS.requests}.`);
+    if (f.support.length > BOUNDS.support || f.support.some((p) => p.text.length > BOUNDS.passage || !p.text.trim())) problems.push(`Finding ${i + 1} gives passages outside the bounds: up to ${BOUNDS.support}, each 1 to ${BOUNDS.passage} characters.`);
+  });
+  return problems;
+}
+
+/**
+ * A report as the desk takes it at the end of the run: citations the record does not hold dropped, and a finding left
+ * with none; what runs past its bounds cut to them; a stop's finding it does not give dropped; and text given in a
+ * field the report does not take kept for the client unrendered. Each thing dropped is said for the client.
+ */
+function salvaged(report: { summary: string } & RunDelivery, held: ReadonlySet<number> | null, rest: Record<string, unknown>): { summary: string; run: RunDelivery } {
+  const dropped: string[] = [];
+  const holds = (n: number) => held === null || held.has(n);
+  const cut = (text: string, max: number, what: string) => {
+    if (text.length <= max) return text;
+    dropped.push(`${what} was cut to ${max} characters.`);
+    return `${text.slice(0, max - 1)}\u2026`;
+  };
+  const keptIndex = new Map<number, number>();
+  const findings: Finding[] = [];
+  report.findings.slice(0, BOUNDS.findings).forEach((f, i) => {
+    const requests = f.requests.filter(holds);
+    if (requests.length < f.requests.length) dropped.push(`Finding ${i + 1} cited request ${f.requests.filter((n) => !holds(n)).join(" and ")}, which the record does not hold.`);
+    if (!requests.length) {
+      dropped.push(`Finding ${i + 1}, "${f.title.slice(0, 80)}", was left out: it cited no request the record holds.`);
+      return;
+    }
+    keptIndex.set(i + 1, findings.length + 1);
+    findings.push({ ...f, title: cut(f.title, BOUNDS.title, `Finding ${i + 1}'s title`), text: cut(f.text, BOUNDS.text, `Finding ${i + 1}'s text`), requests: requests.slice(0, BOUNDS.requests), support: f.support.filter((p) => holds(p.request) && p.text.trim()).slice(0, BOUNDS.support).map((p) => ({ ...p, text: p.text.slice(0, BOUNDS.passage) })) });
+  });
+  if (report.findings.length > BOUNDS.findings) dropped.push(`${report.findings.length - BOUNDS.findings} findings past the twelfth were left out.`);
+  const stops = report.stops
+    .filter((s) => {
+      if (holds(s.request)) return true;
+      dropped.push(`A stop at request ${s.request}, which the record does not hold, was left out.`);
+      return false;
+    })
+    .slice(0, BOUNDS.stops)
+    .map((s) => (s.finding === undefined ? s : keptIndex.has(s.finding) ? { ...s, finding: keptIndex.get(s.finding)! } : { request: s.request }));
+  const result = { reached: report.result.reached, requests: report.result.requests.filter(holds).slice(0, BOUNDS.results) };
+  if (result.requests.length < report.result.requests.length) dropped.push("The result named requests the record does not hold; they were left out.");
+  const unrendered = Object.entries(rest).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => `${k}:\n${v as string}`).join("\n\n");
+  for (const key of Object.keys(rest)) dropped.push(`The field "${key}" is not part of a run's report; ${typeof rest[key] === "string" && (rest[key] as string).trim() ? "its text is kept for the client as given, not rendered" : "it was left out"}.`);
+  const summary = report.summary.trim().length >= 10 ? cut(report.summary, BOUNDS.summary, "The summary") : report.summary;
+  return { summary, run: { result, stops, findings, ...(dropped.length ? { dropped } : {}), ...(unrendered ? { unrendered: unrendered.slice(0, 100_000) } : {}) } };
 }
