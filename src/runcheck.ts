@@ -544,7 +544,8 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     }
 
     // C1: a count no cited answer gives, in digits or in words: only where a cited whole JSON answer counts that name,
-    // and never a status, a number after "." or "$", or a span of time. Other counts are the reading's.
+    // and never a status, a number after "." or "$", a span of time, or "one" before a plural ("one accepts list" counts
+    // nothing). A sentence that names a cited page other than those answers counts that page: also the reading's.
     const answers = cited.flatMap((x) => {
       if (x.truncated || !x.body) return [];
       try {
@@ -558,11 +559,12 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
       const ownUnit = ownWords(u.text);
       // A count is held to the answers of the request its sentence names, when it names one of them.
       const scoped = answers.filter((a) => namedIn(u.text, [a.x]).length > 0);
+      if (!scoped.length && namedIn(u.text, cited).length > 0) continue;
       for (const m of ownUnit.matchAll(COUNT)) {
         const said = NUMBER_WORDS[m[1]!.toLowerCase()] ?? Number(m[1]);
         const name = m[2]!.toLowerCase();
         const before = ownUnit[m.index! - 1] ?? " ";
-        if (before === "." || before === "$" || statuses.has(said) || TIME_UNITS.test(name)) continue;
+        if (before === "." || before === "$" || said === 1 || statuses.has(said) || TIME_UNITS.test(name)) continue;
         const counts = (scoped.length ? scoped : answers).map(({ x, json }) => ({ x, n: countOf(json, name) })).filter((c) => c.n !== null);
         if (!counts.length || counts.some((c) => c.n === said)) continue;
         add1("C1", `Finding ${k} counts ${m[1]} ${name}; the answer to request ${counts[0]!.x.request} has ${counts[0]!.n}.`, `It counts ${m[1]} ${name}, where the answer it cites has ${counts[0]!.n}.`);
