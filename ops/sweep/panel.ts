@@ -26,7 +26,7 @@ import { USDG } from "../../src/chain.ts";
 import { BASE, USDC_BASE } from "../../src/chains.ts";
 import { priceOf } from "../../src/prices.ts";
 import { sameSite } from "../../src/tools.ts";
-import { certificates, FORK_USDC, heldOnBase, modelKey, runOne, worstCaseNanos, type Paying, type Product, type RunCaps } from "../sweep.ts";
+import { certificates, FORK_USDC, heldOnBase, modelKey, readSpend, runOne, worstCaseNanos, wouldPass, type Paying, type Product, type RunCaps } from "../sweep.ts";
 import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, evidenceFor, resultOf, type Attempt, type ModelApi, type Served, type StartRun } from "./combined.ts";
 import type { Line } from "../../src/lines.ts";
 import { hostOf, PANEL_ENDPOINTS, PANEL_PLANTED } from "./faulty.ts";
@@ -275,12 +275,6 @@ export function worstLeft(caps: PanelCaps, signed: bigint, starts: number): bigi
   return byStarts < left ? byStarts : left;
 }
 
-interface Spend {
-  budgetUsd: number;
-  totalNanos: number;
-  runs: { id: string; model: string; nanos: number; at: string }[];
-}
-
 const say = (line: string) => console.log(line);
 
 /** The lines a desk wrote to its transcripts in `dataDir`, as far as they go: a line a crash cut short is left out. */
@@ -403,7 +397,7 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
     const key = modelKey();
     if (!key) throw new Error("No model key: set SA_ANTHROPIC_API_KEY for the command, or keep SHIPPED_ANTHROPIC_API_KEY in ~/.config/shipped/keys.env.");
     const spendFile = join(out, "spend.json");
-    const spend: Spend = existsSync(spendFile) ? JSON.parse(readFileSync(spendFile, "utf8")) : { budgetUsd: budget, totalNanos: 0, runs: [] };
+    const spend = readSpend(spendFile, budget);
     const meter = (id: string, model: string, nanos: number) => {
       spend.totalNanos += nanos;
       spend.runs.push({ id, model, nanos, at: new Date().toISOString() });
@@ -422,7 +416,7 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
         const earlier = keepAttempt(dir, n);
         if (earlier) say(`Kept start ${n}'s earlier attempt as attempt ${earlier}.`);
         const worst = startWorstNanos(model);
-        if (spend.totalNanos + worst > budget * 1e9) {
+        if (wouldPass(spend.totalNanos, worst, budget)) {
           say(`Stopped before start ${n}: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(worst)} would pass the ${budget} dollar budget.`);
           break;
         }
@@ -477,7 +471,7 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
       return;
     }
     const combineModel = names[0]!;
-    if (spend.totalNanos + combineWorstNanos(combineModel) > budget * 1e9) {
+    if (wouldPass(spend.totalNanos, combineWorstNanos(combineModel), budget)) {
       say(`\nStopped before the combined report: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(combineWorstNanos(combineModel))} would pass the ${budget} dollar budget.`);
       process.exitCode = 1;
       return;

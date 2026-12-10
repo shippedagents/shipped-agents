@@ -10,7 +10,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { loopDriver, METER_NOTE, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { verifyLines } from "../src/lines.ts";
-import { usageOf } from "../src/prices.ts";
+import { past, Unmetered, usageOf, worstUsage, type TurnUsage } from "../src/prices.ts";
 import type { RunState } from "../src/runs.ts";
 import { redactor } from "../src/secrets.ts";
 import type { Connector } from "../src/skills/connectors.ts";
@@ -367,6 +367,174 @@ test("usage is priced per model and per iteration, cache reads at their own rate
   assert.equal(priced.webSearches, 2);
   const fallback = message({ content: [], usage: { input_tokens: 2_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: [{ type: "message", model: "claude-opus-5-5", input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null }, { type: "fallback_message", model: "claude-opus-4-8", input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null }] } as never });
   assert.equal(usageOf(fallback, "claude-opus-5-5").costNanos, (4 + 5) * 1e9);
+});
+
+// The usage of Anthropic's documented compaction example: its iterations give input and output tokens alone.
+const COMPACTED = { input_tokens: 23_000, output_tokens: 1_000, iterations: [{ type: "compaction", input_tokens: 180_000, output_tokens: 3_500 }, { type: "message", input_tokens: 23_000, output_tokens: 1_000 }] };
+
+test("a count a response leaves out is 0, as in an iteration that gives its input and output tokens alone", () => {
+  const used = usageOf(message({ content: [], usage: COMPACTED } as never), "claude-opus-5-5");
+  assert.deepEqual([used.input, used.output, used.cacheRead, used.write5m, used.write1h, used.webSearches, used.webFetches], [203_000, 4_500, 0, 0, 0, 0, 0], "every iteration counts, the compaction's too");
+  assert.equal(used.costNanos, (203_000 * 4 + 4_500 * 20) * 1000);
+});
+
+test("a run whose turns compact counts their tokens against its ceiling, and is told to deliver once it reaches it", async () => {
+  const note = (id: string) => ({ content: [use(id, "notes_write", { name: id, text: "y" })], stop_reason: "tool_use", usage: COMPACTED }) as unknown as Reply;
+  const run = setup([note("a"), note("b"), { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { limits: limits({ inputTokens: 300_000 }), now: () => 2_000 });
+  assert.equal((await run.go()).stop, "delivered");
+  assert.equal(run.checkpoint.peek()!.input, 2 * 203_000 + 100);
+  assert.deepEqual(systemTexts(run.requests[1]!), [], "203,000 of 300,000 after one turn");
+  assert.ok(systemTexts(run.requests[2]!).some((s) => s.startsWith("This task has used its 300,000 input tokens.")), "406,000 after two");
+});
+
+test("a model the price table does not list is charged its highest price for each kind of token, and named once in the log", () => {
+  const logged: string[] = [];
+  const note = (line: string, level = "info") => void logged.push(`${level} ${line}`);
+  const all = { input_tokens: 1_000_000, output_tokens: 1_000_000, cache_read_input_tokens: 1_000_000, cache_creation_input_tokens: 2_000_000, cache_creation: { ephemeral_5m_input_tokens: 1_000_000, ephemeral_1h_input_tokens: 1_000_000 }, server_tool_use: null, iterations: null };
+  const unlisted = message({ content: [], model: "claude-unlisted-1", usage: all } as never);
+  assert.equal(usageOf(unlisted, "claude-opus-5-5", note).costNanos, (8 + 40 + 0.5 + 10 + 16) * 1e9, "Fable's input, output and cache writes, Opus 5's cache read");
+  assert.equal(usageOf(unlisted, "claude-opus-5-5", note).costNanos, (8 + 40 + 0.5 + 10 + 16) * 1e9);
+  // A fallback the table does not list, beside the model the run asked for.
+  const iteration = (type: string, model: string) => ({ type, model, input_tokens: 1_000_000, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, cache_creation: null });
+  const fallback = message({ content: [], usage: { ...usage(), iterations: [iteration("message", "claude-opus-5-5"), iteration("fallback_message", "claude-unlisted-2")] } } as never);
+  assert.equal(usageOf(fallback, "claude-opus-5-5", note).costNanos, (4 + 8) * 1e9);
+  assert.deepEqual(logged, [
+    "warn prices: claude-unlisted-1 is not in the price table, so its use is charged at the table's highest price for each kind of token",
+    "warn prices: claude-unlisted-2 is not in the price table, so its use is charged at the table's highest price for each kind of token",
+  ]);
+});
+
+test("a count that is not a whole number of zero or more is refused, and nothing of the response is counted", () => {
+  const bad: [string, Record<string, unknown>, RegExp][] = [
+    ["a fraction", { cache_read_input_tokens: 2.5 }, /usage\.cache_read_input_tokens as 2\.5, which is not a whole number of zero or more/],
+    ["a negative count", { output_tokens: -1 }, /usage\.output_tokens as -1,/],
+    ["a string", { input_tokens: "100" }, /usage\.input_tokens as "100",/],
+    ["an overflow", { input_tokens: Number.POSITIVE_INFINITY }, /usage\.input_tokens as Infinity,/],
+    ["a search count", { server_tool_use: { web_search_requests: 0.5, web_fetch_requests: 0 } }, /usage\.server_tool_use\.web_search_requests as 0\.5,/],
+    ["an iteration's cache write", { iterations: [{ type: "message", input_tokens: 1, output_tokens: 1, cache_creation: { ephemeral_5m_input_tokens: -3, ephemeral_1h_input_tokens: 0 } }] }, /usage\.iterations\[0\]\.cache_creation\.ephemeral_5m_input_tokens as -3,/],
+  ];
+  for (const [name, change, said] of bad) {
+    assert.throws(() => usageOf(message({ content: [], usage: { ...usage(), ...change } } as never), "claude-opus-5-5"), (error: Error) => error instanceof Unmetered && said.test(error.message), name);
+  }
+  assert.throws(() => usageOf(message({ content: [], usage: usage(Number.MAX_SAFE_INTEGER, 0) } as never), "claude-opus-5-5"), /adds up to .* for costNanos, more than can be counted exactly/);
+});
+
+test("past: only two finite numbers are within a limit, so a count or a limit that is not one is past it", () => {
+  assert.deepEqual([past(99, 100, true), past(100, 100, true), past(100, 100), past(101, 100)], [false, true, false, true]);
+  for (const [used, limit] of [[Number.NaN, 100], [100, Number.NaN], [Number.POSITIVE_INFINITY, 100], [0, Number.POSITIVE_INFINITY], [Number.NaN + 5, 1e12]]) {
+    assert.equal(past(used!, limit!), true, `${used} against ${limit}`);
+    assert.equal(past(used!, limit!, true), true, `${used} against ${limit}, reaching`);
+  }
+});
+
+test("a checkpoint that holds a count as the null JSON keeps for a NaN stops the run before the model is asked again", async () => {
+  for (const key of ["input", "output", "cacheRead", "costNanos"] as const) {
+    const checkpoint = memory();
+    const first = setup([{ content: [use("a", "notes_write", { name: "plan", text: "x" })], stop_reason: "tool_use" }, () => Promise.reject(new Anthropic.InternalServerError(500, undefined, "overloaded", new Headers()))], { checkpoint, limits: limits(), now: () => 2_000 });
+    await assert.rejects(first.go(), Anthropic.APIError);
+    // As the store keeps it: sealed as JSON, where a NaN becomes null.
+    checkpoint.save(JSON.parse(JSON.stringify({ ...checkpoint.peek()!, [key]: Number.NaN })) as RunState);
+    const logged: string[] = [];
+    const second = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint, limits: limits(), now: () => 2_000 });
+    assert.equal((await second.go({ log: (line, level) => void logged.push(`${level} ${line}`) })).stop, "unreadable", key);
+    assert.equal(second.requests.length, 0, `${key}: the model is not asked`);
+    assert.deepEqual(second.ran, [], `${key}: no tool runs`);
+    assert.deepEqual(logged, [`error the run's saved ${key} is null, not a count, so the run stopped`]);
+  }
+});
+
+test("a checkpoint from before a count was kept starts that count at 0", async () => {
+  const state: RunState = { version: 1, messages: [{ role: "user", content: "Do the work." }], started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: 0 };
+  const run = setup([{ content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { checkpoint: memory(state), limits: limits(), now: () => 2_000 });
+  assert.equal((await run.go()).stop, "delivered");
+  assert.deepEqual([run.checkpoint.peek()!.cacheRead, run.checkpoint.peek()!.costNanos], [0, (100 * 4 + 50 * 20) * 1000]);
+});
+
+test("a response whose usage cannot be metered stops the run, its turn charged a bound on what its request could use", async () => {
+  const charged: TurnUsage[] = [];
+  const logged: string[] = [];
+  const run = setup([
+    { content: [use("a", "notes_write", { name: "plan", text: "x" })], stop_reason: "tool_use", usage: { ...usage(), cache_read_input_tokens: 2.5 } as never },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ], { limits: limits(), research: true, now: () => 2_000 });
+  const outcome = await run.go({ onTurn: (_turn, _message, used) => void charged.push(used), log: (line, level) => void logged.push(`${level} ${line}`) });
+  assert.equal(outcome.stop, "unmetered");
+  assert.equal(run.requests.length, 1, "no further request");
+  // With web search and fetch, the server loop's 10 steps at most, and the compaction step. A search adds results no
+  // documented limit bounds, so each step reads the whole 1M context window, at Fable's 1-hour cache-write price, and
+  // writes all of max_tokens at its output price: 204.16 dollars.
+  const steps = 11;
+  assert.deepEqual(charged, [{ model: "claude-opus-5-5", input: steps * 1_000_000, output: steps * 64_000, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 20, webFetches: 20, costNanos: steps * (1_000_000 * 16 + 64_000 * 40) * 1000, estimated: true }]);
+  assert.deepEqual([run.checkpoint.peek()!.input, run.checkpoint.peek()!.output, run.checkpoint.peek()!.costNanos], [steps * 1_000_000, steps * 64_000, steps * (1_000_000 * 16 + 64_000 * 40) * 1000], "the run's totals hold the charge");
+  assert.deepEqual(logged, ["error The model's response gives usage.cache_read_input_tokens as 2.5, which is not a whole number of zero or more, so its use cannot be metered."]);
+  assert.deepEqual(run.ran, [], "the turn's tool calls are not run");
+  const end = run.tx.lines().at(-1) as { type: string; stop: string; detail: string };
+  assert.deepEqual([end.type, end.stop, end.detail], ["end", "unmetered", "The run stopped because the model service reported usage the desk could not measure."]);
+});
+
+test("the bound for a request without search: each fetch at its max_content_tokens, the server loop's 10 steps, and an MCP server reading the whole window", () => {
+  const odd = message({ content: [], usage: { ...usage(), output_tokens: -1 } } as never);
+  const request = (over: Partial<MessageCreateParamsBase>): MessageCreateParamsBase => ({ model: "claude-opus-5-5", max_tokens: 8_000, messages: [{ role: "user", content: "Read the docs." }], ...over });
+  const fetching = request({ tools: [{ type: "web_fetch_20260209", name: "web_fetch", max_uses: 3, max_content_tokens: 50_000 }] as never });
+  const bytes = Buffer.byteLength(JSON.stringify(fetching));
+  // Three fetches allowed, but the server's loop may run 10 steps; each reads the request and the three fetches.
+  assert.deepEqual([worstUsage(odd, "claude-opus-5-5", fetching).input, worstUsage(odd, "claude-opus-5-5", fetching).output], [10 * (bytes + 150_000), 10 * 8_000]);
+  const plain = request({});
+  assert.deepEqual([worstUsage(odd, "claude-opus-5-5", plain).input, worstUsage(odd, "claude-opus-5-5", plain, 150_000).input], [Buffer.byteLength(JSON.stringify(plain)), 150_000], "one step, the request or the compaction trigger");
+  const mcp = request({ mcp_servers: [{ type: "url", url: "https://mcp.example.com", name: "acme" }] as never });
+  assert.deepEqual([worstUsage(odd, "claude-opus-5-5", mcp).input, worstUsage(odd, "claude-opus-5-5", mcp).costNanos], [10 * 1_000_000, 10 * (1_000_000 * 16 + 8_000 * 40) * 1000]);
+});
+
+test("the bound has a largest value: the server loop's steps and the compaction step, each reading the context window and writing a response's most", () => {
+  // A malformed response that lists a million iterations, on a request with search and compaction and a max_tokens
+  // past what a response can hold: 11 steps, each 1M tokens read and 128,000 written.
+  const odd = message({ content: [], usage: { ...usage(), output_tokens: -1, iterations: Array.from({ length: 1_000_000 }, () => ({ type: "message" })) } } as never);
+  const request = (over: Partial<MessageCreateParamsBase>): MessageCreateParamsBase => ({ model: "claude-opus-5-5", max_tokens: 1_000_000, messages: [{ role: "user", content: "Read the docs." }], context_management: { edits: [{ type: "compact_20260112", trigger: { type: "input_tokens", value: 150_000 } }] } as never, ...over });
+  const researching = worstUsage(odd, "claude-opus-5-5", request({ tools: [{ type: "web_search_20260209", name: "web_search", max_uses: 20 }, { type: "web_fetch_20260209", name: "web_fetch", max_uses: 20 }] as never }), 150_000);
+  assert.deepEqual([researching.input, researching.output, researching.costNanos], [11 * 1_000_000, 11 * 128_000, 232_320_000_000]);
+  assert.ok(Number.isSafeInteger(researching.costNanos));
+  const plain = worstUsage(odd, "claude-opus-5-5", request({ messages: [{ role: "user", content: "x".repeat(3_000_000) }] }), 150_000);
+  assert.deepEqual([plain.input, plain.costNanos], [2 * 1_000_000, 42_240_000_000], "without server tools: one step and the compaction step, each read capped at the window");
+});
+
+test("an id that adds a date to a listed name is priced as that name; one that adds anything else is not listed", () => {
+  const logged: string[] = [];
+  const note = (line: string, level = "info") => void logged.push(`${level} ${line}`);
+  const priced = (model: string) => usageOf(message({ content: [], model, usage: usage(1_000_000, 1_000_000) } as never), "claude-opus-5-5", note).costNanos;
+  assert.equal(priced("claude-opus-5-5-20261103"), (4 + 20) * 1e9, "Opus 5.5, not Opus 5");
+  assert.equal(priced("claude-opus-5-5-2026-11-03"), (4 + 20) * 1e9);
+  assert.equal(priced("claude-opus-5-20261103"), (5 + 25) * 1e9, "the longest name that fits");
+  assert.equal(priced("claude-opus-5-5-fast"), (8 + 40) * 1e9);
+  assert.equal(priced("claude-opus-5-5-2026"), (8 + 40) * 1e9, "a year alone is not a date");
+  assert.deepEqual(logged, [
+    "warn prices: claude-opus-5-5-fast is not in the price table, so its use is charged at the table's highest price for each kind of token",
+    "warn prices: claude-opus-5-5-2026 is not in the price table, so its use is charged at the table's highest price for each kind of token",
+  ]);
+});
+
+test("a count in the usage the desk does not price is named once in the log", () => {
+  const logged: string[] = [];
+  const note = (line: string, level = "info") => void logged.push(`${level} ${line}`);
+  const newer = { ...usage(), cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0, ephemeral_24h_input_tokens: 7 }, output_tokens_details: { thinking_tokens: 20 }, iterations: [{ type: "message", input_tokens: 100, output_tokens: 50, audio_tokens: 3 }] };
+  for (let i = 0; i < 2; i++) assert.equal(usageOf(message({ content: [], usage: newer } as never), "claude-opus-5-5", note).costNanos, (100 * 4 + 50 * 20) * 1000);
+  assert.deepEqual(logged, [
+    "warn prices: the model's usage gives usage.cache_creation.ephemeral_24h_input_tokens, a count the desk does not price, so it counts for nothing",
+    "warn prices: the model's usage gives usage.iterations[].audio_tokens, a count the desk does not price, so it counts for nothing",
+  ]);
+});
+
+test("the meter line counts an iteration that leaves out its input as 0, never NaN", async () => {
+  const replies = [
+    { content: [use("a", "notes_write", { name: "plan", text: "x" })], stop_reason: "tool_use", usage: { input_tokens: 0, output_tokens: 10, iterations: [{ type: "compaction", input_tokens: 5_000, output_tokens: 100 }, { type: "message", output_tokens: 10 }] } },
+    { content: [use("d", "deliver", { summary: "done" })], stop_reason: "tool_use" },
+  ] as unknown as Reply[];
+  const { api } = stub(replies);
+  const t = tools();
+  const tx = transcript(join(temp(), "t.jsonl"));
+  await loopDriver(api, { ...settings, meter: true }).run({ system: "RULES", prompt: "Do the work.", tools: t.specs, transcript: tx, research: false, checkpoint: memory(), limits: limits(), now: () => 2_000, delivered: t.delivered });
+  const line = (tx.lines().find((l) => l.type === "meter") as { text: string }).text;
+  assert.match(line, /^\[meter\] turn 1 of 40; context 0 tokens; input 5,000 of 1,000,000 tokens/);
+  assert.doesNotMatch(line, /NaN/);
 });
 
 test("usage of every turn is reported for metering", async () => {

@@ -10,7 +10,7 @@ import { getAddress, verifyTypedData, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
-import { certificates, main, paidText, paymentsFor, payCaps, payModeOf, preflightText, sweepNet, walletFor } from "../ops/sweep.ts";
+import { certificates, main, paidText, paymentsFor, payCaps, payModeOf, preflightText, sweepNet, walletFor, wouldPass } from "../ops/sweep.ts";
 import { askedIn, planOf } from "../ops/sweep/preflight.ts";
 import { BASE_USDC, serveFaulty } from "../ops/sweep/faulty.ts";
 import { freePort } from "./anvil.ts";
@@ -369,6 +369,24 @@ test("a rehearsal on a fork of Base runs only the planted products and never loa
     const products = join(home, "products.json");
     writeFileSync(products, JSON.stringify({ products: [] }));
     for (const set of ["tune", "score"]) await assert.rejects(main(["--pay", "fork", "--set", set, "--products", products, "--out", join(home, "out")]), /--pay fork rehearses on the planted products only/);
+  });
+});
+
+test("the sweep and the panel stop before a run whose worst case could pass the budget, and before any when a total is not a number", () => {
+  assert.equal(wouldPass(14_000_000_000, 1_000_000_000, 15), false, "landing on the budget is within it");
+  assert.equal(wouldPass(14_000_000_001, 1_000_000_000, 15), true);
+  for (const [spent, worst, budget] of [[Number.NaN, 1_000_000_000, 15], [0, Number.NaN, 15], [0, 1_000_000_000, Number.NaN], [Number.POSITIVE_INFINITY, 0, 15]]) {
+    assert.equal(wouldPass(spent!, worst!, budget!), true, `${spent} spent, ${worst} at worst, ${budget} dollars`);
+  }
+});
+
+test("a sweep starts only on a budget in dollars and a kept total in nanodollars, before it reads a key or runs anything", async () => {
+  await withHome(async (home) => {
+    const out = join(home, "out");
+    await assert.rejects(main(["--out", out, "--budget", "lots"]), /^Error: --budget is the most the sweep's model use may cost, in US dollars\.$/);
+    mkdirSync(out, { recursive: true });
+    writeFileSync(join(out, "spend.json"), JSON.stringify({ budgetUsd: 250, totalNanos: null, runs: [] }));
+    await assert.rejects(main(["--out", out]), /spend\.json gives the model use so far as null, not a whole number of nanodollars, so no budget can be held to it\.$/);
   });
 });
 

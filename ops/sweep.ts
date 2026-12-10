@@ -36,7 +36,7 @@ import { assetOf, BASE, chainName, chainRegistry, specOf, USDC_BASE } from "../s
 import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
-import { priceOf } from "../src/prices.ts";
+import { past, priceOf } from "../src/prices.ts";
 import { guard, NetError, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
@@ -76,10 +76,21 @@ export interface Product {
   price?: { amount: string; asset: string; network: string };
 }
 
-interface Spend {
+export interface Spend {
   budgetUsd: number;
   totalNanos: number;
   runs: { id: string; model: string; nanos: number; at: string }[];
+}
+
+/** Whether running something whose worst case is `worstNanos` could take the model use spent so far past `budgetUsd`. */
+export const wouldPass = (spentNanos: number, worstNanos: number, budgetUsd: number) => past(spentNanos + worstNanos, budgetUsd * 1e9);
+
+/** The model use kept in `file` across runs, or none yet; refused when its total is not a whole number of nanodollars. */
+export function readSpend(file: string, budgetUsd: number): Spend {
+  if (!existsSync(file)) return { budgetUsd, totalNanos: 0, runs: [] };
+  const spend = JSON.parse(readFileSync(file, "utf8")) as Spend;
+  if (!(Number.isSafeInteger(spend.totalNanos) && spend.totalNanos >= 0)) throw new Error(`${file} gives the model use so far as ${JSON.stringify(spend.totalNanos)}, not a whole number of nanodollars, so no budget can be held to it.`);
+  return spend;
 }
 
 const say = (line: string) => console.log(line);
@@ -539,8 +550,8 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
   const out = mode === "base" ? join(sweepDir, "paid") : sweepDir;
   const set = mode === "base" ? "paid" : (values.set ?? "planted");
   const spendFile = values.spend ?? join(sweepDir, "spend.json");
-  const spend: Spend = existsSync(spendFile) ? JSON.parse(readFileSync(spendFile, "utf8")) : { budgetUsd: Number(values.budget), totalNanos: 0, runs: [] };
-  const budgetNanos = Number(values.budget) * 1e9;
+  if (!(Number(values.budget) > 0)) throw new Error("--budget is the most the sweep's model use may cost, in US dollars.");
+  const spend = readSpend(spendFile, Number(values.budget));
 
   const real: Product[] = values.products ? (JSON.parse(readFileSync(values.products, "utf8")) as { products: Product[] }).products : [];
   const { tune, score } = halves(real);
@@ -601,7 +612,7 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
     try {
       for (const product of chosen) {
         const worst = worstCaseNanos(model);
-        if (spend.totalNanos + worst > budgetNanos) {
+        if (wouldPass(spend.totalNanos, worst, Number(values.budget))) {
           say(`Stopped before ${product.id}: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(worst)} would pass the ${values.budget} dollar budget.`);
           break;
         }

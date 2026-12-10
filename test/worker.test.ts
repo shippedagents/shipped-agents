@@ -24,7 +24,7 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { CONCEDING, conceded, createWorker, finishing, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, SENT, sent, workerSettings, type SkillSource } from "../src/worker.ts";
+import { CONCEDING, conceded, createWorker, finishing, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, SENT, sent, unmeasured, workerSettings, type SkillSource } from "../src/worker.ts";
 import { openRuns } from "../src/runs.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { heldCard, publicDns, shownOn } from "./tool-world.ts";
@@ -1438,6 +1438,52 @@ test("a restart between turns resumes the conversation, and the usage of every t
   assert.deepEqual([usage.turns, usage.input, usage.cacheRead, usage.output], [2, 2_000, 8_000, 400]);
   assert.equal(usage.costUsd, ((2_000 * 4 + 8_000 * 0.2 + 400 * 20) / 1e6).toFixed(6));
   assert.equal(worker.usageForAgent("1", 0).turns, 2);
+});
+
+test("a turn whose usage cannot be metered fails the run with a plain reason, metered at a bound on what its request could use", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  const odd = stub([{ ...use("toolu_note", "notes_write", { name: "plan", text: "step one" }), usage: { input_tokens: 1_000, output_tokens: -200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }]);
+  const { worker } = workerIn(w, odd.driver);
+  await worker.tick();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "failed");
+  assert.equal(task.error, "The run stopped because the model service reported usage the desk could not measure. Nothing was delivered.");
+  assert.equal(odd.requests.length, 1, "no turn after it");
+  // A commissioned run has no server tools: one step and the compaction step, each reading the compaction trigger
+  // (more than the request's bytes) and writing all of max_tokens.
+  const output = odd.requests[0]!.max_tokens;
+  const usage = worker.usageFor(id);
+  assert.deepEqual([usage.turns, usage.input, usage.cacheRead, usage.output, usage.costNanos], [1, 2 * 150_000, 0, 2 * output, 2 * (150_000 * 16 + output * 40) * 1000]);
+});
+
+test("the reason a client reads for a run stopped on usage the desk could not count leaves the money to where each product says it", () => {
+  const measured = "The run stopped because the model service reported usage the desk could not measure.";
+  const saved = "The run stopped because the desk could not read its own record of what the run had used.";
+  // A paid run: the desk adds its refund line, with the amount and the wallet it goes back to. A job: its notice says
+  // where giving it up stands. A seat's message: nothing is refunded, and a turn charged at an estimate is not billed.
+  assert.equal(unmeasured({ product: "run", parent: null }, "unmetered"), `${measured} Nothing was delivered.`);
+  assert.equal(unmeasured({ product: "job", parent: null }, "unmetered"), `${measured} Nothing was delivered.`);
+  assert.equal(unmeasured({ product: "seat", parent: "seat-task" }, "unmetered"), `${measured} Nothing was delivered, and the usage it could not measure is not billed to your seat.`);
+  for (const task of [{ product: "run" as const, parent: null }, { product: "job" as const, parent: null }, { product: "seat" as const, parent: "seat-task" }]) assert.equal(unmeasured(task, "unreadable"), `${saved} Nothing was delivered.`, `${task.product}: no estimate was charged`);
+});
+
+test("a job stopped on usage the desk could not measure is given up, and its client is told so by the job's notice", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const conceded_: string[] = [];
+  agentIn(w, "1", { get: async () => holding(now), concede: async (jobId: string) => (conceded_.push(jobId), deeds.set(jobId, concededAt(0n))) });
+  const id = taskIn(w, "1", { product: "job", jobId: "46", deadline: now + 86_400, bond: 1_000_000n });
+  const odd = stub([{ ...use("toolu_note", "notes_write", { name: "plan", text: "step one" }), usage: { input_tokens: 1_000, output_tokens: -200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }]);
+  const { worker } = workerIn(w, odd.driver);
+  await worker.tick();
+  due_(w, id);
+  await worker.tick();
+  deeds.delete("46");
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.error, task.outcome, task.notice], ["failed", unmeasured(task, "unmetered"), "conceded", conceded(11_000_000n, 10_000_000n, 1_000_000n)]);
+  assert.deepEqual(conceded_, ["46"]);
 });
 
 test("a restart in the middle of a payment tells the model what the chain says, and never pays again", async () => {
