@@ -25,11 +25,10 @@ import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, type Hol
 import { assetOf, chainName, chainRegistry } from "./chains.ts";
 import { checksReserve, deliverBy, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
 import { holdToRecord, ordered } from "./runcheck.ts";
-import { problemsOf, read, READING_INPUT, readerRequest, Unfinished, type Reading } from "./reportread.ts";
+import { problemsOf, read, READING_INPUT, readerRequest, readingBound, Unfinished, type Reading } from "./reportread.ts";
 import type { ReadingNote } from "./tools.ts";
 import type { Problem } from "./runcheck.ts";
-import { priceOf, worstUsage, type TurnUsage } from "./prices.ts";
-import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import { priceOf, type TurnUsage } from "./prices.ts";
 import { recorded, runReportOf, type RunDelivery } from "./runpart.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
@@ -1009,9 +1008,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       return { problems: ordered([...code, ...found.problems]), notes: found.notes, reading: note(found.problems.length ? "found" : "passed", done.coverage === "part" ? "only part of the report could be read" : null, done.model, done.coverage) };
     };
     /**
-     * One reading within `limit` seconds, metered whatever becomes of it: an answer cut by its output cap or refused is
-     * read again in halves of the findings, in the time left; a call that times out, is aborted or comes back without
-     * its counts is metered at its cap, marked as an estimate.
+     * One reading within `limit` seconds, metered whatever becomes of it: an answer cut by its output cap, refused or
+     * not in the reader's shape is read again in halves of the findings, in the time left; a call that times out, is
+     * aborted or comes back without its counts is metered at `readingBound`, marked as an estimate.
      */
     const readWithin = async (delivery: { summary: string; run: RunDelivery }, lines: readonly Line[], hash: Hash, limit: number): Promise<Stored> => {
       const model = settings.reading.model ?? config.model.name;
@@ -1024,15 +1023,15 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
           usage.recordCheck(task.id, hash, n, out.used, now());
           return out;
         } catch (e) {
-          usage.recordCheck(task.id, hash, n, (e as { used?: TurnUsage }).used ?? worstUsage({ model: "" } as BetaMessage, model, request as never), now());
+          usage.recordCheck(task.id, hash, n, (e as { used?: TurnUsage }).used ?? readingBound(model, settings.reading.input), now());
           throw e;
         }
       };
       const failed = (e: unknown) => {
         log(`task ${task.id}: the report's reading did not finish: ${(e as Error).message}`, "warn");
         const name = (e as Error).name;
-        if (e instanceof Unfinished) return e.why === "cut" ? "its answer ran past its output cap" : "the model declined it";
-        return name === "TimeoutError" || name === "AbortError" ? "it ran past its time limit" : (e as { used?: unknown }).used ? "its answer did not come back in the reader's shape" : "the model could not be reached";
+        if (e instanceof Unfinished) return { cut: "its answer ran past its output cap", refused: "the model declined it", invalid: "its answer did not come back in the reader's shape" }[e.why];
+        return name === "TimeoutError" || name === "AbortError" ? "it ran past its time limit" : "the model could not be reached";
       };
       try {
         const whole = await once();

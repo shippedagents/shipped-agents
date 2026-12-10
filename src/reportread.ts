@@ -2,12 +2,13 @@
 // sees no part of the run's conversation, lists every statement of fact in the agent's parts and judges each against
 // the record. What it finds goes back with the code rules' problems, once; what still does not hold is left out.
 import { createHash } from "node:crypto";
+import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import { exchangesOf, type Exchange } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import type { MessagesApi } from "./model.ts";
-import { usageOf, type TurnUsage } from "./prices.ts";
+import { chargedAt, usageOf, type TurnUsage } from "./prices.ts";
 import { sentencesOf, type Problem } from "./runcheck.ts";
 import type { RunDelivery } from "./runpart.ts";
 import { maskerFor, renderRun, RUN_REPORT_FORMAT, type Finding } from "./runreport.ts";
@@ -42,10 +43,16 @@ export const ANSWER_CHARS = 60_000;
  */
 export const tokensOf = (text: string) => Math.ceil(Buffer.byteLength(text, "utf8") / 2);
 /**
- * Output tokens a call may write. A report's worst case is six calls: two readings, each one whole call and, when that
- * one is cut or refused, two halves; every call metered, a failed one at its cap.
+ * Output tokens a call may write, its thinking included. The largest parts a reading takes (a quarter of the input cap,
+ * about 39 kB of report) come back as about 40,000 tokens of answer at one and a half statements a sentence, each with
+ * its sentence copied, a passage and its verdict; the rest leaves room for thinking at READING_EFFORT. An answer longer
+ * than that is cut and read again in halves. A report's worst case is six calls: two readings, each one whole call and,
+ * when that one is cut, refused or not in the reader's shape, two halves; every call metered, a failed one at
+ * `readingBound`.
  */
-export const READING_OUTPUT = 8_000;
+export const READING_OUTPUT = 64_000;
+/** How much the model thinks while it reads, set rather than left to each model's default. */
+export const READING_EFFORT = "medium" as const;
 /** The most input tokens one reading may send (SA_REPORT_READING_INPUT): its default and its ceiling, the size its time and cost were measured at. */
 export const READING_INPUT = 80_000;
 
@@ -65,12 +72,11 @@ const judged = z.object({ part: z.string(), judgment: z.enum(["ok", "repeats", "
 const answer = z.object({ statements: z.array(statement), parts: z.array(judged), result: z.object({ matches: z.boolean(), why: z.string().nullable() }) });
 export type Reading = z.infer<typeof answer>;
 
-/** The reader's one tool: its answer, so the JSON comes back in a shape the desk checks. */
-const VERDICTS = {
-  name: "verdicts",
-  description: "Give the verdicts: every statement of fact with its verdict, each part's judgment, and the result's.",
-  input_schema: z.toJSONSchema(answer, { io: "input" }) as Record<string, unknown>,
-};
+/**
+ * The answer's shape as the model is held to it: the reader's schema as the SDK sends it for JSON outputs, with every
+ * object closed and the bounds the format does not take moved out. The desk still checks the answer itself.
+ */
+export const FORMAT = (({ type, schema }) => ({ type, schema }))(zodOutputFormat(answer));
 
 const DECODED: Record<string, string> = { nbsp: " ", amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
 const decode = (text: string) =>
@@ -222,7 +228,7 @@ function partsText(delivery: { summary: string; run: RunDelivery }, mask: (t: st
 export function readerRequest({ model, brief, lines, delivery, inputCap, only }: { model: string; brief: string; lines: Lines; delivery: { summary: string; run: RunDelivery }; inputCap: number; only?: readonly number[] }) {
   const mask = maskerFor(lines);
   // The parts keep a fixed allowance, so the record's own share, and so its bytes, are the same for a rewritten report.
-  const free = inputCap - tokensOf(READER) - tokensOf(JSON.stringify(VERDICTS)) - 200;
+  const free = inputCap - tokensOf(READER) - tokensOf(JSON.stringify(FORMAT)) - 200;
   const parts = cutTo(partsText(delivery, mask, only), Math.floor(free * 0.25) * 2);
   const briefText = cutTo(`The client's brief:\n${mask(brief)}`, Math.floor(free * 0.05) * 2);
   const list = cutTo(`The desk's request list:\n${requestList(lines, delivery.run)}`, Math.floor(free * 0.2) * 2);
@@ -232,8 +238,8 @@ export function readerRequest({ model, brief, lines, delivery, inputCap, only }:
     model,
     max_tokens: READING_OUTPUT,
     system: READER,
-    tools: [VERDICTS],
-    tool_choice: { type: "tool" as const, name: VERDICTS.name },
+    thinking: { type: "adaptive" as const },
+    output_config: { effort: READING_EFFORT, format: FORMAT },
     messages: [
       {
         role: "user" as const,
@@ -247,26 +253,53 @@ export function readerRequest({ model, brief, lines, delivery, inputCap, only }:
   };
 }
 
-/** A reading the model did not finish: its answer cut by its output cap, or refused. It can be read again in halves. */
+const UNFINISHED = { cut: "The reading ran past its output cap.", refused: "The model declined the reading.", invalid: "The reading did not come back in the reader's shape." };
+
+/**
+ * A reading the model did not finish: its answer cut by its output cap, refused, or not in the reader's shape. It can be
+ * read again in halves.
+ */
 export class Unfinished extends Error {
-  readonly why: "cut" | "refused";
+  readonly why: keyof typeof UNFINISHED;
   readonly used: TurnUsage;
-  constructor(why: "cut" | "refused", used: TurnUsage) {
-    super(why === "cut" ? "The reading ran past its output cap." : "The model declined the reading.");
+  constructor(why: keyof typeof UNFINISHED, used: TurnUsage) {
+    super(UNFINISHED[why]);
     this.why = why;
     this.used = used;
   }
 }
 
-/** One reading: the verdicts, and what the call used. Throws when the model does not answer in the reader's shape. */
+/**
+ * The most one reading call is metered at: its whole input cap at the model's higher input-side price (the record is
+ * written to the five-minute cache) and READING_OUTPUT at its output price, at the prices `usageOf` charges. A call
+ * that leaves no counts is metered at exactly this, as an estimate.
+ */
+export function readingBound(model: string, inputCap: number): TurnUsage {
+  const price = chargedAt(model);
+  const costNanos = Math.round((inputCap * Math.max(price.input, price.write5m) + READING_OUTPUT * price.output) * 1000);
+  return { model, input: inputCap, output: READING_OUTPUT, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos, estimated: true };
+}
+
+/**
+ * One reading: the verdicts, and what the call used. Only an answer that ends its turn as JSON the desk's own check
+ * takes is a reading; anything else throws `Unfinished` with what the call used.
+ */
 export async function read(api: MessagesApi, request: ReturnType<typeof readerRequest>, signal: AbortSignal): Promise<{ reading: Reading; used: TurnUsage }> {
   const message: BetaMessage = await api.stream(request as never, { signal }).finalMessage();
   const used = usageOf(message, request.model);
-  if (message.stop_reason === "max_tokens" || message.stop_reason === "refusal") throw new Unfinished(message.stop_reason === "max_tokens" ? "cut" : "refused", used);
-  const call = message.content.find((b) => b.type === "tool_use" && b.name === VERDICTS.name) as { input: unknown } | undefined;
-  const parsed = answer.safeParse(call?.input);
-  if (!parsed.success) throw Object.assign(new Error("The reading did not come back in the reader's shape."), { used });
+  if (message.stop_reason === "max_tokens") throw new Unfinished("cut", used);
+  if (message.stop_reason === "refusal") throw new Unfinished("refused", used);
+  const parsed = message.stop_reason === "end_turn" ? answer.safeParse(jsonOf(message.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(""))) : null;
+  if (!parsed?.success) throw new Unfinished("invalid", used);
   return { reading: parsed.data, used };
+}
+
+function jsonOf(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
 }
 
 const fold = (text: string) => text.toLowerCase().replace(/[\s"'`\u2018\u2019\u201c\u201d]+/g, "");

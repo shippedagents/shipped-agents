@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
+import { readingBound } from "../src/reportread.ts";
 import { amountOf, briefOf, certificates, checksMarkdown, chooseSet, onlyFrom, onlyListed, PLANTED_IDS, reportSettings, halves, keptAs, READING_CALLS, readingWorstNanos, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
 import { PLANTED, serveFaulty } from "../ops/sweep/faulty.ts";
 import { USDG } from "../src/chain.ts";
@@ -201,7 +202,8 @@ const pick = (r: { reportCheck: unknown; unbacked: unknown }) => [r.reportCheck,
 
 test("with the reading on, a run's worst case counts six reading calls at their caps, and a listed set runs exactly its list", () => {
   assert.equal(READING_CALLS, 6);
-  assert.equal(readingWorstNanos({ model: "claude-opus-5-5" }), 6 * (80_000 * 5 + 8_000 * 20) * 1000, "every token read at the cache-write price, every call writing its cap");
+  assert.equal(readingWorstNanos({ model: "claude-opus-5-5" }), 6 * (80_000 * 5 + 64_000 * 20) * 1000, "every token read at the cache-write price, every call writing its cap");
+  assert.equal(readingWorstNanos({ model: "claude-sonnet-5-5", input: 20_000 }), 6 * readingBound("claude-sonnet-5-5", 20_000).costNanos, "six times the most the desk meters one call at");
   assert.equal(worstCaseNanos("claude-opus-5-5", undefined, 20, { model: "claude-opus-5-5" }), worstCaseNanos("claude-opus-5-5") + readingWorstNanos({ model: "claude-opus-5-5" }));
   assert.throws(() => readingWorstNanos({ model: "claude-unknown" }), /No price/);
   const listed = [{ id: "b" }, { id: "a" }];

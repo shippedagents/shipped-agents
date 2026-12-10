@@ -54,7 +54,8 @@ test("the reader's request carries the record as its own cached block, the same 
   assert.deepEqual(block(first).cache_control, { type: "ephemeral" });
   assert.equal(block(first).text, block(second).text);
   assert.equal(first.system, READER);
-  assert.deepEqual(first.tool_choice, { type: "tool", name: "verdicts" });
+  assert.ok(!("tools" in first) && !("tool_choice" in first), "the answer comes back as JSON output, never a forced tool call");
+  assert.deepEqual([first.thinking, first.output_config.effort, first.output_config.format.type, first.max_tokens], [{ type: "adaptive" }, "medium", "json_schema", 64_000]);
   assert.match(first.messages[0]!.content[2]!.text, /The desk's request list:\n## Requests, in order/);
   assert.match(first.messages[0]!.content[2]!.text, /finding 1 \(rests on requests 1\): The Overview page names the base URL/);
 });
@@ -93,17 +94,27 @@ test("what a reading sends back: not found, wider, a guess as fact, each part ju
   assert.deepEqual(out.notes, ["A reading found that finding 1 says what the summary says."], "a repeat is recorded only");
 });
 
-test("a reading is the reader's one tool call, checked for its shape; one in another shape throws with what it used", async () => {
+test("a reading is the JSON that ends the reader's turn, checked for its shape; anything else is unfinished, with what it used", async () => {
   const usage = { input_tokens: 18_000, output_tokens: 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null };
-  const api = (input: unknown): MessagesApi => ({ stream: () => ({ finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "tool_use", stop_sequence: null, content: [{ type: "tool_use", id: "t", name: "verdicts", input }], usage }) as never }) });
+  const answering = (stop_reason: string, ...texts: string[]): MessagesApi => ({
+    stream: () => ({ finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason, stop_sequence: null, content: [{ type: "thinking", thinking: "", signature: "s" }, ...texts.map((text) => ({ type: "text", text }))], usage }) as never }),
+  });
+  const api = (answer: unknown) => answering("end_turn", JSON.stringify(answer));
   const request = readerRequest({ model: "claude-opus-5-5", brief: "b", lines: record, delivery: delivery(), inputCap: 80_000 });
   const done = await read(api(reading()), request, AbortSignal.timeout(1_000));
   assert.deepEqual(done.reading, reading());
   assert.equal(done.used.input, 18_000);
-  await assert.rejects(read(api({ statements: "none" }), request, AbortSignal.timeout(1_000)), (e: Error & { used?: { output: number } }) => e.used?.output === 900);
-  await assert.rejects(read(api({ ...reading(), parts: [{ part: "finding 1", judgment: "no_point", other: null, why: null }] }), request, AbortSignal.timeout(1_000)), /reader's shape/, "no judgment of how much a finding matters");
-  const cut: MessagesApi = { stream: () => ({ finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "max_tokens", stop_sequence: null, content: [], usage }) as never }) };
-  await assert.rejects(read(cut, request, AbortSignal.timeout(1_000)), (e: Error) => e instanceof Unfinished && e.why === "cut");
+  const json = JSON.stringify(reading());
+  assert.deepEqual((await read(answering("end_turn", json.slice(0, 10), json.slice(10)), request, AbortSignal.timeout(1_000))).reading, reading(), "the answer's text blocks read as one");
+  const unfinished = (why: string) => (e: Error & { used?: { output: number } }) => e instanceof Unfinished && e.why === why && e.used?.output === 900;
+  await assert.rejects(read(api({ statements: "none" }), request, AbortSignal.timeout(1_000)), unfinished("invalid"));
+  await assert.rejects(read(api({ ...reading(), parts: [{ part: "finding 1", judgment: "no_point", other: null, why: null }] }), request, AbortSignal.timeout(1_000)), unfinished("invalid"), "no judgment of how much a finding matters");
+  await assert.rejects(read(api({ ...reading(), statements: [said({ verdict: "Found" as never })] }), request, AbortSignal.timeout(1_000)), unfinished("invalid"), "the desk's check is its own, whatever the format held the model to");
+  await assert.rejects(read(answering("end_turn", '{"statements": ['), request, AbortSignal.timeout(1_000)), unfinished("invalid"));
+  await assert.rejects(read(answering("end_turn"), request, AbortSignal.timeout(1_000)), unfinished("invalid"), "no answer at all");
+  await assert.rejects(read(answering("pause_turn", json), request, AbortSignal.timeout(1_000)), unfinished("invalid"), "only an answer that ends its turn is taken");
+  await assert.rejects(read(answering("max_tokens", json.slice(0, 40)), request, AbortSignal.timeout(1_000)), unfinished("cut"));
+  await assert.rejects(read(answering("refusal", json), request, AbortSignal.timeout(1_000)), unfinished("refused"), "a refusal is never taken, even in the reader's shape");
 });
 
 test("an answer cannot pose as a request block or the desk's lines: it is fenced by a code no answer holds", () => {
@@ -134,7 +145,7 @@ test("the whole request keeps to the input cap, counted high for text that is no
   const wide = "\u4fa1\u683c\u306f\u7121\u6599\u3067\u3059\u3002".repeat(20_000);
   const lines = [...record, ...request("https://docs.acme.example/ja", true, { request: 13, status: 200, contentType: "text/plain", body: wide, truncated: false })];
   const request0 = readerRequest({ model: "claude-opus-5-5", brief: wide.slice(0, 5_000), lines, delivery: delivery(), inputCap: 20_000 });
-  const sent = [request0.system, JSON.stringify(request0.tools), ...request0.messages[0]!.content.map((b) => b.text)].join("");
+  const sent = [request0.system, JSON.stringify(request0.output_config.format), ...request0.messages[0]!.content.map((b) => b.text)].join("");
   assert.ok(Buffer.byteLength(sent, "utf8") / 2 <= 20_000, String(tokensOf(sent)));
   assert.ok(Buffer.byteLength(wide, "utf8") / 2 > 20_000, "the answer alone would not fit");
   assert.ok(tokensOf(wide) >= [...wide].length, "never fewer tokens than characters for text like this");
