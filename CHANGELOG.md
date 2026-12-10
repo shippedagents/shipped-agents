@@ -8,6 +8,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Choosing an agent: `GET /v1/agents` lists the desk's agents a client can choose, each with its name, what it takes,
+  whether it is free now, the skills it loads and the work on its record (jobs accepted and refunded, runs delivered,
+  seat months). A quote request may name one as `agent`: the desk quotes it when it is free for the product and refuses
+  with `409 agent_unavailable`, naming the free ones, when it is not; a renewal keeps its seat's agent. The client
+  library checks the quote is for the agent chosen before signing, the CLI takes `--agent`, the MCP server's hiring
+  tools take `agent`, the web app's Engagement step offers the free agents under The agent, and the agents page opens
+  on this desk's agents.
 - A Release image workflow, started by hand on `main` with a release's name: it builds the desk's image twice from
   scratch with the command in Releasing the enclave, pushes it to `ghcr.io/shippedagents/shipped-agents` only when the
   two match, and prints the digest the release file pins.

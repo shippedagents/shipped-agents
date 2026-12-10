@@ -35,6 +35,8 @@ export interface Build {
   versions: Record<string, Chosen>;
   /** The seat a renewal is for. */
   renew: string | null;
+  /** The agent the client chose from the desk's free agents, by id; null lets the desk pick one. */
+  agent: string | null;
   /**
    * A job or run worked in a workroom, and the files the client brings to it by name, size and sha256. Kept when
    * another engagement is chosen; a seat takes neither.
@@ -66,7 +68,7 @@ export interface DraftFigure {
 export const emptyBuild = (): Build => {
   const { brief: _job, ...job } = emptyJob();
   const { brief: _run, ...run } = emptyRun();
-  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, renew: null, workroom: false, inputs: [], check: null, quoteId: null, confirmed: [], figure: null };
+  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, renew: null, agent: null, workroom: false, inputs: [], check: null, quoteId: null, confirmed: [], figure: null };
 };
 
 /** A new draft id: a version 4 UUID from the browser's random source, which every page has, secure or not. */
@@ -203,6 +205,7 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
       : [],
     seat: r.seat && typeof r.seat.taskId === "string" && UUID.test(r.seat.taskId) && typeof r.seat.agentId === "string" && /^\d{1,20}$/.test(r.seat.agentId) ? { taskId: r.seat.taskId, agentId: r.seat.agentId } : null,
     renew: typeof r.renew === "string" && /^\d{1,20}$/.test(r.renew) ? r.renew : null,
+    agent: typeof r.agent === "string" && /^\d{1,20}$/.test(r.agent) ? r.agent : null,
     workroom: r.workroom === true,
     inputs: restoreInputs(r.inputs),
     check: restoreCheck(r.check),
@@ -441,7 +444,7 @@ export function progressLine(before: Progress, after: Progress, open: StepKey | 
 
 /** The request the build becomes for `client`. Only called once every step is ready. */
 export function requestOf(build: Build, client: Address): QuoteInput {
-  const figure = build.figure ? { figure: { seed: build.figure.id, version: build.figure.version } } : {};
+  const figure = { ...(build.figure ? { figure: { seed: build.figure.id, version: build.figure.version } } : {}), ...(build.agent && !build.renew ? { agent: build.agent } : {}) };
   if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills), ...roomOf(build), ...figure };
   if (build.product === "run") return { ...runRequest(runForm(build), client), ...(roomOf(build) as Partial<Extract<QuoteInput, { product: "run" }>>), ...figure };
   return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...figure };
@@ -454,7 +457,7 @@ export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify({ ..
 export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build {
   const r = request as Record<string, unknown>;
   const seeded = request.figure ? { id: request.figure.seed, version: request.figure.version } : null;
-  base = { ...base, figure: draftFigureOf(seeded) ?? base.figure };
+  base = { ...base, figure: draftFigureOf(seeded) ?? base.figure, agent: typeof r.agent === "string" ? r.agent : null };
   const text = (v: unknown) => (typeof v === "string" ? v : "");
   const room = { workroom: r.workroom === true, inputs: restoreInputs(r.inputs) };
   if (request.product === "job") {

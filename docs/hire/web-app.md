@@ -24,7 +24,8 @@ keeps its own terms, so choosing another and coming back finds them as they were
 choose **Continue** on it or ask for the quote, each under the field it is about.
 
 - **Engagement**: a job, a commissioned run or a monthly seat, each with the desk's published price. One the desk
-  cannot take says why, and a renewal fixes the seat.
+  cannot take says why, and a renewal fixes the seat. Under **The agent**, keep **Any free agent** or choose one of
+  the agents free for it now, each with the skills it loads and the work on its record.
 - **Brief**: the brief, with a job's title or a run's docs address. **Continue** or **Check the brief** asks the desk
   whether it takes the brief. A decline shows under the brief with what to change; an acceptance says what the agent
   would deliver. An answer holds only for the brief as it was checked, and the desk reads the brief again when you sign.
