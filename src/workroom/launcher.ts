@@ -218,7 +218,8 @@ export function workrooms(launcher: Launcher, { retries = [1_000, 5_000, 30_000]
     const controller = new AbortController();
     const starting = launcher.open(task, controller.signal, { kind });
     let timer: NodeJS.Timeout | undefined;
-    const opened = await Promise.race([starting, new Promise<null>((resolve) => (timer = setTimeout(resolve, openMs, null)))]).finally(() => clearTimeout(timer));
+    // The bound alone keeps no process alive: one that is stopping does not wait out a start nothing will use.
+    const opened = await Promise.race([starting, new Promise<null>((resolve) => (timer = setTimeout(resolve, openMs, null).unref()))]).finally(() => clearTimeout(timer));
     if (opened) return opened;
     controller.abort();
     void starting.then((late) => destroy(task, late), () => {});
