@@ -159,7 +159,7 @@ const within = (a: Set<string>, b: Set<string>) => (a.size === 0 ? 0 : [...a].fi
 /** Text outside quotes and code spans: the agent's own words, where its voice is judged. */
 const ownWords = (text: string) => text.replace(/`[^`]*`/g, " ").replace(/"[^"\n]*"|“[^”\n]*”/g, " ");
 
-/** The thresholds the rules that compare text use, until T0 sets them on the tuning and planted products. */
+/** The thresholds the rules that compare text use. */
 export const THRESHOLDS = { sameFindings: 0.6, repeatsSummary: 0.7, listOnly: 0.8 };
 
 /** What a set of requests gives as evidence: their bytes, what counts only when quoted as such, and their statuses. */

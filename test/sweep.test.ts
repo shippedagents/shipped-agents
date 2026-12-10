@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
-import { amountOf, briefOf, certificates, halves, keptAs, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
+import { amountOf, briefOf, certificates, checksMarkdown, chooseSet, onlyListed, readOnly, reportSettings, halves, keptAs, READING_CALLS, readingWorstNanos, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
 import { PLANTED, serveFaulty } from "../ops/sweep/faulty.ts";
 import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
@@ -121,7 +121,7 @@ test("the halves are fixed and disjoint, the brief is one the desk takes, and a 
   assert.equal(tune.filter((p) => score.includes(p)).length, 0);
   const brief = briefOf("the latest USD price of ETH.");
   assert.ok(brief.length >= 20 && brief.length <= 1_500, `${brief.length} characters`);
-  assert.match(brief, /do not refer back to this brief\.$/, "the team reads the report, not the sweep's instructions");
+  assert.equal(brief, "Make a first successful paid call to this product: the latest USD price of ETH. Work from its public docs, as a new customer would. Pay over x402 when it asks, within your caps. If it asks for a payment your wallet cannot make, stop there.", "as the design gives it");
   // A run can pass its caps by three turns (the one that crosses, then two final turns), each reading up to the
   // compaction trigger and writing up to a turn's output; input at the cache-write price, the higher on Opus 5.5.
   assert.equal(worstCaseNanos("claude-opus-5-5"), ((1_500_000 + 3 * 150_000) * 5 + (60_000 + 3 * 64_000) * 20) * 1000 + 32 * 20 * 10_000_000);
@@ -198,3 +198,56 @@ test("a record says whether the desk took the report at once, on its second try,
   assert.match(summaryTable([failed]), /, report not backed \|/);
 });
 const pick = (r: { reportCheck: unknown; unbacked: unknown }) => [r.reportCheck, r.unbacked];
+
+test("with the reading on, a run's worst case counts six reading calls at their caps, and a listed set runs exactly its list", () => {
+  assert.equal(READING_CALLS, 6);
+  assert.equal(readingWorstNanos({ model: "claude-opus-5-5" }), 6 * (80_000 * 5 + 8_000 * 20) * 1000, "every token read at the cache-write price, every call writing its cap");
+  assert.equal(worstCaseNanos("claude-opus-5-5", undefined, 20, { model: "claude-opus-5-5" }), worstCaseNanos("claude-opus-5-5") + readingWorstNanos({ model: "claude-opus-5-5" }));
+  assert.throws(() => readingWorstNanos({ model: "claude-unknown" }), /No price/);
+  const listed = [{ id: "b" }, { id: "a" }];
+  assert.deepEqual(chooseSet("listed", { planted: [], tune: [], score: [], listed, products: "products.json" }), listed);
+  assert.throws(() => chooseSet("listed", { planted: [], tune: [], score: [], listed }), /--set listed runs exactly the products in --products/);
+});
+
+test("a findings report's planted fault is found only in the words the agent wrote and the desk kept; the record keeps what was left out and how the reading ran", () => {
+  const cedar = PLANTED.find((p) => p.kind === "session")!;
+  const finding = (title: string, text: string) => ({ title, text, requests: [4], support: [], detour: true, guess: false });
+  const fault = finding("Sessions are not documented", "GET /v1/price answers 401 session_required until a session is passed.");
+  const run = (over: Record<string, unknown>) => ({ format: "run-report/1", result: { reached: "yes", requests: [6] }, stops: [], findings: [], payments: [], withheld: [], check: { sentBack: false, code: "passed", reading: { readings: 1, model: "claude-opus-5-5", outcome: "found", why: null, coverage: "part" }, summary: "written" }, ...over });
+  const report = (r: Record<string, unknown>, body = "## Requests, in order\n\n1. GET /v1/sessions: session not documented anywhere."): Report => ({ deliverable: { heading: "H", summary: "The price call answered once paid.", body, stuck: [], payments: [], run: r as never }, transcript: [] });
+  const base = { id: "planted-cedar", name: cedar.name, model: "claude-opus-5-5", taskState: "delivered", taskError: null, costUsd: 0.6, readingCostUsd: 0.12, seconds: 60, planted: cedar };
+  assert.equal(recordOf({ ...base, report: report(run({ findings: [fault] })) }).planted?.found, true);
+  assert.equal(recordOf({ ...base, report: report(run({ findings: [] })) }).planted?.found, false, "the desk's own request list does not count");
+  const left = recordOf({ ...base, report: report(run({ withheld: [{ finding: fault, why: "It gives \"session_required\", which the requests it cites do not hold.", passage: null }], dropped: ["In the finding \"X\", \"Y\" was left out: It was written in the first person."] })) });
+  assert.equal(left.planted?.found, false, "a planted finding the desk left out is not found");
+  assert.deepEqual(left.leftOut, { findings: [{ title: "Sessions are not documented", why: "It gives \"session_required\", which the requests it cites do not hold." }], notes: ["In the finding \"X\", \"Y\" was left out: It was written in the first person."] });
+  assert.deepEqual(left.reading, { outcome: "found", coverage: "part", model: "claude-opus-5-5", why: null });
+  assert.equal(left.readingCostUsd, 0.12);
+  const checked = report(run({ withheld: [{ finding: fault, why: "Why not.", passage: { request: 4, text: "This call needs a session." } }], dropped: ["A note."] }));
+  const team = reportMarkdown("Cedar Prices", checked);
+  assert.equal(team, `# Cedar Prices\n\nThe price call answered once paid.\n\n${checked.deliverable.body}\n`, "the report's file is the team's text alone");
+  for (const word of ["Sessions are not documented", "session_required", "Why not", "A note", "checked", "Left out", "Reading", "Sent back"]) assert.ok(!team.includes(word), word);
+  const md = checksMarkdown("Cedar Prices", checked)!;
+  assert.match(md, /## How the desk checked it\n\n- Sent back: no\. Code rules: passed\. Summary: the agent's\.\n- Reading: found, read in part by claude-opus-5-5\./);
+  assert.match(md, /## Left out, in full\n\n### Sessions are not documented\n\nGET \/v1\/price answers 401 session_required until a session is passed\.\n\nWhy: Why not\. Request 4 says: "This call needs a session\."/);
+  assert.match(md, /## The desk's notes\n\n- A note\./);
+});
+
+test("the sweep pins every setting that changes what a report says, whatever the shell holds, and --only refuses any product it does not list", () => {
+  const shell = { SA_REPORT_READING_WIDER: "leave_out", SA_EFFORT: "max", SA_METER: "1", SA_REPORT_READING: "1", SA_RUN_REPORT: "0" };
+  assert.deepEqual({ ...shell, ...reportSettings({ reading: null, wider: "send_back" }) }, { SA_REPORT_READING_WIDER: "send_back", SA_EFFORT: "high", SA_METER: "0", SA_REPORT_READING: "0", SA_RUN_REPORT: "1", SA_REPORT_READING_MODEL: "", SA_REPORT_READING_INPUT: "80000" });
+  assert.equal(reportSettings({ reading: { model: "claude-opus-5-5" }, wider: "leave_out" }).SA_REPORT_READING_WIDER, "leave_out");
+  assert.doesNotThrow(() => onlyListed(["acme-quotes", "planted-cedar"], ["acme-quotes"]), "the planted products are always allowed");
+  assert.throws(() => onlyListed(["acme-quotes", "globex-search"], ["acme-quotes"]), /globex-search is not in the --only list, so nothing was run/);
+  assert.doesNotThrow(() => onlyListed(["globex-search"], null), "no list, no limit");
+  const dir = mkdtempSync(join(tmpdir(), "only-"));
+  try {
+    writeFileSync(join(dir, "ids.json"), JSON.stringify(["acme-quotes"]));
+    assert.deepEqual(readOnly(join(dir, "ids.json")), ["acme-quotes"]);
+    writeFileSync(join(dir, "bad.json"), JSON.stringify({ ids: ["acme-quotes"] }));
+    assert.throws(() => readOnly(join(dir, "bad.json")), /is not a JSON list of product ids/);
+    assert.equal(readOnly(undefined), null);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

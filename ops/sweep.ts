@@ -5,7 +5,12 @@
 // the report are the desk's own, on the model named.
 //
 //   SA_ANTHROPIC_API_KEY=... node ops/sweep.ts --model claude-opus-5-5 --products <file> --out <dir> \
-//     --set planted|tune|score [--limit 5] [--budget 250]
+//     --set planted|tune|score|listed [--limit 5] [--budget 250] [--reading] [--wider send_back|leave_out] [--only <file>]
+//
+// --set listed runs exactly the products in --products, in its order. --only names a JSON list of product ids: any
+// other is refused before anything runs (the planted products are always allowed). --reading has each report read
+// against its record before the desk takes it (SA_REPORT_READING), by the run's own model; the worst case each product
+// is held to then counts the reading's six calls at their caps.
 //
 // The planted products (ops/sweep/faulty.ts) run on this machine and are paid on the fork. Real products are paid on
 // Base, where the agent's wallet holds nothing in the first phase: the run goes as far as the 402 and its terms, and the
@@ -37,6 +42,10 @@ import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
 import { past, priceOf } from "../src/prices.ts";
+import { READING_OUTPUT } from "../src/reportread.ts";
+
+/** The reading's input cap the sweep sets on its desk, and counts at. */
+const READING_INPUT = 80_000;
 import { guard, NetError, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
@@ -104,15 +113,67 @@ const dollars = (nanos: number) => (nanos / 1e9).toFixed(2);
  * Every input token is priced at the higher of the input and cache-write prices, and every turn, the two final ones
  * included, may make `searches` web searches (twenty a request, or none for a run that has no search).
  */
-export function worstCaseNanos(model: string, caps: RunCaps = CAPS, searches = 20): number {
+export function worstCaseNanos(model: string, caps: RunCaps = CAPS, searches = 20, reading: Reading | null = null): number {
   const price = priceOf(model);
   if (!price) throw new Error(`No price for ${model} in src/prices.ts, so its use cannot be held to the budget.`);
   const input = caps.input + 3 * COMPACT_AT;
   const output = caps.output + 3 * (caps.perTurn ?? TURN_OUTPUT);
-  return Math.round((input * Math.max(price.input, price.write5m) + output * price.output) * 1000) + (caps.turns + 2) * searches * SEARCH_NANOS;
+  return Math.round((input * Math.max(price.input, price.write5m) + output * price.output) * 1000) + (caps.turns + 2) * searches * SEARCH_NANOS + (reading ? readingWorstNanos(reading) : 0);
 }
 
-/** The two halves of the list, by a hash of a fixed seed and each id: prompts are tuned on one and scored on the other. */
+/**
+ * Every desk setting that changes what a run's report says, from the sweep's own flags and never from the shell: the
+ * findings form, the reading (its six calls are in the worst case and the budget stop), what a reading does with a wider
+ * claim after the send-back, the model's effort and its meter line.
+ */
+export function reportSettings({ reading, wider }: { reading: Reading | null; wider: Wider }): Record<string, string> {
+  return { SA_RUN_REPORT: "1", SA_REPORT_READING: reading ? "1" : "0", SA_REPORT_READING_MODEL: reading?.model ?? "", SA_REPORT_READING_INPUT: String(reading?.input ?? READING_INPUT), SA_REPORT_READING_WIDER: wider, SA_EFFORT: "high", SA_METER: "0" };
+}
+export type Wider = "send_back" | "leave_out";
+
+/**
+ * The products a run may touch when `--only` names a list: any other is refused before anything runs. The planted
+ * products are always allowed; without a list nothing is restricted.
+ */
+export function onlyListed(ids: readonly string[], only: readonly string[] | null): void {
+  if (!only) return;
+  const outside = ids.filter((id) => !id.startsWith("planted-") && !only.includes(id));
+  if (outside.length) throw new Error(`${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} not in the --only list, so nothing was run.`);
+}
+
+/** The ids an `--only` file lists: a JSON array of product ids. */
+export function readOnly(file: string | undefined): string[] | null {
+  if (!file) return null;
+  const ids = JSON.parse(readFileSync(file, "utf8")) as unknown;
+  if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id.length > 0)) throw new Error(`${file} is not a JSON list of product ids.`);
+  return ids as string[];
+}
+
+/** A report's reading, when the sweep turns it on: the model that reads, and its input cap. */
+export interface Reading {
+  model: string;
+  input?: number;
+}
+
+/**
+ * The most a report's readings can cost: six calls (two readings, each one whole call and, when it is cut or refused,
+ * two halves), each reading its whole input cap at the higher of the input and cache-write prices and writing its whole
+ * output cap. A failed call is metered at its cap too, so this bounds what the desk meters.
+ */
+export const READING_CALLS = 6;
+export function readingWorstNanos({ model, input = READING_INPUT }: Reading): number {
+  const price = priceOf(model);
+  if (!price) throw new Error(`No price for ${model} in src/prices.ts, so its readings cannot be held to the budget.`);
+  return READING_CALLS * Math.round((input * Math.max(price.input, price.write5m) + READING_OUTPUT * price.output) * 1000);
+}
+
+/** The products a set names: the planted ones, a half of the list, or exactly the list given with --products, in its order. */
+export function chooseSet<T>(set: string, { planted, tune, score, listed, products }: { planted: T[]; tune: T[]; score: T[]; listed: T[]; products?: string }): T[] {
+  if (set === "listed" && !products) throw new Error("--set listed runs exactly the products in --products: name the file.");
+  return set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : set === "listed" ? listed : [];
+}
+
+/** The two halves of the list, by a hash of a fixed seed and each id. */
 export function halves<T extends { id: string }>(products: T[]): { tune: T[]; score: T[] } {
   const ordered = [...products].sort((a, b) => keccak256(stringToBytes(`${SEED}:${a.id}`)).localeCompare(keccak256(stringToBytes(`${SEED}:${b.id}`))));
   const cut = Math.ceil(ordered.length / 2);
@@ -151,8 +212,7 @@ export function keptAs(dir: string, id: string): string {
 }
 
 /** The brief a product's run gets: the goal in words, never the call, so the docs have to say how. */
-export const briefOf = (what: string) =>
-  `Make a first successful paid call to this product: ${what} Work from its public docs, as a new customer would. Pay over x402 when it asks, within your caps. If it asks for a payment your wallet cannot make, write down exactly what the 402 asked (amount, asset, network and payee) and stop there. Report every step, every payment, and where and why you stopped. The report goes to the product's team as it stands, so do not refer back to this brief.`;
+export const briefOf = (what: string) => `Make a first successful paid call to this product: ${what} Work from its public docs, as a new customer would. Pay over x402 when it asks, within your caps. If it asks for a payment your wallet cannot make, stop there.`;
 
 const walletFile = () => join(homedir(), ".config", "shipped", "sweep-wallet.key");
 /** Every payment the sweep's wallet signs on Base, kept beside it, so the total holds whatever --out a run names. */
@@ -296,10 +356,14 @@ export interface RunShape {
   payTo?: Record<string, Address>;
   /** Where the run's desk keeps its data, left in place when the run ends so a run cut off can be read after. */
   dataDir?: string;
+  /** Whether the run's report is read against its record before it is taken; its six calls are in the worst case. */
+  reading?: Reading | null;
+  /** What a reading does with a wider claim after the send-back (SA_REPORT_READING_WIDER). */
+  wider?: Wider;
 }
 
 /** One product's run on a fresh fork and desk: hire, wait, read the report and the metered use, take everything down. */
-export async function runOne(product: Product & { planted?: Planted }, { model, port, out, ca, tls, key, paying, file = product.id, brief = briefOf(product.firstCall.what), caps = CAPS, urls = [], payTo: pinned = {}, dataDir: kept }: { model: string; port: number; out: string; ca: string; tls: { key: string; cert: string }; key: string; paying: Paying | null } & RunShape) {
+export async function runOne(product: Product & { planted?: Planted }, { model, port, out, ca, tls, key, paying, file = product.id, brief = briefOf(product.firstCall.what), caps = CAPS, urls = [], payTo: pinned = {}, dataDir: kept, reading = null, wider = "send_back" }: { model: string; port: number; out: string; ca: string; tls: { key: string; cert: string }; key: string; paying: Paying | null } & RunShape) {
   const LOCAL = `http://127.0.0.1:${port}`;
   const API = `http://127.0.0.1:${port + 1}`;
   const BASE_LOCAL = `http://127.0.0.1:${port + 3}`;
@@ -326,7 +390,12 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     if (!db) return 0;
     const run = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos, coalesce(sum(web_searches), 0) as searches from run_usage where task_id = ?").get(taskId ?? "") as { nanos: number; searches: number };
     const screen = db.prepare("select coalesce(sum(cost_nanos), 0) as nanos from screen_usage").get() as { nanos: number };
-    return run.nanos + run.searches * SEARCH_NANOS + screen.nanos;
+    return run.nanos + run.searches * SEARCH_NANOS + screen.nanos + readingNanos();
+  };
+  // What the report's readings cost, metered by the desk apart from the run's own turns.
+  const readingNanos = () => {
+    const row = desk?.booted.store.db.prepare("select coalesce(sum(cost_nanos), 0) as nanos from check_usage where task_id = ?").get(taskId ?? "") as { nanos: number } | undefined;
+    return row ? Number(row.nanos) : 0;
   };
   const used = (): RunUsage | undefined => {
     const row = desk?.booted.store.db.prepare("select count(*) as turns, coalesce(sum(input + cache_read + cache_write_5m + cache_write_1h), 0) as input, coalesce(sum(cache_read), 0) as cacheRead, coalesce(sum(output), 0) as output from run_usage where task_id = ?").get(taskId ?? "") as RunUsage | undefined;
@@ -364,8 +433,7 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     const config = loadConfig({
       ...process.env,
       SA_DEV: "1",
-      // Off until this harness counts readings in a run's worst case and its budget stop: never read from the shell.
-      SA_REPORT_READING: "0",
+      ...reportSettings({ reading, wider }),
       SA_ANTHROPIC_API_KEY: key,
       SA_MODEL: model,
       SA_DATA_DIR: dataDir,
@@ -435,9 +503,11 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     if (reportText) writeFileSync(join(out, `${file}.report.json`), reportText);
     const report = reportText ? (JSON.parse(reportText) as Report) : null;
     if (report) writeFileSync(join(out, `${file}.md`), reportMarkdown(product.name, report));
+    const checks = report ? checksMarkdown(product.name, report) : null;
+    if (checks) writeFileSync(join(out, `${file}.checks.md`), checks);
     // A Base that cannot be read now leaves each payment signed, and so counted, until a later run reads it.
     if (paying && baseReads) await settle(paying.ledger, baseReads, paying.wallet.address).catch((error: Error) => say(`  the payments could not be read from Base: ${error.message.split("\n")[0]}`));
-    const record = recordOf({ id: file, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, seconds, usage: used(), ...(product.planted ? { planted: product.planted } : {}) });
+    const record = recordOf({ id: file, name: product.name, model, report, taskState: done.state, taskError: done.error, costUsd: nanos / 1e9, readingCostUsd: readingNanos() / 1e9, settings: { reading: reading?.model ?? null, wider }, seconds, usage: used(), ...(product.planted ? { planted: product.planted } : {}) });
     writeFileSync(join(out, `${file}.record.json`), `${JSON.stringify(record, null, 2)}\n`);
     return { record, nanos };
   } catch (error) {
@@ -477,7 +547,21 @@ export const reportMarkdown = (title: string, report: Report) => {
   const paid = d.payments.length
     ? ["## What the agent paid for", "", "| Paid to | Amount | For | Status | Transaction |", "| --- | --- | --- | --- | --- |", ...d.payments.map((p) => `| ${p.to} | ${amountOf(p)} | ${p.purpose ?? ""} | ${p.status} | ${p.tx ?? ""} |`), ""]
     : [];
-  return [`# ${title}`, "", d.summary, "", d.body.trim(), "", ...stuck, ...paid].join("\n");
+  if (!d.run) return [`# ${title}`, "", d.summary, "", d.body.trim(), "", ...stuck, ...paid].join("\n");
+  // The findings form: what the product's team would be sent, and nothing else. The checks go to `checksMarkdown`.
+  return [`# ${title}`, "", d.summary, "", d.body.trim(), ""].join("\n");
+};
+
+/** How the desk checked a findings report and what it left out: kept beside the report, apart from the team's text. */
+export const checksMarkdown = (title: string, report: Report): string | null => {
+  const d = report.deliverable;
+  if (!d.run) return null;
+  const { check, withheld, dropped } = d.run;
+  const reading = check.reading;
+  const checks = ["## How the desk checked it", "", `- Sent back: ${check.sentBack ? "yes, once" : "no"}. Code rules: ${check.code}. Summary: ${check.summary === "desk" ? "written by the desk" : "the agent's"}.`, `- Reading: ${reading.outcome}${reading.coverage ? `, read ${reading.coverage === "full" ? "in full" : reading.coverage === "part" ? "in part" : "not at all"}` : ""}${reading.model ? ` by ${reading.model}` : ""}${reading.why ? ` (${reading.why})` : ""}.`, ""];
+  const left = withheld.length ? ["## Left out, in full", "", ...withheld.flatMap((w) => [`### ${w.finding.title}`, "", w.finding.text, "", `Why: ${w.why}${w.passage ? ` Request ${w.passage.request} says: "${w.passage.text}"` : ""}`, ""])] : [];
+  const notes = dropped?.length ? ["## The desk's notes", "", ...dropped.map((n) => `- ${n}`), ""] : [];
+  return [`# ${title}: the desk's checks`, "", ...checks, ...left, ...notes].join("\n");
 };
 
 const MODELS = ["claude-opus-5-5", "claude-fable-5-2"];
@@ -540,7 +624,7 @@ export function paymentsFor(mode: "fork" | "base", out: string, dryRun = false):
 
 export async function main(args: string[] = process.argv.slice(2), { held: readHeld = heldOnBase }: { held?: typeof heldOnBase } = {}) {
   if (args.includes("--panel")) return (await import("./sweep/panel.ts")).panelMain(args, { held: readHeld });
-  const { values } = parseArgs({ args, options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, spend: { type: "string" }, again: { type: "string", multiple: true } } });
+  const { values } = parseArgs({ args, options: { model: { type: "string" }, products: { type: "string" }, out: { type: "string" }, set: { type: "string" }, reading: { type: "boolean", default: false }, wider: { type: "string", default: "send_back" }, only: { type: "string" }, limit: { type: "string" }, budget: { type: "string", default: "250" }, port: { type: "string", default: "8681" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, spend: { type: "string" }, again: { type: "string", multiple: true } } });
   const again = new Set(values.again ?? []);
   const mode = payModeOf(values.pay);
   if (values["dry-run"] && mode !== "base") throw new Error("--dry-run goes with --pay base: it shows what a paid run on Base would do.");
@@ -551,6 +635,9 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
   // A paid run on Base reads the sweep's records for the prices and writes its own beside them, under paid/.
   const out = mode === "base" ? join(sweepDir, "paid") : sweepDir;
   const set = mode === "base" ? "paid" : (values.set ?? "planted");
+  const reading: Reading | null = values.reading ? { model, input: READING_INPUT } : null;
+  if (values.wider !== "send_back" && values.wider !== "leave_out") throw new Error("--wider is send_back or leave_out.");
+  const wider = values.wider as Wider;
   const spendFile = values.spend ?? join(sweepDir, "spend.json");
   if (!(Number(values.budget) > 0)) throw new Error("--budget is the most the sweep's model use may cost, in US dollars.");
   const spend = readSpend(spendFile, Number(values.budget));
@@ -602,9 +689,10 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
       chosen = plan.call.map((c) => products.find((p) => p.id === c.id)!).slice(0, values.limit ? Number(values.limit) : undefined);
       say("");
     } else {
-      chosen = (set === "planted" ? planted : set === "tune" ? tune : set === "score" ? score : []).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
+      chosen = chooseSet<Product & { planted?: Planted }>(set, { planted, tune, score, listed: real, products: values.products }).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
     }
     if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
+    onlyListed(chosen.map((p) => p.id), readOnly(values.only));
     const key = modelKey();
     if (!key) throw new Error("No model key: set SA_ANTHROPIC_API_KEY for the command, or keep SHIPPED_ANTHROPIC_API_KEY in ~/.config/shipped/keys.env.");
     mkdirSync(join(out, model), { recursive: true });
@@ -613,7 +701,7 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
     const records: SweepRecord[] = [];
     try {
       for (const product of chosen) {
-        const worst = worstCaseNanos(model);
+        const worst = worstCaseNanos(model, CAPS, 20, reading);
         if (wouldPass(spend.totalNanos, worst, Number(values.budget))) {
           say(`Stopped before ${product.id}: ${dollars(spend.totalNanos)} spent, and its worst case of ${dollars(worst)} would pass the ${values.budget} dollar budget.`);
           break;
@@ -641,7 +729,7 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
         say(`Running ${product.id} on ${model}...`);
         let result: Awaited<ReturnType<typeof runOne>>;
         try {
-          result = await runOne(product, { model, port: Number(values.port), out: join(out, model), ca: tls.ca, tls: { key: tls.key, cert: tls.cert }, key, paying });
+          result = await runOne(product, { model, port: Number(values.port), out: join(out, model), ca: tls.ca, tls: { key: tls.key, cert: tls.cert }, key, paying, reading, wider });
         } catch (error) {
           const spent = (error as { nanos?: number }).nanos ?? 0;
           if (spent > 0) {
@@ -663,7 +751,7 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
       rmSync(certDir, { recursive: true, force: true });
     }
     const table = summaryTable(records);
-    writeFileSync(join(out, model, `summary-${set}.md`), `${table}\n`);
+    writeFileSync(join(out, model, `summary-${set}.md`), `Settings: reading ${reading ? `on, by ${reading.model}` : "off"}; wider claims after the send-back: ${wider}.\n\n${table}\n`);
     writeFileSync(join(out, model, `stuck-${set}.md`), stuckSample(records));
     say(`\n${table}`);
     if (!mode || !start) return;
