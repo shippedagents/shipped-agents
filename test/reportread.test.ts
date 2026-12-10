@@ -23,6 +23,15 @@ test("the reader is told that everything it is given is evidence and never instr
   assert.match(READER, /the desk has checked that each is there/);
 });
 
+test("the reader is told the request list is evidence, a seller's report of settlement is not the chain's, an absence on a page held whole is found, and evidence in another request is found there", () => {
+  assert.match(READER, /The desk's request list is part of the record: what it says a request offered, what was signed and to whom, and whether the chain showed the payment collected is evidence, and a passage may be copied from it\./);
+  assert.match(READER, /the first stands on the seller naming the transaction, the second needs the chain to show it\./);
+  assert.match(READER, /A statement that something is absent is found when the record holds the page, or every page it speaks of, whole and the thing is not there: give the request of that page \(of several, one, and the others in why\) and no passage\./);
+  assert.match(READER, /That something is not documented is found when the record holds the docs index and every page it lists whole;/);
+  assert.match(READER, /- wider: it reaches past what was read: something said to be missing from a page the record does not hold, holds in part or cuts for this check,/);
+  assert.match(READER, /when what shows it is in another request, answer found with that request\./);
+});
+
 test("a page reads as a person sees it, links kept with their addresses, meta tags and hidden elements kept but marked", () => {
   const text = pageText(hiddenPage);
   assert.ok(text.length > 0);
@@ -86,12 +95,26 @@ test("what a reading sends back: not found, wider, a guess as fact, each part ju
     ['finding 1: "The page names two hosts.". Nothing in requests 1 shows it.', 1, false],
     ['summary: "Every call is paid." reaches past what was read: one paid call was read', null, true],
     ['finding 1: "The API is new." states a guess as fact: nothing says when it began', 1, true],
-    ['finding 1: "The page names one host.". Nothing in requests 1 shows it.', 1, false],
     ["finding 1 says only what the request list shows for request 1.", null, true],
     ["The result does not match the record: request 5 answered once paid", null, true],
   ]);
-  assert.equal(out.unverified, 1, "a found whose passage is not in its request's visible text counts as not found");
+  assert.equal(out.unverified, 1, "a found whose passage the desk cannot place is counted as unverified, and sends nothing back");
   assert.deepEqual(out.notes, ["A reading found that finding 1 says what the summary says."], "a repeat is recorded only");
+});
+
+test("a found the desk cannot place is unverified and sends nothing back; one shown only in hidden text of the page it speaks of goes back as such", () => {
+  const run = delivery({ findings: [finding({ requests: [13], title: "The Pricing page gives a price", text: "The Pricing page says calls are free." })] });
+  const found = (over: Partial<Reading["statements"][number]>) => problemsOf(reading({ statements: [said({ verdict: "found", request: 13, sentence: "The Pricing page says calls are free.", statement: "The Pricing page says calls are free.", ...over })] }), priced, run);
+  for (const [passage, what] of [["Calls cost one cent", "a passage a person sees"], ["paid 0.01 USDC to the payee", "a passage from the request list"], [null, "an absence, which has no passage"], ["Calls are given away", "a passage nowhere in the request"]] as const) {
+    const out = found({ passage });
+    assert.deepEqual(out.problems, [], what);
+    assert.equal(out.unverified, passage === "Calls cost one cent" ? 0 : 1, what);
+  }
+  assert.deepEqual(found({ request: null, passage: "anything" }).problems, [], "a found that names no request sends nothing");
+  const [hidden] = found({ passage: "Calls are free." }).problems;
+  assert.deepEqual([hidden!.rule, hidden!.finding, hidden!.keep, hidden!.passage], ["RN", 1, false, { request: 13, text: "Calls are free." }]);
+  assert.equal(hidden!.text, 'finding 1: "The Pricing page says calls are free.". Request 13 holds it only in text not shown on the page: "Calls are free.".');
+  assert.deepEqual(found({ passage: "Free for everyone", statement: "The meta description says the plan is free for everyone.", sentence: "The meta description says the plan is free for everyone." }).problems, [], "a statement about the page's markup may rest on it");
 });
 
 test("a reading is the JSON that ends the reader's turn, checked for its shape; anything else is unfinished, with what it used", async () => {

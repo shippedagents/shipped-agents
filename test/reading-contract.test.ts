@@ -83,6 +83,9 @@ test("the answer's schema keeps to the documented limits of JSON outputs", () =>
   const unions = properties.filter((p) => "anyOf" in p || Array.isArray(p.type));
   const optional = nodes.reduce((n, [, node]) => n + (node.type === "object" ? Object.keys(node.properties as object).length - ((node.required as string[]) ?? []).length : 0), 0);
   assert.ok(unions.length <= 16, `${unions.length} parameters with union types`);
+  const said = (FORMAT.schema as { properties: { statements: { items: { properties: Record<string, { type?: unknown; anyOf?: { type: string }[] }> } } } }).properties.statements.items.properties;
+  assert.deepEqual(said.passage!.type, ["string", "null"], "a found may come with no passage, as an absence does");
+  assert.ok(said.request!.anyOf!.some((t) => t.type === "integer"), "and names its request by number");
   assert.ok(optional <= 24, `${optional} optional parameters`);
 });
 
