@@ -2047,6 +2047,13 @@ test("a reading cut by its output cap is read again in halves within its time, a
   assert.deepEqual(never.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "not_run", why: "it could not be read whole or in halves", coverage: "none" }, "and never taken as a pass");
 });
 
+test("a run's instructions for findings give a title's length, what a finding must carry, and that a page is described as a person sees it", () => {
+  const prompt = runReportPrompt("https://docs.product.test/start");
+  assert.match(prompt, /Its title is one plain sentence of at most 120 characters\./, "the bound the deliver tool holds titles to");
+  assert.match(prompt, /Each finding says what goes wrong for a customer, or what the team should change; a fact the docs already state plainly, or two figures that do not measure the same thing, is not a finding\. When a page points elsewhere for the answer, say so\./);
+  assert.match(prompt, /^- Describe a page as a person sees it, never its markup or what builds it\.$/m);
+});
+
 test("the reading's settings: a model the price table lists, and what wider claims do after the send-back", () => {
   assert.throws(() => workerSettings({ SA_REPORT_READING_MODEL: "claude-unknown-9" }), /SA_REPORT_READING_MODEL names claude-unknown-9, which the desk's price table does not list/);
   assert.throws(() => workerSettings({ SA_REPORT_READING_WIDER: "drop" }), /SA_REPORT_READING_WIDER is send_back or leave_out/);

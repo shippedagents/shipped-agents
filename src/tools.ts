@@ -968,7 +968,7 @@ const request = z.number().int().positive();
 /** The fields a run's `deliver` takes, by name: anything else is refused, or kept for the client when it comes late. */
 const RUN_FIELDS = ["summary", "result", "stops", "findings"];
 /** The bounds a run's report keeps, checked by the tool so a report delivered at the end can still be taken. */
-const BOUNDS = { summary: 400, results: 10, stops: 5, findings: 12, title: 120, text: 900, requests: 6, support: 4, passage: 300 };
+export const BOUNDS = { summary: 400, results: 10, stops: 5, findings: 12, title: 120, text: 900, requests: 6, support: 4, passage: 300 };
 
 /**
  * A commissioned run's `deliver` when its report is delivered as findings: the desk writes the requests, the payments

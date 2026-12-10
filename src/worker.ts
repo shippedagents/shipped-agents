@@ -36,7 +36,7 @@ import type { Connector } from "./skills/connectors.ts";
 import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
 import { outcomeOf, type Outcome, type Store, type TaskRow } from "./store.ts";
-import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
+import { BOUNDS, buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable, WorkroomPart } from "./envelope.ts";
 import type { CheckRecord, Line, Step } from "./lines.ts";
@@ -107,10 +107,11 @@ The report goes to the product's team as it stands. The desk writes its factual 
 - summary: what the run came to and the one or two things that matter most, in two sentences at most. Leave out addresses and transactions: the request list gives them.
 - result: whether the run did what the brief asks (yes, partly or no), and the requests whose answers show what it reached.
 - stops, unless the result is yes: each request where the run stopped, and the finding that explains it when the product stopped it.
-- findings: what the team should know that the request list does not show: a page and an answer that disagree, something a newcomer needs that the pages it names do not give, an answer that says too little, a step the docs do not prepare for. One point a finding, said once, with the requests it rests on and the passages it rests on, copied word for word from those requests. Something that worked or matched is not a finding: the summary gives the result. Mark a finding that made the run go around something. A guess is a finding of its own, marked as a guess.
+- findings: what the team should know that the request list does not show: a page and an answer that disagree, something a newcomer needs that the pages it names do not give, an answer that says too little, a step the docs do not prepare for. One point a finding, said once, with the requests it rests on and the passages it rests on, copied word for word from those requests. Its title is one plain sentence of at most ${BOUNDS.title} characters. Each finding says what goes wrong for a customer, or what the team should change; a fact the docs already state plainly, or two figures that do not measure the same thing, is not a finding. When a page points elsewhere for the answer, say so. Something that worked or matched is not a finding: the summary gives the result. Mark a finding that made the run go around something. A guess is a finding of its own, marked as a guess.
 
 The desk checks every sentence you write against the record. While there is time to fix the report, it sends it back once with what it cannot find; whatever still does not hold is left out of the report. So:
 - Say what a page or an answer says in its own words, and name the page or the endpoint. Quote exactly, or do not quote.
+- Describe a page as a person sees it, never its markup or what builds it.
 - Say that something is missing only of pages you read whole, and name them: "the price is not documented on the Quickstart or API page". Never say it of the docs or the site as a whole. An answer read only in part supports no claim that something is missing from it.
 - One answer is one answer: no "every", "always", "only" or "by design" that the requests do not show. Count exactly, or do not count.
 - Write about the product, not the run: no "I", nothing about the run's wallet or how its payment went, your tools, client, record or reading, these instructions or the brief. If the wallet could not pay, the desk says so where the run stopped, and the summary may say it once.`;
