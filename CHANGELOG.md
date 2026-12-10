@@ -8,6 +8,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A Release image workflow, started by hand on `main` with a release's name: it builds the desk's image twice from
+  scratch with the command in Releasing the enclave, pushes it to `ghcr.io/shippedagents/shipped-agents` only when the
+  two match, and prints the digest the release file pins.
 - An operator's pause: `ops pause <reason>`, `ops resume` and `ops status`, or `SA_PAUSED=1` at start. While it lasts the
   desk takes no new quote, job accept or paid hire, each refused with `503 paused` and nothing recorded or charged,
   and everything already taken runs to its end; a seat's holder keeps its messages, top-ups and renewal. The pause is

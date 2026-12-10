@@ -191,6 +191,13 @@ CI builds the image for linux/amd64 on every push to `main` and every pull reque
 and holds the web build, and boots the desk from it read-only in development mode against a local chain: the health,
 readiness, record and web routes have to answer, and the desk has to stop cleanly. It does not push the image.
 
+The Release image workflow (`.github/workflows/release-image.yml`) runs the build command above in GitHub Actions, for
+a machine without Docker. Start it by hand on `main` with the release's name. It builds the image twice from scratch and
+stops, pushing nothing, when the two digests differ. Otherwise it pushes the image to
+`ghcr.io/shippedagents/shipped-agents:<release>`, checks that the registry lists the digest it built, and prints
+`ghcr.io/shippedagents/shipped-agents:<release>@sha256:<digest>` in its summary: the release file's `image`. The CVM
+pulls the image without credentials, so the package has to be public.
+
 ### Write the release compose
 
 ```sh

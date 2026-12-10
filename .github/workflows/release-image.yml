@@ -1,0 +1,81 @@
+name: Release image
+
+# Builds the desk's image for a release and pushes it to ghcr.io/shippedagents/shipped-agents by digest, with the
+# command docs/release.md gives ("Build the image"). It runs only when started by hand, only from main, and pushes
+# nothing unless two builds from scratch give the same image. The pushed digest is what the release file pins.
+on:
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "The release's name, as in deploy/releases/<release>: a short lowercase name, such as a date"
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release-image-${{ inputs.release }}
+  cancel-in-progress: false
+
+jobs:
+  image:
+    name: Build and push the image
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      RELEASE: ${{ inputs.release }}
+      IMAGE: ghcr.io/shippedagents/shipped-agents
+    steps:
+      - name: Check the release name
+        run: |
+          [[ "$RELEASE" =~ ^[a-z0-9][a-z0-9.-]{0,63}$ ]] || { echo "::error::The release is a short lowercase name, such as a date, not \"$RELEASE\"."; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # docs/release.md's command, without the push. --provenance=false and --sbom=false keep attestations off the
+      # image, so its digest names the image alone.
+      - name: Build twice from scratch and compare
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          for n in a b; do
+            docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH --provenance=false --sbom=false --no-cache \
+              --metadata-file "$RUNNER_TEMP/$n.json" \
+              --output "type=image,name=$IMAGE:$RELEASE,rewrite-timestamp=true,push=false" .
+            jq -er '."containerimage.digest"' "$RUNNER_TEMP/$n.json" > "$RUNNER_TEMP/$n.digest"
+          done
+          if ! cmp -s "$RUNNER_TEMP/a.digest" "$RUNNER_TEMP/b.digest"; then
+            echo "::error::Two builds of $GITHUB_SHA gave different images, $(cat "$RUNNER_TEMP/a.digest") and $(cat "$RUNNER_TEMP/b.digest"). Nothing was pushed."
+            exit 1
+          fi
+          echo "Two builds from scratch gave $(cat "$RUNNER_TEMP/a.digest")."
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push by digest
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          docker buildx build --platform linux/amd64 --build-arg SOURCE_DATE_EPOCH --provenance=false --sbom=false \
+            --metadata-file "$RUNNER_TEMP/pushed.json" \
+            --output "type=image,name=$IMAGE:$RELEASE,rewrite-timestamp=true,push=true" .
+          pushed=$(jq -er '."containerimage.digest"' "$RUNNER_TEMP/pushed.json")
+          built=$(cat "$RUNNER_TEMP/a.digest")
+          [ "$pushed" = "$built" ] || { echo "::error::The pushed image is $pushed, not $built, the image built twice from scratch. Do not pin it."; exit 1; }
+          listed=$(docker buildx imagetools inspect "$IMAGE:$RELEASE" --format '{{json .Manifest}}' | jq -er .digest)
+          [ "$listed" = "$pushed" ] || { echo "::error::ghcr.io lists $IMAGE:$RELEASE as $listed, not $pushed."; exit 1; }
+          echo "$IMAGE:$RELEASE@$pushed"
+          {
+            echo "### $IMAGE:$RELEASE"
+            echo
+            echo "Pushed from \`$GITHUB_SHA\`; two builds from scratch gave the same image."
+            echo
+            echo '```text'
+            echo "$IMAGE:$RELEASE@$pushed"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
