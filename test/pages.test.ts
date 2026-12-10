@@ -15,7 +15,8 @@ import type { QuoteVerdict } from "../src/evidence.ts";
 import { indexer, shippedRecords, type Indexer, type RecordOf } from "../src/indexer.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
 import { LEGEND, type Product } from "../src/marks.ts";
-import { mountRecord, pages, shownStatus, VERDICT_TTL, type PagesOptions } from "../src/pages.ts";
+import { layout, mountRecord, pages, shownStatus, VERDICT_TTL, type PagesOptions } from "../src/pages.ts";
+import { CONNECT_LINK, PRODUCT_NAV, RECORD_NAV, WORK_LINK } from "../src/nav.ts";
 import { policyOf } from "../src/policy.ts";
 import type { SkillRecord } from "../src/skills/seat.ts";
 import { openStore, type Store } from "../src/store.ts";
@@ -466,4 +467,11 @@ test("an agent's page shows no picture beside its hires, and its data names none
 
 test("a payment the chain shows used is shown paid, as a settled one is, and an open one pending", () => {
   assert.deepEqual((["settled", "used", "sent", "pending"] as const).map(shownStatus), ["paid", "paid", "pending", "pending"]);
+});
+
+test("every record page carries the web app's links, so a reader can hire or connect a wallet from it", () => {
+  const html = layout("Agents · Shipped Agents", "<h1>Agents</h1>");
+  for (const l of [...PRODUCT_NAV, ...RECORD_NAV, WORK_LINK]) assert.ok(html.includes(`<a href="${l.href}">${l.label}</a>`), l.label);
+  assert.ok(html.includes(`<a class="connect" href="/work#connect">Connect wallet</a>`), "the wallet link opens the app's picker");
+  assert.equal(CONNECT_LINK.href, "/work#connect");
 });

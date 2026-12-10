@@ -5,35 +5,8 @@
  */
 import { markSvg } from "../src/mark.ts";
 
-export interface NavLink {
-  key: string;
-  label: string;
-  href: string;
-}
-
-export const PRODUCT_NAV: readonly NavLink[] = [
-  { key: "hire", label: "Hire an agent", href: "/" },
-  { key: "run", label: "Commission a run", href: "/hire#product=run" },
-  { key: "list", label: "List your product", href: "/list" },
-];
-
-export const RECORD_NAV: readonly NavLink[] = [
-  { key: "agents", label: "Agents", href: "/agents" },
-  { key: "catalog", label: "Catalog", href: "/catalog" },
-  { key: "numbers", label: "Numbers", href: "/numbers" },
-];
-
-export const WORK_LINK: NavLink = { key: "work", label: "Your work", href: "/work" };
-
-export const FOOTER_NAV: readonly NavLink[] = [
-  { key: "agents", label: "Agents on the record", href: "/agents" },
-  { key: "catalog", label: "Catalog", href: "/catalog" },
-  { key: "numbers", label: "Numbers", href: "/numbers" },
-  { key: "api", label: "API", href: "/openapi.json" },
-  { key: "llms", label: "For agents", href: "/llms.txt" },
-];
-
-export const SITE = { name: "Shipped Agents", home: "https://shippedagents.com" };
+export { CONNECT_LINK, FOOTER_NAV, PRODUCT_NAV, RECORD_NAV, SITE, WORK_LINK, type NavLink } from "../src/nav.ts";
+import { FOOTER_NAV, PRODUCT_NAV, RECORD_NAV, SITE, WORK_LINK, type NavLink } from "../src/nav.ts";
 
 export { MARK, markSvg } from "../src/mark.ts";
 

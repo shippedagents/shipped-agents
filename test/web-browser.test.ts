@@ -80,6 +80,18 @@ it("a new job's Terms step starts on a second wallet of the client's, says what 
   await context.close();
 });
 
+it("a record page's Connect wallet link opens the web app with its wallet picker, once", async () => {
+  const { page, problems, context } = await world.open();
+  await page.goto(`${DESK}/work#connect`);
+  await page.getByRole("dialog", { name: "Connect a wallet" }).waitFor();
+  assert.equal(new URL(page.url()).hash, "", "the fragment is dropped, so a reload does not open the picker again");
+  await page.reload();
+  await page.getByRole("heading", { name: "Your work" }).waitFor();
+  assert.equal(await page.getByRole("dialog", { name: "Connect a wallet" }).isVisible(), false, "and it does not");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("a desk whose council does not read step one shows the reviewer wallet alone", async () => {
   const { page, problems, context } = await world.open();
   await page.route(`${DESK}/v1/config`, async (route) => {

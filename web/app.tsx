@@ -351,6 +351,13 @@ export function Root({ origin, config, settings, wallets, invite: arrived = { co
     });
   }, []);
 
+  // A record page's "Connect wallet" link arrives with #connect: open the picker once, then drop the fragment.
+  useEffect(() => {
+    if (location.hash !== "#connect") return;
+    history.replaceState(history.state, "", location.pathname + location.search);
+    void connect();
+  }, [connect]);
+
   const onConfirm = useCallback((handler: ConfirmHandler) => {
     confirmer.current = handler;
     return () => {
