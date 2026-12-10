@@ -276,12 +276,27 @@ function unbackedIn(sentences: readonly string[], own: string, xs: readonly Exch
     const clause = clauseAround(q.sentence, at);
     // A request named inside the quote itself is what the quote says, not who says it.
     const named = namedAt(q.sentence, xs).filter((n) => n.at < at || n.at >= at + q.text.length);
-    // The page that says it: named before the clause's last "says", "lists", "gives" and the like ahead of the quote,
-    // else named nearest before the quote ("llms.txt says /api/search will "…"" is llms.txt's).
+    // Who says it: never a request named only inside a code span or another quote, nor the topic a sentence opens with
+    // ("For `/v1/audio/speech`:"). With "says", "shows", "lists", "gives" and the like ahead of the quote in its clause,
+    // the subject of the last of them (the first request its clause names before it); else the request named nearest
+    // before the quote ("llms.txt says /api/search will "…"" is llms.txt's).
+    const spans = [...q.sentence.matchAll(/`[^`]*`|"[^"\n]*"|\u201c[^\u201d\n]*\u201d/g)].map((m) => [m.index!, m.index! + m[0].length] as const);
+    const topic = /^\s*For\s+[^:]{1,80}:/i.exec(q.sentence)?.[0].length ?? 0;
+    const sayers = named.filter((n) => n.at >= topic && !spans.some(([a, b]) => n.at >= a && n.at < b));
     const verbs = [...q.sentence.slice(clause.start, at).matchAll(SAYING)].map((m) => clause.start + m.index!);
     const upTo = verbs.length ? verbs.at(-1)! : at;
-    const before = named.filter((n) => n.at >= clause.start && n.at < upTo);
-    const nearest = before.length ? Math.max(...before.map((n) => n.at)) : -1;
+    const before = sayers.filter((n) => n.at >= clause.start && n.at < upTo);
+    // The subject of the last verb: the first request named after the verb before it, or, when none is ("shows X and
+    // says Y"), the subject that verb shares.
+    const subject = () => {
+      for (let i = verbs.length - 1; i >= 0; i -= 1) {
+        const from = i === 0 ? clause.start : verbs[i - 1]!;
+        const own = sayers.filter((n) => n.at >= from && n.at < verbs[i]!);
+        if (own.length) return Math.min(...own.map((n) => n.at));
+      }
+      return -1;
+    };
+    const nearest = !before.length ? -1 : verbs.length ? subject() : Math.max(...before.map((n) => n.at));
     const leading = ownWords(q.sentence.slice(clause.start, at));
     const trailing = ownWords(q.sentence.slice(at + q.text.length, clause.end)).replace(/^[`"\u201d\s]+/, "");
     // Or a relative clause after the term says so ("`at`, which the API page does not document"), for every place the

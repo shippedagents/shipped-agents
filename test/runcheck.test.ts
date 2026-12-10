@@ -423,3 +423,12 @@ test("T0 on the fourth read: a quote said by something the clause does not name 
   assert.deepEqual(rules(report({ findings: [finding({ title: "The guide names the block route", text: 'It documents POST /v1/block as "Search the web and get results".', requests: [13, 5] })] }), site), [], "\"It\" is not the block route, nor its 402");
   assert.deepEqual(rules(report({ findings: [finding({ title: "The 402 says what the guide says", text: 'The 402 from GET /v1/block says "Search the web and get results".', requests: [13, 5] })] }), site), ["R5"]);
 });
+
+test("the second read of the fourth: a request named inside a code span, or the topic a sentence opens with, never says a quote", () => {
+  const site = [...record, ...request("https://docs.acme.example/quickstart", true, page(13, "Quickstart", 'Run <code>curl "https://api.acme.example/v1/plain?symbol=ETH"</code>. It answers with 0.01 USDC on Base, to the address in the terms.'))];
+  const say = (text: string) => rules(report({ findings: [finding({ title: "The Quickstart gives the terms", text, requests: [13, 12] })] }), site);
+  assert.deepEqual(say('The Quickstart shows `curl "https://api.acme.example/v1/plain?symbol=ETH"` and says "0.01 USDC on Base, to the address in the terms".'), []);
+  assert.deepEqual(say('The Quickstart shows `curl "https://api.acme.example/v1/plain?symbol=ETH"` and says "missing_symbol".'), ["F1"], "held to the Quickstart, which does not say it");
+  const spec = [...record, ...request("https://api.acme.example/openapi.json", true, json(13, { paths: { "/v1/plain": { required: ["symbol", "venue"] } } }))];
+  assert.deepEqual(rules(report({ findings: [finding({ title: "The spec names the fields", text: "For /v1/plain: the required fields are `symbol` and `venue`.", requests: [13, 12] })] }), spec), [], "the endpoint is the topic, the spec the source");
+});
