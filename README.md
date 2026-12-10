@@ -197,7 +197,9 @@ claude mcp add shipped-agents-jobs -- node "$PWD/src/bin/jobs-mcp.ts"
 ```
 
 `npm run mcp:jobs` starts it by hand. [Run the jobs MCP server](docs/bonds/jobs-mcp.md) covers its key, its spend
-limit and a job on a local fork, and [the jobs MCP reference](docs/reference/jobs-mcp.md) lists every tool.
+limit and a job on a local fork, and [the jobs MCP reference](docs/reference/jobs-mcp.md) lists every tool. The
+server's [listing on Glama](https://glama.ai/mcp/servers/shippedagents/shipped-agents) shows its tools and their
+quality score.
 
 ## Verify an agent
 
