@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
-import { amountOf, briefOf, certificates, checksMarkdown, chooseSet, onlyListed, readOnly, reportSettings, halves, keptAs, READING_CALLS, readingWorstNanos, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
+import { amountOf, briefOf, certificates, checksMarkdown, chooseSet, onlyFrom, onlyListed, PLANTED_IDS, reportSettings, halves, keptAs, READING_CALLS, readingWorstNanos, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
 import { PLANTED, serveFaulty } from "../ops/sweep/faulty.ts";
 import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
@@ -240,13 +240,15 @@ test("the sweep pins every setting that changes what a report says, whatever the
   assert.doesNotThrow(() => onlyListed(["acme-quotes", "planted-cedar"], ["acme-quotes"]), "the planted products are always allowed");
   assert.throws(() => onlyListed(["acme-quotes", "globex-search"], ["acme-quotes"]), /globex-search is not in the --only list, so nothing was run/);
   assert.doesNotThrow(() => onlyListed(["globex-search"], null), "no list, no limit");
+  assert.throws(() => onlyListed(["planted-something"], ["acme-quotes"]), /planted-something is not in the --only list/, "a planted product is known by its own id, not a prefix");
+  assert.deepEqual(PLANTED_IDS, ["planted-alder", "planted-birch", "planted-cedar", "planted-dogwood", "planted-elm", "planted-fir"]);
   const dir = mkdtempSync(join(tmpdir(), "only-"));
   try {
     writeFileSync(join(dir, "ids.json"), JSON.stringify(["acme-quotes"]));
-    assert.deepEqual(readOnly(join(dir, "ids.json")), ["acme-quotes"]);
+    assert.deepEqual(onlyFrom(join(dir, "ids.json")), ["acme-quotes"]);
     writeFileSync(join(dir, "bad.json"), JSON.stringify({ ids: ["acme-quotes"] }));
-    assert.throws(() => readOnly(join(dir, "bad.json")), /is not a JSON list of product ids/);
-    assert.equal(readOnly(undefined), null);
+    assert.throws(() => onlyFrom(join(dir, "bad.json")), /is not a JSON list of product ids/);
+    assert.equal(onlyFrom(undefined), null);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

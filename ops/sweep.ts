@@ -42,14 +42,11 @@ import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
 import { past, priceOf } from "../src/prices.ts";
-import { READING_OUTPUT } from "../src/reportread.ts";
-
-/** The reading's input cap the sweep sets on its desk, and counts at. */
-const READING_INPUT = 80_000;
+import { READING_INPUT, READING_OUTPUT } from "../src/reportread.ts";
 import { guard, NetError, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork, usdgFromWhale } from "./anvil.ts";
 import { fundingNeeds } from "./scripted.ts";
-import { BASE_USDC, DOMAIN, hostOf, PLANTED, PLANTED_PRICE, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
+import { BASE_USDC, DOMAIN, hostOf, PANEL_PLANTED, PLANTED, PLANTED_PRICE, ROBINHOOD_USDG, serveFaulty, type Planted } from "./sweep/faulty.ts";
 import { lockLedger, PAY_CAPS, payingAccount, payLedger, settle, termsSeen, type Paid, type PayLedger, type Terms } from "./sweep/pay.ts";
 import { lastAsked, planOf, usdc, type Plan } from "./sweep/preflight.ts";
 import { recordOf, stuckSample, summaryTable, type Report, type RunUsage, type SweepRecord } from "./sweep/record.ts";
@@ -131,18 +128,21 @@ export function reportSettings({ reading, wider }: { reading: Reading | null; wi
 }
 export type Wider = "send_back" | "leave_out";
 
+/** The planted products by the ids the sweep and the panel run them under. */
+export const PLANTED_IDS: readonly string[] = [...PLANTED, PANEL_PLANTED].map((p) => `planted-${p.id}`);
+
 /**
  * The products a run may touch when `--only` names a list: any other is refused before anything runs. The planted
- * products are always allowed; without a list nothing is restricted.
+ * products, by their own ids, are always allowed; without a list nothing is restricted.
  */
-export function onlyListed(ids: readonly string[], only: readonly string[] | null): void {
+export function onlyListed(ids: readonly string[], only: readonly string[] | null, planted: readonly string[] = PLANTED_IDS): void {
   if (!only) return;
-  const outside = ids.filter((id) => !id.startsWith("planted-") && !only.includes(id));
+  const outside = ids.filter((id) => !planted.includes(id) && !only.includes(id));
   if (outside.length) throw new Error(`${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} not in the --only list, so nothing was run.`);
 }
 
 /** The ids an `--only` file lists: a JSON array of product ids. */
-export function readOnly(file: string | undefined): string[] | null {
+export function onlyFrom(file: string | undefined): string[] | null {
   if (!file) return null;
   const ids = JSON.parse(readFileSync(file, "utf8")) as unknown;
   if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string" && id.length > 0)) throw new Error(`${file} is not a JSON list of product ids.`);
@@ -692,7 +692,7 @@ export async function main(args: string[] = process.argv.slice(2), { held: readH
       chosen = chooseSet<Product & { planted?: Planted }>(set, { planted, tune, score, listed: real, products: values.products }).slice(0, values.limit ? Number(values.limit) : undefined) as (Product & { planted?: Planted })[];
     }
     if (!chosen.length) throw new Error(`Nothing to run in --set ${set}.`);
-    onlyListed(chosen.map((p) => p.id), readOnly(values.only));
+    onlyListed(chosen.map((p) => p.id), onlyFrom(values.only));
     const key = modelKey();
     if (!key) throw new Error("No model key: set SA_ANTHROPIC_API_KEY for the command, or keep SHIPPED_ANTHROPIC_API_KEY in ~/.config/shipped/keys.env.");
     mkdirSync(join(out, model), { recursive: true });

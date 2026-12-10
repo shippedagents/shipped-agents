@@ -26,7 +26,7 @@ import { USDG } from "../../src/chain.ts";
 import { BASE, USDC_BASE } from "../../src/chains.ts";
 import { priceOf } from "../../src/prices.ts";
 import { sameSite } from "../../src/tools.ts";
-import { certificates, FORK_USDC, heldOnBase, modelKey, onlyListed, readOnly, readSpend, runOne, worstCaseNanos, wouldPass, type Paying, type Product, type RunCaps } from "../sweep.ts";
+import { certificates, FORK_USDC, heldOnBase, modelKey, onlyFrom, onlyListed, readSpend, runOne, worstCaseNanos, wouldPass, type Paying, type Product, type RunCaps } from "../sweep.ts";
 import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, evidenceFor, resultOf, type Attempt, type ModelApi, type Served, type StartRun } from "./combined.ts";
 import type { Line } from "../../src/lines.ts";
 import { hostOf, PANEL_ENDPOINTS, PANEL_PLANTED } from "./faulty.ts";
@@ -361,7 +361,7 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
       ? scheduleOf(readFileSync(kept, "utf8"))
       : plantedSchedule(port, [privateKeyToAccount(generatePrivateKey()).address, privateKeyToAccount(generatePrivateKey()).address], privateKeyToAccount(generatePrivateKey()).address)
     : scheduleOf(readFileSync(values.panel!, "utf8"));
-  onlyListed([schedule.id], readOnly(values.only));
+  onlyListed([schedule.id], onlyFrom(values.only));
   writeFileSync(kept, `${JSON.stringify(schedule, null, 2)}\n`);
 
   const mode = values.pay;
