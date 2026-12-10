@@ -373,6 +373,20 @@ test("a seat quote whose own skills are not the ones asked for is refused before
   }
 });
 
+test("a quote for another agent than the one chosen is refused before anything is signed", async () => {
+  for (const hire of ["job", "run", "seat"] as const) {
+    const { client, signer } = setup();
+    const request = hire === "job" ? client.hireJob(jobOf(signer.address, { agent: "13" })) : hire === "run" ? client.commissionRun({ ...runOf(signer.address), agent: "13" }, { maxPrice: "5" }) : client.takeSeat({ ...seatOf(signer.address), agent: "13" }, { maxPrice: "5" });
+    const error = await request.then(() => null, (e: unknown) => e);
+    assert.ok(error instanceof CheckFailed && error.check === "agent", `${hire}: ${error}`);
+    assert.equal((error as CheckFailed).message, "You chose agent 13 and the quote is for agent 12. Nothing was signed.");
+    assert.equal(signer.signed.length, 0, hire);
+  }
+  const { client, signer } = setup();
+  await client.takeSeat({ ...seatOf(signer.address), agent: "12" }, { maxPrice: "5" });
+  assert.ok(signer.signed.length > 0, "the agent chosen is signed for");
+});
+
 test("a malformed amount throws a ShippedError, like every error the client throws", async () => {
   assert.throws(() => setup({ limit: "ten" }), (e: unknown) => e instanceof ShippedError && e.code === "bad_amount" && e.message === "The limit has to be a USDG amount with up to six decimals, such as 25 or 0.25.");
   const { client, signer } = setup();

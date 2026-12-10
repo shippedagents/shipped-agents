@@ -256,3 +256,22 @@ export interface TermsBill {
   usage: { due: string } | null;
   total: string;
 }
+
+export const rosterSchema = z.strictObject({
+  agents: z.array(
+    z.strictObject({
+      agentId: text,
+      name: text.describe("The agent's name, as its registration file gives it."),
+      takes: z.array(z.enum(["job", "run", "seat"])).describe("What it takes on: the pool agent jobs and runs, a seat agent one client's month at a time."),
+      free: z.boolean().describe("Whether it can be quoted for what it takes now: a seat agent nobody holds or is paying for, or the pool agent while it takes work."),
+      skills: z.array(z.strictObject({ name: text, source: text, version: text })).describe("What it loads now. A seat agent a client holds loads that client's picks, and its own skills show by hash."),
+      record: z.strictObject({
+        since: at.describe("When the desk made it."),
+        jobsAccepted: z.number().int().describe("Jobs whose reviewer accepted the work."),
+        jobsRefunded: z.number().int().describe("Jobs that ended refunded: rejected, given up or left without a ruling."),
+        runsDelivered: z.number().int().describe("Commissioned runs whose report was delivered."),
+        seatMonths: z.number().int().describe("Seat months clients paid for, renewals included."),
+      }),
+    }),
+  ),
+});
