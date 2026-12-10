@@ -317,3 +317,13 @@ test("third read: two findings about one endpoint are one point only when the la
   assert.equal(repeat[0]!.why, 'It says what the finding "The Pricing page and the 402 disagree on the price" says: both give 402, /v1/price, 0.05, 0.01.');
   assert.deepEqual(withhold(twice, repeat, priced).run.findings.map((x) => x.title), [price.title]);
 });
+
+test("a URL with a query in a code span keeps its question mark, so the page that gives it backs it", () => {
+  const docs = [...record, ...request("https://docs.acme.example/quickstart", true, page(13, "Quickstart", 'Try <code>https://api.acme.example/v1/recommend?need=weather%20forecast&limit=3</code> first.'))];
+  assert.deepEqual(rules(report({ findings: [finding({ title: "The Quickstart gives an example request", text: "It gives the example request `https://api.acme.example/v1/recommend?need=weather%20forecast&limit=3`. Nothing else on the page names a parameter.", requests: [13] })] }), docs), []);
+});
+
+test("a paid request answered 402 before the payment, so a finding may say it did", () => {
+  assert.deepEqual(one({ title: "The block endpoint asks to be paid first", text: "GET /v1/block answered 402 with its terms, and once paid it gave the block.", requests: [5] }), []);
+  assert.deepEqual(one({ title: "The block endpoint asks to be paid first", text: "GET /v1/block answered 403 before it was paid.", requests: [5] }), ["F1"]);
+});

@@ -50,7 +50,14 @@ const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 /** Case, spaces and quote marks folded away, so `price: "$1"` in a finding meets `"price":"$1"` in an answer. */
 const fold = (text: string) => text.toLowerCase().replace(/[\s"'`‘’“”]+/g, "");
 const words = (text: string) => text.split(/\s+/).filter(Boolean);
-export const sentencesOf = (text: string) => flat(text.replace(/`[^`]*`/g, (span) => span.replace(/[.!?]/g, "․"))).split(/(?<=[.!?])\s+(?=[A-Z"“`(])/).map((s) => s.replace(/․/g, ".")).filter(Boolean);
+/** Stops inside a code span, set aside while a text is split into sentences and given back as they were. */
+const HELD: Record<string, string> = { ".": "\uE000", "!": "\uE001", "?": "\uE002" };
+const GIVEN_BACK = Object.fromEntries(Object.entries(HELD).map(([stop, held]) => [held, stop]));
+export const sentencesOf = (text: string) =>
+  flat(text.replace(/`[^`]*`/g, (span) => span.replace(/[.!?]/g, (stop) => HELD[stop]!)))
+    .split(/(?<=[.!?])\s+(?=[A-Z"“`(])/)
+    .map((s) => s.replace(/[\uE000-\uE002]/g, (held) => GIVEN_BACK[held]!))
+    .filter(Boolean);
 const safeDecode = (text: string) => {
   try {
     return decodeURIComponent(text);
@@ -160,7 +167,9 @@ interface Evidence {
   quoted: string;
   statuses: Set<number>;
 }
-const evidenceOf = (xs: readonly Exchange[]): Evidence => ({ bytes: xs.map(bytesOf).join("\n"), quoted: xs.map(quotedOnly).join("\n"), statuses: new Set(xs.flatMap((x) => (x.status === null ? [] : [x.status]))) });
+/** A paid request answered twice: its 402 before the payment, then what came back after it. */
+const answeredWith = (x: Exchange) => [x.challenge?.status, x.status].filter((s): s is number => typeof s === "number");
+const evidenceOf = (xs: readonly Exchange[]): Evidence => ({ bytes: xs.map(bytesOf).join("\n"), quoted: xs.map(quotedOnly).join("\n"), statuses: new Set(xs.flatMap(answeredWith)) });
 
 /** A page's name as a sentence names it: its title up to any " | " or " - ". */
 const pageName = (x: Exchange) => (/html/i.test(x.contentType ?? "") ? (titleOf(x.body ?? "")?.split(/\s+[|\-–—]\s+/)[0]?.trim() ?? null) : null);
