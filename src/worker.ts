@@ -22,7 +22,7 @@ import { plural } from "./plural.ts";
 import type { Policy } from "./policy.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
 import { memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
-import { checksReserve, MIN_RUN, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
+import { checksReserve, deliverBy, MIN_RUN, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
@@ -679,8 +679,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const cutoff = Math.min(startedAt + settings.maxSeconds, deadline ? deadline - settings.margin - checks : Infinity);
     // A report its checks can send back needs the time to be rewritten and read again, so the wrap-up and the last call
     // to deliver come that much earlier.
-    const reserve = reportChecked(task, terms) ? checksReserve(reportChecks) : 0;
-    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline, reserve };
+    const checked = reportChecked(task, terms);
+    const reserve = checked ? checksReserve(reportChecks) : 0;
+    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline, ...(checked ? { finalAt: deliverBy(cutoff, reportChecks) } : {}) };
   }
 
   async function work(task: TaskRow, agent: Agent) {

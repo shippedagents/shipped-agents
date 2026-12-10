@@ -1663,6 +1663,33 @@ test("a report first delivered too late to be rewritten and checked again is tak
   assert.deepEqual((await deliverAt(181)).errors, ["report_not_backed"], "with a rewrite's time and the margin left, it goes back once");
 });
 
+test("a report written on the final call to deliver still gets its one send-back, with readings off and with two", async () => {
+  const unbacked = { summary: "GET https://docs.product.test/pricing answered 200 with the price.", body: "# Steps", stuck: [] };
+  const onTheNotice = async (reportReadings: number) => {
+    const w = await world();
+    agentIn(w, "1");
+    taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+    let t = 1_800_000_000;
+    const errors: string[] = [];
+    const driver: Driver = {
+      async run(run) {
+        // The final call to deliver comes, and the report takes 100 seconds to write.
+        t = run.limits!.finalAt! + 100;
+        try {
+          await run.tools.find((x) => x.name === "deliver")!.run(unbacked as never, { id: "toolu_final" });
+        } catch (error) {
+          errors.push((error as { code?: string }).code ?? "failed");
+        }
+        return { text: "", stop: "aborted", refusal: null };
+      },
+    };
+    await workerIn(w, driver, { clock: () => t, reportReadings }).worker.tick();
+    return errors;
+  };
+  assert.deepEqual(await onTheNotice(0), ["report_not_backed"]);
+  assert.deepEqual(await onTheNotice(2), ["report_not_backed"]);
+});
+
 test("with report checks on, the longest run leaves the least work and the checks' time, and a run that would start with less is not started", async () => {
   const w = await world();
   agentIn(w, "1");

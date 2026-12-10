@@ -103,10 +103,11 @@ deadline the agent could take, and nothing is recorded.
 At 80% of the time to its cutoff, or of any part of its budget, the agent is told to wrap up. A commissioned run whose
 report is checked before it is taken is told that much earlier as the checks need: two minutes for one rewrite of a
 report sent back, and two and a half minutes for each reading the desk makes of it, so a rewritten report can still
-be checked before the cutoff. When the budget runs out, or two minutes before the cutoff (for a checked run, two
-minutes and that time), it is told to deliver what it has, and only a delivery is accepted from then on. A checked
-run's report delivered with less than that time and a minute left is taken as it is, with what its record does not back
-listed beside it, as a report rewritten once is, since it could not be rewritten and checked again in time. A checked
+be checked before the cutoff. When the budget runs out, or two minutes before the cutoff, it is told to deliver what it
+has, and only a delivery is accepted from then on. A checked run's report delivered with less than the checks' time
+and a minute left is taken as it is, with what its record does not back listed beside it, as a report rewritten once is, since
+it could not be rewritten and checked again in time; so a checked run is told to deliver two minutes before that point,
+and a report written then still gets its one rewrite. A checked
 run that would start with less than five minutes to work and that time is not started. A run that ends without one
 fails with the reason, such as "The run used its model budget and did not deliver when asked to." A model response
 whose token counts are not whole numbers of zero or more cannot be metered: the run stops there, with "The run stopped

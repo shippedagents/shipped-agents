@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checksReserve, readingLimit, wrapUpAt } from "../src/checkclock.ts";
+import { checksReserve, deliverBy, readingLimit, sendBackUntil, wrapUpAt } from "../src/checkclock.ts";
 
 test("the checks' reserve is two readings at their limit and one rewrite turn, about seven minutes", () => {
   assert.equal(checksReserve({ readings: 2, rewrite: true }), 420);
@@ -21,4 +21,11 @@ test("a reading gets the lesser of 150 seconds and the time left less a minute, 
   assert.equal(readingLimit(10_000, 9_910), 30);
   assert.equal(readingLimit(10_000, 9_911), null);
   assert.equal(readingLimit(10_000, 10_100), null);
+});
+
+test("a report is sent back until a rewrite, the readings and a minute are left, and the final call to deliver comes a rewrite before that", () => {
+  assert.equal(sendBackUntil(10_000, { readings: 0, rewrite: true }), 9_820);
+  assert.equal(deliverBy(10_000, { readings: 0, rewrite: true }), 9_700);
+  assert.equal(sendBackUntil(10_000, { readings: 2, rewrite: true }), 9_520);
+  assert.equal(deliverBy(10_000, { readings: 2, rewrite: true }), 9_400);
 });
