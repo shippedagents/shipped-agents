@@ -55,10 +55,19 @@ jobs:
       - run: npm run typecheck
       - run: npm run typecheck:web
 
-  test:
-    name: Unit tests
+  # The unit tests in four parts at once. Node splits the sorted test files among the parts, each on a runner of its
+  # own, so nothing one part binds or writes meets another's; within a part the files run one at a time, as the test
+  # script runs them, since several bind fixed ports. Every part sets up the same tools: the browser and Foundry tests fall in
+  # every part, and both come from caches in seconds.
+  unit:
+    name: Unit tests (part ${{ matrix.part }} of 4)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # A part takes four minutes or less.
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -86,7 +95,21 @@ jobs:
       # The fork tests run in the fork job below. The dstack simulator test needs a 0.6 simulator
       # (DSTACK_SIMULATOR_ENDPOINT), so it skips here with that reason: dstack publishes no simulator binary, and
       # building one compiles dstack's Rust workspace from source, minutes on a cold cache for a test of seconds.
-      - run: npm test
+      # npm test's command, with this part's share of the files.
+      - run: node --disable-warning=ExperimentalWarning --test --test-concurrency=1 --test-shard=${{ matrix.part }}/4 "test/**/*.test.ts"
+
+  # The check the branch protection requires: it passes only when every part passed, and fails when one failed or was
+  # cancelled.
+  test:
+    name: Unit tests
+    needs: unit
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: test "$PARTS" = success
+        env:
+          PARTS: ${{ needs.unit.result }}
 
   # The web app's flows in the two engines besides Chromium, which the unit job runs them in.
   browsers:
