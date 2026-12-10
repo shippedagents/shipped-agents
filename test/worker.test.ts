@@ -699,12 +699,14 @@ test("a concede held up by the agent's stuck transaction names it, replaces it a
   unmined.set(stuckTx, { from: agent.account.address, nonce: 0, to: DEEDS, input: "0x1234", gas: 90_000n, maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 0n });
   const rows = [{ chain_id: 4663, tx: stuckTx, wallet: agent.account.address.toLowerCase(), nonce: 0, purpose: "evidence", task_id: "t-other", agent_id: "1", state: "sent", at: now - 60 }];
   // The gas book, as the meter fills it: every version the desk signs at the nonce is booked as it is signed.
-  const gas = { settled: () => {}, versions: () => [...rows, ...broadcast.map((raw) => ({ ...rows[0]!, tx: keccak256(raw), at: Math.floor(Date.now() / 1000) }))] } as never;
+  const gas = { settled: () => {}, versions: () => [...rows, ...broadcast.map((raw) => ({ ...rows[0]!, tx: keccak256(raw), at: now }))] } as never;
   const id = taskIn(w, "1", { product: "job", jobId: "53", deadline: now + 86_400, bond: 1_000_000n });
   pendingTxs = 1;
   broadcast.length = 0;
   try {
-    const { worker, logs } = workerIn(w, ending, { gas });
+    // The worker reads the time it says a transaction has waited from this clock: from the wall clock, a second's tick
+    // between `now` and the pass would make 61 s, which rounds up to 2 minutes.
+    const { worker, logs } = workerIn(w, ending, { gas, clock: () => now });
     await worker.tick();
     assert.ok(logs.some((l) => l.includes(`task ${id}: job 53 not given up yet (try 1): transaction ${stuckTx} at nonce 0, an evidence send for task t-other, has waited 1 minute unmined, so no other is sent`)));
     assert.equal(broadcast.length, 0, "not replaced before it has waited ten minutes");
