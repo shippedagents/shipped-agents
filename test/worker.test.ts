@@ -32,6 +32,7 @@ import { checkRun, type RunPart } from "../src/runreport.ts";
 import { heldCard, publicDns, shownOn } from "./tool-world.ts";
 import type { CardSecret } from "../src/buy.ts";
 import { envelopeOf } from "../src/envelope.ts";
+import { REPORT_LIMITS } from "../src/runcheck.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
 const client: Address = "0x00000000000000000000000000000000000000c1";
@@ -2047,9 +2048,16 @@ test("a reading cut by its output cap is read again in halves within its time, a
   assert.deepEqual(never.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "not_run", why: "it could not be read whole or in halves", coverage: "none" }, "and never taken as a pass");
 });
 
-test("a run's instructions for findings give a title's length, what a finding must carry, and that a page is described as a person sees it", () => {
+test("every length a run is told is the one its report is checked against", () => {
   const prompt = runReportPrompt("https://docs.product.test/start");
-  assert.match(prompt, /Its title is one plain sentence of at most 120 characters\./, "the bound the deliver tool holds titles to");
+  assert.ok(prompt.includes(`at most ${REPORT_LIMITS.titleWords} words, and its text at most ${REPORT_LIMITS.textWords} words`), "title and text");
+  assert.ok(prompt.includes(`in ${REPORT_LIMITS.summarySentences} sentences and ${REPORT_LIMITS.summaryWords} words at most`), "summary");
+});
+
+test("a run's instructions give the lengths the rules check, what a finding must carry, what a finding must carry, and that a page is described as a person sees it", () => {
+  const prompt = runReportPrompt("https://docs.product.test/start");
+  assert.match(prompt, /Its title is one plain sentence of at most 15 words, and its text at most 120 words\./, "the lengths the rules hold a finding to");
+  assert.match(prompt, /in 2 sentences and 60 words at most\./, "the summary's length, as the rules hold it");
   assert.match(prompt, /Each finding says what goes wrong for a customer, or what the team should change; a fact the docs already state plainly, or two figures that do not measure the same thing, is not a finding\. When a page points elsewhere for the answer, say so\./);
   assert.match(prompt, /^- Describe a page as a person sees it, never its markup or what builds it\.$/m);
   assert.match(prompt, /A page that does not give what the run needed is worth a finding: say what the page shows in its place \(an empty section, a placeholder, a notice\) and what was missing, never what builds the page, and do not work around it\./);

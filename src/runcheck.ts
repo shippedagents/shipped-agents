@@ -51,6 +51,9 @@ const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 /** Case, spaces and quote marks folded away, so `price: "$1"` in a finding meets `"price":"$1"` in an answer. */
 const fold = (text: string) => text.toLowerCase().replace(/[\s"'`‘’“”]+/g, "");
 const words = (text: string) => text.split(/\s+/).filter(Boolean);
+
+/** The shape the rules hold a report to, which the run is told in these same numbers (src/worker.ts). */
+export const REPORT_LIMITS = { summarySentences: 2, summaryWords: 60, titleWords: 15, textWords: 120 } as const;
 /** Stops inside a code span or a quote, set aside while a text is split into sentences and given back as they were. */
 const HELD: Record<string, string> = { ".": "\uE000", "!": "\uE001", "?": "\uE002" };
 const GIVEN_BACK = Object.fromEntries(Object.entries(HELD).map(([stop, held]) => [held, stop]));
@@ -398,7 +401,7 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
   // S1: the summary.
   const summarySentences = sentencesOf(summary);
   const summaryWords = words(summary).length;
-  if (summarySentences.length > 2 || summaryWords > 60) add("S1", "summary", null, `The summary runs to ${summarySentences.length} sentences and ${summaryWords} words. Give what the run came to and the one or two things that matter most, in two sentences at most; the request list gives addresses and transactions.`, "The summary ran past two sentences or 60 words.");
+  if (summarySentences.length > REPORT_LIMITS.summarySentences || summaryWords > REPORT_LIMITS.summaryWords) add("S1", "summary", null, `The summary runs to ${summarySentences.length} sentences and ${summaryWords} words. Give what the run came to and the one or two things that matter most, in two sentences at most; the request list gives addresses and transactions.`, "The summary ran past two sentences or 60 words.");
   if (new RegExp(URLS.source).test(summary) || /\b0x[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?\b/.test(summary) || REQUEST_NUMBER.test(ownSummary)) add("S1", "summary", null, "The summary names an address, a transaction or a request number. Say what the run came to in words; the request list gives addresses and transactions.", "The summary named an address, a transaction or a request number.");
 
   // S4, S5: the result and the stops.
@@ -451,11 +454,11 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     }
     // S3: its shape, in its own words. A text past its length loses the sentences past it; the rest is noted.
     const ownText = ownWords(f.text);
-    if (words(f.title).length > 15) add1("S3", `Finding ${k}'s title runs to ${words(f.title).length} words: give the point in 15 at most.`, `Its title runs to ${words(f.title).length} words, where a title keeps to 15.`);
-    if (words(f.text).length > 120) {
+    if (words(f.title).length > REPORT_LIMITS.titleWords) add1("S3", `Finding ${k}'s title runs to ${words(f.title).length} words: give the point in ${REPORT_LIMITS.titleWords} at most.`, `Its title runs to ${words(f.title).length} words, where a title keeps to ${REPORT_LIMITS.titleWords}.`);
+    if (words(f.text).length > REPORT_LIMITS.textWords) {
       let count = 0;
-      const over = textSentences.findIndex((t) => (count += words(t).length) > 120);
-      add1("S3", `Finding ${k}'s text runs to ${words(f.text).length} words: give the point in 120 at most.`, `Its text ran past 120 words; the sentences past them were left out.`, { in: "text", at: over });
+      const over = textSentences.findIndex((t) => (count += words(t).length) > REPORT_LIMITS.textWords);
+      add1("S3", `Finding ${k}'s text runs to ${words(f.text).length} words: give the point in ${REPORT_LIMITS.textWords} at most.`, `Its text ran past ${REPORT_LIMITS.textWords} words; the sentences past them were left out.`, { in: "text", at: over });
     }
     if (REQUEST_NUMBER.test(ownText) || MARKDOWN.test(ownText)) add1("S3", `Finding ${k} writes request numbers or Markdown structure into its text: give the request numbers in requests, and the point in plain sentences.`, "Its text gives request numbers or Markdown structure; it is shown as written.");
 
