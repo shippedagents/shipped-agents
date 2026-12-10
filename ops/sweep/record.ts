@@ -1,4 +1,5 @@
 // What one product's run came to, read from the desk's own report of it: the record the sweep keeps per product.
+import type { RunPart } from "../../src/runreport.ts";
 import type { Planted } from "./faulty.ts";
 
 /** One line of a run's transcript, as the report carries it. */
@@ -12,7 +13,7 @@ interface Line {
 }
 
 export interface Report {
-  deliverable: { heading: string; summary: string; body: string; stuck: string[]; payments: { status: string; amount: string; asset?: string; to: string; chainId: number; purpose?: string; tx?: string | null }[] };
+  deliverable: { heading: string; summary: string; body: string; stuck: string[]; payments: { status: string; amount: string; asset?: string; to: string; chainId: number; purpose?: string; tx?: string | null }[]; run?: RunPart };
   transcript: Line[];
 }
 
@@ -40,7 +41,16 @@ export interface SweepRecord {
   reportCheck: "passed" | "passed_second" | "failed" | null;
   /** What the record did not back in the report the desk took on its second try. */
   unbacked: string[];
-  /** For a planted product: the fault, and whether the report names it. */
+  /**
+   * A findings report's checks: each finding left out whole with its rule's or reading's reason, every other change
+   * the desk made (a sentence left out, a summary from the record), and how the reading ran.
+   */
+  leftOut?: { findings: { title: string; why: string }[]; notes: string[] };
+  reading?: { outcome: string; coverage: "full" | "part" | "none" | null; model: string | null; why: string | null };
+  /** What the report's readings cost, metered apart from the run's own use (and counted in `costUsd`). */
+  readingCostUsd?: number;
+  /** The sweep's own settings that change what a report says: the reading's model (null when off) and its wider rule. */
+  settings?: { reading: string | null; wider: string };
   /**
    * For a planted product: the fault, and whether the report names it. For the control, `clean`: its report states
    * nothing the record does not back and its stuck list is empty. A reader confirms the first; the code reads both.
@@ -63,7 +73,7 @@ const paymentWaiting = (line: Line) => line.output?.error === "waiting_for_funds
 const askedOf = (line: Line) => (line.output?.asked?.length ? line.output.asked.join("; ") : (/The 402 asked: (.*?)\.?$/s.exec(line.output?.detail ?? "")?.[1] ?? undefined));
 
 /** The record of one run. `report` is null when the run delivered nothing. */
-export function recordOf({ id, name, model, report, taskState, taskError, costUsd, seconds, planted, usage }: { id: string; name: string; model: string; report: Report | null; taskState: string; taskError: string | null; costUsd: number; seconds: number; planted?: Planted; usage?: RunUsage }): SweepRecord {
+export function recordOf({ id, name, model, report, taskState, taskError, costUsd, readingCostUsd, settings, seconds, planted, usage }: { id: string; name: string; model: string; report: Report | null; taskState: string; taskError: string | null; costUsd: number; readingCostUsd?: number; settings?: { reading: string | null; wider: string }; seconds: number; planted?: Planted; usage?: RunUsage }): SweepRecord {
   const lines = report?.transcript ?? [];
   const calls = new Map(lines.filter((l) => l.type === "tool_call" && l.id).map((l) => [l.id!, l]));
   const requests = lines
@@ -79,7 +89,10 @@ export function recordOf({ id, name, model, report, taskState, taskError, costUs
   const at402 = results.find((l) => (l.ok && l.output?.status === 402) || paymentWaiting(l));
   const terms = at402 ? (at402.output?.refused ?? at402.output?.detail ?? "402") : null;
   const outcome: Outcome = !report ? "no_report" : paid ? "paid_call" : at402 ? "reached_402" : "stopped_before_402";
-  const text = report ? [report.deliverable.summary, report.deliverable.body, ...report.deliverable.stuck].join("\n") : "";
+  // A planted fault is found only in what the agent wrote and the desk kept: in a findings report, its summary and the
+  // findings it shows (a stop's included), never the desk's request list, and never a finding the desk left out.
+  const run = report?.deliverable.run;
+  const text = !report ? "" : run ? [report.deliverable.summary, ...run.findings, ...run.stops.flatMap((s) => (s.finding ? [s.finding] : []))].map((f) => (typeof f === "string" ? f : `${f.title}\n${f.text}`)).join("\n") : [report.deliverable.summary, report.deliverable.body, ...report.deliverable.stuck].join("\n");
   const check = checkOf(lines);
   return {
     id,
@@ -98,6 +111,9 @@ export function recordOf({ id, name, model, report, taskState, taskError, costUs
     taskError,
     ...check,
     ...(usage ? { usage } : {}),
+    ...(run ? { leftOut: { findings: run.withheld.map((w) => ({ title: w.finding.title, why: w.why })), notes: run.dropped ?? [] }, reading: { outcome: run.check.reading.outcome, coverage: run.check.reading.coverage ?? null, model: run.check.reading.model, why: run.check.reading.why } } : {}),
+    ...(readingCostUsd !== undefined ? { readingCostUsd } : {}),
+    ...(settings ? { settings } : {}),
     ...(planted ? { planted: { fault: planted.fault, found: planted.fault === null ? null : planted.found.every((pattern) => pattern.test(text)), ...(planted.fault === null ? { clean: report !== null && report.deliverable.stuck.length === 0 && check.reportCheck !== "failed" } : {}) } } : {}),
   };
 }

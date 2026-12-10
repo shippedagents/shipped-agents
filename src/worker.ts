@@ -25,7 +25,7 @@ import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, type Hol
 import { assetOf, chainName, chainRegistry } from "./chains.ts";
 import { checksReserve, deliverBy, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
 import { holdToRecord, ordered } from "./runcheck.ts";
-import { problemsOf, read, readerRequest, Unfinished, type Reading } from "./reportread.ts";
+import { problemsOf, read, READING_INPUT, readerRequest, Unfinished, type Reading } from "./reportread.ts";
 import type { ReadingNote } from "./tools.ts";
 import type { Problem } from "./runcheck.ts";
 import { priceOf, worstUsage, type TurnUsage } from "./prices.ts";
@@ -155,7 +155,7 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
   if (wider !== "send_back" && wider !== "leave_out") throw new Error("SA_REPORT_READING_WIDER is send_back or leave_out.");
   const readingModel = env.SA_REPORT_READING_MODEL?.trim() || null;
   if (readingModel && !priceOf(readingModel)) throw new Error(`SA_REPORT_READING_MODEL names ${readingModel}, which the desk's price table does not list, so its readings could not be metered.`);
-  const reading = { on: flag("SA_REPORT_READING"), model: readingModel, input: int("SA_REPORT_READING_INPUT", 80_000, 20_000, 80_000), wider: wider as "send_back" | "leave_out" };
+  const reading = { on: flag("SA_REPORT_READING"), model: readingModel, input: int("SA_REPORT_READING_INPUT", READING_INPUT, 20_000, READING_INPUT), wider: wider as "send_back" | "leave_out" };
   return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1), runReport: flag("SA_RUN_REPORT"), reading };
 }
 

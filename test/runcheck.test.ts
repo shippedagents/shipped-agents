@@ -255,7 +255,7 @@ test("9: a guess not marked as one is asked to be marked or left out, never to l
   assert.equal(g!.text, 'Finding 1 hedges ("probably") and is not marked as a guess. Mark it as a guess in its title and its text, or leave it out.');
 });
 
-test("second read 1: a gap in the product's pages and a hedge the product itself makes are not the run's guess", () => {
+test("a gap in the product's pages and a hedge the product itself makes are not the run's guess", () => {
   assert.deepEqual(one({ title: "The plain route leaves retries open", text: "GET /v1/plain answered 400 `missing_symbol`, so it is unclear whether to retry with the same symbol.", requests: [12] }), []);
   const payments = (text: string) => [...record, ...request("https://docs.acme.example/payments", true, page(13, "Payments", text))];
   const limits = (said: string, body: string) => rules(report({ findings: [finding({ title: "Rate limits may change", text: said, requests: [13] })] }), payments(body));
@@ -264,7 +264,7 @@ test("second read 1: a gap in the product's pages and a hedge the product itself
   assert.deepEqual(limits("Rate limits on the Payments route are likely to change.", "Rate limits may change."), ["G1"]);
 });
 
-test("second read 2: a sentence left out takes the finding with it when what is left points back at it or loses its fact", () => {
+test("a sentence left out takes the finding with it when what is left points back at it or loses its fact", () => {
   const take = (text: string) => {
     const r = report({ findings: [finding({ title: "The plain route names its error", text, requests: [12] })] });
     return withhold(r, holdToRecord(r, record), record).run;
@@ -277,7 +277,7 @@ test("second read 2: a sentence left out takes the finding with it when what is 
   assert.deepEqual(stands.findings.map((f) => f.text), ["GET /v1/plain answered 400 `missing_symbol` without naming the symbols it takes."]);
 });
 
-test("second read 3 and 4: the later of two findings that say the same thing, and a finding that says only what the request list shows, are left out", () => {
+test("the later of two findings that say the same thing, and a finding that says only what the request list shows, are left out", () => {
   const twins = report({ findings: [finding(), finding({ title: "The Overview page gives the base URL", text: "The Overview page names the base URL https://api.acme.example and says nothing more of it." })] });
   const taken = withhold(twins, holdToRecord(twins, record), record).run;
   assert.deepEqual([taken.findings.map((f) => f.title), taken.withheld?.map((w) => w.finding.title)], [["The Overview page names the base URL"], ["The Overview page gives the base URL"]]);
@@ -285,7 +285,7 @@ test("second read 3 and 4: the later of two findings that say the same thing, an
   assert.deepEqual(withhold(listOnly, holdToRecord(listOnly, record), record).run.findings, []);
 });
 
-test("second read 5: a sentence that takes the title's place is held to what a title is held to", () => {
+test("a sentence that takes the title's place is held to what a title is held to", () => {
   const take = (text: string) => {
     const r = report({ findings: [finding({ title: "The block endpoint works", text, requests: [5] })] });
     return withhold(r, holdToRecord(r, record), record).run;
@@ -295,7 +295,7 @@ test("second read 5: a sentence that takes the title's place is held to what a t
   assert.equal(take("The block endpoint matched its documented answer. Its answer holds the result as hex.").findings.length, 0, "says only that it worked");
 });
 
-test("third read: two findings about one endpoint are one point only when the later one's facts are all the earlier one's", () => {
+test("two findings about one endpoint are one point only when the later one's facts are all the earlier one's", () => {
   const SITE = "0x1111111111111111111111111111111111111111";
   const ASKED = "0x2222222222222222222222222222222222222222";
   const priced = [
@@ -381,19 +381,19 @@ test("U ruling: a sentence about the run's own payment is left out alone, with t
   assert.equal(take("The payment went through for GET /v1/block. It answers with the result as hex.").findings.length, 0, "what is left points back at it");
 });
 
-test("T0's second pass: a quote's full stop does not expose its status as the report's own, and a code span may give a paid request's 402", () => {
+test("a quote's full stop does not expose its status as the report's own, and a code span may give a paid request's 402", () => {
   assert.deepEqual(one({ title: "The plain route names its error", text: 'GET /v1/plain answered 400 with "Bad request. HTTP 400 means a symbol is missing" in its body.', requests: [12] }), ["F1"], "the quote is not in the answer, and its status is not read as the report's");
   assert.equal(holdToRecord(report({ findings: [finding({ title: "The plain route names its error", text: 'GET /v1/plain answered 400 with "Bad request. HTTP 503 means a symbol is missing" in its body.', requests: [12] })] }), record).filter((p) => /HTTP 503/.test(p.text) && !/Bad request/.test(p.text)).length, 0);
   assert.deepEqual(one({ title: "The block endpoint asks to be paid first", text: "GET /v1/block answered `402` before it was paid.", requests: [5] }), []);
 });
 
-test("T0's last pass: a page titled with a common word is named only as a page", () => {
+test("a page titled with a common word is named only as a page", () => {
   const api = [...record, ...request("https://docs.acme.example/docs/api", true, page(13, "API", "GET /v1/plain answers JSON."))];
   assert.deepEqual(rules(report({ findings: [finding({ title: "The plain route names its error", text: "The API then returned `missing_symbol` to a call that sent an empty symbol.", requests: [13, 12] })] }), api), [], "the word, not the page");
   assert.deepEqual(rules(report({ findings: [finding({ title: "The API page names no error", text: "The API page gives `missing_symbol` in its examples.", requests: [13, 12] })] }), api), ["F1"], "the page, by its title before page");
 });
 
-test("the fourth read: each quote is held to the page named nearest before it, and only what an absence governs is widened; R5 and C1 keep to what the sentence names", () => {
+test("each quote is held to the page named nearest before it, and only what an absence governs is widened; R5 and C1 keep to what the sentence names", () => {
   const paid = { challenge: { required: { x402Version: 2 }, status: 402, contentType: "application/json", body: "{}", truncated: false } };
   const site = [
     ...record,
@@ -413,18 +413,18 @@ test("the fourth read: each quote is held to the page named nearest before it, a
   assert.deepEqual(held("The list route counts its results", "GET /v1/list returns 3 results by default.", [16, 17]), []);
 });
 
-test("T0 on the fourth read: a quote that is itself a request's path is backed by that request", () => {
+test("a quote that is itself a request's path is backed by that request", () => {
   const guide = [...record, ...request("https://docs.acme.example/docs/quickstart", true, page(13, "Quickstart", "Start here."))];
   assert.deepEqual(rules(report({ findings: [finding({ title: "The Overview page sends readers on", text: "`/docs/quickstart`: the Overview page sends readers there first.", requests: [1, 13] })] }), guide), []);
 });
 
-test("T0 on the fourth read: a quote said by something the clause does not name is held to every cited request, and the 402 says only what it is named before", () => {
+test("a quote said by something the clause does not name is held to every cited request, and the 402 says only what it is named before", () => {
   const site = [...record, ...request("https://docs.acme.example/guide", true, page(13, "Guide", "POST /v1/block: Search the web and get results."))];
   assert.deepEqual(rules(report({ findings: [finding({ title: "The guide names the block route", text: 'It documents POST /v1/block as "Search the web and get results".', requests: [13, 5] })] }), site), [], "\"It\" is not the block route, nor its 402");
   assert.deepEqual(rules(report({ findings: [finding({ title: "The 402 says what the guide says", text: 'The 402 from GET /v1/block says "Search the web and get results".', requests: [13, 5] })] }), site), ["R5"]);
 });
 
-test("the second read of the fourth: a request named inside a code span, or the topic a sentence opens with, never says a quote", () => {
+test("a request named inside a code span, or the topic a sentence opens with, never says a quote", () => {
   const site = [...record, ...request("https://docs.acme.example/quickstart", true, page(13, "Quickstart", 'Run <code>curl "https://api.acme.example/v1/plain?symbol=ETH"</code>. It answers with 0.01 USDC on Base, to the address in the terms.'))];
   const say = (text: string) => rules(report({ findings: [finding({ title: "The Quickstart gives the terms", text, requests: [13, 12] })] }), site);
   assert.deepEqual(say('The Quickstart shows `curl "https://api.acme.example/v1/plain?symbol=ETH"` and says "0.01 USDC on Base, to the address in the terms".'), []);

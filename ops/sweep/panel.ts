@@ -26,7 +26,7 @@ import { USDG } from "../../src/chain.ts";
 import { BASE, USDC_BASE } from "../../src/chains.ts";
 import { priceOf } from "../../src/prices.ts";
 import { sameSite } from "../../src/tools.ts";
-import { certificates, FORK_USDC, heldOnBase, modelKey, readSpend, runOne, worstCaseNanos, wouldPass, type Paying, type Product, type RunCaps } from "../sweep.ts";
+import { certificates, FORK_USDC, heldOnBase, modelKey, onlyFrom, onlyListed, readSpend, runOne, worstCaseNanos, wouldPass, type Paying, type Product, type RunCaps } from "../sweep.ts";
 import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, evidenceFor, resultOf, type Attempt, type ModelApi, type Served, type StartRun } from "./combined.ts";
 import type { Line } from "../../src/lines.ts";
 import { hostOf, PANEL_ENDPOINTS, PANEL_PLANTED } from "./faulty.ts";
@@ -334,7 +334,7 @@ export function startsIn(dir: string, models: readonly string[]): StartRun[] {
 }
 
 export async function panelMain(args: string[], { held: readHeld = heldOnBase, api }: { held?: typeof heldOnBase; api?: ModelApi } = {}) {
-  const { values } = parseArgs({ args, options: { panel: { type: "string" }, starts: { type: "string", default: "5" }, models: { type: "string", default: "claude-opus-5-5,claude-fable-5-2" }, out: { type: "string" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, "per-payment": { type: "string" }, "per-start": { type: "string" }, "per-panel": { type: "string" }, budget: { type: "string", default: "60" }, port: { type: "string", default: "8681" }, again: { type: "string", multiple: true }, "allow-short": { type: "boolean", default: false } } });
+  const { values } = parseArgs({ args, options: { panel: { type: "string" }, starts: { type: "string", default: "5" }, models: { type: "string", default: "claude-opus-5-5,claude-fable-5-2" }, out: { type: "string" }, pay: { type: "string" }, "dry-run": { type: "boolean", default: false }, "per-payment": { type: "string" }, "per-start": { type: "string" }, "per-panel": { type: "string" }, budget: { type: "string", default: "60" }, port: { type: "string", default: "8681" }, again: { type: "string", multiple: true }, "allow-short": { type: "boolean", default: false }, only: { type: "string" } } });
   const planted = values.panel === "planted";
   if (!values.out) throw new Error("--out is required: the panel's folder, where each start's record and report and the combined report go.");
   if (values.pay !== "fork" && values.pay !== "base") throw new Error("A panel pays the product: --pay fork for the planted product, on forks of Base, or --pay base for a real one.");
@@ -361,6 +361,7 @@ export async function panelMain(args: string[], { held: readHeld = heldOnBase, a
       ? scheduleOf(readFileSync(kept, "utf8"))
       : plantedSchedule(port, [privateKeyToAccount(generatePrivateKey()).address, privateKeyToAccount(generatePrivateKey()).address], privateKeyToAccount(generatePrivateKey()).address)
     : scheduleOf(readFileSync(values.panel!, "utf8"));
+  onlyListed([schedule.id], onlyFrom(values.only));
   writeFileSync(kept, `${JSON.stringify(schedule, null, 2)}\n`);
 
   const mode = values.pay;

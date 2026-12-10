@@ -46,6 +46,8 @@ export const tokensOf = (text: string) => Math.ceil(Buffer.byteLength(text, "utf
  * one is cut or refused, two halves; every call metered, a failed one at its cap.
  */
 export const READING_OUTPUT = 8_000;
+/** The most input tokens one reading may send (SA_REPORT_READING_INPUT): its default and its ceiling, the size its time and cost were measured at. */
+export const READING_INPUT = 80_000;
 
 const HIDDEN = "[not shown on the page]";
 const CUT = "[cut for this check]";
