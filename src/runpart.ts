@@ -4,7 +4,7 @@
 import { exchangesOf, type Exchange } from "./exchanges.ts";
 import type { Sent, Status } from "./ledger.ts";
 import type { Line, Step } from "./lines.ts";
-import { renderRun, summaryWords, RUN_REPORT_FORMAT, type Finding, type PaymentLike, type RunPart, type Standing, type StopWhy } from "./runreport.ts";
+import { fallbackSummary, maskerFor, renderRun, summaryWords, RUN_REPORT_FORMAT, type Finding, type PaymentLike, type RunPart, type Standing, type StopWhy } from "./runreport.ts";
 
 type Lines = readonly (Step | Line)[];
 
@@ -18,6 +18,10 @@ export interface RunDelivery {
   dropped?: string[];
   /** Text the agent gave in a field the report does not take, kept for the client unrendered. */
   unrendered?: string;
+  /** Findings the desk left out to take the report, kept whole with why. */
+  withheld?: RunPart["withheld"];
+  /** The agent's summary could not be taken: the desk writes one from the record. */
+  summaryFromRecord?: boolean;
 }
 
 /** A payment as the ledger has it at delivery, after the chain was read again. */
@@ -89,6 +93,7 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tim
   const byRequest = new Map(exchanges.flatMap((x) => (x.request === null ? [] : [[x.request, x] as const])));
   const last = exchanges.findLast((x) => x.request !== null)?.request ?? null;
   const { run } = delivery;
+  const mask = maskerFor(lines);
   const explaining = new Set(run.stops.flatMap((s) => (s.finding === undefined ? [] : [s.finding - 1])));
   const part: RunPart = {
     format: RUN_REPORT_FORMAT,
@@ -103,11 +108,12 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tim
       const { standing, kind } = standingOf(p, x);
       return { payment: i, request: x?.request ?? null, amount: x?.paid?.amount ?? amountOf(p), chain: x?.paid?.chain ?? chainOf(p.chainId), kind, standing };
     }),
-    withheld: [],
-    ...(run.dropped?.length ? { dropped: run.dropped } : {}),
-    ...(run.unrendered ? { unrendered: run.unrendered } : {}),
-    check: { sentBack, code: unbacked ? "found" : "passed", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports yet" }, summary: "written" },
+    withheld: run.withheld ?? [],
+    // Masked, as all the agent's words; shown as text, never rendered.
+    ...(run.dropped?.length ? { dropped: run.dropped.map(mask) } : {}),
+    ...(run.unrendered ? { unrendered: mask(run.unrendered) } : {}),
+    check: { sentBack, code: unbacked ? "found" : "passed", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports yet" }, summary: run.summaryFromRecord ? "desk" : "written" },
   };
   const { body, stuck } = renderRun(lines, payments, part);
-  return { summary: summaryWords(lines)(delivery.summary), body, stuck, run: part };
+  return { summary: run.summaryFromRecord ? fallbackSummary(lines, part) : summaryWords(lines)(delivery.summary), body, stuck, run: part };
 }

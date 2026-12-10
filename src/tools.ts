@@ -140,8 +140,12 @@ export interface ToolContext {
    */
   report?: "run";
   recorded?: () => ReadonlySet<number>;
-  /** When the run is called to deliver now: from then on a report that does not keep to its form is taken, not refused. */
+  /**
+   * When the run is called to deliver now, and whether the runtime has put it in its final turns for any reason (time,
+   * turns or tokens): from either on, a report that does not keep to its form is taken, not refused.
+   */
   finalAt?: number;
+  final?: () => boolean;
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -970,63 +974,87 @@ function runDeliver(ctx: ToolContext, take: (delivery: Delivery, checked: Delive
       const { summary, result, stops, findings, ...rest } = input;
       const extra = Object.keys(rest);
       const held = ctx.recorded?.() ?? null;
-      const late = ctx.finalAt !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) >= ctx.finalAt;
+      const late = ctx.final?.() === true || (ctx.finalAt !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) >= ctx.finalAt);
       const problems: string[] = [];
       if (extra.length) problems.push(`A run's deliver takes ${RUN_FIELDS.join(", ")} and nothing else; ${extra.map((k) => `"${k}"`).join(", ")} ${extra.length === 1 ? "is" : "are"} not among them: the desk writes the requests, the payments and where the run stopped from the record.`);
       problems.push(...overBounds({ summary, result, stops, findings }));
       const run = { result, stops, findings };
       if (held) problems.push(...outsideRecord(run, held));
       if (problems.length && !late) throw new ToolError(extra.length ? "bad_input" : "outside_record", `The report cannot be taken as it is. Fix each and call deliver again: ${problems.join(" ")}`, { problems });
-      const taken = late && problems.length ? salvaged({ summary, ...run }, held, rest) : { summary, run };
+      const taken: { summary: string; run: RunDelivery } = late && problems.length ? salvaged({ summary, ...run }, held, rest) : { summary, run };
       const words = taken.run.findings.map((f) => `${f.title}\n${f.text}`).join("\n\n");
-      return take({ summary: taken.summary, body: "", stuck: [], run: taken.run }, { summary: taken.summary, body: words, stuck: [] }, call);
+      // A summary the desk writes from the record is the desk's own words: there is nothing of the agent's to check.
+      return take({ summary: taken.summary, body: "", stuck: [], run: taken.run }, { summary: taken.run.summaryFromRecord ? "" : taken.summary, body: words, stuck: [] }, call);
     },
     recover: async () => delivered(ctx),
   });
 }
 
+/** A text's length in code points, as its bounds count it. */
+const points = (text: string) => [...text].length;
+
+/**
+ * A text as far as its last sentence end within `max` code points, or null when not one whole sentence fits: a report
+ * taken at the end of the run is shortened only between sentences, so what it says is never changed by the cut.
+ */
+function sentencesWithin(text: string, max: number): string | null {
+  if (points(text) <= max) return text;
+  let end: number | null = null;
+  for (const m of text.matchAll(/[.!?]["'\u2019\u201d)\]]*(?=\s+["'\u2018\u201c(\[]?[\p{Lu}\p{N}]|\s*$)/gu)) {
+    const at = m.index + m[0].length;
+    if (points(text.slice(0, at)) > max) break;
+    end = at;
+  }
+  return end === null ? null : text.slice(0, end);
+}
+
 /** What in a run's report breaks the bounds its form keeps. */
 function overBounds({ summary, result, stops, findings }: { summary: string } & RunDelivery): string[] {
   const problems: string[] = [];
-  if (summary.trim().length < 10 || summary.length > BOUNDS.summary) problems.push(`The summary is ${summary.length} characters: give it in 10 to ${BOUNDS.summary}.`);
+  if (points(summary.trim()) < 10 || points(summary) > BOUNDS.summary) problems.push(`The summary is ${points(summary)} characters: give it in 10 to ${BOUNDS.summary}.`);
   if (result.requests.length > BOUNDS.results) problems.push(`The result names ${result.requests.length} requests: name at most ${BOUNDS.results}.`);
   if (stops.length > BOUNDS.stops) problems.push(`There are ${stops.length} stops: give at most ${BOUNDS.stops}.`);
   if (findings.length > BOUNDS.findings) problems.push(`There are ${findings.length} findings: give at most ${BOUNDS.findings}.`);
   findings.forEach((f, i) => {
-    if (f.title.trim().length < 3 || f.title.length > BOUNDS.title) problems.push(`Finding ${i + 1}'s title is ${f.title.length} characters: give it in 3 to ${BOUNDS.title}.`);
-    if (f.text.trim().length < 10 || f.text.length > BOUNDS.text) problems.push(`Finding ${i + 1}'s text is ${f.text.length} characters: give it in 10 to ${BOUNDS.text}.`);
+    if (points(f.title.trim()) < 3 || points(f.title) > BOUNDS.title) problems.push(`Finding ${i + 1}'s title is ${points(f.title)} characters: give it in 3 to ${BOUNDS.title}.`);
+    if (points(f.text.trim()) < 10 || points(f.text) > BOUNDS.text) problems.push(`Finding ${i + 1}'s text is ${points(f.text)} characters: give it in 10 to ${BOUNDS.text}.`);
     if (!f.requests.length || f.requests.length > BOUNDS.requests) problems.push(`Finding ${i + 1} cites ${f.requests.length} requests: cite one to ${BOUNDS.requests}.`);
-    if (f.support.length > BOUNDS.support || f.support.some((p) => p.text.length > BOUNDS.passage || !p.text.trim())) problems.push(`Finding ${i + 1} gives passages outside the bounds: up to ${BOUNDS.support}, each 1 to ${BOUNDS.passage} characters.`);
+    if (f.support.length > BOUNDS.support || f.support.some((p) => points(p.text) > BOUNDS.passage || !p.text.trim())) problems.push(`Finding ${i + 1} gives passages outside the bounds: up to ${BOUNDS.support}, each 1 to ${BOUNDS.passage} characters.`);
   });
   return problems;
 }
 
 /**
- * A report as the desk takes it at the end of the run: citations the record does not hold dropped, and a finding left
- * with none; what runs past its bounds cut to them; a stop's finding it does not give dropped; and text given in a
- * field the report does not take kept for the client unrendered. Each thing dropped is said for the client.
+ * A report as the desk takes it at the end of the run. Citations the record does not hold are dropped; a finding left
+ * with none, or whose title or text holds not one whole sentence within its bounds, is left out and kept whole for the
+ * client with why; a text past its bounds ends at its last whole sentence within them; a summary that does not fit
+ * gives way to the desk's own from the record; text given in a field the report does not take is kept for the client,
+ * never rendered. Every change is said for the client.
  */
 function salvaged(report: { summary: string } & RunDelivery, held: ReadonlySet<number> | null, rest: Record<string, unknown>): { summary: string; run: RunDelivery } {
   const dropped: string[] = [];
+  const withheld: NonNullable<RunDelivery["withheld"]> = [];
   const holds = (n: number) => held === null || held.has(n);
-  const cut = (text: string, max: number, what: string) => {
-    if (text.length <= max) return text;
-    dropped.push(`${what} was cut to ${max} characters.`);
-    return `${text.slice(0, max - 1)}\u2026`;
-  };
   const keptIndex = new Map<number, number>();
   const findings: Finding[] = [];
-  report.findings.slice(0, BOUNDS.findings).forEach((f, i) => {
+  report.findings.forEach((f, i) => {
+    const leave = (why: string) => void withheld.push({ finding: f, why, passage: null });
+    if (i >= BOUNDS.findings) return leave(`The report gave more than ${BOUNDS.findings} findings; this one came after them.`);
     const requests = f.requests.filter(holds);
+    if (!requests.length) return leave("It cites no request the record holds.");
+    const title = sentencesWithin(f.title, BOUNDS.title);
+    const text = sentencesWithin(f.text, BOUNDS.text);
+    if (title === null || points(title.trim()) < 3) return leave(title === null ? `Its title runs past ${BOUNDS.title} characters with no sentence ending within them.` : "Its title is too short to say anything.");
+    if (text === null || points(text.trim()) < 10) return leave(text === null ? `Its text runs past ${BOUNDS.text} characters with no sentence ending within them.` : "Its text is too short to say anything.");
     if (requests.length < f.requests.length) dropped.push(`Finding ${i + 1} cited request ${f.requests.filter((n) => !holds(n)).join(" and ")}, which the record does not hold.`);
-    if (!requests.length) {
-      dropped.push(`Finding ${i + 1}, "${f.title.slice(0, 80)}", was left out: it cited no request the record holds.`);
-      return;
-    }
+    if (requests.length > BOUNDS.requests) dropped.push(`Finding ${i + 1} cited more than ${BOUNDS.requests} requests; it keeps the first ${BOUNDS.requests}.`);
+    if (title !== f.title) dropped.push(`Finding ${i + 1}'s title ran past ${BOUNDS.title} characters; it ends at its last whole sentence within them.`);
+    if (text !== f.text) dropped.push(`Finding ${i + 1}'s text ran past ${BOUNDS.text} characters; it ends at its last whole sentence within them.`);
+    const support = f.support.filter((p) => holds(p.request) && p.text.trim() && points(p.text) <= BOUNDS.passage).slice(0, BOUNDS.support);
+    if (support.length < f.support.length) dropped.push(`Finding ${i + 1} gave passages from outside the record, past ${BOUNDS.passage} characters or past the ${BOUNDS.support} it may give; they were left out.`);
     keptIndex.set(i + 1, findings.length + 1);
-    findings.push({ ...f, title: cut(f.title, BOUNDS.title, `Finding ${i + 1}'s title`), text: cut(f.text, BOUNDS.text, `Finding ${i + 1}'s text`), requests: requests.slice(0, BOUNDS.requests), support: f.support.filter((p) => holds(p.request) && p.text.trim()).slice(0, BOUNDS.support).map((p) => ({ ...p, text: p.text.slice(0, BOUNDS.passage) })) });
+    findings.push({ ...f, title, text, requests: requests.slice(0, BOUNDS.requests), support });
   });
-  if (report.findings.length > BOUNDS.findings) dropped.push(`${report.findings.length - BOUNDS.findings} findings past the twelfth were left out.`);
   const stops = report.stops
     .filter((s) => {
       if (holds(s.request)) return true;
@@ -1035,10 +1063,16 @@ function salvaged(report: { summary: string } & RunDelivery, held: ReadonlySet<n
     })
     .slice(0, BOUNDS.stops)
     .map((s) => (s.finding === undefined ? s : keptIndex.has(s.finding) ? { ...s, finding: keptIndex.get(s.finding)! } : { request: s.request }));
+  if (report.stops.filter((s) => holds(s.request)).length > BOUNDS.stops) dropped.push(`The report gave more than ${BOUNDS.stops} stops; it keeps the first ${BOUNDS.stops}.`);
   const result = { reached: report.result.reached, requests: report.result.requests.filter(holds).slice(0, BOUNDS.results) };
-  if (result.requests.length < report.result.requests.length) dropped.push("The result named requests the record does not hold; they were left out.");
+  if (result.requests.length < report.result.requests.length) dropped.push("The result named requests the record does not hold, or more than it may name; they were left out.");
+  const summary = points(report.summary.trim()) < 10 ? null : sentencesWithin(report.summary, BOUNDS.summary);
+  if (summary === null) dropped.push(`The summary was ${points(report.summary.trim()) < 10 ? "missing or too short" : `past ${BOUNDS.summary} characters with no sentence ending within them`}; the desk wrote one from the record.`);
+  else if (summary !== report.summary) dropped.push(`The summary ran past ${BOUNDS.summary} characters; it ends at its last whole sentence within them.`);
   const unrendered = Object.entries(rest).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => `${k}:\n${v as string}`).join("\n\n");
   for (const key of Object.keys(rest)) dropped.push(`The field "${key}" is not part of a run's report; ${typeof rest[key] === "string" && (rest[key] as string).trim() ? "its text is kept for the client as given, not rendered" : "it was left out"}.`);
-  const summary = report.summary.trim().length >= 10 ? cut(report.summary, BOUNDS.summary, "The summary") : report.summary;
-  return { summary, run: { result, stops, findings, ...(dropped.length ? { dropped } : {}), ...(unrendered ? { unrendered: unrendered.slice(0, 100_000) } : {}) } };
+  return {
+    summary: summary ?? report.summary,
+    run: { result, stops, findings, ...(withheld.length ? { withheld } : {}), ...(summary === null ? { summaryFromRecord: true } : {}), ...(dropped.length ? { dropped } : {}), ...(unrendered ? { unrendered: [...unrendered].slice(0, 100_000).join("") } : {}) },
+  };
 }
