@@ -53,16 +53,18 @@ test("version 2 says why a 402 went unpaid once, as the run's own fact naming th
   const trial = [...request("https://api.acme.example/v1/try", false, { request: 1, error: "waiting_for_funds", detail: "", asked: ["0 USDC on Base", "0.01 USDC on Base"], offers: [zero, offer({ amount: "0.01 USDC", units: "10000" }), offer({ amount: "0.01 USDC", units: "10000", network: "eip155:137", chain: "Polygon" })], declined: { kind: "funds", amount: "0.01 USDC", chain: "Base", held: "0 USDC" }, answer: { status: 402, contentType: "application/json", body: "{}", truncated: false } })];
   const stopped = { ...part({ result: { reached: "no", requests: [] }, findings: [], stops: [{ request: 1, finding: null, why: "funds" }] }), ...V2 };
   const at = stopOf(renderRun(trial, [], stopped).body, 1);
-  assert.match(at, /answered 402, asking 0\.01 USDC on Base to 0x[0-9a-fA-F]{40} by the exact scheme\. The 402 also offered 0\.01 USDC on Polygon, and a call at no charge \(0 USDC on Base\), which this run did not take: the desk signs no payment of zero\. This run did not pay 0\.01 USDC on Base: its wallet held nothing there\.$/, "the offer it tried first, the others by name, a call at no charge said as one, then the reason once");
-  assert.doesNotMatch(at, /other offers?\b|of token/, "never counted, never raw units");
+  assert.match(at, /answered 402, asking 0\.01 USDC on Base to 0x[0-9a-fA-F]{40} by the exact scheme\. The 402 also offered 0\.01 USDC on Polygon, and a call at no charge \(0 USDC on Base\), which this run did not take: it signs no payment of zero\. This run did not pay 0\.01 USDC on Base: its wallet held nothing there\.$/, "the offer it tried first, the others by name, a call at no charge said as one, then the reason once");
+  assert.doesNotMatch(at, /other offers?\b|of token|\bdesk\b/, "never counted, never raw units, never the desk");
   const summarized = renderRun(trial, [], { ...stopped, check: { ...stopped.check, summary: "desk" } }).body;
   assert.doesNotMatch(summarized, /This run did not pay/, "when the desk writes the summary, the reason is said there, once");
-  assert.equal(fallbackSummary(trial, stopped), "The run reached the paid call and did not pay it: `GET /v1/try` answered 402 asking 0.01 USDC on Base, with one other way to pay, and the run's wallet held no funds on Base.", "one other way: the one the stop section names");
+  assert.equal(fallbackSummary(trial, stopped), "The run reached the paid call and did not pay it: `GET /v1/try` answered 402 asking 0.01 USDC on Base, with two other ways to pay, and the run's wallet held no funds on Base.", "two other ways: the two the stop section names, the call at no charge among them");
 });
 
-test("version 2 names each other offer as a person would: a known token's amount on the network's plain name, the same amount once across networks, an unknown token said as unknown, and another scheme as a scheme", () => {
+test("version 2 names each other offer as a person would: a known token's amount on the network's plain name, the same amount once across networks, another token by the name its 402 gives, and another scheme as a scheme", () => {
   const SOLANA = "solana:5eykt4UsFv8P8NJdTREpY1vzqKqZKvdp";
   const ALGORAND = "algorand:wGHE2Pwdvd7S12BL5FaOP20EGYesN73k";
+  const EURC = "0x60a3e35cc302bfa44cb288bc5a4f316fdb1adb42";
+  const RLUSD = "524C555344000000000000000000000000000000";
   const offers = [
     offer({ amount: "0.018 USDC", units: "18000" }),
     offer({ amount: "0.018 USDC", units: "18000", scheme: "upto" }),
@@ -70,24 +72,29 @@ test("version 2 names each other offer as a person would: a known token's amount
     offer({ amount: null, units: "18000", asset: "31566704", network: ALGORAND, chain: null }),
     offer({ amount: null, units: "18000", asset: "0x1111111111111111111111111111111111111111", network: "eip155:137", chain: null }),
     offer({ amount: null, units: "5", asset: "rToken", network: "chain:unknown", chain: null }),
+    offer({ amount: null, units: "17000", asset: EURC }),
+    offer({ amount: null, units: "0.02", asset: RLUSD, network: "xrpl:0", chain: null, payTo: "rPayee" }),
+    offer({ amount: null, units: "17000", asset: "0x2222222222222222222222222222222222222222", network: "eip155:10", chain: null }),
   ];
-  const lines = [...request("https://api.acme.example/v1/speech", false, { request: 1, error: "waiting_for_funds", detail: "", asked: ["0.018 USDC on Base"], offers, declined: { kind: "funds", amount: "0.018 USDC", chain: "Base", held: "0 USDC" }, answer: { status: 402, contentType: "application/json", body: "{}", truncated: false } })];
+  // The 402's own body names the tokens it offers; a name that could not be printed as one is not taken.
+  const body = JSON.stringify({ x402Version: 2, accepts: [{ asset: EURC, payTo: PAYEE, extra: { name: "EURC", version: "2" } }, { asset: "0x2222222222222222222222222222222222222222", payTo: PAYEE, extra: { name: "<b>Coin</b>" } }] });
+  const lines = [...request("https://api.acme.example/v1/speech", false, { request: 1, error: "waiting_for_funds", detail: "", asked: ["0.018 USDC on Base"], offers, declined: { kind: "funds", amount: "0.018 USDC", chain: "Base", held: "0 USDC" }, answer: { status: 402, contentType: "application/json", body, truncated: false } })];
   const stopped = { ...part({ result: { reached: "no", requests: [] }, findings: [], stops: [{ request: 1, finding: null, why: "funds" }] }), ...V2 };
   assert.equal(
     stopOf(renderRun(lines, [], stopped).body, 1),
-    `Request 1, GET \`https://api.acme.example/v1/speech\`, answered 402, asking 0.018 USDC on Base to ${PAYEE} by the exact scheme, or, by the upto scheme, up to 0.018 USDC on Base. The 402 also offered 0.018 USDC on Solana and on Algorand, and one each on Polygon and on \`chain:unknown\` in tokens this desk does not know. This run did not pay 0.018 USDC on Base: its wallet held nothing there.`,
+    `Request 1, GET \`https://api.acme.example/v1/speech\`, answered 402, asking 0.018 USDC on Base to ${PAYEE} by the exact scheme, or, by the upto scheme, up to 0.018 USDC on Base. The 402 also offered 0.018 USDC on Solana and on Algorand, one on Base in EURC, one on the XRP Ledger in RLUSD, and one each on Polygon, on \`chain:unknown\` and on OP Mainnet in other tokens. This run did not pay 0.018 USDC on Base: its wallet held nothing there.`,
   );
-  assert.equal(fallbackSummary(lines, stopped), "The run reached the paid call and did not pay it: `GET /v1/speech` answered 402 asking 0.018 USDC on Base, with five other ways to pay, and the run's wallet held no funds on Base.", "counted from the same named list: the upto scheme, Solana, Algorand and two unknown");
+  assert.equal(fallbackSummary(lines, stopped), "The run reached the paid call and did not pay it: `GET /v1/speech` answered 402 asking 0.018 USDC on Base, with eight other ways to pay, and the run's wallet held no funds on Base.", "counted as the stop section names them: the upto scheme, Solana, Algorand, EURC, RLUSD and three in other tokens");
 });
 
-test("version 2 shows a detour only where the record shows one, and gives no length for an answer held in part", () => {
+test("version 2 writes no line of the run's own on a finding, lists a detour the record shows among the stuck, and says an answer held in part by its status and type alone", () => {
   const went = (requests: number[]) => renderRun(record, payments, { ...part({ findings: [{ title: "The old route fails", text: "The block route answered once the session was made.", requests, support: [], detour: true, guess: false }] }), ...V2 });
-  assert.match(went([3, 5]).body, /Requests 3 and 5; the run had to go around this\./, "a cited request failed, and a later one it cites answered");
-  assert.ok(went([3, 5]).stuck.includes("The old route fails."));
-  assert.match(went([1, 5]).body, /\*Requests 1 and 5\.\*/, "no cited request failed: the detour is not shown");
-  assert.ok(!went([1, 5]).stuck.includes("The old route fails."));
-  assert.doesNotMatch(went([1, 5]).body, /characters long/);
-  assert.match(entryOf(went([1, 5]).body, 2), /application\/json, of which the record keeps the first part\.$/);
+  assert.match(went([3, 5]).body, /\*Requests 3 and 5\.\*/);
+  assert.doesNotMatch(went([3, 5]).body, /go around/);
+  assert.ok(went([3, 5]).stuck.includes("The old route fails."), "a cited request failed, and a later one it cites answered");
+  assert.ok(!went([1, 5]).stuck.includes("The old route fails."), "no cited request failed: not among the stuck");
+  assert.match(entryOf(went([1, 5]).body, 2), /answered 200, application\/json\.$/);
+  assert.doesNotMatch(went([1, 5]).body, /characters long|first part|in part/);
 });
 
 test("a reader re-renders a report by the version it names: one written by version 1 still checks", () => {

@@ -1,13 +1,13 @@
 ## Requests, in order
 
 1. GET `https://docs.acme.example/plain.html` answered 200, an HTML page.
-2. GET `https://docs.acme.example/guide` answered 200, the page “Guide”, of which the record keeps the first part.
+2. GET `https://docs.acme.example/guide` answered 200, the page “Guide”.
 3. GET `https://api.acme.example/v1/ok` answered 200, application/json.
 4. GET `https://api.acme.example/v1/bad` answered 400.
 5. GET `https://api.acme.example/v1/ok` answered 200, the same answer as request 3.
 6. GET `https://api.acme.example/v1/made` answered 201, application/json.
-7. GET `https://api.acme.example/v1/dump` answered 200, application/json, of which the record keeps the first part.
-8. GET `https://api.acme.example/v1/dump?all=1` answered 200, application/json, of which the record keeps the first part.
+7. GET `https://api.acme.example/v1/dump` answered 200, application/json.
+8. GET `https://api.acme.example/v1/dump?all=1` answered 200, application/json.
 9. GET `https://docs.acme.example/logo.png` answered 200, image/png.
 10. GET `https://docs.acme.example/big.png` answered 200, at least 2,000,000 bytes of image/png.
 11. GET `https://docs.acme.example/old` answered 301, to `https://docs.acme.example/new`.
@@ -19,7 +19,7 @@
 17. GET `https://gone.acme.example/` got no answer: the host name did not resolve.
 18. GET `https://api.acme.example/v1/garbled` got no answer: the answer could not be read.
 19. GET `https://api.acme.example/v1/lost` got no answer: the connection failed after the payment was signed.
-20. GET `https://api.acme.example/v1/quote` answered 402, asking 0.001 USDC on Base to 0x52E29e0d2Aa49bfBfC548C0A9F2196F4aa51f3ea by the exact scheme. The 402 also offered 0.002 USDC on Base, and one on Polygon in a token this desk does not know. Not paid.
+20. GET `https://api.acme.example/v1/quote` answered 402, asking 0.001 USDC on Base to 0x52E29e0d2Aa49bfBfC548C0A9F2196F4aa51f3ea by the exact scheme. The 402 also offered 0.002 USDC on Base, and one on Polygon in another token. Not paid.
 21. GET `https://api.acme.example/v1/quote-old` answered 402, asking 0.05 USDC on Base. Not paid.
 22. GET `https://api.acme.example/v1/settled`.
     - Answered 402, asking 0.01 USDC on Base by the exact scheme.
