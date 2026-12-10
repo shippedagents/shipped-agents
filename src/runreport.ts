@@ -75,7 +75,8 @@ export interface RunPart {
   check: {
     sentBack: boolean;
     code: "passed" | "found";
-    reading: { readings: number; model: string | null; outcome: "passed" | "found" | "not_run"; why: string | null };
+    /** `coverage`: whether the reading read the report in full, in part (one half of its findings) or not at all. */
+    reading: { readings: number; model: string | null; outcome: "passed" | "found" | "not_run"; why: string | null; coverage?: "full" | "part" | "none" };
     /** "desk" when the agent's summary was left out and the desk wrote one from the record. */
     summary: "written" | "desk";
   };

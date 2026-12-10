@@ -155,8 +155,9 @@ dollars.
 | `SA_WORK_ATTEMPTS` | Desk, measured | `3` | How many times a run that keeps failing is resumed before its task fails. | `src/worker.ts` |
 | `SA_RUN_REPORT` | Desk, measured | `0` | 1 has a commissioned run deliver its summary, result, stops and findings, and the desk write the rest of its report (the requests, the payments and where the run stopped) from the record. For runs started after it is set; a run resumed keeps the form it started with. The report's prompt says every sentence is checked against the record, which takes the reading below: outside development (SA_DEV) the desk starts with 1 only when SA_REPORT_READING is 1. | `src/worker.ts` |
 | `SA_REPORT_READING` | Desk, measured | `0` | 1 has a second call to the model read a findings report against its record before the desk takes it: every statement of fact is looked for in the requests it rests on, and what is not found goes back with the code rules' problems, once. At most two readings a report, each within the time its run keeps for them; one that cannot run leaves the code rules to decide. Its cost is metered apart from the run's own turns and ceilings. | `src/worker.ts` |
-| `SA_REPORT_READING_MODEL` | Desk, measured | none | The model that reads reports; the desk's own (SA_MODEL) when unset. | `src/worker.ts` |
-| `SA_REPORT_READING_INPUT` | Desk, measured | `80000` | The most input tokens one reading may send: the record is cut to fit. | `src/worker.ts` |
+| `SA_REPORT_READING_MODEL` | Desk, measured | none | The model that reads reports; the desk's own (SA_MODEL) when unset. It must be one the desk's price table lists. | `src/worker.ts` |
+| `SA_REPORT_READING_INPUT` | Desk, measured | `80000` | The most input tokens one reading may send, counted high (two bytes of UTF-8 a token): the whole request is cut to fit. At most 80,000, the size the reading's time limit and cost were measured at. | `src/worker.ts` |
+| `SA_REPORT_READING_WIDER` | Desk, measured | `send_back` | What a reading does with a statement that reaches past what was read, or states a guess as fact, once the report has come back once: send_back leaves it in and records the reading's reason for the client; leave_out leaves out that sentence. Either way it goes back with the first send-back. | `src/worker.ts` |
 
 ### Brief screening
 

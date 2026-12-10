@@ -154,7 +154,7 @@ export interface ToolContext {
    * What in a run's report delivered as findings its record does not back (src/runcheck.ts), in place of `check`, and
    * the record as it stands, from which a report taken with problems is completed.
    */
-  hold?: (delivery: { summary: string; run: RunDelivery }) => Promise<{ problems: Problem[]; reading: ReadingNote }>;
+  hold?: (delivery: { summary: string; run: RunDelivery }) => Promise<{ problems: Problem[]; notes?: string[]; reading: ReadingNote }>;
   lines?: () => readonly Line[];
 }
 
@@ -313,7 +313,9 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       sentBack = true;
       throw new ToolError("report_not_backed", sendBack(problems), { problems: problems.slice(0, LISTED).map((p) => ({ part: p.part, problem: p.text })) });
     }
-    const taken = problems.length ? withhold(delivery, problems, ctx.lines?.() ?? ctx.history ?? []) : delivery;
+    // What a reading only records, the client is told with the rest.
+    const told = held.notes?.length ? { ...delivery, run: { ...delivery.run, dropped: [...(delivery.run.dropped ?? []), ...held.notes] } } : delivery;
+    const taken = problems.length ? withhold(told, problems, ctx.lines?.() ?? ctx.history ?? []) : told;
     ctx.deliver({ summary: taken.summary, body: "", stuck: [], run: taken.run }, call?.id);
     if (!problems.length) return { delivered: true, checks, next: "Stop now." };
     const left = (taken.run.withheld?.length ?? 0) - (delivery.run.withheld?.length ?? 0);

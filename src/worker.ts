@@ -25,10 +25,11 @@ import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, type Hol
 import { assetOf, chainName, chainRegistry } from "./chains.ts";
 import { checksReserve, deliverBy, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
 import { holdToRecord, ordered } from "./runcheck.ts";
-import { problemsOf, read, readerRequest, type Reading } from "./reportread.ts";
+import { problemsOf, read, readerRequest, Unfinished, type Reading } from "./reportread.ts";
 import type { ReadingNote } from "./tools.ts";
 import type { Problem } from "./runcheck.ts";
-import type { TurnUsage } from "./prices.ts";
+import { priceOf, worstUsage, type TurnUsage } from "./prices.ts";
+import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { recorded, runReportOf, type RunDelivery } from "./runpart.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
@@ -45,6 +46,9 @@ import type { WorkroomFiles } from "./workroom/files.ts";
 import { WorkroomLost, WorkroomRefused, type Workroom } from "./workroom/protocol.ts";
 import { LIMITS, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, recordOf, sealing, shellTool } from "./workroom/tool.ts";
 import { CHECKS_RESERVE, checksNotRun, checksSeconds, checksSetup, EVIDENCE, mib, overCap, RECORD, REPORTED, sizeText, someNotRun, stoppedWhile } from "./workroom/wording.ts";
+
+/** A reading as stored under its delivery's hash: the verdicts (none when it could not run), who read and how much. */
+type Stored = { reading: Reading | null; model: string; coverage: "full" | "part" | "none"; why: string | null };
 
 /** Why a report was not read: the desk does not read reports (SA_REPORT_READING is 0). */
 const NOT_READING = "this desk does not read reports";
@@ -146,7 +150,12 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
     if (value !== "0" && value !== "1") throw new Error(`${key} is 1 or 0.`);
     return value === "1";
   };
-  const reading = { on: flag("SA_REPORT_READING"), model: env.SA_REPORT_READING_MODEL?.trim() || null, input: int("SA_REPORT_READING_INPUT", 80_000, 20_000, 400_000) };
+  // The input cap is the one the reading's time limit and cost were measured at: at most 80,000 tokens.
+  const wider = env.SA_REPORT_READING_WIDER ?? "send_back";
+  if (wider !== "send_back" && wider !== "leave_out") throw new Error("SA_REPORT_READING_WIDER is send_back or leave_out.");
+  const readingModel = env.SA_REPORT_READING_MODEL?.trim() || null;
+  if (readingModel && !priceOf(readingModel)) throw new Error(`SA_REPORT_READING_MODEL names ${readingModel}, which the desk's price table does not list, so its readings could not be metered.`);
+  const reading = { on: flag("SA_REPORT_READING"), model: readingModel, input: int("SA_REPORT_READING_INPUT", 80_000, 20_000, 80_000), wider: wider as "send_back" | "leave_out" };
   return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1), runReport: flag("SA_RUN_REPORT"), reading };
 }
 
@@ -978,37 +987,76 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
      * report, each stored under its delivery's hash so a restart reuses it. A reading that cannot run leaves the code
      * rules to decide, and says why.
      */
-    const holdReport = async (delivery: { summary: string; run: RunDelivery }): Promise<{ problems: Problem[]; reading: ReadingNote }> => {
+    const holdReport = async (delivery: { summary: string; run: RunDelivery }): Promise<{ problems: Problem[]; notes: string[]; reading: ReadingNote }> => {
       const lines = tx.lines();
       const code = holdToRecord(delivery, lines, { timeUp: now() >= (limits.finalAt ?? limits.cutoff - 120) });
-      const model = settings.reading.model ?? config.model.name;
-      const note = (outcome: "passed" | "found" | "not_run", why: string | null): ReadingNote => ({ readings: runs.readings(task.id), model: outcome === "not_run" && why === NOT_READING ? null : model, outcome, why });
-      if (!settings.reading.on || !reader) return { problems: code, reading: note("not_run", NOT_READING) };
+      const note = (outcome: "passed" | "found" | "not_run", why: string | null, model: string | null = null, coverage: "full" | "part" | "none" = outcome === "not_run" ? "none" : "full"): ReadingNote => ({ readings: runs.readings(task.id), model, outcome, why, coverage });
+      if (!settings.reading.on || !reader) return { problems: code, notes: [], reading: note("not_run", NOT_READING) };
       const hash = deliveryHash(delivery);
-      const stored = runs.reading<Reading>(task.id, hash);
-      let reading: Reading | null = stored?.state === "done" ? stored.result : null;
-      if (!reading) {
+      const stored = runs.reading<Stored>(task.id, hash);
+      let done: Stored | null = stored?.state === "done" ? stored.result : null;
+      if (!done) {
         const why = stored?.state === "started" ? "an earlier reading of this report was cut off" : stored?.state === "unreadable" ? "its stored reading could not be read back" : runs.readings(task.id) >= MAX_READINGS ? `the report was read ${MAX_READINGS} times already` : null;
-        if (why) return { problems: code, reading: note("not_run", why) };
+        if (why) return { problems: code, notes: [], reading: note("not_run", why) };
         const limit = readingLimit(limits.cutoff, now());
-        if (limit === null) return { problems: code, reading: note("not_run", "too little time was left before the cutoff") };
-        if (!runs.startReading(task.id, hash, now())) return { problems: code, reading: note("not_run", "a reading of this report was already under way") };
-        const n = runs.readings(task.id);
-        try {
-          const done = await read(reader, readerRequest({ model, brief: terms.brief, lines, delivery, inputCap: settings.reading.input }), AbortSignal.any([shutdown.signal, AbortSignal.timeout(limit * 1000)]));
-          usage.recordCheck(task.id, hash, n, done.used, now());
-          runs.storeReading(task.id, hash, done.reading);
-          reading = done.reading;
-        } catch (e) {
-          const used = (e as { used?: TurnUsage }).used;
-          if (used) usage.recordCheck(task.id, hash, n, used, now());
-          const timedOut = (e as Error).name === "TimeoutError" || (e as Error).name === "AbortError";
-          log(`task ${task.id}: the report's reading did not finish: ${(e as Error).message}`, "warn");
-          return { problems: code, reading: note("not_run", timedOut ? "it ran past its time limit" : used ? "its answer did not come back in the reader's shape" : "the model could not be reached") };
-        }
+        if (limit === null) return { problems: code, notes: [], reading: note("not_run", "too little time was left before the cutoff") };
+        if (!runs.startReading(task.id, hash, now())) return { problems: code, notes: [], reading: note("not_run", "a reading of this report was already under way") };
+        done = await readWithin(delivery, lines, hash, limit);
+        runs.storeReading(task.id, hash, done);
       }
-      const found = problemsOf(reading, lines, delivery).problems;
-      return { problems: ordered([...code, ...found]), reading: note(found.length ? "found" : "passed", null) };
+      if (!done.reading) return { problems: code, notes: [], reading: note("not_run", done.why, done.model) };
+      const found = problemsOf(done.reading, lines, delivery, { leaveOut: settings.reading.wider === "leave_out" });
+      return { problems: ordered([...code, ...found.problems]), notes: found.notes, reading: note(found.problems.length ? "found" : "passed", done.coverage === "part" ? "only part of the report could be read" : null, done.model, done.coverage) };
+    };
+    /**
+     * One reading within `limit` seconds, metered whatever becomes of it: an answer cut by its output cap or refused is
+     * read again in halves of the findings, in the time left; a call that times out, is aborted or comes back without
+     * its counts is metered at its cap, marked as an estimate.
+     */
+    const readWithin = async (delivery: { summary: string; run: RunDelivery }, lines: readonly Line[], hash: Hash, limit: number): Promise<Stored> => {
+      const model = settings.reading.model ?? config.model.name;
+      const n = runs.readings(task.id);
+      const ends = now() + limit;
+      const once = async (only?: number[]) => {
+        const request = readerRequest({ model, brief: terms.brief, lines, delivery, inputCap: settings.reading.input, ...(only ? { only } : {}) });
+        try {
+          const out = await read(reader!, request, AbortSignal.any([shutdown.signal, AbortSignal.timeout(Math.max(1, ends - now()) * 1000)]));
+          usage.recordCheck(task.id, hash, n, out.used, now());
+          return out;
+        } catch (e) {
+          usage.recordCheck(task.id, hash, n, (e as { used?: TurnUsage }).used ?? worstUsage({ model: "" } as BetaMessage, model, request as never), now());
+          throw e;
+        }
+      };
+      const failed = (e: unknown) => {
+        log(`task ${task.id}: the report's reading did not finish: ${(e as Error).message}`, "warn");
+        const name = (e as Error).name;
+        if (e instanceof Unfinished) return e.why === "cut" ? "its answer ran past its output cap" : "the model declined it";
+        return name === "TimeoutError" || name === "AbortError" ? "it ran past its time limit" : (e as { used?: unknown }).used ? "its answer did not come back in the reader's shape" : "the model could not be reached";
+      };
+      try {
+        const whole = await once();
+        return { reading: whole.reading, model: whole.used.model, coverage: "full", why: null };
+      } catch (e) {
+        const why = failed(e);
+        if (!(e instanceof Unfinished) || delivery.run.findings.length < 2) return { reading: null, model, coverage: "none", why };
+        // Read again in halves of the findings, in the time the first try left.
+        const all = delivery.run.findings.map((_, i) => i + 1);
+        const halves = [all.slice(0, Math.ceil(all.length / 2)), all.slice(Math.ceil(all.length / 2))];
+        const read2: Reading[] = [];
+        let reader2 = model;
+        for (const only of halves) {
+          try {
+            const out = await once(only);
+            read2.push(out.reading);
+            reader2 = out.used.model;
+          } catch (err) {
+            failed(err);
+          }
+        }
+        if (!read2.length) return { reading: null, model, coverage: "none", why: "it could not be read whole or in halves" };
+        return { reading: { statements: read2.flatMap((r) => r.statements), parts: read2.flatMap((r) => r.parts), result: read2[0]!.result }, model: reader2, coverage: read2.length === halves.length ? "full" : "part", why: null };
+      }
     };
     const budget = (): Budget => ({
       deadline: limits.deadline,
