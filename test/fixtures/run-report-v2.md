@@ -6,7 +6,7 @@
 ## Requests, in order
 
 1. GET `https://docs.acme.example/` answered 200, the page “Overview \| Acme \*API\*”.
-2. GET `https://docs.acme.example/openapi.json` answered 200, application/json, of which the record keeps the first part.
+2. GET `https://docs.acme.example/openapi.json` answered 200, application/json.
 3. GET `https://docs.acme.example/private` was not sent: the site's robots.txt asks general clients to stay off `/private`.
 4. POST `https://api.acme.example/v1/sessions` answered 201, application/json.
 5. GET `https://api.acme.example/v1/block?session_id=[masked]` with an `Authorization` header, an `X-Session` header and the header `X-Symbol: ETH`.

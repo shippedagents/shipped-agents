@@ -1,10 +1,11 @@
 // Version 2 of a commissioned run's report, as the desk writes it from the run's record and a reader re-renders it to
-// check it. What it writes never changes: a change is a new version. From version 1 it differs in what the desk says
-// of a payment it did not make: the reason, once, as the run's own fact and naming the offer it is about, and an offer
-// of zero the run does not take said as such; the other offers a 402 made, named rather than counted; no length for an
-// answer held in part; and a finding's detour shown only where the record shows one. It reads the record through
-// version 1's frozen helpers, which never change either. Plain ASCII, so no editor can change a character it writes
-// unseen. No Node-only import.
+// check it. No desk has written a report to a client with it yet (findings reports are off by default), so it is still
+// being worded; once a desk does, what it writes never changes and a change is a new version. From version 1 it differs
+// in what it says of a payment the run did not make: the reason, once, as the run's own fact and naming the offer it is
+// about, and an offer of zero the run does not take said as such; the other offers a 402 made, named rather than
+// counted, a token without an amount by the name the 402 gives it; an answer held in part said by its status and type
+// alone; and no line of the run's own on a finding. It reads the record through version 1's frozen helpers, which never
+// change. Plain ASCII, so no editor can change a character it writes unseen. No Node-only import.
 import type { Line, Step } from "../../lines.ts";
 import type { Finding, PaymentLike, RunPart, Standing, Stop, StopWhy } from "../../runreport.ts";
 import { exchangesOf, type Exchange, type Offered } from "../v1/exchanges.ts";
@@ -186,9 +187,6 @@ export function maskerOf(exchanges: readonly Exchange[]): Mask {
   };
 }
 
-/** An answer held only in part, said as what the record keeps of it. */
-const HELD_IN_PART = "of which the record keeps the first part";
-
 /** An excerpt of an answer: the whole of a short one, else its first 300 code points. */
 function excerptOf(x: Exchange, mask: Mask): string {
   const points = [...flat(mask(x.body ?? ""))];
@@ -202,9 +200,8 @@ function excerptOf(x: Exchange, mask: Mask): string {
 const carded = (x: Exchange) => [...Object.values(x.headers), x.sent ?? ""].some((v) => /\{\{\s*card\s*:/i.test(v));
 
 /**
- * What came back, after the status: a page by its title, anything else by its type, its length only when the record
- * holds part of it, and an excerpt where it matters. Two answers are the same only when their status, type and whole
- * text are.
+ * What came back, after the status: a page by its title, anything else by its type, and an excerpt where it matters.
+ * Two answers are the same only when their status, type and whole text are.
  */
 function answered(x: Exchange, earlier: Map<string, number>, excerpt: boolean, mask: Mask): string {
   const status = String(x.status);
@@ -221,12 +218,11 @@ function answered(x: Exchange, earlier: Map<string, number>, excerpt: boolean, m
     if (seen !== undefined && seen !== x.request) return `${status}, the same answer as request ${seen}`;
     if (x.request !== null && seen === undefined) earlier.set(key, x.request);
   }
-  const size = x.truncated ? HELD_IN_PART : null;
   if (isHtml(x)) {
     const title = titleOf(x.body);
-    return `${status}, ${title ? `the page ${OPEN}${quoted(mask(title))}${CLOSE}` : "an HTML page"}${size ? `, ${size}` : ""}`;
+    return `${status}, ${title ? `the page ${OPEN}${quoted(mask(title))}${CLOSE}` : "an HTML page"}`;
   }
-  const what = [status, x.contentType ? quoted(x.contentType) : null, size].filter(Boolean).join(", ");
+  const what = [status, x.contentType ? quoted(x.contentType) : null].filter(Boolean).join(", ");
   return excerpt ? `${what}: ${excerptOf(x, mask)}` : what;
 }
 
@@ -246,8 +242,8 @@ function groupsOf(offers: readonly Offered[]): Group[] {
 }
 
 /** One offer, in the product's own terms; `upto` asks at most its amount. The payee is named unless it is `paidTo`. */
-function offerText({ offer: o, schemes }: Group, paidTo: string | null): string {
-  const amount = amountOf(o) ?? `a payment in a token this desk does not know`;
+function offerText(x: Exchange, { offer: o, schemes }: Group, paidTo: string | null): string {
+  const amount = amountOf(o) ?? `a payment in ${tokenName(x, o) ?? "another token"}`;
   const scheme = schemes.length === 1 ? `the ${quoted(schemes[0]!)} scheme` : `the ${schemes.slice(0, -1).map((s) => quoted(s)).join(", ")} or ${quoted(schemes.at(-1)!)} scheme`;
   const to = same(o.payTo, paidTo) ? "" : ` to ${o.payTo ? quoted(o.payTo) : "a payee not named here"}`;
   return `${o.scheme === "upto" ? "up to " : ""}${amount} on ${networkOf(o)}${to} by ${scheme}`;
@@ -298,10 +294,32 @@ function amountOf(o: Offered): string | null {
   return known && /^\d+$/.test(o.units) ? `${sixDecimals(o.units)} USDC` : null;
 }
 
-/** An offer in a few words: its amount and its network, or that its token is one the desk does not know. */
-export const offerName = (o: Offered) => {
+/**
+ * The name a 402 gives a token with no amount above: on the XRP Ledger its currency code, which is the token's name
+ * (in ASCII when it is 40 hex digits); elsewhere the `extra.name` its body gives the offer, its signing domain's name.
+ * Null when it gives none a report could print as a name.
+ */
+export function tokenName(x: Exchange, o: Offered): string | null {
+  const name = (text: unknown) => (typeof text === "string" && /^[\p{L}\p{N}][\p{L}\p{N} .-]{0,23}$/u.test(text) ? text : null);
+  if (o.network.startsWith("xrpl:")) {
+    const code = /^[0-9A-F]{40}$/i.test(o.asset) ? (o.asset.match(/../g) ?? []).map((h) => String.fromCharCode(parseInt(h, 16))).join("").replace(/\0+$/, "") : o.asset;
+    return /^[A-Za-z0-9]{3,20}$/.test(code) ? code : null;
+  }
+  let accepts: unknown;
+  try {
+    accepts = (JSON.parse(x.body ?? "") as { accepts?: unknown }).accepts;
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(accepts)) return null;
+  const entry = (accepts as { asset?: string; payTo?: string; extra?: { name?: unknown } }[]).find((a) => a && same(a.asset, o.asset) && same(a.payTo, o.payTo));
+  return name(entry?.extra?.name);
+}
+
+/** An offer in a few words: its amount and its network, or its token by the name the 402 gives it. */
+export const offerName = (o: Offered, x?: Exchange) => {
   const amount = amountOf(o);
-  return amount ? `${o.scheme === "upto" ? "up to " : ""}${amount} on ${networkOf(o)}` : `one on ${networkOf(o)} in a token this desk does not know`;
+  return amount ? `${o.scheme === "upto" ? "up to " : ""}${amount} on ${networkOf(o)}` : `a payment on ${networkOf(o)} in ${(x && tokenName(x, o)) ?? "another token"}`;
 };
 
 /** The offer the run took, or tried and could not pay, or else the first it could have: the one a reason is about. */
@@ -328,42 +346,45 @@ function offersOf(x: Exchange): { taken: Group | null; upto: Group[]; others: Gr
 function askedText(x: Exchange, paidTo: string | null): string {
   const { taken, upto } = offersOf(x);
   if (!taken) return `${quoted(x.asked[0] ?? "a payment")}`;
-  return `${offerText(taken, paidTo)}${upto.map((g) => `, or, by the ${quoted(g.offer.scheme)} scheme, ${offerName(g.offer)}`).join("")}`;
+  return `${offerText(x, taken, paidTo)}${upto.map((g) => `, or, by the ${quoted(g.offer.scheme)} scheme, ${offerName(g.offer, x)}`).join("")}`;
 }
 
-/** The other ways a 402 offered to pay, as the desk names them: their count is the summary's too. */
+/** The other ways a 402 offered to pay, an offer of zero aside, as the report names them. */
 export function otherOffers(x: Exchange): string[] {
   const { upto, others } = offersOf(x);
   if (!x.offers.length) return x.asked.slice(1).map((a) => quoted(a));
-  // The same amount and token on several networks is said once: "0.01 USDC on Solana and on Algorand".
-  const named: { amount: string | null; networks: string[] }[] = [];
+  // The same amount, or the same token without one, on several networks is said once: "0.01 USDC on Solana and on
+  // Algorand", "one each on Base and on Polygon in EURC". Amounts come first, then tokens by name, then the rest.
+  const said: { amount: string | null; token: string | null; networks: string[] }[] = [];
   for (const g of others) {
     const amount = amountOf(g.offer);
-    const at = named.find((n) => amount !== null && n.amount === amount);
+    const token = amount ? null : tokenName(x, g.offer);
+    const at = said.find((n) => n.amount === amount && n.token === token);
     if (at) at.networks.push(networkOf(g.offer));
-    else named.push({ amount, networks: [networkOf(g.offer)] });
+    else said.push({ amount, token, networks: [networkOf(g.offer)] });
   }
-  // Offers in a token the desk does not know are said together, after those it can name.
-  const unknown = named.filter((n) => !n.amount).map((n) => n.networks[0]!);
+  const one = (n: { token: string | null; networks: string[] }) =>
+    n.networks.length === 1 ? `one on ${n.networks[0]} in ${n.token ?? "another token"}` : `one each ${list(n.networks.map((at) => `on ${at}`))} in ${n.token ?? "other tokens"}`;
   return [
-    ...upto.map((g) => offerName(g.offer)),
-    ...named.filter((n) => n.amount).map((n) => `${n.amount} ${list(n.networks.map((at) => `on ${at}`))}`),
-    ...(unknown.length === 1 ? [`one on ${unknown[0]} in a token this desk does not know`] : unknown.length ? [`one each ${list(unknown.map((at) => `on ${at}`))} in tokens this desk does not know`] : []),
+    ...upto.map((g) => offerName(g.offer, x)),
+    ...said.filter((n) => n.amount).map((n) => `${n.amount} ${list(n.networks.map((at) => `on ${at}`))}`),
+    ...said.filter((n) => !n.amount && n.token).map(one),
+    ...said.filter((n) => !n.amount && !n.token).map(one),
   ];
 }
 
-/** How many other ways to pay a 402 offered, counted as `otherOffers` names them, each network once. */
+/** How many other ways to pay a 402 offered: every offer the stop section names after the one asked, each network once. */
 export function otherWays(x: Exchange): number {
   if (!x.offers.length) return Math.max(0, x.asked.length - 1);
-  const { upto, others } = offersOf(x);
-  return upto.length + others.length;
+  const { upto, others, zeros } = offersOf(x);
+  return upto.length + others.length + zeros.length;
 }
 
 /** The sentence after what a 402 asked: what else it offered, a call at no charge said as one, never taken. */
 function alsoSentence(x: Exchange): string | null {
   const { upto, zeros } = offersOf(x);
   const named = otherOffers(x).slice(upto.length);
-  const zero = zeros.length ? `a call at no charge (${zeros.map((g, i) => (i === 0 ? offerName(g.offer) : `the same on ${networkOf(g.offer)}`)).join(", and ")}), which this run did not take: the desk signs no payment of zero` : null;
+  const zero = zeros.length ? `a call at no charge (${zeros.map((g, i) => (i === 0 ? offerName(g.offer, x) : `the same on ${networkOf(g.offer)}`)).join(", and ")}), which this run did not take: it signs no payment of zero` : null;
   // Each part may hold an "and" of its own, so the last is set off by a comma.
   const items = [...named, ...(zero ? [zero] : [])];
   return items.length ? `The 402 also offered ${items.length < 2 ? items[0] : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`}.` : null;
@@ -601,7 +622,7 @@ const detoured = (f: Finding, numbered: Map<number, Exchange>) => {
 };
 
 /** A finding the agent wrote, in the team's text as its words are taken. */
-const findingText = (f: Finding, mask: Mask, numbered: Map<number, Exchange>) => `**${sentence(agentText(f.title, mask))}** ${sentence(agentText(f.text, mask))} *${requestsOf(f.requests)}${detoured(f, numbered) ? "; the run had to go around this" : ""}.*`;
+const findingText = (f: Finding, mask: Mask) => `**${sentence(agentText(f.title, mask))}** ${sentence(agentText(f.text, mask))} *${requestsOf(f.requests)}.*`;
 const sameFinding = (a: Finding, b: Finding) => a.title === b.title && a.text === b.text;
 
 /**
@@ -609,7 +630,7 @@ const sameFinding = (a: Finding, b: Finding) => a.title === b.title && a.text ==
  * unless the desk wrote the summary, which gives that reason in its place. A finding that explains the stop gives the
  * answer in its own words, so the stop's line gives only its status and type.
  */
-function stopText(stop: Stop, x: Exchange | undefined, mask: Mask, earlier: { request: number; finding: Finding }[], numbered: Map<number, Exchange>, summarized: boolean): string {
+function stopText(stop: Stop, x: Exchange | undefined, mask: Mask, earlier: { request: number; finding: Finding }[], summarized: boolean): string {
   if (!x) return `Request ${stop.request}: the record holds no such request.`;
   const where = `Request ${stop.request}, ${quoted(x.method)} ${quoted(mask(x.url), "code")},`;
   const at =
@@ -624,7 +645,7 @@ function stopText(stop: Stop, x: Exchange | undefined, mask: Mask, earlier: { re
     const before = earlier.find((e) => sameFinding(e.finding, stop.finding!));
     if (before) return `${at} The same finding as at request ${before.request} explains it.`;
     earlier.push({ request: stop.request, finding: stop.finding });
-    return `${at} ${findingText(stop.finding, mask, numbered)}`;
+    return `${at} ${findingText(stop.finding, mask)}`;
   }
   if (summarized) return at;
   const why = x.status === 402 && !x.paid ? unpaidText(x) : stop.why ? whySentence(stop.why, x) : null;
@@ -658,9 +679,9 @@ export function renderV2(record: Lines, payments: readonly PaymentLike[], part: 
   const parts: string[] = [];
   if (stopsShown) {
     const said: { request: number; finding: Finding }[] = [];
-    parts.push("## Where the run stopped", "", ...[...part.stops].sort(byRequest).flatMap((s) => [stopText(s, numbered.get(s.request), mask, said, numbered, part.check.summary === "desk"), ""]));
+    parts.push("## Where the run stopped", "", ...[...part.stops].sort(byRequest).flatMap((s) => [stopText(s, numbered.get(s.request), mask, said, part.check.summary === "desk"), ""]));
   }
-  if (part.findings.length) parts.push("## Findings", "", ...part.findings.map((f, i) => `${i + 1}. ${findingText(f, mask, numbered)}`), "");
+  if (part.findings.length) parts.push("## Findings", "", ...part.findings.map((f, i) => `${i + 1}. ${findingText(f, mask)}`), "");
   parts.push("## Requests, in order", "");
   const earlier = new Map<string, number>();
   if (exchanges.length) parts.push(...exchanges.map((x) => entry(x, paidAt.get(x.request!) ?? null, earlier, mask, stoppedAt.has(x.request!))));

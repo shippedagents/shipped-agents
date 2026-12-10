@@ -221,7 +221,7 @@ export function fallbackSummary(record: Lines, part: Pick<RunPart, "result" | "s
     const others = otherWays(at);
     const why = unpaidWhy(at);
     const reason = why ? whyClause(why, at) : null;
-    return `The run reached the paid call and did not pay it: ${call(at)} answered 402 asking ${offerName(tried(at)!)}${others ? `, with ${counted(others, "other way")} to pay` : ""}${reason ? `, and ${reason}` : ""}.`;
+    return `The run reached the paid call and did not pay it: ${call(at)} answered 402 asking ${offerName(tried(at)!, at)}${others ? `, with ${counted(others, "other way")} to pay` : ""}${reason ? `, and ${reason}` : ""}.`;
   }
   // Stopped anywhere else: what it reached, when partly, then where it stopped.
   const reached = part.result.reached === "partly" ? part.result.requests.flatMap((n) => (n === at?.request ? [] : (numbered.get(n) ?? []))) : [];
