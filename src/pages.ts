@@ -18,6 +18,7 @@ import { format } from "./policy.ts";
 import { identityAbi, readRegistry } from "./registry.ts";
 import type { RecordAction, SkillRecord } from "./skills/seat.ts";
 import type { AgentRow, Store } from "./store.ts";
+import { CONNECT_LINK, PRODUCT_NAV, RECORD_NAV, WORK_LINK, type NavLink } from "./nav.ts";
 
 const INSPECT_TTL = 60_000;
 const QUOTE_RETRY = 600_000;
@@ -140,6 +141,9 @@ body{margin:0;background:var(--paper);color:var(--ink);font:400 15.5px/1.6 var(-
 .site nav{display:flex;flex-wrap:wrap;gap:2px}
 .site nav a{display:inline-flex;align-items:center;height:36px;padding:0 10px;border-radius:999px;color:var(--ink-2);font-weight:500;text-decoration:none}
 .site nav a:hover{color:var(--ink);background:var(--paper-2)}
+.site .nav-gap{width:1px;align-self:stretch;margin:6px 4px;background:var(--line-strong)}
+.site .actions{margin-left:auto}
+.site .actions a.connect{color:var(--ink);border:1px solid currentColor}
 main{max-width:calc(var(--col) + 2 * var(--gutter));margin:0 auto;padding:48px var(--gutter) 72px}
 h1{margin:0 0 16px;font:300 clamp(38px,6vw,64px)/.98 var(--display);letter-spacing:-.03em;font-variation-settings:"opsz" 72;text-wrap:balance;overflow-wrap:break-word}
 h2{margin:56px 0 16px;padding-bottom:10px;border-bottom:1px solid var(--line-strong);font:300 32px/1.1 var(--display);letter-spacing:-.02em;font-variation-settings:"opsz" 72}
@@ -254,9 +258,14 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 /** The mark and wordmark the web app's header carries, linking to the desk's home. */
 export const LOCKUP = `<a class="sa-lockup" href="/" aria-label="Shipped Agents, home">${markSvg(26)}<span class="sa-word">Shipped</span><span class="sa-sub">Agents</span></a>`;
 
+const navLink = (l: NavLink) => `<a href="${escape(l.href)}">${escape(l.label)}</a>`;
+
+/** The web app's links, so a reader of the record can hire or open their own work from any page of it. */
+const HEADER_NAV = `<nav aria-label="Shipped Agents">${PRODUCT_NAV.map(navLink).join("")}<span class="nav-gap" aria-hidden="true"></span>${RECORD_NAV.map(navLink).join("")}</nav><nav class="actions" aria-label="Your work">${navLink(WORK_LINK)}<a class="connect" href="${escape(CONNECT_LINK.href)}">${escape(CONNECT_LINK.label)}</a></nav>`;
+
 /** The record's one stylesheet and frame: catalog, agent, product and numbers pages all use it. */
 export function layout(title: string, body: string) {
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${CSS}</style></head><body><header class="site">${LOCKUP}<nav aria-label="Shipped Agents"><a href="/agents">Agents</a><a href="/catalog">Catalog</a><a href="/numbers">Numbers</a></nav></header><main>${body}</main></body></html>`;
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(title)}</title><style>${CSS}</style></head><body><header class="site">${LOCKUP}${HEADER_NAV}</header><main>${body}</main></body></html>`;
 }
 
 /** A table whose cells are already HTML. Each cell carries its header for the narrow layout. */
