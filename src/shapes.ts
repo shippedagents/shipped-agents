@@ -111,7 +111,7 @@ export const seatViewSchema = z.strictObject({
   endedBy: nullable(z.enum(["expiry", "operator", "client"])),
   inbox: nullable(text),
   periods: z.array(z.strictObject({ taskId: text, engagementId: nullable(text), start: at, end: at, endedAt: nullable(at), fee: units, usage: units, paid: nullable(units), released: units, refunded: units })),
-  usage: nullable(z.strictObject({ model: usageCap, spend: usageCap, reached: nullable(z.enum(["model", "spend"])) })),
+  usage: nullable(z.strictObject({ model: usageCap, spend: usageCap, allSeats: nullable(usageCap).describe("Every seat this wallet holds together, each over its current month, against the cap across them its terms carry; null when none carries one."), reached: nullable(z.enum(["model", "spend", "allSeats"])) })),
   credit: units,
   notices: z.array(z.strictObject({ at, text })),
   next: nullable(text).describe("What to do next, when there is something to do."),
@@ -178,6 +178,7 @@ export const statementSchema = z.strictObject({
   bills: z.array(z.strictObject({ taskId: text, fee: units, usage: nullable(usageBillSchema), total: units })),
   unbilled: z.strictObject({ from: at, to: at, cost: units, charge: units }),
   credit: units,
+  allSeats: nullable(usageCap).describe("Every seat this wallet holds together now, each over its current month, against the cap across them its terms carry; null when none carries one."),
   topups: z.array(topupSchema),
   notices: z.array(z.strictObject({ at, text })),
 });

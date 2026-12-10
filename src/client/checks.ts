@@ -97,6 +97,8 @@ export interface Words {
   /** A workroom hire's files and a workroom job's acceptance checks: empty when it names none. */
   inputs: { name: string; size: number; sha256: string }[];
   checks: { command: string; timeoutSeconds: number }[];
+  /** A seat's caps on its month's usage, in USDG units; undefined for every other hire and for terms without them. */
+  caps?: { model: string; spend: string; allSeats: string | null };
 }
 
 /**
@@ -111,7 +113,7 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const parsed = privateTermsSchema.safeParse(part);
   if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [] };
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}) };
 }
 
 /**
@@ -207,6 +209,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
       if (bill.usage && request.agentId === undefined) fail("price", "A new seat's quote bills usage, which only a renewal carries. Nothing was signed.");
       const due = bill.usage ? units(bill.usage.due, "price", "The usage due") : 0n;
       if (units(bill.total, "price", "The seat's total") !== BigInt(published!) + due || price !== BigInt(bill.total)) fail("price", "The seat's price is not its fee plus the usage it bills. Nothing was signed.");
+      checkCaps(words.caps, request, facts, renewing);
     }
   }
 
@@ -251,6 +254,31 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   if (engagement.deadline !== BigInt(terms.validUntil)) fail("typed_data", "The signature's deadline is not the quote's. Nothing was signed.");
   if (terms.validUntil - now < MARGIN[request.product]) throw new QuoteExpired("quote_expired", terms.validUntil <= now ? "The quote has expired. Ask for a new one; nothing was signed or charged." : `The quote ends in under ${plural(Math.ceil(MARGIN[request.product] / 60), "minute")}, too soon to finish this step. Ask for a new one; nothing was signed or charged.`);
   return engagement;
+}
+
+/**
+ * A seat's caps, as its terms carry them: never above the desk's published caps, each the one asked for, and on a new
+ * seat the desk's where none was asked for. A renewal that asks for none keeps the seat's. Terms that carry no caps
+ * are refused only when caps were asked for: the desk would not hold the seat to them.
+ */
+function checkCaps(caps: { model: string; spend: string; allSeats: string | null } | undefined, request: QuoteInput, facts: Facts, renewing: boolean) {
+  const asked = request.product === "seat" ? request.caps : undefined;
+  const set = (kind: "model" | "spend" | "allSeats") => (asked?.[kind] === undefined ? null : usdgToUnits(asked[kind]!, `caps.${kind}`));
+  if (caps === undefined) {
+    if (set("model") !== null || set("spend") !== null || set("allSeats") !== null) fail("caps", "The quote carries none of the caps you set, so the desk would not hold the seat to them. Nothing was signed. Ask a desk that takes caps.");
+    return;
+  }
+  const published = { model: BigInt(facts.config.seats.modelCap), spend: BigInt(facts.config.seats.spendCap) };
+  for (const kind of ["model", "spend"] as const) {
+    const what = kind === "model" ? "model use" : "spending";
+    const value = units(caps[kind], "caps", `The cap on ${what}`);
+    if (value > published[kind]) fail("caps", `The quote caps the seat's ${what} at ${usdgText(value)} USDG a month, above the desk's published ${usdgText(published[kind])} USDG. Nothing was signed.`);
+    const want = set(kind) ?? (renewing ? null : published[kind]);
+    if (want !== null && value !== want) fail("caps", `You asked for ${what} capped at ${usdgText(want)} USDG a month and the quote says ${usdgText(value)} USDG. Nothing was signed.`);
+  }
+  const all = caps.allSeats === null ? null : units(caps.allSeats, "caps", "The cap across your seats");
+  const want = set("allSeats");
+  if (want !== null ? all !== want : !renewing && all !== null) fail("caps", want !== null ? `You asked for a cap of ${usdgText(want)} USDG across your seats and the quote ${all === null ? "sets none" : `says ${usdgText(all)} USDG`}. Nothing was signed.` : "The quote sets a cap across your seats, which you did not ask for. Nothing was signed.");
 }
 
 /** One x402 payment option, as the desk's 402 states it. */

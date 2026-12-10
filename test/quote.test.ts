@@ -4,7 +4,7 @@ import { keccak256, stringToBytes, type Address } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { priceFloor } from "../src/client/checks.ts";
-import { buildQuote, jobSuffix, messageFromJson, messageToJson, onChainJob, QuoteError, quoteRequest, termsOf } from "../src/quote.ts";
+import { buildQuote, jobSuffix, messageFromJson, messageToJson, onChainJob, QuoteError, quoteRequest, seatCaps, termsOf } from "../src/quote.ts";
 
 const config = loadConfig({ ...DEV_PRICES, SA_COUNCIL_READS_STEP_ONE: "1", SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" });
 const now = 1_800_000_000;
@@ -116,4 +116,32 @@ test("the agent's figure a build drew goes into the terms unchanged, and only a 
   assert.equal(buildQuote(job(), ctx).terms.figure, undefined, "a request that names none gets terms without one");
   for (const run of [quoteRequest.parse({ product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up from the docs and make a first paid call, noting every step.", figure }), quoteRequest.parse({ product: "seat", client, brief: "Each week, list the new x402 sellers on Base with their prices.", figure })]) assert.deepEqual(buildQuote(run, ctx).terms.figure, figure);
   for (const bad of [{ ...figure, seed: figure.seed.toUpperCase() }, { ...figure, version: 0 }, { ...figure, version: 1.5 }, { ...figure, extra: 1 }, { seed: "order-1", version: 31 }]) assert.throws(() => job({ figure: bad }), Error, JSON.stringify(bad));
+});
+
+test("a seat's caps go into its private part: the desk's unless the client asks for lower ones, never higher, and a renewal's carried over within the desk's", () => {
+  const seat = (over: Record<string, unknown> = {}) => quoteRequest.parse({ product: "seat", client, brief: "Answer our partner inbox and keep notes on every thread.", ...over });
+  const desk = { modelCap: config.seats.modelCap, spendCap: config.seats.spendCap };
+  const plain = buildQuote(seat(), ctx);
+  assert.deepEqual(plain.private.caps, { model: desk.modelCap.toString(), spend: desk.spendCap.toString(), allSeats: null });
+  assert.ok(!("caps" in plain.terms) && !plain.document.includes("allSeats"), "what a client budgets is not in the public terms");
+  assert.deepEqual(termsOf({ terms: plain.document, private: canonical(plain.private) }).caps, plain.private.caps);
+  const own = buildQuote(seat({ caps: { model: "12.5", allSeats: "200" } }), ctx);
+  assert.deepEqual(own.private.caps, { model: "12500000", spend: desk.spendCap.toString(), allSeats: "200000000" });
+  assert.equal(own.terms.private, keccak256(stringToBytes(canonical(own.private))), "the signature covers them through the private hash");
+  assert.equal(buildQuote(job(), ctx).private.caps, undefined, "a job carries none");
+  assert.throws(() => termsOf({ terms: buildQuote(job(), ctx).document, private: canonical({ ...buildQuote(job(), ctx).private, caps: own.private.caps }) }), /private part does not fit a job/);
+
+  for (const [caps, message] of [
+    [{ model: "50.000001" }, /at most 50 USDG a month/],
+    [{ spend: "51" }, /spending come to at most 50 USDG/],
+    [{ model: "0" }, /more than 0 USDG/],
+    [{ allSeats: "0.000000" }, /across your seats is more than 0 USDG/],
+  ] as const) {
+    assert.throws(() => buildQuote(seat({ caps }), ctx), (error: unknown) => error instanceof QuoteError && error.code === "bad_caps" && message.test(error.message), JSON.stringify(caps));
+  }
+  for (const caps of [{ model: "1.1234567" }, { model: "-1" }, { total: "5" }, { model: 5 }]) assert.equal(quoteRequest.safeParse({ product: "seat", client, brief: "Answer our partner inbox and keep notes on every thread.", caps }).success, false, JSON.stringify(caps));
+
+  const carried = { model: "10000000", spend: "60000000", allSeats: "90000000" };
+  assert.deepEqual(seatCaps(undefined, desk, carried), { model: "10000000", spend: desk.spendCap.toString(), allSeats: "90000000" }, "a carried cap above the desk's now is lowered to it");
+  assert.deepEqual(seatCaps({ spend: "2" }, desk, carried), { model: "10000000", spend: "2000000", allSeats: "90000000" }, "a renewal changes only the caps it names");
 });

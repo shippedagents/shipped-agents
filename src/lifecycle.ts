@@ -529,7 +529,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         endedBy: h.ended_by,
         inbox,
         periods,
-        usage: caps ? { model: { used: caps.model.used.toString(), cap: caps.model.cap.toString(), percent: caps.model.percent }, spend: { used: caps.spend.used.toString(), cap: caps.spend.cap.toString(), percent: caps.spend.percent }, reached: caps.reached } : null,
+        usage: caps ? { model: { used: caps.model.used.toString(), cap: caps.model.cap.toString(), percent: caps.model.percent }, spend: { used: caps.spend.used.toString(), cap: caps.spend.cap.toString(), percent: caps.spend.percent }, allSeats: caps.allSeats ? { used: caps.allSeats.used.toString(), cap: caps.allSeats.cap.toString(), percent: caps.allSeats.percent } : null, reached: caps.reached } : null,
         credit: usage.credit(h.id).toString(),
         notices: store.seats.notices(h.id).map((n) => ({ at: n.at, text: n.text })),
         next: h.state === "grace" && closed(h) ? `This seat was ended early and cannot be renewed. Take what you need from it before ${day(h.grace_until ?? h.ends_at)}, when its data is wiped.` : h.state === "grace" ? `Renew before ${day(h.grace_until ?? h.ends_at)} to keep this seat and its data.` : h.state === "active" && h.ends_at - at <= settings.renewWindow ? `This month ends on ${day(h.ends_at)}. Ask for a renewal quote with product "seat" and agentId ${h.agent_id}.` : null,

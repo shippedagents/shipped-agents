@@ -50,6 +50,17 @@ const agent = z
   .optional()
   .describe("The agent you choose, by its id, from GET /v1/agents: the desk quotes it if it is free for this product and refuses the quote with agent_unavailable otherwise. Left out, the desk picks one. Not with agentId, a renewal, which keeps its seat's agent.");
 
+const capAmount = z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, 'Give a cap in USDG as a decimal string, such as "20" or "12.5".');
+/** A seat client's own caps on what its usage may come to in a month, in USDG: never above the desk's. */
+const caps = z
+  .strictObject({
+    model: capAmount.optional().describe("The most this seat's model use may come to in a month, at most the desk's seats.modelCap."),
+    spend: capAmount.optional().describe("The most this seat's spending may come to in a month, at most the desk's seats.spendCap."),
+    allSeats: capAmount.optional().describe("The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month."),
+  })
+  .optional()
+  .describe("Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms carry the caps that apply, yours or the desk's, so your signature covers them. A renewal keeps the seat's caps unless it names new ones.");
+
 /** Terminal work on the client's files, in a workroom with no network: private to the parties, and offered only where the desk runs one. */
 const workroom = z
   .literal(true)
@@ -115,6 +126,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     /** Renews a seat the client already holds. */
     agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
     agent,
+    caps,
     figure,
   }),
 ], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
@@ -168,6 +180,12 @@ export interface Terms {
   bill?: TermsBill | null;
   /** A renewal: the engagement of the seat month it continues. */
   renews?: string | null;
+  /**
+   * A seat month's caps on usage, in USDG units, from the private part: the client's own, or the desk's where it set
+   * none. The desk holds the month to these and to its own caps, whichever is lower. Absent from seat terms quoted
+   * before they carried caps.
+   */
+  caps?: SeatCaps;
   /** A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded. Absent when it brings none. */
   uploads?: { name: string; hash: string }[];
   /** The picture of the order as the client's build drew it: its seed and the version it is pinned to. Absent when the request named none. */
@@ -180,6 +198,33 @@ export interface Terms {
   checks?: Check[];
   issuedAt: number;
   validUntil: number;
+}
+
+/** A seat month's caps on usage, in USDG units. `allSeats` is null when the client set no cap across its seats. */
+export interface SeatCaps {
+  model: string;
+  spend: string;
+  allSeats: string | null;
+}
+
+/**
+ * The caps a seat quote's terms carry: each the client asked for, or the one the seat it renews carried, or the
+ * desk's. A cap above the desk's is refused when asked for, and lowered to the desk's when carried over.
+ */
+export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; spendCap: bigint }, carried: SeatCaps | null = null): SeatCaps {
+  const ceiling = { model: desk.modelCap, spend: desk.spendCap };
+  const of = (kind: "model" | "spend" | "allSeats") => (asked?.[kind] === undefined ? null : usdgToUnits(asked[kind]!, `caps.${kind}`));
+  const cap = (kind: "model" | "spend") => {
+    const own = of(kind);
+    const what = kind === "model" ? "model use" : "spending";
+    if (own === 0n) throw new QuoteError("bad_caps", `A cap on ${what} is more than 0 USDG.`);
+    if (own !== null && own > ceiling[kind]) throw new QuoteError("bad_caps", `This desk lets a seat's ${what} come to at most ${usdg(ceiling[kind])} a month, so a cap of your own is at most that.`);
+    const before = carried ? BigInt(carried[kind]) : ceiling[kind];
+    return (own ?? (before < ceiling[kind] ? before : ceiling[kind])).toString();
+  };
+  const all = of("allSeats");
+  if (all === 0n) throw new QuoteError("bad_caps", "A cap across your seats is more than 0 USDG.");
+  return { model: cap("model"), spend: cap("spend"), allSeats: all !== null ? all.toString() : (carried?.allSeats ?? null) };
 }
 
 /** A file the client brings to a workroom: its name in /in, its size in bytes and its sha256. */
@@ -196,12 +241,12 @@ export interface Check {
 }
 
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
- * a run starts from (and so the site it may call), and a seat's own skills by name and hash. The salt keeps anyone from
- * finding the words by hashing guesses.
+ * a run starts from (and so the site it may call), a seat's own skills by name and hash, and a seat's caps on usage,
+ * which say what the client budgets. The salt keeps anyone from finding the words by hashing guesses.
  */
 export interface PrivateTerms {
   format: "shipped-agents/terms-private/v1";
@@ -215,6 +260,8 @@ export interface PrivateTerms {
   /** A workroom job's acceptance checks, with `evidence` beside them. Absent when it names none. */
   checks?: Check[];
   evidence?: typeof EVIDENCE;
+  /** A seat's caps on its month's usage. Absent from every other hire, and from seats quoted before them. */
+  caps?: SeatCaps;
 }
 
 /** The hash v2 terms carry of their private part. */
@@ -231,7 +278,7 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
   if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}) };
 }
 
 /**
@@ -346,7 +393,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -396,6 +443,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     uploads,
     ...(files ? { inputs: files.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}),
     ...(tests ? { checks: tests.map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })), evidence: EVIDENCE } : {}),
+    ...(request.product === "seat" ? { caps: seatCaps(request.caps, config.seats, ctx.caps ?? null) } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,

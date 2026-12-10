@@ -353,6 +353,12 @@ export function createClient(options: ClientOptions = {}) {
       const usage = (t as { bill?: TermsBill | null }).bill?.usage;
       lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
       if (usage) lines.push(`Of that, ${usdgText(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
+      if (words.caps) {
+        const { model, spend, allSeats } = words.caps;
+        const markup = f.config.seats.markupBps;
+        const across = allSeats ? `, and ${usdgText(BigInt(allSeats))} USDG across every seat this wallet holds` : "";
+        lines.push(`The seat's model use and spending are billed on your next renewal, at cost${markup ? ` plus the desk's ${markup / 100}% handling fee` : ""}. The terms cap them at ${usdgText(BigInt(model))} USDG and ${usdgText(BigInt(spend))} USDG a month${across}. At a cap the seat takes no new work until you top it up or its next month starts.`);
+      }
     }
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";

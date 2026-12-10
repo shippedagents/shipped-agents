@@ -271,8 +271,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const agent = agentFor(request);
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
     const own = seat ? seatFigure(agent.row.agent_id) : null;
+    const caps = seat ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
     try {
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, ...(own ? { figure: own } : {}) });
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, ...(own ? { figure: own } : {}) });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
@@ -283,14 +284,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
   }
 
-  /** The figure of the seat an agent works now, from its latest month's terms; null for a seat hired without one. */
-  function seatFigure(agentId: string): Terms["figure"] | null {
+  /** The terms of the latest month of the seat an agent works now, or null when nobody holds it. */
+  function latestTerms(agentId: string): Terms | null {
     const h = holdings.live(agentId);
     const last = h ? store.seats.periods(h.id).at(-1) : undefined;
     const task = last ? store.tasks.get(last.task_id) : undefined;
     const row = task ? store.quotes.get(task.quote_id) : undefined;
-    return row ? (termsOfRow(row).figure ?? null) : null;
+    return row ? termsOfRow(row) : null;
   }
+
+  /** The figure of the seat an agent works now, from its latest month's terms; null for a seat hired without one. */
+  const seatFigure = (agentId: string): Terms["figure"] | null => latestTerms(agentId)?.figure ?? null;
 
   /**
    * The quote, checked against the client's signature over its engagement. A quote that already has a task returns it
