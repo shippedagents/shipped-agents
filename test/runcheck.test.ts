@@ -85,12 +85,12 @@ test("R5: what a finding says of the 402 itself, held to that 402", () => {
 
 test("G1 and G2: a guess said as one, and only a guess marked as one", () => {
   assert.deepEqual(one({ text: "The Overview page probably gives the base URL https://api.acme.example for every route." }), ["G1"]);
-  assert.deepEqual(one({ guess: true, text: "A guess: the Overview page's base URL https://api.acme.example serves every route." }), ["G1"], "the title states as fact what the text calls a guess");
+  assert.deepEqual(one({ guess: true, text: "A guess: the Overview page's base URL https://api.acme.example serves every route." }), [], "a title stating what the record shows, the guess marked once in the text");
   assert.deepEqual(one({ guess: true, title: "A guess: the base URL serves every route", text: "A guess: the Overview page's base URL https://api.acme.example serves every route." }), []);
   assert.deepEqual(one({ guess: true }), ["G2"]);
 });
 
-test("G1: a title that marks its own guess, by opening with it or by a word that hedges, does not state it as fact", () => {
+test("G1 and G2: a guess marked once, in its title by opening with it or by a word that hedges, or in a sentence of its text", () => {
   const guessed = (title: string) => one({ guess: true, title, text: "This is a guess. The price the paid call returned equals the example on the Overview page, so it may never change." });
   for (const title of [
     "Guess: the paid price may be a fixed placeholder equal to the docs example",
@@ -102,8 +102,10 @@ test("G1: a title that marks its own guess, by opening with it or by a word that
     "The price is possibly the docs example",
     "The price appears to be fixed",
     "The price seems to be fixed",
-  ]) assert.ok(!guessed(title).includes("G1"), title);
-  assert.ok(guessed("The price is a fixed placeholder").includes("G1"), "a title that asserts with no marker still does");
+  ]) assert.deepEqual(guessed(title), [], title);
+  assert.deepEqual(guessed("The price matches the Overview page's example"), [], "the guess marked in the text alone: whether a title states the guess itself is the reading's to judge");
+  const titleOnly = one({ guess: true, title: "Guess: the price is a fixed placeholder", text: "The price the paid call returned equals the example on the Overview page https://api.acme.example." });
+  assert.deepEqual(titleOnly, [], "the guess marked in the title alone");
   assert.ok(one({ guess: true, title: 'The page says "may" twice', text: "The Overview page gives the base URL https://api.acme.example and says nothing more of it." }).includes("G2"), "a quoted word marks nothing");
 });
 
@@ -293,7 +295,7 @@ test("8: the rules and the report read a stop's time the same way", () => {
 
 test("9: a guess not marked as one is asked to be marked or left out, never to lose its hedge", () => {
   const [g] = holdToRecord(report({ findings: [finding({ text: "The Overview page probably gives the only base URL https://api.acme.example." })] }), record);
-  assert.equal(g!.text, 'Finding 1 hedges ("probably") and is not marked as a guess. Mark it as a guess in its title and its text, or leave it out.');
+  assert.equal(g!.text, 'Finding 1 hedges ("probably") and is not marked as a guess. Mark it as a guess once, by opening its title with "Guess:" or in one sentence of its text, or leave it out.');
 });
 
 test("a gap in the product's pages and a hedge the product itself makes are not the run's guess", () => {

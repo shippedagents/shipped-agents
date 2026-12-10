@@ -537,11 +537,12 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     const titleHedge = hedgeIn(f.title);
     const textHedge = textSentences.map(hedgeIn).find((h) => h !== null) ?? null;
     const hedge = titleHedge ?? textHedge;
-    // A title states a guess as fact only when nothing in its own words marks it as one.
+    // A guess is marked once, in its title or in a sentence of its text: a title may state as fact what the record
+    // shows while its text marks the inference drawn from it. Whether a title states the guess itself is the reading's.
     const titleMarked = titleHedge !== null || TITLE_GUESS.test(ownWords(f.title));
-    if (!f.guess && hedge) add1("G1", `Finding ${k} hedges ("${hedge}") and is not marked as a guess. Mark it as a guess in its title and its text, or leave it out.`, `It hedges ("${hedge}") and was not marked as a guess.`);
-    else if (f.guess && textHedge && !titleMarked) add1("G1", `Finding ${k}'s title states as fact what its text calls a guess. Mark it as a guess in both, or leave the guess out.`, "Its title states as fact what its text calls a guess.");
-    else if (f.guess && !textHedge && !titleMarked) add1("G2", `Finding ${k} is marked as a guess and reads as fact. Say in its title and its text that it is a guess, or leave it out.`, "It was marked as a guess and reads as fact.");
+    const once = 'Mark it as a guess once, by opening its title with "Guess:" or in one sentence of its text';
+    if (!f.guess && hedge) add1("G1", `Finding ${k} hedges ("${hedge}") and is not marked as a guess. ${once}, or leave it out.`, `It hedges ("${hedge}") and was not marked as a guess.`);
+    else if (f.guess && !textHedge && !titleMarked) add1("G2", `Finding ${k} is marked as a guess and reads as fact. ${once}, or leave it out.`, "It was marked as a guess and reads as fact.");
 
     // U1 to U4: what is the run's, not the product's; never a phrase the requests it cites hold. Each leaves out only
     // the sentence it is in.
