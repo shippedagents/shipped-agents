@@ -130,8 +130,8 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
     pay,
     deliver,
     postDelivered,
-    stop: () => {
-      d.stop();
+    stop: async () => {
+      await d.stop();
       rmSync(dir, { recursive: true, force: true });
       rmSync(d.config.dataDir, { recursive: true, force: true });
     },
