@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { DESK, fillJob, getQuote, heading, openStep, pickWallet, reviewAndSign, taskId } from "./web-flows.ts";
+import { DESK, fillJob, heading, openStep, pickWallet, reviewAndSign, taskId } from "./web-flows.ts";
 import { until } from "./desk-world.ts";
 import { launch, MISSING, webWorld, type WebWorld } from "./web-world.ts";
 
@@ -111,8 +111,8 @@ it("on a phone the wallet prompt opens in reach, and the task page fits after si
     const box = (await wallet.boundingBox())!;
     if (box.y < 0 || box.y + box.height > phone.height) found.push(`${at}: the wallet's button is outside the screen at ${Math.round(box.y)} px`);
     found.push(...(await measure(page, `${at} wallet prompt`)));
+    // Picking the wallet asks for the quote; the sign steps show once it is in.
     await pickWallet(page);
-    await getQuote(page).catch(() => undefined);
     await page.locator("#step-review-body .sign-steps").waitFor({ timeout: 20_000 });
     found.push(...(await measure(page, `${at} quote`)));
     await reviewAndSign(page);
