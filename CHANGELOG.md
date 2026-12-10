@@ -165,6 +165,15 @@ All notable changes to this project are recorded here. The format follows
   A job whose agent delivered and whose report could not be sent is tried again until its deadline, with the operator
   alerted (`delivery_stuck`) from the first miss, and only then given up, with a notice that says the work was finished
   and its report did not go out. An operator's `ops fail` leaves the amount to the same reading.
+- Model use is metered from whole token counts only. A count a response leaves out, such as the cache fields of a
+  compaction iteration, is 0, and a count the desk does not price is named once in the log. Any other count that is not
+  a whole number of zero or more ends the run with "The run stopped because the model service reported usage the desk
+  could not measure.", and the turn is charged a bound on what its request could read and write, which a seat's holder
+  is not billed for. A checkpoint whose counts are not whole numbers stops the run before the model is asked again, with
+  "The run stopped because the desk could not read its own record of what the run had used." An id that adds a date to a
+  listed model is priced as that model; any other model the price table does not list is charged the table's highest
+  price for each kind of token and named once in the log. A run's token limits and the sweep's and the panel's budgets
+  treat a count that is not a finite number as past them.
 - A job opens with nothing locked. The client funds the price by the fund-by time in the terms, and the agent posts
   its bond once it can start the work. If nobody rules, the client gets its whole price back and the agent its bond,
   less Shipped's fee on it. A job nobody funds holds nothing.
