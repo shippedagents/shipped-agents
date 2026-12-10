@@ -178,25 +178,60 @@ const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The requests a sentence names: by path or address, or a page by its name followed by "page" or quoted. */
 function namedIn(sentence: string, xs: readonly Exchange[]): Exchange[] {
-  return xs.filter((x) => {
-    const path = safeDecode(new URL(x.url, "https://x.invalid").pathname);
-    if (path.length > 1 && new RegExp(`(?<![\\w/])${escaped(path)}(?![\\w/-])`).test(sentence)) return true;
-    // A path's last segment names its request when it reads as a name, not a word ("openapi.json", "price-feed"), or is
-    // written as a path ("/plain"); never inside a URL.
-    const last = path.split("/").filter(Boolean).at(-1);
-    const bare = sentence.replace(URLS, " ");
-    if (last && last.length >= 3 && (/[._-]/.test(last) ? new RegExp(`(?<![\\w/-])${escaped(last)}(?![\\w-])`, "i") : new RegExp(`(?<![\\w/])/${escaped(last)}(?![\\w/-])`, "i")).test(bare)) return true;
-    // A page's title names it anywhere, unless the title is a common word ("API", "Docs"): then only before "page" or
-    // in quotes, so "the API then returned" names no page.
-    const name = pageName(x);
-    if (name === null || name.length < 2) return false;
-    const title = escaped(name);
-    return new RegExp(GENERIC_TITLE.test(name) ? `(?<![\\w-])${title}\\s+(?:page|pages|guide)\\b|"${title}"` : `(?<![\\w-])${title}(?![\\w-])`, "i").test(sentence);
+  return namedAt(sentence, xs).map((n) => n.x);
+}
+
+/** The requests a sentence names, each with where it is first named. */
+function namedAt(sentence: string, xs: readonly Exchange[]): { x: Exchange; at: number }[] {
+  return xs.flatMap((x) => {
+    const at = nameIndex(sentence, x);
+    return at === -1 ? [] : [{ x, at }];
   });
+}
+
+/** Where a sentence first names a request, or -1. */
+function nameIndex(sentence: string, x: Exchange): number {
+  const byUrl = sentence.indexOf(x.url.split("?")[0]!);
+  if (/^https?:/.test(x.url) && byUrl !== -1) return byUrl;
+  const path = safeDecode(new URL(x.url, "https://x.invalid").pathname);
+  const byPath = path.length > 1 ? sentence.search(new RegExp(`(?<![\\w/])${escaped(path)}(?![\\w/-])`)) : -1;
+  if (byPath !== -1) return byPath;
+  // A path's last segment names its request when it reads as a name, not a word ("openapi.json", "price-feed"), or is
+  // written as a path ("/plain"); never inside a URL.
+  const last = path.split("/").filter(Boolean).at(-1);
+  const segment = last && last.length >= 3 ? (/[._-]/.test(last) ? new RegExp(`(?<![\\w/-])${escaped(last)}(?![\\w-])`, "i") : new RegExp(`(?<![\\w/])/${escaped(last)}(?![\\w/-])`, "i")) : null;
+  const bySegment = segment ? sentence.replace(URLS, (url) => " ".repeat(url.length)).search(segment) : -1;
+  if (bySegment !== -1) return bySegment;
+  // A page's title names it anywhere, unless the title is a common word ("API", "Docs"): then only before "page" or
+  // in quotes, so "the API then returned" names no page.
+  // A page's heading in quotes names it too: "All four checks in "Verify us" matched".
+  const headings = isHtml(x) ? [...(x.body ?? "").matchAll(/<h[1-3][^>]*>([\s\S]*?)<\/h[1-3]>/gi)].map((m) => flat(decode(m[1]!.replace(/<[^>]+>/g, " ")))).filter((h) => h.length >= 3) : [];
+  const byHeading = headings.map((h) => sentence.search(new RegExp(`["\u201c]${escaped(h)}["\u201d]`, "i"))).filter((i) => i !== -1);
+  if (byHeading.length) return Math.min(...byHeading);
+  const name = pageName(x);
+  if (name === null || name.length < 2) return -1;
+  const title = escaped(name);
+  return sentence.search(new RegExp(GENERIC_TITLE.test(name) ? `(?<![\\w-])${title}\\s+(?:page|pages|guide)\\b|"${title}"` : `(?<![\\w-])${title}(?![\\w-])`, "i"));
+}
+
+/** The clause of a sentence a position is in: between commas, semicolons, "but", "while" and "whereas". */
+function clauseAround(sentence: string, at: number): { start: number; end: number } {
+  let start = 0;
+  let end = sentence.length;
+  for (const m of sentence.matchAll(/[;,]|\b(?:but|while|whereas)\b/gi)) {
+    if (m.index! + m[0].length <= at) start = m.index! + m[0].length;
+    else if (m.index! >= at) {
+      end = m.index!;
+      break;
+    }
+  }
+  return { start, end };
 }
 
 const GENERIC_TITLE = /^(?:api|docs?|documentation|home|index|reference|guide|overview|start|pricing|help)$/i;
 const isHtml = (x: Exchange) => /html/i.test(x.contentType ?? "");
+/** What a page does when a quote is its words. */
+const SAYING = /\b(?:says?|said|lists?|gives?|documents?|promises?|states?|shows?|reads|writes?|names?)\b/gi;
 /** A sentence that sets a page against an answer. */
 const CONTRASTS = /\b(?:but|while|whereas|instead)\b/i;
 /** A clause that gives a page as the one saying what follows: "the Quickstart says", "the docs promise". */
@@ -224,7 +259,7 @@ function quotesIn(sentences: readonly string[]): { text: string; sentence: strin
  * its sentence names, else to them all), a URL, a status (held to the statuses they answered with), an amount in a token
  * or in dollars, a network, a chain id, an address or a hash. `skip` passes over the sentences another rule holds.
  */
-function unbackedIn(sentences: readonly string[], own: string, xs: readonly Exchange[], skip: (sentence: string) => boolean = () => false): string[] {
+function unbackedIn(sentences: readonly string[], own: string, xs: readonly Exchange[], skip: (q: { text: string; sentence: string }) => boolean = () => false): string[] {
   const e = evidenceOf(xs);
   const folded = fold(e.bytes);
   const numbers = numbersIn(e.bytes);
@@ -232,12 +267,33 @@ function unbackedIn(sentences: readonly string[], own: string, xs: readonly Exch
   const amount = (n: string) => numbers.has(canonical(n)) || numbers.has(parseUnits(n, 6).toString());
   const out: string[] = [];
   for (const q of quotesIn(sentences)) {
-    if (skip(q.sentence)) continue;
-    // A quote is held to the request its sentence names. A sentence that says something is missing holds it to every
-    // cited request, not to the page said to lack it; one that names more than one, or sets a page against an answer,
-    // to all it names and every cited answer that is not a page.
-    const named = namedIn(q.sentence, xs);
-    const where = evidenceOf(!named.length || ABSENCE.test(ownWords(q.sentence)) ? xs : named.length > 1 || CONTRASTS.test(q.sentence) ? [...new Set([...named, ...xs.filter((x) => !isHtml(x))])] : named);
+    if (skip(q)) continue;
+    // A quote is held to the request named nearest before it in its clause. One that something is said to be missing
+    // from (an absence word before it in its clause) is held to every cited request, not to the page said to lack it.
+    // A quote with no request named in its clause is held to what the sentence names: when it names more than one, or
+    // sets a page against an answer, to all it names and every cited answer that is not a page.
+    const at = Math.max(0, q.sentence.indexOf(q.text));
+    const clause = clauseAround(q.sentence, at);
+    // A request named inside the quote itself is what the quote says, not who says it.
+    const named = namedAt(q.sentence, xs).filter((n) => n.at < at || n.at >= at + q.text.length);
+    // The page that says it: named before the clause's last "says", "lists", "gives" and the like ahead of the quote,
+    // else named nearest before the quote ("llms.txt says /api/search will "…"" is llms.txt's).
+    const verbs = [...q.sentence.slice(clause.start, at).matchAll(SAYING)].map((m) => clause.start + m.index!);
+    const upTo = verbs.length ? verbs.at(-1)! : at;
+    const before = named.filter((n) => n.at >= clause.start && n.at < upTo);
+    const nearest = before.length ? Math.max(...before.map((n) => n.at)) : -1;
+    const leading = ownWords(q.sentence.slice(clause.start, at));
+    const trailing = ownWords(q.sentence.slice(at + q.text.length, clause.end)).replace(/^[`"\u201d\s]+/, "");
+    // Or a relative clause after the term says so ("`at`, which the API page does not document"), for every place the
+    // same term is quoted in the sentence.
+    const relative = [...q.sentence.matchAll(new RegExp(`${escaped(q.text)}[^.;]{0,60}?\\b(?:which|that)\\b([^;.]*)`, "g"))].some((m) => ABSENCE.test(m[1]!));
+    const absent = relative || ABSENCE.test(leading) || (/\b(?:leaves?|left)(?:\s+\S+){0,2}\s*$/i.test(leading) && /^(?:\S+\s+){0,2}out\b/i.test(trailing));
+    const whole = named.map((n) => n.x);
+    // A quote that is itself a request's path or address ("`/docs/quickstart`") is backed by that request too.
+    const itself = namedAt(q.text, xs).map((n) => n.x);
+    // A quote given as said by something the clause does not name ("It says", "the docs give") is held to them all.
+    const unnamedSayer = verbs.length > 0 && before.length === 0;
+    const where = evidenceOf(absent || unnamedSayer || !whole.length ? xs : [...new Set([...itself, ...(nearest !== -1 ? before.filter((n) => n.at === nearest).map((n) => n.x) : [...whole, ...xs.filter((x) => !isHtml(x))])])]);
     const held = fold(where.bytes).includes(fold(q.text)) || fold(where.bytes).includes(fold(safeDecode(q.text)));
     if (!held && !(SAYS_WHOSE.test(q.sentence) && fold(where.quoted).includes(fold(q.text)))) out.push(q.text);
   }
@@ -374,13 +430,27 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
 
     // F1 and R5: what it says the product's bytes hold, and what it says of the 402 itself.
     const of402 = cited.filter((x) => x.challenge || x.status === 402);
-    const about402 = (sentence: string) => /(?<![\w-])x?402(?![\w-])/i.test(ownWords(sentence)) && of402.length > 0;
-    const others = fold(cited.filter((x) => !of402.includes(x)).map(bytesOf).join("\n"));
+    // A quote is the 402's when what is named nearest before it in its clause is the 402 (the word, or a request that
+    // answered one), unless the sentence also names another cited request that holds it; else it is a page's, for F1.
+    const others = cited.filter((x) => !of402.includes(x));
+    const the402s = (q: { text: string; sentence: string }) => {
+      if (!of402.length) return false;
+      const at = Math.max(0, q.sentence.indexOf(q.text));
+      const clause = clauseAround(q.sentence, at);
+      const plain = q.sentence.replace(/`[^`]*`|"[^"\n]*"|\u201c[^\u201d\n]*\u201d/g, (m) => " ".repeat(m.length));
+      // Only what comes before the clause's last "says", "documents" and the like ahead of the quote says it.
+      const verbs = [...plain.slice(clause.start, at).matchAll(SAYING)].map((m) => clause.start + m.index!);
+      const upTo = verbs.length ? verbs.at(-1)! : at;
+      const mentions = [...[...plain.matchAll(/(?<![\w-])x?402(?![\w-])/gi)].map((m) => ({ at: m.index!, is402: true })), ...namedAt(plain, cited).map((n) => ({ at: n.at, is402: of402.includes(n.x) }))].filter((m) => m.at >= clause.start && m.at < upTo);
+      const nearest = mentions.sort((a, b) => b.at - a.at)[0];
+      if (!nearest?.is402) return false;
+      return !fold(namedIn(q.sentence, others).map(bytesOf).join("\n")).includes(fold(q.text));
+    };
     for (const q of quotesIn(sentences)) {
-      if (!about402(q.sentence) || others.includes(fold(q.text))) continue;
+      if (!the402s(q)) continue;
       if (!fold(of402.map((x) => `${bytesOf(x)}\n${quotedOnly(x)}`).join("\n")).includes(fold(q.text))) add1("R5", `Finding ${k} says "${q.text.slice(0, 120)}" of the 402; request ${of402[0]!.request}'s 402 does not say it.`, `It says "${q.text.slice(0, 120)}" of the 402, which the 402 does not say.`);
     }
-    for (const what of unbackedIn(sentences, own, cited, about402)) add1("F1", `Finding ${k} quotes "${what.slice(0, 120)}", which ${list} ${f.requests.length === 1 ? "does" : "do"} not say.`, `It gives "${what.slice(0, 120)}", which the requests it cites do not hold.`);
+    for (const what of unbackedIn(sentences, own, cited, the402s)) add1("F1", `Finding ${k} quotes "${what.slice(0, 120)}", which ${list} ${f.requests.length === 1 ? "does" : "do"} not say.`, `It gives "${what.slice(0, 120)}", which the requests it cites do not hold.`);
 
     // F2: a path written bare.
     const paths = new Set(cited.map((x) => safeDecode(new URL(x.url, "https://x.invalid").pathname)));
@@ -462,14 +532,19 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
       }
     });
     const statuses = new Set(cited.flatMap(answeredWith));
-    for (const m of own.matchAll(COUNT)) {
-      const said = NUMBER_WORDS[m[1]!.toLowerCase()] ?? Number(m[1]);
-      const name = m[2]!.toLowerCase();
-      const before = own[m.index! - 1] ?? " ";
-      if (before === "." || before === "$" || statuses.has(said) || TIME_UNITS.test(name)) continue;
-      const counts = answers.map(({ x, json }) => ({ x, n: countOf(json, name) })).filter((c) => c.n !== null);
-      if (!counts.length || counts.some((c) => c.n === said)) continue;
-      add1("C1", `Finding ${k} counts ${m[1]} ${name}; the answer to request ${counts[0]!.x.request} has ${counts[0]!.n}.`, `It counts ${m[1]} ${name}, where the answer it cites has ${counts[0]!.n}.`);
+    for (const u of units) {
+      const ownUnit = ownWords(u.text);
+      // A count is held to the answers of the request its sentence names, when it names one of them.
+      const scoped = answers.filter((a) => namedIn(u.text, [a.x]).length > 0);
+      for (const m of ownUnit.matchAll(COUNT)) {
+        const said = NUMBER_WORDS[m[1]!.toLowerCase()] ?? Number(m[1]);
+        const name = m[2]!.toLowerCase();
+        const before = ownUnit[m.index! - 1] ?? " ";
+        if (before === "." || before === "$" || statuses.has(said) || TIME_UNITS.test(name)) continue;
+        const counts = (scoped.length ? scoped : answers).map(({ x, json }) => ({ x, n: countOf(json, name) })).filter((c) => c.n !== null);
+        if (!counts.length || counts.some((c) => c.n === said)) continue;
+        add1("C1", `Finding ${k} counts ${m[1]} ${name}; the answer to request ${counts[0]!.x.request} has ${counts[0]!.n}.`, `It counts ${m[1]} ${name}, where the answer it cites has ${counts[0]!.n}.`);
+      }
     }
 
     // One sentence at a time: U5, L1, P1 and P3 each leave out only the sentence they are about.
