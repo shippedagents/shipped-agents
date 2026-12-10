@@ -3,7 +3,7 @@ import { Hono, type Context } from "hono";
 import { getAddress, keccak256, stringToBytes, type Address, type PublicClient } from "viem";
 import { z } from "zod";
 import { hashJson } from "@shippedcalls/sdk";
-import { holderOf, verifier } from "./access.ts";
+import { holderOf, READ_WINDOW, verifier } from "./access.ts";
 import type { Config } from "./config.ts";
 import { wakeBrief, type Mail, type Wake } from "./email.ts";
 import { DeskError } from "./errors.ts";
@@ -14,12 +14,14 @@ import { plural } from "./plural.ts";
 import { seatBill } from "./quote.ts";
 import type { Holding } from "./runs.ts";
 import { HttpError, signatures, signedKey } from "./skills/signed.ts";
-import { SESSION_HEADER, SESSION_HOURS, seatSessions } from "./sessions.ts";
-import { seatMessage, sessionMessage } from "./signing.ts";
+import { CLIENT_SESSION_HEADER, clientSessions, SESSION_HEADER, SESSION_HOURS, seatSessions } from "./sessions.ts";
+import { clientSessionMessage, endClientSessionsMessage, seatMessage, sessionMessage } from "./signing.ts";
 import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
 
 const FRESH = 600;
+/** The latest messages of each seat a session lists. */
+const RECENT = 3;
 
 export { seatMessage };
 
@@ -32,7 +34,14 @@ const unitsField = z.string().regex(/^\d{1,18}$/, "Give an amount in USDG units,
 export const seatMessageBody = z.strictObject({ text: z.string().min(1).max(10_000, "A message is at most 10,000 characters."), at, signature });
 export const signedOnly = z.strictObject({ at, signature });
 /** Opening a read session: the signed time, a nonce of 16 to 64 letters, digits, - or _, and the signature over both. */
-export const sessionBody = z.strictObject({ at, nonce: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/, "Send a nonce of 16 to 64 letters, digits, - or _."), signature });
+const nonce = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/, "Send a nonce of 16 to 64 letters, digits, - or _.");
+export const sessionBody = z.strictObject({ at, nonce, signature });
+const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "Give the wallet as 0x and 40 hex characters.");
+/** Opening a session over a wallet's seats: the wallet, the hours it asks for, the signed time, a nonce and the signature over them. */
+export const clientSessionBody = z.strictObject({ wallet, hours: z.number().int().min(1, `A session lasts 1 to ${SESSION_HOURS} hours.`).max(SESSION_HOURS, `A session lasts 1 to ${SESSION_HOURS} hours.`), at, nonce, signature });
+export const endSessionsBody = z.strictObject({ wallet, at, signature });
+/** A message sent on a session: the text, and a key of your own that makes a retried send the same message. */
+export const sessionMessageBody = z.strictObject({ text: seatMessageBody.shape.text, key: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, "Give the key as 8 to 64 letters, digits, - or _.").optional() });
 export const contactsBody = z.strictObject({
   addresses: z.array(z.string().max(254).regex(/^[^\s@<>]+@[a-z0-9.-]+\.[a-z]{2,}$/i, "Give each as an email address.")).min(1).max(50, "Add at most 50 contacts at a time."),
   at,
@@ -159,6 +168,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
   const signed = signatures(db, { verify: verifier(reads), now });
   const sessions = seatSessions(db, now);
+  const clients = clientSessions(db, now);
   const SCHEDULES = config.seats.schedules;
   /** The least gap between a schedule's times, in words. Times are whole minutes, so the setting rounds up to one. */
   const apart = () => {
@@ -311,6 +321,12 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   /** The holding a read is for, on the holder's read proof, or on a read session where `session` allows one. */
   const reader = async (c: Context, agentId: string, { session = false } = {}) => {
     const h = holding(agentId);
+    const over = c.req.header(CLIENT_SESSION_HEADER);
+    if (over) {
+      if (!session) throw new DeskError(401, "signature_required", "A session reads the seat's lists. A note's text and the notebook export each take a read proof signed for them.");
+      held(clients.check(over).wallet, h);
+      return h;
+    }
     const token = c.req.header(SESSION_HEADER);
     if (token) {
       if (!session) throw new DeskError(401, "signature_required", "A read session reads the seat's lists. A note's text and the notebook export each take a read proof signed for them.");
@@ -319,6 +335,10 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     }
     await holderOf(reads, { agentId, desk: config.publicUrl, holder: getAddress(h.client as Address), headers: c.req.raw.headers, query: c.req.query(), now: now() });
     return h;
+  };
+  /** A session's wallet acts on a seat only while it holds it. */
+  const held = (wallet: string, h: HoldingRow) => {
+    if (wallet !== h.client) throw new DeskError(403, "not_the_holder", "This session's wallet does not hold this seat.");
   };
   const parse = <T>(schema: z.ZodType<T>, value: unknown, shape: string): T => {
     const parsed = schema.safeParse(value);
@@ -363,6 +383,16 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       return c.json({ ended: sessions.endAll(h) });
     });
 
+    // Every seat a session's wallet holds, active or in grace, each with its month, use and latest messages.
+    app.get("/", (c) => {
+      const over = c.req.header(CLIENT_SESSION_HEADER);
+      if (!over) throw new DeskError(401, "signature_required", `List your seats on a session: open one with POST ${config.publicUrl}/v1/sessions, then send it in X-Client-Session.`);
+      const { wallet, expiresAt } = clients.check(over);
+      const mine = store.seats.inState("active", "grace").filter((h) => h.client === wallet);
+      const seats = mine.map((h) => ({ seat: holdings.view(h, inboxOf(h)), messages: store.tasks.page({ parents: parentsOf(h), limit: RECENT }).map(messageView) }));
+      return c.json({ wallet: getAddress(wallet as Address), expiresAt, seats }, 200, { "cache-control": "private, no-store" });
+    });
+
     app.get("/:agentId", async (c) => {
       const h = await reader(c, c.req.param("agentId"), { session: true });
       return c.json(holdings.view(h, inboxOf(h)));
@@ -370,6 +400,21 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
     app.post("/:agentId/messages", async (c) => {
       const agentId = c.req.param("agentId");
+      const over = c.req.header(CLIENT_SESSION_HEADER);
+      if (over) {
+        const body = parse(sessionMessageBody, await bodyOf(c), "{ text } and an optional key, with the session in X-Client-Session");
+        const { wallet } = clients.check(over);
+        // Another wallet's seat refuses the session before saying anything of its month.
+        held(wallet, holding(agentId));
+        const { holding: h, period } = current(agentId);
+        // A key of the client's own makes a retried send the same message; without one, each send is a message of its own.
+        const key = `msg:session:${wallet}:${agentId}:${body.key ?? randomUUID()}`;
+        const sent = store.tasks.forQuote(key);
+        if (sent) return c.json({ error: "replayed", detail: `A message with that key was already sent. Follow it at ${config.publicUrl}/v1/seats/${agentId}/messages/${sent.id}.`, taskId: sent.id }, 409);
+        const warnings = admit(h, period);
+        const { taskId } = enqueue(h, period, key, body.text);
+        return c.json({ taskId, status: `${config.publicUrl}/v1/seats/${agentId}/messages/${taskId}`, warnings }, 202);
+      }
       const body = parse(seatMessageBody, await bodyOf(c), "{ text, at, signature }");
       const { holding: h, period } = current(agentId);
       if (Math.abs(now() - body.at) > FRESH) throw new DeskError(401, "stale", "The signed time is more than ten minutes off. Sign again with the current time.");
@@ -524,6 +569,44 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     return app;
   }
 
+  /** A session over every seat one wallet holds: opened with one signature, ended by its token or by another signature. */
+  function sessionRoutes() {
+    const app = new Hono();
+    const check = async (address: Address, message: string, body: { at: number; signature: string }) => {
+      if (Math.abs(now() - body.at) > READ_WINDOW) throw new DeskError(401, "stale", "The signed time is more than five minutes off. Sign again with the current time.");
+      try {
+        await signed.check(address, message, body.at, body.signature);
+      } catch (error) {
+        if (error instanceof HttpError) throw new DeskError(error.status, error.code, error.message);
+        throw error;
+      }
+    };
+
+    app.post("/", async (c) => {
+      const body = parse(clientSessionBody, await bodyOf(c), "{ wallet, hours, at, nonce, signature }");
+      const wallet = getAddress(body.wallet);
+      await check(wallet, clientSessionMessage(wallet, config.publicUrl, body.hours, body.at, body.nonce), body);
+      if (!store.seats.inState("active", "grace").some((h) => h.client === wallet.toLowerCase())) throw new DeskError(404, "no_seat", "This wallet holds no seat on this desk, so a session would read nothing.");
+      const opened = clients.open(wallet, body.hours, body.at);
+      return c.json({ ...opened, wallet, hours: body.hours }, 201);
+    });
+
+    app.post("/end", (c) => {
+      const token = c.req.header(CLIENT_SESSION_HEADER);
+      if (!token) throw new DeskError(400, "bad_request", `Send the session to end in the ${CLIENT_SESSION_HEADER} header.`);
+      return c.json({ ended: clients.end(token) });
+    });
+
+    app.post("/end-all", async (c) => {
+      const body = parse(endSessionsBody, await bodyOf(c), "{ wallet, at, signature }");
+      const wallet = getAddress(body.wallet);
+      await check(wallet, endClientSessionsMessage(wallet, config.publicUrl, body.at), body);
+      return c.json({ ended: clients.endAll(wallet) });
+    });
+
+    return app;
+  }
+
   /** The seat's usage by month, its bills, what is not billed yet, and its credit. */
   function statement(h: HoldingRow) {
     const at = now();
@@ -564,6 +647,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
   return {
     routes,
+    sessionRoutes,
     statement,
     reader,
     fire,

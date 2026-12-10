@@ -61,3 +61,53 @@ export function seatSessions(db: DatabaseSync, now: () => number) {
 }
 
 export type SeatSessions = ReturnType<typeof seatSessions>;
+
+export const CLIENT_SESSION_HEADER = "x-client-session";
+
+/**
+ * Sessions over every seat one wallet holds, opened with one signature for 1 to SESSION_HOURS hours. The desk keeps
+ * only a hash of each token, with the wallet it was opened for. A session reads the lists of each seat that wallet
+ * holds when it is used, and sends messages to them; it holds no seat itself, so a seat that changes hands drops out
+ * of it at once. It never pays, renews, schedules, adds contacts or skills, reads a note's text or a secret, or
+ * deletes anything: each of those keeps its own signature. Opening an eleventh for a wallet ends the oldest.
+ */
+export function clientSessions(db: DatabaseSync, now: () => number) {
+  db.exec(`
+    create table if not exists client_sessions (
+      hash text primary key, wallet text not null, hours integer not null, created_at integer not null,
+      expires_at integer not null, ended_at integer
+    );
+    create index if not exists client_sessions_wallet on client_sessions(wallet, created_at);
+  `);
+  type Row = { hash: string; wallet: string; expires_at: number; ended_at: number | null };
+  const live = db.prepare("select hash from client_sessions where wallet = ? and ended_at is null and expires_at > ? order by created_at desc, rowid desc");
+  const end = db.prepare("update client_sessions set ended_at = ? where hash = ? and ended_at is null");
+
+  return {
+    /** `signedAt` is the time the wallet signed: the session lasts `hours` from then, never from when it opens. */
+    open(wallet: string, hours: number, signedAt: number): { token: string; expiresAt: number } {
+      const at = now();
+      db.prepare("delete from client_sessions where expires_at < ? or ended_at < ?").run(at - 86_400, at - 86_400);
+      const token = `cs_${randomBytes(32).toString("base64url")}`;
+      const expiresAt = Math.min(signedAt, at) + hours * 3600;
+      db.prepare("insert into client_sessions (hash, wallet, hours, created_at, expires_at, ended_at) values (?, ?, ?, ?, ?, null)").run(digest(token), wallet.toLowerCase(), hours, at, expiresAt);
+      for (const old of (live.all(wallet.toLowerCase(), at) as { hash: string }[]).slice(MAX_SESSIONS)) end.run(at, old.hash);
+      return { token, expiresAt };
+    },
+
+    /** The wallet a session acts for, in lowercase, and when it ends; or a refusal that says why it does not. */
+    check(token: string): { wallet: string; expiresAt: number } {
+      const row = db.prepare("select * from client_sessions where hash = ?").get(digest(token)) as Row | undefined;
+      if (!row) throw new DeskError(401, "session_unknown", "This desk opened no session with that token. Open a new one with one signature.");
+      if (row.ended_at !== null) throw new DeskError(401, "session_ended", "This session was ended. Open a new one with one signature.");
+      if (row.expires_at <= now()) throw new DeskError(401, "session_expired", "This session has run its hours. Open a new one with one signature.");
+      return { wallet: row.wallet, expiresAt: row.expires_at };
+    },
+
+    end: (token: string) => Number(end.run(now(), digest(token)).changes) === 1,
+
+    endAll: (wallet: string) => Number(db.prepare("update client_sessions set ended_at = ? where wallet = ? and ended_at is null").run(now(), wallet.toLowerCase()).changes),
+  };
+}
+
+export type ClientSessions = ReturnType<typeof clientSessions>;

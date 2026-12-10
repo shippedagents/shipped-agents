@@ -133,6 +133,13 @@ export const messageSchema = z.strictObject({
   result: nullable(z.strictObject({ summary: text, body: text, stuck: z.array(text), payments: z.array(z.unknown()) })),
   report: nullable(text).describe("The attested report. It needs the client's read signature."),
 });
+
+export const seatListSchema = z.strictObject({
+  wallet: text,
+  expiresAt: at.describe("When the session these were read on ends."),
+  seats: z.array(z.strictObject({ seat: seatViewSchema, messages: z.array(messageSchema).describe("The seat's three latest messages, newest first.") })),
+});
+
 export const messagesSchema = z.strictObject({ messages: z.array(messageSchema), next: nullable(text).describe("Pass as before for the next page.") });
 export const contactsSchema = z.strictObject({ contacts: z.array(z.strictObject({ address: text, source: z.enum(["client", "named", "sent", "wrote"]).describe("client: you added it; named: it was in one of your messages; sent: the seat wrote to it; wrote: it wrote first and is not yet allowed to wake the seat."), at })) });
 

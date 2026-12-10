@@ -37,6 +37,14 @@ export const SESSION_HOURS = 8;
  * The nonce makes every opening its own message, so each is taken once.
  */
 export const sessionMessage = (agentId: string, desk: string, hours: number, at: number, nonce: string) => `Shipped Agents\nRead seat ${agentId} for ${hours} hours\nDesk ${desk}\nAt ${at}\nNonce ${nonce}`;
+/**
+ * Opens a session over every seat `wallet` holds on a desk: their lists read, and messages sent to them, without a
+ * signature each, for `hours` hours from the signed time. It names what it allows, so a wallet never signs it unawares,
+ * and the nonce makes every opening its own message.
+ */
+export const clientSessionMessage = (wallet: string, desk: string, hours: number, at: number, nonce: string) => `Shipped Agents\nRead and send messages to the seats of ${wallet} for ${hours === 1 ? "1 hour" : `${hours} hours`}\nDesk ${desk}\nAt ${at}\nNonce ${nonce}`;
+/** Ends every session open over the seats `wallet` holds on a desk, wherever it was opened. */
+export const endClientSessionsMessage = (wallet: string, desk: string, at: number) => `Shipped Agents\nEnd the sessions over the seats of ${wallet}\nDesk ${desk}\nAt ${at}`;
 /** An action on a seat: the seat, the desk, the unix time, and a hash of what the action asks for. */
 export const seatMessage = (agentId: string, desk: string, at: number, contentHash: string) => `Shipped Agents seat ${agentId}\nDesk ${desk}\n${at}\n${contentHash}`;
 /** A product owner's submission, update or withdrawal on one desk. */

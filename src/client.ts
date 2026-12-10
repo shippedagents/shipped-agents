@@ -24,7 +24,7 @@ import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, typ
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { BRIEF_WINDOW, briefsMessage, catalogMessage, deskName, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 import type { RosterEntry } from "./roster.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
@@ -36,6 +36,8 @@ export type { AcceptedView, QuoteView, TaskView };
 export const DEFAULT_DESK = "https://desk.shippedagents.com";
 /** The header a seat read session travels in. */
 const SESSION_HEADER = "x-seat-session";
+/** The header a session over all of a wallet's seats travels in. */
+const CLIENT_SESSION_HEADER = "x-client-session";
 const HOME_CHAIN = 4663;
 
 /** What the confirm callback is shown before anything is signed or paid. */
@@ -100,6 +102,11 @@ export interface ClientOptions {
    * signature for hours; without it, every read signs a proof of its own.
    */
   seatSessions?: SessionStore;
+  /**
+   * Keeps the session this client opens over all of its wallet's seats (`seats.open`), by wallet. Without it the client
+   * keeps it in memory for as long as it lives.
+   */
+  clientSessions?: SessionStore;
   /** Robinhood Chain RPC, for reading the chain and sending job transactions. Public endpoints by default. */
   rpc?: string | readonly string[];
   /** A viem transport in place of `rpc`. */
@@ -1041,6 +1048,77 @@ export function createClient(options: ClientOptions = {}) {
     return params.size ? `?${params}` : "";
   };
 
+  /** Where this client keeps its session over its wallet's seats: the caller's store, or this client's memory. */
+  const ownSessions = new Map<string, SeatSession>();
+  const overStore: SessionStore = options.clientSessions ?? { get: (key) => ownSessions.get(key) ?? null, set: (key, value) => void (value ? ownSessions.set(key, value) : ownSessions.delete(key)) };
+  /** The session kept over this wallet's seats, or null when there is none or it is about to end. */
+  const keptOver = async () => {
+    const s = await wallet();
+    const kept = overStore.get(`seats:${s.address}`);
+    return kept && kept.expiresAt > now() + 60 ? kept : null;
+  };
+  /** Opens a session over every seat this wallet holds, with one signature after the confirm step. */
+  async function openOver(hours: number): Promise<SeatSession> {
+    if (!Number.isInteger(hours) || hours < 1 || hours > SESSION_HOURS) throw new ShippedError("bad_hours", `A session over your seats lasts 1 to ${SESSION_HOURS} hours.`);
+    const [s, f] = await Promise.all([wallet(), facts()]);
+    const span = hours === 1 ? "1 hour" : `${hours} hours`;
+    await confirmed({ kind: "seat", pays: 0n, details: { wallet: s.address, hours }, title: `Open a session over your seats for ${span}`, lines: [`Sign to let this client read and send messages to every seat ${s.address} holds on this desk for ${span}, without signing each message. Each message still counts against its seat's allowances and your caps. The session cannot pay, renew, schedule, add contacts, skills or secrets, read a note or delete anything, and ends when you end it.`] });
+    const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const proof = await signed((at) => clientSessionMessage(s.address, f.publicUrl, hours, at, nonce));
+    const opened = await api.post<SeatSession>("/v1/sessions", { wallet: s.address, hours, nonce, ...proof });
+    const session = { token: opened.token, expiresAt: opened.expiresAt };
+    overStore.set(`seats:${s.address}`, session);
+    return session;
+  }
+  /** A request on the kept session over this wallet's seats; a session the desk no longer takes is forgotten here. */
+  async function onSession<T>(send: (headers: Record<string, string>) => Promise<T>): Promise<T> {
+    const kept = await keptOver();
+    if (!kept) throw new ShippedError("no_session", "Open a session over your seats first, with seats.open: one signature for up to eight hours.");
+    try {
+      return await send({ [CLIENT_SESSION_HEADER]: kept.token });
+    } catch (error) {
+      if (error instanceof DeskRefusal && error.status === 401 && error.code.startsWith("session_")) overStore.set(`seats:${(await wallet()).address}`, null);
+      throw error;
+    }
+  }
+
+  /** Every seat this wallet holds, on one session: their lists read and messages sent without a signature each. */
+  const seats = {
+    /** Opens a session over every seat this wallet holds, for 1 to 8 hours (8 by default), with one signature. */
+    open: (hours = SESSION_HOURS) => openOver(hours),
+    /** The session kept over this wallet's seats, while it lasts. */
+    session: keptOver,
+    /** Every seat the wallet holds, active or in grace, each with its month, use and three latest messages. */
+    list: () => onSession((headers) => api.get<{ wallet: string; expiresAt: number; seats: { seat: Record<string, unknown>; messages: Record<string, unknown>[] }[] }>("/v1/seats", { headers })),
+    /**
+     * Sends a seat this wallet holds a message on the session, with no signature. `key`, 8 to 64 letters, digits, - or
+     * _, makes a retried send the same message.
+     */
+    async message(agentId: string, text: string, { key }: { key?: string } = {}) {
+      try {
+        return await onSession((headers) => api.post<{ taskId: string; status?: string; warnings?: string[] }>(`/v1/seats/${agent(agentId)}/messages`, { text, ...(key ? { key } : {}) }, { headers }));
+      } catch (error) {
+        if (error instanceof DeskRefusal && error.code === "replayed") throw new ShippedError("already_sent", "The desk already has a message with this key: an earlier attempt went through. Read the seat's results to find its task.");
+        throw error;
+      }
+    },
+    /** Ends the session this client keeps, on the desk and here. */
+    async end() {
+      const kept = await keptOver();
+      overStore.set(`seats:${(await wallet()).address}`, null);
+      if (!kept) return { ended: false };
+      return api.post<{ ended: boolean }>("/v1/sessions/end", {}, { headers: { [CLIENT_SESSION_HEADER]: kept.token } });
+    },
+    /** Ends every session open over this wallet's seats, from any browser or machine, with one signature. */
+    async endAll() {
+      const [s, f] = await Promise.all([wallet(), facts()]);
+      await confirmed({ kind: "seat", pays: 0n, details: { wallet: s.address }, title: "End every session over your seats", lines: [`Sign to end every session open over the seats ${s.address} holds, wherever it was opened. It moves no money and changes nothing on the seats.`] });
+      const proof = await signed((at) => endClientSessionsMessage(s.address, f.publicUrl, at));
+      overStore.set(`seats:${s.address}`, null);
+      return api.post<{ ended: number }>("/v1/sessions/end-all", { wallet: s.address, ...proof });
+    },
+  };
+
   const seat = {
     sessions: {
       /** Opens a read session on the seat, with one signature, and keeps it in the client's session store. */
@@ -1312,6 +1390,7 @@ export function createClient(options: ClientOptions = {}) {
     owed,
     withdraw,
     seat,
+    seats,
     catalog,
     agents,
     roster,
