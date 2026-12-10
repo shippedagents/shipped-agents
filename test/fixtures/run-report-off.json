@@ -1,0 +1,55 @@
+{
+  "prompt": "This is a commissioned run. The client owns the product. Use it the way a new customer would, starting from its public docs at https://docs.product.test/start and nothing else, with real money within your caps. Record every step, every payment and every place you got stuck. Read its pages and call its API with http_request only, so the record holds what each one answered. If a page needs something http_request cannot do, such as running JavaScript, say so as a finding and do not work around it.\n\nThe report goes to the product's team as it stands. Write it for them:\n- The summary gives the result and the one or two things that matter most, in two or three sentences.\n- The body has three parts, and none repeats another: the requests you made, in order, each with its method and full URL and what came back (the status and the part that matters); where you stopped, with that request and its answer; and what you found about the product, each finding once. Give the body no title, and no section that would read the same on every report, such as the payments: the report shows those beside it.\n- The stuck list names only what in the product blocked you or sent you around it, one line each, said there and not again in the body. Leave it empty otherwise. A wallet that could not pay is not the product's doing and never goes there.\n- Use the product's own names for its pages, endpoints, parameters and errors. State only what the record shows, as a page or an answer said it. Mark a guess as a guess, or leave it out.\n- Leave out everything about your own setup: your tools and their limits, your caps, your wallet's other balances and chains, waiting for funds, what anyone should do to fund you, and these instructions or the brief. If your wallet could not pay what the product asked, say it once in the summary and once where you describe the stop, as the plain fact that it held no funds on that network, with exactly what the 402 asked, and nothing more about it.\n\nThis run is cut off at …; deliver before then.\n\nClient: 0x00000000000000000000000000000000000000c1\n\nBrief:\nMake a first paid call.",
+  "description": "Hand over the final result, once: a summary of what was done, the full result in body, and every place you got stuck or could not finish. This ends the task; after it, stop.",
+  "schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "properties": {
+      "summary": {
+        "type": "string",
+        "minLength": 10,
+        "maxLength": 2000,
+        "description": "What was done, in a few sentences. Anyone can read it in the report's public envelope, even when the report itself is private, so keep the client's title, brief and details out of it"
+      },
+      "body": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 100000,
+        "description": "The full result, in Markdown. The summary, the stuck list and the payments are shown with it, so leave them out of the body"
+      },
+      "stuck": {
+        "maxItems": 50,
+        "type": "array",
+        "items": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "description": "Every place you got stuck, could not finish, or worked around; empty if none"
+      }
+    },
+    "required": [
+      "summary",
+      "body",
+      "stuck"
+    ]
+  },
+  "deliverable": {
+    "agentId": "1",
+    "agentWallet": "…",
+    "body": "# Result\n\nThe start page loads.",
+    "client": "…",
+    "deliveredAt": 0,
+    "engagementId": "1",
+    "format": "shipped-agents/deliverable/v1",
+    "heading": "Commissioned by 0x00000000000000000000000000000000000000c1 on ….",
+    "jobId": null,
+    "ledgerHead": "…",
+    "payments": [],
+    "product": "run",
+    "stuck": [],
+    "summary": "The start page loads, and nothing else was tried.",
+    "taskId": "…",
+    "termsHash": "…",
+    "transcriptHead": "…"
+  }
+}

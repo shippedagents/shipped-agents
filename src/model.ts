@@ -64,6 +64,8 @@ export interface Run {
   onState?: (state: RunState) => void;
   delivered?: () => boolean;
   now?: () => number;
+  /** What the runtime asks for when it asks the model to deliver, in the hire's own terms. */
+  asks?: { nudge: string; final: string };
 }
 
 /**
@@ -403,7 +405,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       if (!overflow && (final() || state.notices.includes("nudge"))) return { text, stop: "end_turn", refusal: null };
       state.messages.push({ role: "user", content: "Continue the task." });
       if (overflow) goFinal("The conversation has reached the model's context limit.");
-      else notify("nudge", "Your turn ended without a delivery, and the task stays open until deliver is called. If the work is done, call deliver with the full result. If you are blocked, call deliver with what you have and list in stuck what is missing.");
+      else notify("nudge", `Your turn ended without a delivery, and the task stays open until deliver is called. ${run.asks?.nudge ?? "If the work is done, call deliver with the full result. If you are blocked, call deliver with what you have and list in stuck what is missing."}`);
       save();
       return null;
     }
@@ -432,7 +434,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     }
 
     function goFinal(why: string) {
-      notify("final", `${why} Call deliver now with what you have: the full result so far in body and, in stuck, everything that is unfinished. Only deliver is accepted from here on; other calls are refused.`);
+      notify("final", `${why} ${run.asks?.final ?? "Call deliver now with what you have: the full result so far in body and, in stuck, everything that is unfinished."} Only deliver is accepted from here on; other calls are refused.`);
     }
 
     /**

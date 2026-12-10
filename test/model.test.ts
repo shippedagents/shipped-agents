@@ -260,6 +260,16 @@ test("out of turns, the model is asked to deliver, other calls are refused, and 
   assert.deepEqual(run.ran, ["notes_write:x"]);
 });
 
+test("a hire that words its asks has the model asked to deliver in its own terms, nudged and at the end", async () => {
+  const asks = { nudge: "Call deliver with the findings.", final: "Call deliver now with the findings so far." };
+  const nudged = setup([{ content: [text("Done, I think.")], stop_reason: "end_turn" }, { content: [text("Still done.")], stop_reason: "end_turn" }]);
+  await nudged.go({ asks });
+  assert.match(systemTexts(nudged.requests[1]!).join(), /stays open until deliver is called\. Call deliver with the findings\.$/);
+  const ended = setup([{ content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" }, { content: [text("Still working.")], stop_reason: "end_turn" }], { limits: limits({ turns: 1 }), now: () => 2_000 });
+  await ended.go({ asks });
+  assert.match(systemTexts(ended.requests[1]!).join(), /used its 1 model turn\. Call deliver now with the findings so far\. Only deliver is accepted/);
+});
+
 test("out of turns with a delivery in reply: the delivery is taken", async () => {
   const run = setup([
     { content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" },

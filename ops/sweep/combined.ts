@@ -26,7 +26,7 @@ export type Payment = { mark: string | null; product: string | null; chainId: nu
 
 /** A start's report as its desk served it: the parts the combined report reads. */
 export interface Served {
-  deliverable: { summary: string; body: string; stuck: string[]; payments: Payment[]; ledgerHead: Hash };
+  deliverable: { summary: string; body: string; stuck: string[]; payments: Payment[]; ledgerHead: Hash; run?: { findings: { title: string; text: string }[]; stops: { finding: { title: string; text: string } | null }[] } };
   transcript: Line[];
 }
 
@@ -459,6 +459,16 @@ export interface ModelApi {
   create(params: MessageCreateParamsNonStreaming, options?: { signal?: AbortSignal; timeout?: number; maxRetries?: number }): Promise<BetaMessage>;
 }
 
+/**
+ * A start's own words: its summary and findings when it delivered findings (the desk's request list would only repeat
+ * the answers above), else its summary, body and stuck list.
+ */
+function ownWords(d: Served["deliverable"]): string {
+  if (!d.run) return `${d.summary}\n${d.body}\n${d.stuck.map((l) => `- ${l}`).join("\n")}`;
+  const findings = [...d.run.stops.flatMap((s) => (s.finding ? [s.finding] : [])), ...d.run.findings];
+  return `${d.summary}\n${findings.map((f) => `- ${f.title} ${f.text}`).join("\n")}`;
+}
+
 /** What the model reads: the docs pages and the answers, numbered as the report numbers them, and the starts' own reports. */
 export function promptOf(results: readonly StartResult[], starts: readonly StartRun[], limit = 400_000): string {
   const pages = new Map<string, string>();
@@ -468,7 +478,7 @@ export function promptOf(results: readonly StartResult[], starts: readonly Start
       if (x.body && isHtml(x) && ok(x.status) && !pages.has(x.url)) pages.set(x.url, pageText(x.body).slice(0, 40_000));
       else if (!isHtml(x)) answers.push(`[start ${r.n}, request ${x.n}] ${x.method} ${x.url} -> ${x.status ?? `not answered (${x.error})`}${x.paid ? `, after a payment of ${x.paid.amount}` : ""}${x.asked.length ? `\n402 asked: ${x.asked.join("; ")}` : ""}${x.body ? `\n${x.body.slice(0, 4_000)}` : ""}`);
     }
-  const reports = starts.filter((s) => s.report).map((s) => `[start ${s.n}'s own report]\n${s.report!.deliverable.summary}\n${s.report!.deliverable.body}\n${s.report!.deliverable.stuck.map((l) => `- ${l}`).join("\n")}`);
+  const reports = starts.filter((s) => s.report).map((s) => `[start ${s.n}'s own report]\n${ownWords(s.report!.deliverable)}`);
   const text = ["# Docs pages", ...[...pages].map(([url, t]) => `[page ${url}]\n${t}`), "", "# Answers", ...answers, "", "# The starts' own reports", ...reports].join("\n\n");
   return text.length > limit ? `${text.slice(0, limit)}\n[the rest is left out for length]` : text;
 }

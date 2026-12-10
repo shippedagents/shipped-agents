@@ -10,6 +10,8 @@ import { spending } from "./gas.ts";
 import { assetOf, chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { numbered, type Declined, type Offered } from "./exchanges.ts";
+import { outsideRecord, type RunDelivery } from "./runpart.ts";
+import type { Finding } from "./runreport.ts";
 import { SHIPPED_API } from "./indexer.ts";
 import { DAY, type Authorized, type Ledger } from "./ledger.ts";
 import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
@@ -41,6 +43,8 @@ export interface Delivery {
   summary: string;
   body: string;
   stuck: string[];
+  /** A commissioned run's report as findings: the desk renders the body and the stuck list from the record. */
+  run?: RunDelivery;
 }
 
 /** The clock and the model budget of the run the tools work in, all times unix seconds. */
@@ -130,6 +134,18 @@ export interface ToolContext {
    * cutoff, so a report is taken as it is, with what its record does not back listed beside it, as a second attempt is.
    */
   sendBackUntil?: number;
+  /**
+   * "run": a commissioned run's report is delivered as findings the desk renders (SA_RUN_REPORT), and `recorded` gives
+   * the request numbers its record holds, which every one it cites must be.
+   */
+  report?: "run";
+  recorded?: () => ReadonlySet<number>;
+  /**
+   * When the run is called to deliver now, and whether the runtime has put it in its final turns for any reason (time,
+   * turns or tokens): from either on, a report that does not keep to its form is taken, not refused.
+   */
+  finalAt?: number;
+  final?: () => boolean;
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -255,6 +271,23 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   const self = account.address;
   // A report goes back to the model once; a restart that finds it already sent back does not send it again.
   let sentBack = (ctx.history ?? []).some((line) => line.type === "tool_result" && line.name === "deliver" && !line.ok && (line.output as { error?: string } | null)?.error === "report_not_backed");
+  /**
+   * Takes a delivery: checked as `checked` says, sent back once with what its record does not back while there is time
+   * for a rewrite, then recorded.
+   */
+  const take = async (delivery: Delivery, checked: Delivery, call?: Call) => {
+    if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
+    const unbacked = ctx.check?.(checked) ?? [];
+    const late = ctx.sendBackUntil !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) > ctx.sendBackUntil;
+    if (unbacked.length && !sentBack && !late) {
+      sentBack = true;
+      throw new ToolError("report_not_backed", `The report was not accepted: ${plural(unbacked.length, "thing")} in it the record does not back, or that does not belong in a report to the product's team, listed under problems. Fix each one or leave it out, and call deliver again. A report comes back only once.`, { problems: unbacked });
+    }
+    ctx.deliver(delivery, call?.id);
+    if (!unbacked.length) return { delivered: true, next: "Stop now." };
+    ctx.notice?.(`The report was delivered with ${plural(unbacked.length, "statement")} its record does not back. The run's record lists them.`);
+    return { delivered: true, unbacked, next: "Stop now." };
+  };
   /** The wallet a payment on a chain comes from: the agent's own, or the payer handed in for that chain. */
   const walletOn = (chainId: number): LocalAccount => (ctx.payer?.chainId === chainId ? ctx.payer.account : account);
   const net = ctx.net ?? guard();
@@ -798,7 +831,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         return { interrupted: true, saved, note: saved ? "The note was saved before the restart." : "The restart came before the note was saved. Write it again." };
       },
     }),
-    tool({
+    ctx.report === "run" ? runDeliver(ctx, take) : tool({
       name: "deliver",
       description: "Hand over the final result, once: a summary of what was done, the full result in body, and every place you got stuck or could not finish. This ends the task; after it, stop.",
       input: z.object({
@@ -806,20 +839,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         body: z.string().min(1).max(100_000).describe("The full result, in Markdown. The summary, the stuck list and the payments are shown with it, so leave them out of the body"),
         stuck: z.array(z.string().max(500)).max(50).describe("Every place you got stuck, could not finish, or worked around; empty if none"),
       }),
-      run: async (delivery, call) => {
-        if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
-        const unbacked = ctx.check?.(delivery) ?? [];
-        const late = ctx.sendBackUntil !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) > ctx.sendBackUntil;
-        if (unbacked.length && !sentBack && !late) {
-          sentBack = true;
-          throw new ToolError("report_not_backed", `The report was not accepted: ${plural(unbacked.length, "thing")} in it the record does not back, or that does not belong in a report to the product's team, listed under problems. Fix each one or leave it out, and call deliver again. A report comes back only once.`, { problems: unbacked });
-        }
-        ctx.deliver(delivery, call?.id);
-        if (!unbacked.length) return { delivered: true, next: "Stop now." };
-        ctx.notice?.(`The report was delivered with ${plural(unbacked.length, "statement")} its record does not back. The run's record lists them.`);
-        return { delivered: true, unbacked, next: "Stop now." };
-      },
-      recover: async () => (ctx.delivered?.() ? { interrupted: true, delivered: true, next: "The delivery was recorded before the restart. Stop now." } : { interrupted: true, delivered: false, note: "The restart came before the delivery was recorded. Call deliver again." }),
+      run: async (delivery, call) => take(delivery, delivery, call),
+      recover: async () => delivered(ctx),
     }),
   );
 
@@ -900,4 +921,158 @@ function notesCall<T>(work: () => T): T {
   } catch (error) {
     throw new ToolError("bad_note", (error as Error).message);
   }
+}
+
+/** What a run cut off by a restart learns of its delivery: recorded or not. */
+const delivered = (ctx: Pick<ToolContext, "delivered">) => (ctx.delivered?.() ? { interrupted: true, delivered: true, next: "The delivery was recorded before the restart. Stop now." } : { interrupted: true, delivered: false, note: "The restart came before the delivery was recorded. Call deliver again." });
+
+const request = z.number().int().positive();
+
+/** The fields a run's `deliver` takes, by name: anything else is refused, or kept for the client when it comes late. */
+const RUN_FIELDS = ["summary", "result", "stops", "findings"];
+/** The bounds a run's report keeps, checked by the tool so a report delivered at the end can still be taken. */
+const BOUNDS = { summary: 400, results: 10, stops: 5, findings: 12, title: 120, text: 900, requests: 6, support: 4, passage: 300 };
+
+/**
+ * A commissioned run's `deliver` when its report is delivered as findings: the desk writes the requests, the payments
+ * and where the run stopped from the record; the agent gives the summary, the result, the stops and the findings, each
+ * citing only requests the record holds. A report that does not keep to its form is refused with what to fix, until
+ * the final call to deliver: from then on it is taken, with what cannot be taken dropped and said for the client, so
+ * the run's last turns are never spent on a refusal.
+ */
+function runDeliver(ctx: ToolContext, take: (delivery: Delivery, checked: Delivery, call?: Call) => Promise<unknown>): ToolSpec {
+  const finding = z.object({
+    title: z.string().describe("The point, as one plain sentence, 120 characters at most"),
+    text: z.string().describe("What the pages and answers show, in their words, and why it matters to the team, 900 characters at most. No request numbers: give them in requests"),
+    requests: z.array(request).describe("The one to six requests it rests on"),
+    support: z.array(z.object({ request, text: z.string() })).describe("Up to four passages it rests on, each 300 characters at most, copied word for word from those requests"),
+    detour: z.boolean().describe("True when it made the run go around something"),
+    guess: z.boolean().describe("True when the point is a guess; then its title and its text say so"),
+  });
+  return tool({
+    name: "deliver",
+    description: "Hand over the report, once. The desk writes the requests, the payments and where the run stopped from the record; you give the summary, the result, the stops and the findings. It checks every sentence against the record and may send the report back once with what it could not find. This ends the task; after it, stop.",
+    input: z
+      .object({
+        summary: z.string().describe("What the run came to and the one or two things that matter most, in two sentences and 400 characters at most. Anyone can read it in the report's public envelope, even when the report itself is private, so keep the client's title, brief and details out of it"),
+        result: z.object({
+          reached: z.enum(["yes", "partly", "no"]).describe("Whether the run did what the brief asks"),
+          requests: z.array(request).describe("Up to ten requests whose answers show what the run reached; empty when it reached nothing"),
+        }),
+        stops: z
+          .array(
+            z.object({
+              request: request.describe("The request where the run stopped"),
+              finding: request.optional().describe("The finding that explains the stop, counting from 1, when the product stopped the run"),
+            }),
+          )
+          .describe("Up to five places where the run stopped; empty when the result is yes"),
+        findings: z.array(finding).describe("Up to twelve findings"),
+      })
+      .catchall(z.unknown()),
+    run: async (input, call) => {
+      const { summary, result, stops, findings, ...rest } = input;
+      const extra = Object.keys(rest);
+      const held = ctx.recorded?.() ?? null;
+      const late = ctx.final?.() === true || (ctx.finalAt !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) >= ctx.finalAt);
+      const problems: string[] = [];
+      if (extra.length) problems.push(`A run's deliver takes ${RUN_FIELDS.join(", ")} and nothing else; ${extra.map((k) => `"${k}"`).join(", ")} ${extra.length === 1 ? "is" : "are"} not among them: the desk writes the requests, the payments and where the run stopped from the record.`);
+      problems.push(...overBounds({ summary, result, stops, findings }));
+      const run = { result, stops, findings };
+      if (held) problems.push(...outsideRecord(run, held));
+      if (problems.length && !late) throw new ToolError(extra.length ? "bad_input" : "outside_record", `The report cannot be taken as it is. Fix each and call deliver again: ${problems.join(" ")}`, { problems });
+      const taken: { summary: string; run: RunDelivery } = late && problems.length ? salvaged({ summary, ...run }, held, rest) : { summary, run };
+      const words = taken.run.findings.map((f) => `${f.title}\n${f.text}`).join("\n\n");
+      // A summary the desk writes from the record is the desk's own words: there is nothing of the agent's to check.
+      return take({ summary: taken.summary, body: "", stuck: [], run: taken.run }, { summary: taken.run.summaryFromRecord ? "" : taken.summary, body: words, stuck: [] }, call);
+    },
+    recover: async () => delivered(ctx),
+  });
+}
+
+/** A text's length in code points, as its bounds count it. */
+const points = (text: string) => [...text].length;
+
+/**
+ * A text as far as its last sentence end within `max` code points, or null when not one whole sentence fits: a report
+ * taken at the end of the run is shortened only between sentences, so what it says is never changed by the cut.
+ */
+function sentencesWithin(text: string, max: number): string | null {
+  if (points(text) <= max) return text;
+  let end: number | null = null;
+  for (const m of text.matchAll(/[.!?]["'\u2019\u201d)\]]*(?=\s+["'\u2018\u201c(\[]?[\p{Lu}\p{N}]|\s*$)/gu)) {
+    const at = m.index + m[0].length;
+    if (points(text.slice(0, at)) > max) break;
+    end = at;
+  }
+  return end === null ? null : text.slice(0, end);
+}
+
+/** What in a run's report breaks the bounds its form keeps. */
+function overBounds({ summary, result, stops, findings }: { summary: string } & RunDelivery): string[] {
+  const problems: string[] = [];
+  if (points(summary.trim()) < 10 || points(summary) > BOUNDS.summary) problems.push(`The summary is ${points(summary)} characters: give it in 10 to ${BOUNDS.summary}.`);
+  if (result.requests.length > BOUNDS.results) problems.push(`The result names ${result.requests.length} requests: name at most ${BOUNDS.results}.`);
+  if (stops.length > BOUNDS.stops) problems.push(`There are ${stops.length} stops: give at most ${BOUNDS.stops}.`);
+  if (findings.length > BOUNDS.findings) problems.push(`There are ${findings.length} findings: give at most ${BOUNDS.findings}.`);
+  findings.forEach((f, i) => {
+    if (points(f.title.trim()) < 3 || points(f.title) > BOUNDS.title) problems.push(`Finding ${i + 1}'s title is ${points(f.title)} characters: give it in 3 to ${BOUNDS.title}.`);
+    if (points(f.text.trim()) < 10 || points(f.text) > BOUNDS.text) problems.push(`Finding ${i + 1}'s text is ${points(f.text)} characters: give it in 10 to ${BOUNDS.text}.`);
+    if (!f.requests.length || f.requests.length > BOUNDS.requests) problems.push(`Finding ${i + 1} cites ${f.requests.length} requests: cite one to ${BOUNDS.requests}.`);
+    if (f.support.length > BOUNDS.support || f.support.some((p) => points(p.text) > BOUNDS.passage || !p.text.trim())) problems.push(`Finding ${i + 1} gives passages outside the bounds: up to ${BOUNDS.support}, each 1 to ${BOUNDS.passage} characters.`);
+  });
+  return problems;
+}
+
+/**
+ * A report as the desk takes it at the end of the run. Citations the record does not hold are dropped; a finding left
+ * with none, or whose title or text holds not one whole sentence within its bounds, is left out and kept whole for the
+ * client with why; a text past its bounds ends at its last whole sentence within them; a summary that does not fit
+ * gives way to the desk's own from the record; text given in a field the report does not take is kept for the client,
+ * never rendered. Every change is said for the client.
+ */
+function salvaged(report: { summary: string } & RunDelivery, held: ReadonlySet<number> | null, rest: Record<string, unknown>): { summary: string; run: RunDelivery } {
+  const dropped: string[] = [];
+  const withheld: NonNullable<RunDelivery["withheld"]> = [];
+  const holds = (n: number) => held === null || held.has(n);
+  const keptIndex = new Map<number, number>();
+  const findings: Finding[] = [];
+  report.findings.forEach((f, i) => {
+    const leave = (why: string) => void withheld.push({ finding: f, why, passage: null });
+    if (i >= BOUNDS.findings) return leave(`The report gave more than ${BOUNDS.findings} findings; this one came after them.`);
+    const requests = f.requests.filter(holds);
+    if (!requests.length) return leave("It cites no request the record holds.");
+    const title = sentencesWithin(f.title, BOUNDS.title);
+    const text = sentencesWithin(f.text, BOUNDS.text);
+    if (title === null || points(title.trim()) < 3) return leave(title === null ? `Its title runs past ${BOUNDS.title} characters with no sentence ending within them.` : "Its title is too short to say anything.");
+    if (text === null || points(text.trim()) < 10) return leave(text === null ? `Its text runs past ${BOUNDS.text} characters with no sentence ending within them.` : "Its text is too short to say anything.");
+    if (requests.length < f.requests.length) dropped.push(`Finding ${i + 1} cited request ${f.requests.filter((n) => !holds(n)).join(" and ")}, which the record does not hold.`);
+    if (requests.length > BOUNDS.requests) dropped.push(`Finding ${i + 1} cited more than ${BOUNDS.requests} requests; it keeps the first ${BOUNDS.requests}.`);
+    if (title !== f.title) dropped.push(`Finding ${i + 1}'s title ran past ${BOUNDS.title} characters; it ends at its last whole sentence within them.`);
+    if (text !== f.text) dropped.push(`Finding ${i + 1}'s text ran past ${BOUNDS.text} characters; it ends at its last whole sentence within them.`);
+    const support = f.support.filter((p) => holds(p.request) && p.text.trim() && points(p.text) <= BOUNDS.passage).slice(0, BOUNDS.support);
+    if (support.length < f.support.length) dropped.push(`Finding ${i + 1} gave passages from outside the record, past ${BOUNDS.passage} characters or past the ${BOUNDS.support} it may give; they were left out.`);
+    keptIndex.set(i + 1, findings.length + 1);
+    findings.push({ ...f, title, text, requests: requests.slice(0, BOUNDS.requests), support });
+  });
+  const stops = report.stops
+    .filter((s) => {
+      if (holds(s.request)) return true;
+      dropped.push(`A stop at request ${s.request}, which the record does not hold, was left out.`);
+      return false;
+    })
+    .slice(0, BOUNDS.stops)
+    .map((s) => (s.finding === undefined ? s : keptIndex.has(s.finding) ? { ...s, finding: keptIndex.get(s.finding)! } : { request: s.request }));
+  if (report.stops.filter((s) => holds(s.request)).length > BOUNDS.stops) dropped.push(`The report gave more than ${BOUNDS.stops} stops; it keeps the first ${BOUNDS.stops}.`);
+  const result = { reached: report.result.reached, requests: report.result.requests.filter(holds).slice(0, BOUNDS.results) };
+  if (result.requests.length < report.result.requests.length) dropped.push("The result named requests the record does not hold, or more than it may name; they were left out.");
+  const summary = points(report.summary.trim()) < 10 ? null : sentencesWithin(report.summary, BOUNDS.summary);
+  if (summary === null) dropped.push(`The summary was ${points(report.summary.trim()) < 10 ? "missing or too short" : `past ${BOUNDS.summary} characters with no sentence ending within them`}; the desk wrote one from the record.`);
+  else if (summary !== report.summary) dropped.push(`The summary ran past ${BOUNDS.summary} characters; it ends at its last whole sentence within them.`);
+  const unrendered = Object.entries(rest).filter(([, v]) => typeof v === "string" && v.trim()).map(([k, v]) => `${k}:\n${v as string}`).join("\n\n");
+  for (const key of Object.keys(rest)) dropped.push(`The field "${key}" is not part of a run's report; ${typeof rest[key] === "string" && (rest[key] as string).trim() ? "its text is kept for the client as given, not rendered" : "it was left out"}.`);
+  return {
+    summary: summary ?? report.summary,
+    run: { result, stops, findings, ...(withheld.length ? { withheld } : {}), ...(summary === null ? { summaryFromRecord: true } : {}), ...(dropped.length ? { dropped } : {}), ...(unrendered ? { unrendered: [...unrendered].slice(0, 100_000).join("") } : {}) },
+  };
 }
