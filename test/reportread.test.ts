@@ -130,6 +130,14 @@ test("a 402 the run could not pay says why, in the record and the request list t
   assert.equal(c?.rule, "RC", "a contradiction may rest on the terms");
 });
 
+test("a quote the code verifies for a reading is held to the page as text, never to its markup", () => {
+  const html = '<!doctype html><html><head><title>Reference</title></head><body><div class="openapi-skeleton"></div><p>Request: GET /v1/block</p></body></html>';
+  const lines = [...record, ...request("https://docs.acme.example/reference", true, { request: 13, status: 200, contentType: "text/html", body: html, truncated: false })];
+  const run = delivery({ findings: [finding({ requests: [13], title: "The Reference page shows no details", text: 'Its request section is an empty "openapi-skeleton" block.' })] });
+  const [p] = problemsOf(reading({ statements: [said({ verdict: "not_found", sentence: 'Its request section is an empty "openapi-skeleton" block.', statement: "The request section is empty." })] }), lines, run).problems;
+  assert.deepEqual([p?.rule, p?.keep], ["RN", false], "a class name the markup holds verifies nothing");
+});
+
 test("a reading is the JSON that ends the reader's turn, checked for its shape; anything else is unfinished, with what it used", async () => {
   const usage = { input_tokens: 18_000, output_tokens: 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null };
   const answering = (stop_reason: string, ...texts: string[]): MessagesApi => ({
