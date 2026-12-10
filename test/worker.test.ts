@@ -2052,6 +2052,8 @@ test("a run's instructions for findings give a title's length, what a finding mu
   assert.match(prompt, /Its title is one plain sentence of at most 120 characters\./, "the bound the deliver tool holds titles to");
   assert.match(prompt, /Each finding says what goes wrong for a customer, or what the team should change; a fact the docs already state plainly, or two figures that do not measure the same thing, is not a finding\. When a page points elsewhere for the answer, say so\./);
   assert.match(prompt, /^- Describe a page as a person sees it, never its markup or what builds it\.$/m);
+  assert.match(prompt, /A page that does not give what the run needed is worth a finding: say what the page shows in its place \(an empty section, a placeholder, a notice\) and what was missing, never what builds the page, and do not work around it\./);
+  assert.doesNotMatch(prompt, /JavaScript/, "it never names what builds a page");
 });
 
 test("the reading's settings: a model the price table lists, and what wider claims do after the send-back", () => {

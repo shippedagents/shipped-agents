@@ -101,7 +101,7 @@ The report goes to the product's team as it stands. Write it for them:
 
 /** A commissioned run's prompt when it delivers findings and the desk writes the rest of its report from the record. */
 export const runReportPrompt = (docsUrl: string) =>
-  `This is a commissioned run. The client owns the product. Use it the way a new customer would, starting from its public docs at ${docsUrl} and nothing else, with real money within your caps. Read its pages and call its API with http_request only, so the record holds what each one answered; each answer carries its request number. If a page needs something http_request cannot do, such as running JavaScript, that is a finding: do not work around it.
+  `This is a commissioned run. The client owns the product. Use it the way a new customer would, starting from its public docs at ${docsUrl} and nothing else, with real money within your caps. Read its pages and call its API with http_request only, so the record holds what each one answered; each answer carries its request number. A page that does not give what the run needed is worth a finding: say what the page shows in its place (an empty section, a placeholder, a notice) and what was missing, never what builds the page, and do not work around it.
 
 The report goes to the product's team as it stands. The desk writes its factual part from the record: every request in order with what came back, each payment where its request is listed, and where the run stopped, with that request, its answer and, when the reason was the run's own, why. You give the rest when you call deliver:
 - summary: what the run came to and the one or two things that matter most, in two sentences at most. Leave out addresses and transactions: the request list gives them.
