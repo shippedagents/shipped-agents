@@ -110,7 +110,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
       const h = store.seats.live(agent.row.agent_id);
       const period = h?.state === "active" ? store.seats.periods(h.id).find((p) => p.start_at <= Date.now() / 1000 && Date.now() / 1000 < p.end_at && p.ended_at === null) : undefined;
       if (!h || !period) continue;
-      const caps = usage.caps(h, period);
+      const caps = usage.caps(h, period, undefined, { all: false });
       const left = caps.spend.cap > caps.spend.used ? caps.spend.cap - caps.spend.used : 0n;
       const atCost = (left * 10_000n) / BigInt(10_000 + config.seats.markupBps);
       const day = config.caps.find((c) => c.asset === USDG)?.perDay ?? atCost;
