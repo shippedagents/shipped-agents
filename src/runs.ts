@@ -26,6 +26,11 @@ create table if not exists interim_evidence (
 create table if not exists report_readings (
   task_id text not null, delivery text not null, reading blob, at integer not null, primary key (task_id, delivery)
 );
+create table if not exists check_usage (
+  task_id text not null, delivery text not null, reading integer not null, at integer not null, model text not null,
+  input integer not null, output integer not null, cache_read integer not null, cache_write integer not null,
+  cost_nanos integer not null, primary key (task_id, delivery)
+);
 `;
 
 /** What became of a reading of a delivery, as `reading` reads it back. */
@@ -244,6 +249,14 @@ export function openUsage(db: DatabaseSync) {
       db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos, estimated) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos, usage.estimated ? 1 : 0);
     },
     usageFor: (taskId: string) => total("task_id = ?", taskId),
+    /**
+     * What a reading of a report used, beside the run's own turns: the operator's costs count it, the run's token
+     * ceilings do not.
+     */
+    recordCheck(taskId: string, delivery: Hash, reading: number, used: TurnUsage, at = now()) {
+      db.prepare("insert into check_usage (task_id, delivery, reading, at, model, input, output, cache_read, cache_write, cost_nanos) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, delivery) do nothing").run(taskId, delivery, reading, at, used.model, used.input, used.output, used.cacheRead, used.write5m + used.write1h, used.costNanos);
+    },
+    checkUsageFor: (taskId: string) => db.prepare("select reading, model, input, output, cache_read as cacheRead, cache_write as cacheWrite, cost_nanos as costNanos from check_usage where task_id = ? order by reading").all(taskId) as { reading: number; model: string; input: number; output: number; cacheRead: number; cacheWrite: number; costNanos: number }[],
     usageForAgent: (agentId: string, since: number) => total("agent_id = ? and at >= ?", agentId, since),
     /** From `from` up to but not including `to`, summed in one query so the cost is not rounded twice. */
     usageBetween: (agentId: string, from: number, to: number) => total("agent_id = ? and at >= ? and at < ? and estimated = 0", agentId, from, to),

@@ -585,6 +585,9 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
   }
 }
 
+/** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */
+export const claudeMessages = (config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 2 })) => client.beta.messages as unknown as MessagesApi;
+
 export function claudeDriver(config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 4 })): Driver {
   const { maxTokens, compactAt, meter } = modelSettings(config.env);
   return loopDriver(client.beta.messages as unknown as MessagesApi, { model: config.model.name, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });

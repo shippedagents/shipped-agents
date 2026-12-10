@@ -27,7 +27,7 @@ import { acceptProxied, limiter, proxyList, type Limiter } from "./limits.ts";
 import { logger, type Logger } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { metrics as openMetrics, type Gauge, type Metrics } from "./metrics.ts";
-import { claudeDriver, type Driver } from "./model.ts";
+import { claudeDriver, claudeMessages, type Driver, type MessagesApi } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
 import { bondRule, capSettings, DOLLAR_DECIMALS, policyOf, type Policy } from "./policy.ts";
@@ -76,6 +76,8 @@ export interface Parts {
 
 export interface BootOptions {
   driver?: Driver;
+  /** What reads a run's report before it is taken (SA_REPORT_READING); the desk's own model unless given. */
+  reader?: MessagesApi;
   transport?: Transport;
   views: (parts: Parts & { worker: Worker; seats: Seats; alerts: Attention }) => Views;
   /** The skills a task loads. By default: a seat's uploads and picks, and the catalog by name for the pool. */
@@ -268,7 +270,7 @@ export async function boot(config: Config, options: BootOptions) {
     return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
   };
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
-  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted" });
+  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config)) });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });

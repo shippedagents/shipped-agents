@@ -62,7 +62,7 @@ test("a delivery is held to the record: every request it cites is one the record
 
 test("the report says how the desk checked it: sent back or not, what the code checks found, and that no reading ran", () => {
   const { check } = build([], { sentBack: true, unbacked: true }).run;
-  assert.deepEqual(check, { sentBack: true, code: "found", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports yet" }, summary: "written" });
+  assert.deepEqual(check, { sentBack: true, code: "found", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports" }, summary: "written" });
 });
 
 test("the summary goes on the envelope as plain text: masked, its Markdown taken down to the words, never escaped", () => {

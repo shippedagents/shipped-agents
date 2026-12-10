@@ -13,7 +13,7 @@ import type { TaskHooks } from "./hooks.ts";
 import type { Authorized, Books, Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
-import { modelSettings, type Driver, type RunLimits } from "./model.ts";
+import { modelSettings, type Driver, type MessagesApi, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
@@ -21,10 +21,14 @@ import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import { format, ruleFor, type Policy } from "./policy.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
-import { memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
+import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, type Holding, type RunState } from "./runs.ts";
 import { assetOf, chainName, chainRegistry } from "./chains.ts";
-import { checksReserve, deliverBy, MIN_RUN, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
-import { holdToRecord } from "./runcheck.ts";
+import { checksReserve, deliverBy, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
+import { holdToRecord, ordered } from "./runcheck.ts";
+import { problemsOf, read, readerRequest, type Reading } from "./reportread.ts";
+import type { ReadingNote } from "./tools.ts";
+import type { Problem } from "./runcheck.ts";
+import type { TurnUsage } from "./prices.ts";
 import { recorded, runReportOf, type RunDelivery } from "./runpart.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
@@ -41,6 +45,9 @@ import type { WorkroomFiles } from "./workroom/files.ts";
 import { WorkroomLost, WorkroomRefused, type Workroom } from "./workroom/protocol.ts";
 import { LIMITS, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, recordOf, sealing, shellTool } from "./workroom/tool.ts";
 import { CHECKS_RESERVE, checksNotRun, checksSeconds, checksSetup, EVIDENCE, mib, overCap, RECORD, REPORTED, sizeText, someNotRun, stoppedWhile } from "./workroom/wording.ts";
+
+/** Why a report was not read: the desk does not read reports (SA_REPORT_READING is 0). */
+const NOT_READING = "this desk does not read reports";
 
 export interface SkillSet {
   /** The text the system prompt carries for these skills, uploaded ones fenced off as the client's instructions. */
@@ -134,9 +141,13 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
     return value;
   };
   // A run lasts at most a day, and the margin is less than the hour to the deadline of the shortest job the desk quotes.
-  const runReport = env.SA_RUN_REPORT ?? "0";
-  if (runReport !== "0" && runReport !== "1") throw new Error("SA_RUN_REPORT is 1 or 0.");
-  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1), runReport: runReport === "1" };
+  const flag = (key: string) => {
+    const value = env[key] ?? "0";
+    if (value !== "0" && value !== "1") throw new Error(`${key} is 1 or 0.`);
+    return value === "1";
+  };
+  const reading = { on: flag("SA_REPORT_READING"), model: env.SA_REPORT_READING_MODEL?.trim() || null, input: int("SA_REPORT_READING_INPUT", 80_000, 20_000, 400_000) };
+  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1), runReport: flag("SA_RUN_REPORT"), reading };
 }
 
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
@@ -306,7 +317,7 @@ export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unm
   return `${stopped} Nothing was delivered.`;
 }
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, reportReadings = 0, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
   const now = clock;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -755,7 +766,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * sentence.
    */
   const reportChecked = (task: TaskRow, terms: Terms) => terms.product === "run" && checkReports && !roomyOf(task, terms);
-  const reportChecks = { readings: reportReadings, rewrite: true };
+  // A report read before it is taken keeps back the time of two readings; the count can be set for tests.
+  const reportChecks = { readings: reportReadings ?? (settings.reading.on ? MAX_READINGS : 0), rewrite: true };
+  if (settings.reading.on && !reader) throw new Error("SA_REPORT_READING is 1, and the desk has no model to read reports with.");
   // The longest run has to leave the least work and the checks' reserve, so no checked run is told to wrap up at once.
   if (checkReports && settings.maxSeconds < shortestRun(reportChecks)) throw new Error(`SA_TASK_MAX_SECONDS is ${settings.maxSeconds}, and with report checks on a commissioned run needs at least ${shortestRun(reportChecks)}: ${MIN_RUN} seconds to work and ${checksReserve(reportChecks)} to check its report before it is taken.`);
   /**
@@ -763,9 +776,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * run resumed keeps the deliver its first turn was given, whatever the setting is now.
    */
   const deliversFindings = (task: TaskRow, terms: Terms, saved: RunState | null) => findingsForm(reportChecked(task, terms), saved, settings.runReport);
-  // The run's prompt says the desk checks every sentence against the record: its code rules hold quotes, numbers and
-  // claims of absence, and every other statement waits on the reading. Until then the desk does not start with it.
-  if (settings.runReport && !config.dev) throw new Error("SA_RUN_REPORT is 1, and the desk does not yet check every statement of a findings report against its record: leave it at 0 outside development.");
+  // The run's prompt says the desk checks every sentence against the record: the code rules hold quotes, numbers and
+  // claims of absence, and the reading every other statement. Without the reading that is not true, so outside
+  // development the desk does not start with findings reports unless it reads them.
+  if (settings.runReport && !settings.reading.on && !config.dev) throw new Error("SA_RUN_REPORT is 1 and SA_REPORT_READING is 0: a findings report's prompt says every sentence is checked against the record, which takes the reading. Set SA_REPORT_READING to 1, or leave SA_RUN_REPORT at 0 outside development.");
 
   /**
    * A job's acceptance checks as its stored private part names them, read only when that part hashes to the `private`
@@ -959,6 +973,43 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // or another tool that stays open once sealed would keep the run from sealing or from delivering.
     const shadowing = roomy ? [...new Set((set.tools ?? []).map((t) => t.name).filter((name) => OPEN_WHEN_SEALED.includes(name)))] : [];
     if (shadowing.length) return `A skill this hire uses brings its own ${shadowing.join(" and ")} tool, a name a hire with a workroom keeps for the desk's own, so the agent ${saved ? "stopped" : "did no work"}.`;
+    /**
+     * A findings report held to its record before it is taken: the code rules, then one reading of it, at most two a
+     * report, each stored under its delivery's hash so a restart reuses it. A reading that cannot run leaves the code
+     * rules to decide, and says why.
+     */
+    const holdReport = async (delivery: { summary: string; run: RunDelivery }): Promise<{ problems: Problem[]; reading: ReadingNote }> => {
+      const lines = tx.lines();
+      const code = holdToRecord(delivery, lines, { timeUp: now() >= (limits.finalAt ?? limits.cutoff - 120) });
+      const model = settings.reading.model ?? config.model.name;
+      const note = (outcome: "passed" | "found" | "not_run", why: string | null): ReadingNote => ({ readings: runs.readings(task.id), model: outcome === "not_run" && why === NOT_READING ? null : model, outcome, why });
+      if (!settings.reading.on || !reader) return { problems: code, reading: note("not_run", NOT_READING) };
+      const hash = deliveryHash(delivery);
+      const stored = runs.reading<Reading>(task.id, hash);
+      let reading: Reading | null = stored?.state === "done" ? stored.result : null;
+      if (!reading) {
+        const why = stored?.state === "started" ? "an earlier reading of this report was cut off" : stored?.state === "unreadable" ? "its stored reading could not be read back" : runs.readings(task.id) >= MAX_READINGS ? `the report was read ${MAX_READINGS} times already` : null;
+        if (why) return { problems: code, reading: note("not_run", why) };
+        const limit = readingLimit(limits.cutoff, now());
+        if (limit === null) return { problems: code, reading: note("not_run", "too little time was left before the cutoff") };
+        if (!runs.startReading(task.id, hash, now())) return { problems: code, reading: note("not_run", "a reading of this report was already under way") };
+        const n = runs.readings(task.id);
+        try {
+          const done = await read(reader, readerRequest({ model, brief: terms.brief, lines, delivery, inputCap: settings.reading.input }), AbortSignal.any([shutdown.signal, AbortSignal.timeout(limit * 1000)]));
+          usage.recordCheck(task.id, hash, n, done.used, now());
+          runs.storeReading(task.id, hash, done.reading);
+          reading = done.reading;
+        } catch (e) {
+          const used = (e as { used?: TurnUsage }).used;
+          if (used) usage.recordCheck(task.id, hash, n, used, now());
+          const timedOut = (e as Error).name === "TimeoutError" || (e as Error).name === "AbortError";
+          log(`task ${task.id}: the report's reading did not finish: ${(e as Error).message}`, "warn");
+          return { problems: code, reading: note("not_run", timedOut ? "it ran past its time limit" : used ? "its answer did not come back in the reader's shape" : "the model could not be reached") };
+        }
+      }
+      const found = problemsOf(reading, lines, delivery).problems;
+      return { problems: ordered([...code, ...found]), reading: note(found.length ? "found" : "passed", null) };
+    };
     const budget = (): Budget => ({
       deadline: limits.deadline,
       cutoff: limits.cutoff,
@@ -1004,7 +1055,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
         // A findings report is held to the rules of its own form; its time is a stop's reason only when it is delivered
         // at or after the final call, as the report renders it.
-        ...(findings ? { hold: (delivery: { summary: string; run: RunDelivery }) => holdToRecord(delivery, tx.lines(), { timeUp: now() >= (limits.finalAt ?? limits.cutoff - 120) }), lines: () => tx.lines() } : {}),
+        ...(findings ? { hold: holdReport, lines: () => tx.lines() } : {}),
         now,
         ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()), finalAt: limits.finalAt ?? limits.cutoff - 120, final: () => state?.notices.includes("final") ?? false } : {}),
       }),
@@ -1183,6 +1234,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   function runReport(task: TaskRow, delivery: Delivery & { run: RunDelivery }, entries: ReturnType<Ledger["payments"]>, book: Ledger, tx: Transcript) {
     const lines = tx.lines();
     const delivers = lines.filter((l) => l.type === "tool_result" && l.name === "deliver");
+    const taken = delivers.findLast((l) => l.type === "tool_result" && l.ok);
+    const checksOf = (l: (typeof lines)[number] | undefined) => (l?.type === "tool_result" ? ((l.output as { checks?: { code: "passed" | "found"; reading: ReadingNote } } | null)?.checks ?? null) : null);
     const registry = chains.registry ?? chainRegistry();
     // The run was cut by time when it delivered on or after the final call to deliver its cutoff set.
     const limits = limitsOf(task, termsOf(task), runs.load(task.id));
@@ -1195,7 +1248,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         return { amount: p.amount, asset: p.asset, chainId: p.chainId, to: p.to, tx: p.tx, status: p.status, call: p.call ?? null, sent: status.sent, reason: status.reason };
       }),
       sentBack: delivers.some((l) => l.type === "tool_result" && !l.ok && (l.output as { error?: string }).error === "report_not_backed"),
-      unbacked: delivers.some((l) => l.type === "tool_result" && l.ok && ((l.output as { unbacked?: unknown[] }).unbacked?.length ?? 0) > 0),
+      // The code rules' and the reading's verdicts on the report as it was taken.
+      unbacked: checksOf(taken) ? checksOf(taken)!.code === "found" : delivers.some((l) => l.type === "tool_result" && l.ok && ((l.output as { unbacked?: unknown[] }).unbacked?.length ?? 0) > 0),
+      reading: checksOf(taken)?.reading ?? null,
       timeUp: delivered >= (limits.finalAt ?? limits.cutoff - 120),
       amountOf: (p) => {
         const token = ruleFor(policy, p.chainId, getAddress(p.asset)) ?? assetOf(registry, p.chainId, getAddress(p.asset));
