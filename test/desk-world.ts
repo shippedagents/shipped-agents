@@ -320,8 +320,15 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     quote,
     opsHeaders,
     encodeFunctionData,
-    stop: () => {
+    /**
+     * Lets the openings a payment started finish against the chain first: one cut off with its node gone would poll
+     * the dead node until its receipt timeout and hold the test file's process for minutes. The clock is the real one
+     * again at once, so a world made right after this call does not take this one's for real.
+     */
+    stop: async () => {
       Date.now = real;
+      let bound: NodeJS.Timeout | undefined;
+      await Promise.race([deskApi.idle(), new Promise((resolve) => (bound = setTimeout(resolve, 20_000)))]).finally(() => clearTimeout(bound));
       store.close();
       w.stop();
       rmSync(dataDir, { recursive: true, force: true });

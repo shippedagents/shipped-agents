@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { createHash, randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
@@ -431,18 +433,17 @@ test("the seal is stored before the workroom is asked for, and a run that crashe
   const id = taskIn(w, "1");
   const turns = (n: number) => (n === 0 ? [use("shell", { command: "ls /in" })] : n === 1 ? [use("http_request", { url: DOCS, purpose: "Read the quickstart" })] : [deliver()]);
   // The first desk dies while its launcher starts the workroom: the call never returns.
-  let sealedAtOpen: boolean | null = null;
+  let asked!: (sealed: boolean) => void;
+  const sealedAtOpen = new Promise<boolean>((resolve) => (asked = resolve));
   const hung: Launcher = {
     open: async () => {
-      sealedAtOpen = w.runs.sealed(id);
+      asked(w.runs.sealed(id));
       return new Promise(() => {});
     },
   };
   const first = workerIn(w, model(turns).driver, { launcher: { launcher: hung } });
   void first.worker.tick();
-  const until = Date.now() + 5_000;
-  while (sealedAtOpen === null && Date.now() < until) await new Promise((r) => setTimeout(r, 10));
-  assert.equal(sealedAtOpen, true, "sealed before the launcher was asked");
+  assert.equal(await sealedAtOpen, true, "sealed before the launcher was asked");
   assert.equal(w.runs.workroom(id), null, "no workroom bound yet");
 
   // The next desk resumes the run from its checkpoint: still sealed, so the outbound call is refused.
@@ -783,6 +784,17 @@ test("a launcher that does not start a workroom in time fails the open, and one 
   await until(() => fake.destroyed.length === 1);
   assert.deepEqual(fake.destroyed, [fake.opened[0]!.instance]);
   assert.equal(rooms.size(), 0);
+});
+
+test("a workroom still starting does not keep a stopping process alive for the start's bound", BOUNDED, async () => {
+  // A process whose only work left is a launcher that never answers: it ends at once, not when the 30 s bound passes.
+  const code = `import { workrooms } from ${JSON.stringify(join(import.meta.dirname, "..", "src", "workroom", "launcher.ts"))};
+workrooms({ open: () => new Promise(() => {}) }).open("task-1", { until: Math.floor(Date.now() / 1000) + 3600, bind: () => {}, limits: {} }).catch(() => {});`;
+  const started = Date.now();
+  const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", "--input-type=module", "-e", code], { stdio: "ignore" });
+  const [exit] = (await once(child, "exit")) as [number];
+  assert.equal(exit, 0);
+  assert.ok(Date.now() - started < 10_000, `it ended after ${Date.now() - started} ms`);
 });
 
 test("with the container runtime hung on destroy, a run still delivers and a failed one still fails, each recording destroyed as null", BOUNDED, async () => {

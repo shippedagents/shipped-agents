@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DESK, fillJob, getQuote, heading, openStep, pickWallet, reviewAndSign, SECOND_WALLET, taskId } from "./web-flows.ts";
+import { DESK, fillJob, heading, openStep, pickWallet, reviewAndSign, SECOND_WALLET, taskId } from "./web-flows.ts";
 import { until } from "./desk-world.ts";
 import { ENGINE, launch, MISSING, webWorld, type WebWorld } from "./web-world.ts";
 
@@ -69,8 +69,8 @@ it("axe finds nothing on the build sheet's steps, its errors, the wallet prompt,
     await page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();
     await page.getByRole("dialog").waitFor();
     found.push(...(await axe(page, `${width} wallet prompt`)));
+    // Picking the wallet asks for the quote; the sign steps show once it is in.
     await pickWallet(page);
-    await getQuote(page).catch(() => undefined);
     await page.locator("#step-review-body .sign-steps").waitFor({ timeout: 20_000 });
     found.push(...(await axe(page, `${width} quote`)));
     await reviewAndSign(page);
