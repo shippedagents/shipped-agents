@@ -10,9 +10,12 @@ import { spending } from "./gas.ts";
 import { assetOf, chainName, chainRegistry, domainOf, specOf } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { numbered, type Declined, type Offered } from "./exchanges.ts";
-import { LISTED, sendBack, withhold, type Problem } from "./runcheck.ts";
+import { LISTED, READING_RULES, sendBack, withhold, type Problem } from "./runcheck.ts";
 import { outsideRecord, type RunDelivery } from "./runpart.ts";
-import type { Finding } from "./runreport.ts";
+import type { Finding, RunPart } from "./runreport.ts";
+
+/** How a report's reading went, as its run part keeps it; null when nothing was held to the record. */
+export type ReadingNote = RunPart["check"]["reading"] | null;
 import { SHIPPED_API } from "./indexer.ts";
 import { DAY, type Authorized, type Ledger } from "./ledger.ts";
 import { markOf, type Hirer, type Mark, type Product } from "./marks.ts";
@@ -151,7 +154,7 @@ export interface ToolContext {
    * What in a run's report delivered as findings its record does not back (src/runcheck.ts), in place of `check`, and
    * the record as it stands, from which a report taken with problems is completed.
    */
-  hold?: (delivery: { summary: string; run: RunDelivery }) => Problem[];
+  hold?: (delivery: { summary: string; run: RunDelivery }) => Promise<{ problems: Problem[]; notes?: string[]; reading: ReadingNote }>;
   lines?: () => readonly Line[];
 }
 
@@ -301,20 +304,26 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
    */
   const takeRun = async (delivery: { summary: string; run: RunDelivery }, call?: Call) => {
     if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
-    const problems = ctx.hold?.(delivery) ?? [];
+    const held = (await ctx.hold?.(delivery)) ?? { problems: [], reading: null };
+    const { problems } = held;
+    const checks = { code: problems.some((p) => !READING_RULES.has(p.rule)) ? "found" : "passed", reading: held.reading };
     // Sent back only while a rewrite still fits: never in the run's final turns, nor past the time the send-back takes.
     const late = ctx.final?.() === true || (ctx.sendBackUntil !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) > ctx.sendBackUntil);
     if (problems.length && !sentBack && !late) {
       sentBack = true;
       throw new ToolError("report_not_backed", sendBack(problems), { problems: problems.slice(0, LISTED).map((p) => ({ part: p.part, problem: p.text })) });
     }
-    const taken = problems.length ? withhold(delivery, problems, ctx.lines?.() ?? ctx.history ?? []) : delivery;
+    // What a reading only records, the client is told with the rest.
+    const told = held.notes?.length ? { ...delivery, run: { ...delivery.run, dropped: [...(delivery.run.dropped ?? []), ...held.notes] } } : delivery;
+    const none = { sentences: 0, from: 0, whole: 0 };
+    const taken = problems.length ? withhold(told, problems, ctx.lines?.() ?? ctx.history ?? []) : { ...told, leftOut: none };
     ctx.deliver({ summary: taken.summary, body: "", stuck: [], run: taken.run }, call?.id);
-    if (!problems.length) return { delivered: true, next: "Stop now." };
-    const left = (taken.run.withheld?.length ?? 0) - (delivery.run.withheld?.length ?? 0);
-    const notice = [left ? `The desk left out ${plural(left, "finding")}; each is listed with its reason.` : null, taken.run.summaryFromRecord && !delivery.run.summaryFromRecord ? "It wrote the summary from the record instead." : null].filter(Boolean).join(" ");
+    if (!problems.length) return { delivered: true, checks, next: "Stop now." };
+    const { sentences, from, whole } = taken.leftOut;
+    const parts = [sentences ? `${plural(sentences, "sentence")} from ${plural(from, "finding")}` : null, whole ? `${plural(whole, "whole finding")}` : null].filter(Boolean);
+    const notice = [parts.length ? `The desk left out ${parts.join(" and ")}; each is listed with its reason.` : null, taken.run.summaryFromRecord && !delivery.run.summaryFromRecord ? "It wrote the summary from the record instead." : null].filter(Boolean).join(" ");
     if (notice) ctx.notice?.(`The report was delivered. ${notice}`);
-    return { delivered: true, unbacked: problems.map((p) => `${p.part}: ${p.text}`), next: "Stop now." };
+    return { delivered: true, unbacked: problems.map((p) => `${p.part}: ${p.text}`), checks, next: "Stop now." };
   };
   /** The wallet a payment on a chain comes from: the agent's own, or the payer handed in for that chain. */
   const walletOn = (chainId: number): LocalAccount => (ctx.payer?.chainId === chainId ? ctx.payer.account : account);

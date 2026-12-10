@@ -364,6 +364,8 @@ export async function runOne(product: Product & { planted?: Planted }, { model, 
     const config = loadConfig({
       ...process.env,
       SA_DEV: "1",
+      // Off until this harness counts readings in a run's worst case and its budget stop: never read from the shell.
+      SA_REPORT_READING: "0",
       SA_ANTHROPIC_API_KEY: key,
       SA_MODEL: model,
       SA_DATA_DIR: dataDir,

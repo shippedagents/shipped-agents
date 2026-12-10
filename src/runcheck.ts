@@ -21,13 +21,17 @@ export interface Problem {
   text: string;
   why: string;
   sentence: { in: "title" | "text"; at: number } | null;
+  /** A reading's passage from the request that shows otherwise, kept beside the finding when it is left out. */
+  passage?: { request: number; text: string } | null;
+  /** Sent back while a rewrite fits; after that, recorded for the client and nothing left out. */
+  keep?: boolean;
 }
 
 /** A sentence that opens by pointing back at the one before it. */
 const CONNECTIVE = /^(?:This|That|It|These|Those|So|But|However|Then)\b/;
 
 /** The rules whose problems are listed first when a report goes back: what is not the product's, then facts. */
-const ORDER = ["U1", "U2", "U3", "U4", "U5", "F1", "F2", "R5", "C1", "S2", "R1", "R2", "R3", "R4", "S1", "S3", "S4", "S5", "G1", "G2", "P1", "P2", "P3", "P4", "P5", "L1"];
+const ORDER = ["U1", "U2", "U3", "U4", "U5", "F1", "F2", "RC", "RN", "R5", "C1", "S2", "R1", "R2", "R3", "R4", "RW", "RG", "S1", "S3", "S4", "S5", "RR", "G1", "G2", "P1", "P2", "P3", "P4", "RP", "P5", "L1"];
 /** At most this many problems are listed when a report goes back. */
 export const LISTED = 20;
 /**
@@ -36,13 +40,17 @@ export const LISTED = 20;
  * request list shows. The others leave out the one sentence they are about (a finding left with none, or with what is
  * left pointing at nothing, goes), or leave the finding as written and say so to the client.
  */
+/** The problems a reading finds, apart from the code rules'. */
+export const READING_RULES = new Set(["RC", "RN", "RW", "RG", "RP", "RR"]);
+/** Problems in the order a send-back lists them: what is not the product's, then facts. */
+export const ordered = (problems: readonly Problem[]) => [...problems].sort((a, b) => ORDER.indexOf(a.rule) - ORDER.indexOf(b.rule));
 const WHOLE = new Set(["F1", "F2", "R1", "R2", "R3", "R4", "R5", "S2", "C1", "G1", "G2", "U1", "U2", "U3", "U4", "P2", "P4"]);
 
 const flat = (text: string) => text.replace(/\s+/g, " ").trim();
 /** Case, spaces and quote marks folded away, so `price: "$1"` in a finding meets `"price":"$1"` in an answer. */
 const fold = (text: string) => text.toLowerCase().replace(/[\s"'`‘’“”]+/g, "");
 const words = (text: string) => text.split(/\s+/).filter(Boolean);
-const sentencesOf = (text: string) => flat(text.replace(/`[^`]*`/g, (span) => span.replace(/[.!?]/g, "․"))).split(/(?<=[.!?])\s+(?=[A-Z"“`(])/).map((s) => s.replace(/․/g, ".")).filter(Boolean);
+export const sentencesOf = (text: string) => flat(text.replace(/`[^`]*`/g, (span) => span.replace(/[.!?]/g, "․"))).split(/(?<=[.!?])\s+(?=[A-Z"“`(])/).map((s) => s.replace(/․/g, ".")).filter(Boolean);
 const safeDecode = (text: string) => {
   try {
     return decodeURIComponent(text);
@@ -509,17 +517,21 @@ export const sendBack = (problems: readonly Problem[]) =>
  * the finding as written. A stop whose finding went keeps its request and answer. The summary is written from the record
  * when it has a problem; a result that does not hold is read from the record. Every change is listed for the client.
  */
-export function withhold(delivery: { summary: string; run: RunDelivery }, problems: readonly Problem[], lines: Lines): { summary: string; run: RunDelivery } {
+export function withhold(delivery: { summary: string; run: RunDelivery }, problems: readonly Problem[], lines: Lines): { summary: string; run: RunDelivery; leftOut: { sentences: number; from: number; whole: number } } {
   const { run } = delivery;
   const notes = [...(run.dropped ?? [])];
   const withheld = [...(run.withheld ?? [])];
   const findings: Finding[] = [];
   const renumbered = new Map<number, number>();
+  let sentences = 0;
+  let from = 0;
   run.findings.forEach((f, i) => {
     const k = i + 1;
-    const own = problems.filter((p) => p.finding === k);
+    // What is only recorded is said to the client; it leaves nothing out.
+    for (const p of problems) if (p.finding === k && p.keep) notes.push(`In the finding "${f.title}": ${p.why}`);
+    const own = problems.filter((p) => p.finding === k && !p.keep);
     const whole = own.find((p) => WHOLE.has(p.rule));
-    if (whole) return void withheld.push({ finding: f, why: whole.why, passage: null });
+    if (whole) return void withheld.push({ finding: f, why: whole.why, passage: whole.passage ?? null });
     const textSentences = sentencesOf(f.text);
     const out = new Map<number, Problem>();
     let titleOut: Problem | undefined;
@@ -547,7 +559,17 @@ export function withhold(delivery: { summary: string; run: RunDelivery }, proble
     if (dangling || (droppedFact && !keptFact)) return leave("What was left would not stand on its own.");
     // A sentence that takes the title's place is held to what a title is held to.
     if (titleOut && (words(kept[0]!).length > 15 || (WORKED.test(kept[0]!) && !CONTRAST.test(kept.join(" "))))) return leave("The sentence that would take its title's place does not make one.");
-    for (const [j, p] of out) notes.push(`In the finding "${f.title}", "${textSentences[j]}" was left out: ${p.why}`);
+    // A title whose point rested on what was left out goes with it: most of its words were in the sentences that went,
+    // and fewer than half are in those that stay.
+    if (!titleOut && out.size) {
+      const point = content(f.title);
+      const gone = content([...out.keys()].map((j) => textSentences[j]).join(" "));
+      const stays = content(kept.join(" "));
+      if (point.size && within(point, stays) < 0.5 && within(point, gone) > within(point, stays)) return leave("Its title rested on what was left out.");
+    }
+    for (const [j, p] of out) notes.push(`In the finding "${f.title}", "${textSentences[j]}" was left out: ${p.why}${p.passage ? ` Request ${p.passage.request} says: "${p.passage.text}"` : ""}`);
+    sentences += out.size + (titleOut ? 1 : 0);
+    from += 1;
     const title = titleOut ? kept.shift()! : f.title;
     if (titleOut) notes.push(`The finding "${f.title}" lost its title: ${titleOut.why} Its first sentence stands as its title.`);
     renumbered.set(k, findings.length + 1);
@@ -555,14 +577,16 @@ export function withhold(delivery: { summary: string; run: RunDelivery }, proble
   });
   let result = run.result;
   let stops = run.stops.map((s) => (s.finding === undefined ? s : renumbered.has(s.finding) ? { ...s, finding: renumbered.get(s.finding)! } : { request: s.request }));
+  // Only the code's S4 and S5 decide a result from the record; a reading's verdict on it is recorded.
+  for (const p of problems) if (p.finding === null && p.keep) notes.push(p.why);
   const outcome = problems.filter((p) => p.rule === "S4" || p.rule === "S5");
   if (outcome.length) {
     ({ result, stops } = fromRecord(lines, result, stops, outcome.some((p) => p.rule === "S4")));
     for (const p of outcome) notes.push(p.why);
   }
-  const summaryProblem = problems.find((p) => p.part === "summary");
+  const summaryProblem = problems.find((p) => p.part === "summary" && !p.keep);
   if (summaryProblem) notes.push(`The desk wrote the summary from the record: ${summaryProblem.why}`);
-  return { summary: delivery.summary, run: { ...run, result, stops, findings, withheld, ...(notes.length ? { dropped: notes } : {}), ...(summaryProblem || run.summaryFromRecord ? { summaryFromRecord: true } : {}) } };
+  return { summary: delivery.summary, run: { ...run, result, stops, findings, withheld, ...(notes.length ? { dropped: notes } : {}), ...(summaryProblem || run.summaryFromRecord ? { summaryFromRecord: true } : {}) }, leftOut: { sentences, from, whole: withheld.length - (run.withheld?.length ?? 0) } };
 }
 
 /**

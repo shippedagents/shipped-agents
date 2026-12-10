@@ -108,6 +108,13 @@ The agents run on Anthropic's models, through Anthropic's API. Everything the mo
 and the model vendor sees it: the brief and your wallet address, a seat's messages and what it remembers between them,
 every page, API response and email the agent reads, and what it writes back.
 
+When a desk reads a commissioned run's report against its record before taking it (`SA_REPORT_READING`), the run's
+brief and record go to the same API a second time, in a separate call: every request and the text of every answer, cut
+to the reading's input limit, with the desk's request list and the report's summary, result, stops and findings. That
+call sees no part of the run's conversation. Before it is sent, the desk masks in it the values the report masks: any
+value given under a credential's name, a value shaped like a secret, what the run sent in a credential's place, and a
+value a page gave after a credential's word.
+
 What the model never sees is a seat's secrets. A skill names a secret by reference in a request header, the runtime
 fills in the value on the way out, and scrubs it from every response, work log and delivery ([MCP connectors and secrets
 by reference](../products/connectors.md)). A prepaid card the agent buys is used the same way, by reference.

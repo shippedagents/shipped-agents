@@ -89,7 +89,7 @@ export interface RunReport {
  * body and stuck list rendered from the record. `payments` are the deliverable's, in its order; `amountOf` and
  * `chainOf` write a payment no request made.
  */
-export function runReportOf({ lines, delivery, payments, sentBack, unbacked, timeUp, amountOf, chainOf }: { lines: Lines; delivery: { summary: string; run: RunDelivery }; payments: readonly LedgerPayment[]; sentBack: boolean; unbacked: boolean; timeUp: boolean; amountOf: (p: LedgerPayment) => string; chainOf: (chainId: number) => string }): RunReport {
+export function runReportOf({ lines, delivery, payments, sentBack, unbacked, timeUp, amountOf, chainOf, reading = null }: { lines: Lines; delivery: { summary: string; run: RunDelivery }; payments: readonly LedgerPayment[]; sentBack: boolean; unbacked: boolean; timeUp: boolean; amountOf: (p: LedgerPayment) => string; chainOf: (chainId: number) => string; reading?: RunPart["check"]["reading"] | null }): RunReport {
   const exchanges = exchangesOf(lines);
   const byRequest = new Map(exchanges.flatMap((x) => (x.request === null ? [] : [[x.request, x] as const])));
   const last = exchanges.findLast((x) => x.request !== null)?.request ?? null;
@@ -113,7 +113,7 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tim
     // Masked, as all the agent's words; shown as text, never rendered.
     ...(run.dropped?.length ? { dropped: run.dropped.map(mask) } : {}),
     ...(run.unrendered ? { unrendered: mask(run.unrendered) } : {}),
-    check: { sentBack, code: unbacked ? "found" : "passed", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports yet" }, summary: run.summaryFromRecord ? "desk" : "written" },
+    check: { sentBack, code: unbacked ? "found" : "passed", reading: reading ?? { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports" }, summary: run.summaryFromRecord ? "desk" : "written" },
   };
   const { body, stuck } = renderRun(lines, payments, part);
   return { summary: run.summaryFromRecord ? fallbackSummary(lines, part) : summaryWords(lines)(delivery.summary), body, stuck, run: part };

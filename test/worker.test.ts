@@ -25,7 +25,8 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SkillSource } from "../src/worker.ts";
-import { deliveryHash, openRuns, type RunState } from "../src/runs.ts";
+import { deliveryHash, openRuns, openUsage, type RunState } from "../src/runs.ts";
+import type { Reading } from "../src/reportread.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { checkRun, type RunPart } from "../src/runreport.ts";
 import { heldCard, publicDns, shownOn } from "./tool-world.ts";
@@ -183,7 +184,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -208,6 +209,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
     ...(extra.reportReadings === undefined ? {} : { reportReadings: extra.reportReadings }),
     ...(extra.clock ? { clock: extra.clock } : {}),
+    ...(extra.reader ? { reader: extra.reader } : {}),
   });
   return { worker, logs };
 }
@@ -1875,7 +1877,7 @@ test("with SA_RUN_REPORT, a commissioned run delivers findings and the desk writ
   assert.equal(deliverable.run.stops[0]!.why, "funds");
   assert.match(deliverable.body, /^## Where the run stopped\n\nRequest 2, GET `https:\/\/api\.product\.test\/v1\/quote`, answered 402, asking 0\.05 USDC on Base\. The paying wallet held no funds on Base, so this run did not pay\./);
   assert.match(deliverable.body, /## Findings\n\n1\. \*\*The start page gives no price for a quote\.\*\*/);
-  assert.deepEqual(deliverable.run.check, { sentBack: false, code: "passed", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports yet" }, summary: "written" });
+  assert.deepEqual(deliverable.run.check, { sentBack: false, code: "passed", reading: { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports", coverage: "none" }, summary: "written" });
   assert.deepEqual(checkRun(deliverable, transcript), [], "the client re-renders the desk's parts from the work log and finds them the same");
 });
 
@@ -1911,7 +1913,9 @@ test("a run resumed keeps the deliver its first turn was given, only a checked r
   assert.throws(() => workerSettings({ SA_RUN_REPORT: "yes" }), /SA_RUN_REPORT is 1 or 0/);
   assert.equal(workerSettings({}).runReport, false);
   const w = await world();
-  assert.throws(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_RUN_REPORT: "1" } }), /SA_RUN_REPORT is 1, and the desk does not yet check every statement of a findings report against its record: leave it at 0 outside development\./);
+  assert.throws(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_RUN_REPORT: "1" } }), /SA_RUN_REPORT is 1 and SA_REPORT_READING is 0: a findings report's prompt says every sentence is checked against the record, which takes the reading\./);
+  assert.doesNotThrow(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1" }, reader: readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } })) }), "with the reading, every sentence of the prompt holds");
+  assert.throws(() => workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { env: { SA_REPORT_READING: "1" } }), /SA_REPORT_READING is 1, and the desk has no model to read reports with\./);
 });
 
 /** A findings report that cites requests the record does not hold and gives a `body` the run's report does not take. */
@@ -1946,6 +1950,106 @@ async function deliverFindings(after: number, report: Record<string, unknown> = 
   const task = w.store.tasks.get(id)!;
   return { errors, task, report: task.report ? (JSON.parse(task.report) as { deliverable: Taken }).deliverable : null };
 }
+
+/** A reader that answers each reading with `reply`, or fails as it does; `calls` keeps what it was asked. */
+function readerOf(reply: () => Reading, calls: unknown[] = []): MessagesApi {
+  return {
+    stream(params) {
+      calls.push(params);
+      return {
+        finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "tool_use", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, content: [{ type: "tool_use", id: "toolu_read", name: "verdicts", input: reply() }], usage: { input_tokens: 18_000, output_tokens: 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }) as unknown as BetaMessage,
+      };
+    },
+  };
+}
+
+/** A findings report delivered up to twice with the reading on, `before` seconds before the cutoff. */
+async function readAndDeliver(reader: MessagesApi, report: Record<string, unknown>, { before = 1_200, times = 2 }: { before?: number; times?: number } = {}) {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  let t = 1_800_000_000;
+  const outs: { ok: boolean; output: unknown }[] = [];
+  const driver: Driver = {
+    async run(run) {
+      readStart(run);
+      t = run.limits!.cutoff - before;
+      for (let i = 0; i < times && !outs.some((o) => o.ok); i += 1) outs.push(await invoke(run.tools.find((x) => x.name === "deliver")!, report, run.transcript, `toolu_d${i}`));
+      return { text: "", stop: outs.some((o) => o.ok) ? "delivered" : "aborted", refusal: null };
+    },
+  };
+  await workerIn(w, driver, { clock: () => t, env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1" }, reader }).worker.tick();
+  const task = w.store.tasks.get(id)!;
+  return { w, id, outs, task, report: task.report ? (JSON.parse(task.report) as { deliverable: Taken }).deliverable : null };
+}
+
+const backed = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "partly", requests: [1] }, stops: [{ request: 1, finding: 1 }], findings: [{ title: "The start page names the quote endpoint", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false }] };
+
+test("a reading's problems go back with the code rules' once; the same delivery reuses its stored reading; what still does not hold is left out with why", async () => {
+  const calls: unknown[] = [];
+  const notFound = (): Reading => ({ statements: [{ part: "finding 1", statement: "The Start page says nothing more about the quote endpoint.", sentence: "The Start page says Call /v1/quote and nothing more about it.", verdict: "not_found", request: null, passage: null, why: null }], parts: [], result: { matches: true, why: null } });
+  const { w, id, outs, report } = await readAndDeliver(readerOf(notFound, calls), backed);
+  assert.deepEqual(outs.map((o) => o.ok), [false, true]);
+  assert.match((outs[0]!.output as { detail: string }).detail, /^The report was not taken yet: 1 thing in it/);
+  assert.deepEqual((outs[0]!.output as { problems: { part: string; problem: string }[] }).problems, [{ part: "finding 1", problem: 'finding 1: "The Start page says nothing more about the quote endpoint.". Nothing in requests 1 shows it.' }]);
+  assert.equal(calls.length, 1, "the same delivery again reads from the store");
+  assert.deepEqual(report!.run.findings, []);
+  assert.deepEqual(report!.run.withheld.map((x) => x.why), ['A reading found nothing in requests 1 that shows "The Start page says nothing more about the quote endpoint.". Nothing else in it was left to stand.'], "its one sentence went, so the finding goes whole and is listed");
+  assert.deepEqual(report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "found", why: null, coverage: "full" });
+  assert.equal(report!.run.check.code, "passed", "the code rules found nothing; the reading did");
+  const usage = openUsage(w.store.db);
+  assert.deepEqual(usage.checkUsageFor(id).map((u) => [u.reading, u.input, u.output, u.estimated]), [[1, 18_000, 900, 0]], "metered apart");
+  assert.equal(usage.usageFor(id).turns, 0, "not one of the run's own turns, so none of its ceilings count it");
+});
+
+test("the client's notice counts the sentences a reading left out, and the findings they came from", async () => {
+  const twoSentences = { ...backed, findings: [{ ...backed.findings[0]!, text: "The Start page says Call /v1/quote. Its body names no price for a quote." }] };
+  const unsupported = (): Reading => ({ statements: [{ part: "finding 1", statement: "The body names no price.", sentence: "Its body names no price for a quote.", verdict: "not_found", request: null, passage: null, why: null }], parts: [], result: { matches: true, why: null } });
+  const { task, report } = await readAndDeliver(readerOf(unsupported), twoSentences);
+  assert.deepEqual([report!.run.stops[0]!.finding?.text, report!.run.withheld], ["The Start page says Call /v1/quote.", []], "the stop keeps its finding, less the sentence");
+  assert.equal(task.notice, "The report was delivered. The desk left out 1 sentence from 1 finding; each is listed with its reason.");
+});
+
+test("a reading that cannot run leaves the code rules to decide and says why, never holding up the delivery", async () => {
+  const unreachable = await readAndDeliver(readerOf(() => { throw new Error("connection refused"); }), backed, { times: 1 });
+  assert.deepEqual(unreachable.outs.map((o) => o.ok), [true]);
+  assert.deepEqual(unreachable.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "not_run", why: "the model could not be reached", coverage: "none" });
+  const estimated = openUsage(unreachable.w.store.db).checkUsageFor(unreachable.id);
+  assert.deepEqual(estimated.map((u) => u.estimated), [1], "a reading that left no counts is metered at its cap, as an estimate");
+  assert.ok(estimated[0]!.costNanos > 0);
+  const calls: unknown[] = [];
+  const late = await readAndDeliver(readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } }), calls), backed, { before: 80, times: 1 });
+  assert.equal(calls.length, 0);
+  assert.deepEqual(late.report!.run.check.reading, { readings: 0, model: null, outcome: "not_run", why: "too little time was left before the cutoff", coverage: "none" });
+  const clean = await readAndDeliver(readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } })), backed, { times: 1 });
+  assert.deepEqual(clean.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" });
+});
+
+test("a reading cut by its output cap is read again in halves within its time, and the report says whether it was read in full or in part", async () => {
+  const two = { ...backed, findings: [...backed.findings, { title: "The start page has a plain title", text: "The Start page is titled Start and holds one paragraph.", requests: [1], support: [], detour: false, guess: false }] };
+  const replies = (halves: ("ok" | "cut")[]): MessagesApi => {
+    let n = 0;
+    return {
+      stream() {
+        const kind = n++ === 0 ? "cut" : (halves.shift() ?? "ok");
+        const usage = { input_tokens: 9_000, output_tokens: kind === "cut" ? 8_000 : 400, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null };
+        return { finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: kind === "cut" ? "max_tokens" : "tool_use", stop_sequence: null, content: kind === "cut" ? [] : [{ type: "tool_use", id: "t", name: "verdicts", input: { statements: [], parts: [], result: { matches: true, why: null } } }], usage }) as unknown as BetaMessage };
+      },
+    };
+  };
+  const full = await readAndDeliver(replies(["ok", "ok"]), two, { times: 1 });
+  assert.deepEqual(full.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" });
+  assert.deepEqual(openUsage(full.w.store.db).checkUsageFor(full.id).map((u) => [u.input, u.output]), [[27_000, 8_800]], "the three calls metered as one reading");
+  const part = await readAndDeliver(replies(["ok", "cut"]), two, { times: 1 });
+  assert.deepEqual(part.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: "only part of the report could be read", coverage: "part" });
+});
+
+test("the reading's settings: a model the price table lists, and what wider claims do after the send-back", () => {
+  assert.throws(() => workerSettings({ SA_REPORT_READING_MODEL: "claude-unknown-9" }), /SA_REPORT_READING_MODEL names claude-unknown-9, which the desk's price table does not list/);
+  assert.throws(() => workerSettings({ SA_REPORT_READING_WIDER: "drop" }), /SA_REPORT_READING_WIDER is send_back or leave_out/);
+  assert.throws(() => workerSettings({ SA_REPORT_READING_INPUT: "120000" }), /SA_REPORT_READING_INPUT is a whole number from 20000 to 80000/);
+  assert.equal(workerSettings({}).reading.wider, "send_back");
+});
 
 test("from the final call to deliver, a findings report that does not keep to its form is taken, with what was dropped said for the client", async () => {
   const early = await deliverFindings(-600);
@@ -2010,7 +2114,7 @@ test("the rules send a report back once while a rewrite still fits, and in the r
   assert.deepEqual(run.withheld.map((w) => [w.finding.title, w.why]), [["I read the start page", "It speaks of the run's own reading or tools."]]);
   assert.deepEqual(run.stops, [{ request: 1, finding: null, why: null }], "its stop keeps its request and answer");
   assert.equal(run.check.code, "found");
-  assert.equal(final.task.notice, "The report was delivered. The desk left out 1 finding; each is listed with its reason.");
+  assert.equal(final.task.notice, "The report was delivered. The desk left out 1 whole finding; each is listed with its reason.");
   assert.ok(!final.report!.body.includes("I read"));
 });
 
