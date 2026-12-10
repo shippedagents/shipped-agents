@@ -4,10 +4,12 @@ import { custom, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CheckFailed, createClient, DeskRefusal, OverLimit, Sealed, type ClientOptions, type Step } from "../src/client.ts";
 import { contentHash } from "../src/client/messages.ts";
+import { checkRun } from "../src/runreport.ts";
 import { seatMessage } from "../src/signing.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { until } from "./desk-world.ts";
 import { hireWorld, type HireWorld } from "./hire-world.ts";
+import { checkedPart, record } from "./runreport.fixture.ts";
 
 let h: HireWorld;
 let seatId: string;
@@ -184,6 +186,31 @@ test("a run paid over x402 into the till, followed to delivery, with a public re
   assert.deepEqual(read.verdict.failures, []);
   assert.ok(read.verdict.checks.some((c) => c.name === "payments" && c.ok));
   await until(() => h.till.forTask(task.id)[0]!.state === "released", "the release to revenue");
+});
+
+test("a run's findings report is re-rendered with the run check, which the client loads only for a report that has a run part", async () => {
+  const buyer = await h.client(10_000_000n);
+  const client = clientFor(buyer);
+  const delivered = async (run?: Parameters<HireWorld["deliver"]>[1]) => {
+    const { task } = await client.commissionRun({ product: "run", client: buyer.address, docsUrl: "https://docs.example.com/start", brief: "Sign up and make a first paid call using only the public docs.", visibility: "public" }, { maxPrice: "2" });
+    await client.waitFor(task.id, { until: (t) => t.state === "working", interval: 20 });
+    await h.deliver(task.id, run);
+    return task.id;
+  };
+  let loads = 0;
+  const counted = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, fetch: h.fetcher(), runCheck: async () => (loads++, checkRun) });
+
+  const plain = await counted.report(await delivered(), { allowUnattested: true });
+  assert.deepEqual([plain.verdict.failures, loads, plain.verdict.checks.some((c) => c.name === "run")], [[], 0, false], "a report with no run part loads nothing");
+
+  const findings = await delivered({ run: { requests: record.slice(1), part: checkedPart() } });
+  const read = await counted.report(findings, { allowUnattested: true });
+  assert.equal(loads, 1);
+  assert.deepEqual(read.verdict.failures, []);
+  assert.equal(read.verdict.checks.find((c) => c.name === "run")?.ok, true);
+  const checkout = await createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, fetch: h.fetcher() }).report(findings, { allowUnattested: true });
+  assert.equal(checkout.verdict.checks.find((c) => c.name === "run")?.ok, true, "without a loader, the client imports it from the checkout");
+  h.store.db.prepare("delete from rate_buckets").run();
 });
 
 test("a desk that raises the price between the quote and the payment gets nothing", async () => {

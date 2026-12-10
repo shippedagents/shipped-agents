@@ -11,6 +11,7 @@ import { briefsMessage, seatMessage } from "../src/signing.ts";
 import { DESK, fillJob, fillRun, fillSeat, getQuote, heading, listKeyed, listProduct, openSeat, openStep, pickWallet, reaches, reopenConsole, reviewAndSign, SECOND_WALLET, seatTab, skillFolder, taskId } from "./web-flows.ts";
 import { FIGURE_VERSION } from "../src/figure/version.ts";
 import { until } from "./desk-world.ts";
+import { checkedPart, MARKUP, record } from "./runreport.fixture.ts";
 import { launch, MISSING, webWorld, type JobCall, type WebWorld } from "./web-world.ts";
 
 /**
@@ -337,9 +338,17 @@ it("a job's catalog skills: picked in the build sheet with what each reaches, on
   await context.close();
 });
 
+/** Each time the page fetches the run check's module. */
+const runChecks = (page: import("playwright-core").Page) => {
+  const fetched: string[] = [];
+  page.on("request", (r) => void (/^\/web\/run-check\.[A-Z0-9]+\.js$/.test(new URL(r.url()).pathname) && fetched.push(r.url())));
+  return fetched;
+};
+
 it("a run paid over x402 to a report verified in the page", async () => {
   const client = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });
+  const fetched = runChecks(page);
   await fillRun(page);
   await getQuote(page);
   assert.equal(await page.getByText("Report due").count(), 0, "a run's quote shows no report deadline");
@@ -377,6 +386,47 @@ it("a run paid over x402 to a report verified in the page", async () => {
   assert.match(legend ?? "", /Earned: bought on a paid job for another client\./);
   assert.match(legend ?? "", /Commissioned: paid for by the product's own team\./);
   assert.doesNotMatch(await page.content(), /Related/);
+  assert.equal(await page.locator(".desk-check").count(), 0, "a report with no run part shows no desk's check");
+  assert.deepEqual(fetched, [], "and the page never fetches the run check for it");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("a run's findings report shows the desk's own check of it under the checks, and what it left out, as text; the run check loads for it alone", async () => {
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  const fetched = runChecks(page);
+  await fillRun(page);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  assert.deepEqual(fetched, [], "the hire never fetches it");
+  await world.deliver(id, { run: { requests: record.slice(1), part: checkedPart({ dropped: [`A note: ${MARKUP} ${HOSTILE}`] }) } });
+  await page.getByRole("link", { name: "Read the report" }).click({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Sign and read the report" }).click();
+  await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
+  assert.equal(fetched.length, 1, "fetched once, for the report that has a run part");
+  assert.match((await page.locator(".verdict").textContent()) ?? "", /The desk's parts match the work log/);
+
+  // Under the browser's checks, in the verification column, apart from the team's text.
+  const desk = page.locator("aside .verdict + .desk-check");
+  await desk.getByRole("heading", { level: 2, name: "How the desk checked this report" }).waitFor();
+  assert.deepEqual(await desk.locator("dt").allTextContents(), ["Sent back", "Code rules", "Reading", "Summary"]);
+  assert.deepEqual(await desk.locator("dd").allTextContents(), ["Once, for the agent to rewrite.", "Found parts the record does not back.", "Read one half of the report's findings with claude-reader, and found parts the record does not back.", "Written by the desk from the record, in place of the agent's."]);
+  const finding = desk.locator(".left-out > li");
+  assert.equal(await finding.count(), 1);
+  assert.equal(await finding.locator("strong").textContent(), `Every call is free ${MARKUP}`, "the Markdown and the tag stay literal");
+  assert.equal(await finding.locator("p").first().textContent(), "The Overview says a call costs nothing.\nThe block endpoint asked for a payment.");
+  assert.ok(((await finding.textContent()) ?? "").includes("Rests on requests 1 and 5."));
+  assert.ok(((await finding.textContent()) ?? "").includes("Why it was left out: A reading found that request 5 says otherwise."));
+  assert.equal(await finding.locator("figcaption").textContent(), "Request 5 says:");
+  assert.equal(await finding.locator("blockquote").textContent(), '{"data":{"result":"0x195c714"}}');
+  assert.deepEqual(await desk.locator("h3 + ul li").allTextContents(), [`A note: ${MARKUP} ${HOSTILE_SHOWN}`]);
+  assert.equal(await desk.locator("pre.raw").textContent(), `steps:\n# Heading\n${MARKUP}`);
+  assert.equal(await desk.locator("b, a, code, h1, img, script").count(), 0, "nothing in it becomes an element");
+  assert.doesNotMatch((await page.locator(".prose").textContent()) ?? "", /Every call is free/, "what was left out is not in the team's text");
+  assert.doesNotMatch((await page.locator("main").textContent()) ?? "", RAW_CONTROLS);
   assert.deepEqual(problems, []);
   await context.close();
 });

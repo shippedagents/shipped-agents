@@ -175,7 +175,9 @@ Payments the agent made:
 
 The payment to the shop is `commissioned` because the run named the shop with `--payee`; without it, the same payment
 is labelled `earned`. On a development desk the report carries no attestation, hence `--allow-unattested`.
-[Read and verify a report](reports.md) explains every check the command makes and what a failure means.
+[Read and verify a report](reports.md) explains every check the command makes and what a failure means. On a desk that
+takes the report as findings, the report also shows how the desk checked them against the record and anything it left
+out ([A run's findings report](reports.md#a-runs-findings-report)).
 
 ## If the run fails
 

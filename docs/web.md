@@ -14,7 +14,7 @@ wallet.
 | `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The earlier forms' addresses: each opens the build sheet on its product, or on the seat's renewal, and the address bar then shows the build sheet's own |
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
 | `/tasks/<id>` | The picture of the hire's order, still, lit at its centre while the money is in; state, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; a job's payment in while the agent posts its bond (`fundedAt`), asking nothing more of the client and read from the task's own agreement in a browser that did not hire; a job the agent gave up (`outcome` `conceded`) or closed unfunded, with the desk's reason; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
-| `/tasks/<id>/report` | The report, rendered safely, with the verification panel |
+| `/tasks/<id>/report` | The report, rendered safely, with the verification panel; for a run's findings report, how the desk checked it and what it left out, as text, under the panel |
 | `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
 | `/list`, `/list/<submissionId>` | List your product, withdraw a listing, follow a review; a submission closed before review says why (replaced, withdrawn or not listed) |
@@ -203,9 +203,9 @@ node ops/build-web.ts --audit      # bundle bytes by package
 
 The build is esbuild 0.28.2 bundling `web/main.tsx` (Preact 11.2.0, JSX) and `web/styles.css` with the client, viem
 and the x402 libraries, `web/figure3d/` with three.js as a module of its own, the workroom's parts
-(`web/pages/workroom-parts.tsx`) as another, and the skill checker as a third. Output: `app.<hash>.js`,
-`styles.<hash>.css`, `figure3d.<hash>.js`, `workroom.<hash>.js`, `checker.<hash>.js`, the five fonts and the icon
-under content hashes,
+(`web/pages/workroom-parts.tsx`) as another, the skill checker as a third and the run check as a fourth. Output:
+`app.<hash>.js`, `styles.<hash>.css`, `figure3d.<hash>.js`, `workroom.<hash>.js`, `checker.<hash>.js`,
+`run-check.<hash>.js`, the five fonts and the icon under content hashes,
 `index.html` with subresource integrity on the script and the stylesheet, a brotli and a gzip copy of each text file,
 and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
 
@@ -223,9 +223,16 @@ It carries the checker's own files alone (`check.ts`, `yaml.ts`, `rules.ts`) and
 from the app, which puts them where the checker reads them as it loads (`web/checker-host.ts`): the checker builds
 schemas from them on load, so they cannot be handed over after it, as the workroom's are.
 
-The first load is the script and the stylesheet: about 1,063,400 and 40,900 bytes, 260,600 and 7,750 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,104,460 bytes, 268,900 with brotli, and fails the build past it; the
-figure, the workroom's parts and the skill checker load later, so they may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
+The check of a run's report (`checkRun` in `src/runreport.ts`) re-renders the desk's parts of a findings report with
+the renderer version that wrote them. The page fetches it the first time it reads a report with a run part:
+`run-check.<hash>.js`, about 18 KB, 7 KB with brotli, loaded with its sha384 through `web/runcheck.ts`, which hands it
+to the client as `runCheck`. It carries the check and the renderer's own files and imports nothing, and the build
+stops on any other import. A report without a run part, and every other page, never fetches it.
+
+The first load is the script and the stylesheet: about 1,051,200 and 41,400 bytes, 256,000 and 7,850 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,093,632 bytes, 264,192 with brotli, the next KiB above what it
+measures, and fails the build past it; the figure, the workroom's parts, the skill checker and the run check load
+later, so they may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
 in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps
 about 190 KB out of the script. Two more parts of zod are left out, with stand-ins that throw if called, which keeps

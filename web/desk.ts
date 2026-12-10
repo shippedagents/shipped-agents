@@ -3,6 +3,7 @@ import { RPC_URLS } from "@shippedcalls/sdk";
 import { createClient, type DeskConfig, type Eip1193, type SeatSession, type SessionStore, type ShippedAgents, type Step } from "../src/client.ts";
 import { refusal } from "../src/client/http.ts";
 import { jobs } from "./jobs.ts";
+import { runCheck } from "./runcheck.ts";
 
 /** What the desk serves the app beside its API: the public RPC endpoints the page may read the chain through. */
 export interface Settings {
@@ -114,7 +115,7 @@ export interface Session {
 export type Confirm = (step: Step) => boolean | Promise<boolean>;
 
 export function anonymous(origin: string, config: DeskConfig, settings: Settings): ShippedAgents {
-  return createClient({ desk: origin, chainId: config.chainId, rpc: settings.rpc.length ? settings.rpc : undefined, maxWait: 30 });
+  return createClient({ desk: origin, chainId: config.chainId, rpc: settings.rpc.length ? settings.rpc : undefined, maxWait: 30, runCheck });
 }
 
 export function session({ origin, config, settings, provider, account, confirm }: { origin: string; config: DeskConfig; settings: Settings; provider: Eip1193; account: Address; confirm: Confirm }): Session {
@@ -127,8 +128,8 @@ export function session({ origin, config, settings, provider, account, confirm }
   };
   return {
     account,
-    client: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: provider, confirm, maxWait: 30, ...(jobs ? { jobs } : {}) }),
-    reader: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: reads.wallet, now: () => reads.now(), maxWait: 30, seatSessions: sessions }),
+    client: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: provider, confirm, maxWait: 30, runCheck, ...(jobs ? { jobs } : {}) }),
+    reader: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: reads.wallet, now: () => reads.now(), maxWait: 30, seatSessions: sessions, runCheck }),
     expireReads: reads.expire,
     readsFresh: (agentId) => reads.fresh() || (agentId !== undefined && sessionFor(agentId) !== null),
     sessionFor,

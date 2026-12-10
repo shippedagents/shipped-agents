@@ -290,8 +290,9 @@ Usage: npm run cli -- report <taskId> [--out <file>] [--files <file.tar>] [--all
 
 Fetches the report and checks it: against its public envelope, the job's evidence hash on chain, the engagement on
 the Engagement Registry, the attestation, the transcript's hash chain and each payment it lists. A report only the
-client and reviewer may read is fetched with the wallet's signature. Exits 3 when any check fails, unless the only
-failure is one --allow-unattested allows.
+client and reviewer may read is fetched with the wallet's signature. A run's findings report also says how the desk
+checked it against its record before taking it, and gives in full what it left out, before the checks. Exits 3 when
+any check fails, unless the only failure is one --allow-unattested allows.
 
   --out <file>          Save the report exactly as served, so its hash can be checked again, and print one line
                         with the verdict in place of the report.

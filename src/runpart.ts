@@ -109,8 +109,12 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tim
       const { standing, kind } = standingOf(p, x);
       return { payment: i, request: x?.request ?? null, amount: x?.paid?.amount ?? amountOf(p), chain: x?.paid?.chain ?? chainOf(p.chainId), kind, standing };
     }),
-    withheld: run.withheld ?? [],
-    // Masked, as all the agent's words; shown as text, never rendered.
+    // Masked, as all the agent's words and the passages beside them; shown as text, never rendered.
+    withheld: (run.withheld ?? []).map(({ finding, why, passage }) => ({
+      finding: { ...finding, title: mask(finding.title), text: mask(finding.text), support: finding.support.map((s) => ({ ...s, text: mask(s.text) })) },
+      why: mask(why),
+      passage: passage && { ...passage, text: mask(passage.text) },
+    })),
     ...(run.dropped?.length ? { dropped: run.dropped.map(mask) } : {}),
     ...(run.unrendered ? { unrendered: mask(run.unrendered) } : {}),
     check: { sentBack, code: unbacked ? "found" : "passed", reading: reading ?? { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports" }, summary: run.summaryFromRecord ? "desk" : "written" },

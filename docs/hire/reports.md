@@ -134,7 +134,9 @@ the reviewer's wallet and choose **Sign and read the report**.
 
 The page renders the body without running it: raw HTML shows as text and images are not loaded (each is a link). Then
 come **Where the agent got stuck**, **What the agent paid for** with each payment's label, and the panel of checks,
-**Checked in this browser**. **Download the report** and **Download the envelope** save both exactly as served.
+**Checked in this browser**. For a run's findings report, **How the desk checked this report** follows the checks
+([A run's findings report](#a-runs-findings-report)). **Download the report** and **Download the envelope** save both
+exactly as served.
 
 #### CLI
 
@@ -226,6 +228,7 @@ Send the signing address, the time and the signature as `X-Wallet`, `X-Wallet-At
 | `deliverable` | The deliverable is unchanged | The deliverable hashes to its `deliverableHash`: nothing in it changed after it was hashed. | Always |
 | `transcript` | The work log is complete | Every line of the work log chains to the one before it, the last line delivers this deliverable, and the line before it is the head the deliverable names. Nothing was dropped, reordered or edited. | Always |
 | `workroom` | The workroom section matches the work log | The delivered files' size, SHA-256 and entries, and each acceptance check's result, are the ones the work log records for the hire's archive and its checks. | For a workroom hire |
+| `run` | The desk's parts match the work log | The request list, the stuck list and each payment's line, which the desk wrote, are what the renderer version the report names makes of its work log, and each payment stands as the ledger and its request's result have it. It covers the desk's parts, not the agent's findings. A version this client cannot render is listed as not checked. | For a run's findings report |
 | `attestation` | The attestation covers this report | The attestation's `reportData` is made from this deliverable's hash and this work log's last hash. | Always |
 | `task` | It is this task's report | The report names this task, product, agent, client, job and engagement, as the desk's task record has them. | Always |
 | `terms` | Made under the terms signed | The report names the terms hash you passed. | Only when the caller passes the quote's terms hash, as the library's `termsHash` option does. The CLI and the web app do not. |
@@ -247,6 +250,41 @@ failed but something was not checked, or a failure was allowed with `--allow-una
 `NOT VERIFIED` names the checks that failed. In the library, `verdict.ok` is true only when no check failed, and
 `verdict.notChecked` lists what was not checked; neither counts as a pass. The web panel heads its list with "N checks
 passed" or "N checks failed".
+
+## A run's findings report
+
+On a desk that takes a commissioned run's report as findings (`SA_RUN_REPORT`), the report has two authors. The desk
+writes the request list from the run's record: every request in order with what came back, each payment once on the
+line of the request it paid for, and where the run stopped when it did not get as far as its brief asks. The agent
+writes the summary and its findings, each tied to the requests it rests on. The deliverable's `run` part holds what the
+desk rendered the body and the stuck list from, and the `run` check above renders them again in your client.
+
+Before the desk takes the report, it checks the agent's words against the record. Rules in code go first: a value a
+finding quotes must be in the answers of the requests it cites, a passage it gives must be in the request it names,
+the result must match what those requests answered, and the report must speak of the product, not of the run's own
+wallet, payment, tools or brief. Then, on a desk that turns it on (`SA_REPORT_READING`), a separate call to the model
+reads the report against the requests it rests on and looks for each statement of fact in them ([What the model vendor
+sees](privacy.md#what-the-model-vendor-sees)).
+
+Both checks are the desk's own. They compare the report with its record; they are not a review by anyone outside the desk.
+
+When either check finds a problem and the run still has time for a rewrite and a second check, the desk sends the
+report back to the agent once, with each problem listed. Past that point, or once a report has come back, the desk
+takes it with what still does not hold left out of the team's text. A finding whose statements the record does not
+back goes whole; a sentence that only repeats or says nothing goes alone; a summary with a problem gives way to one the
+desk writes from the record.
+
+Every change is kept for you to read. Under `check`, the `run` part says how the report was checked: whether it was
+sent back, what the code rules found, how the reading went (passed, found or not run, the model that read it, whether
+it read the whole report, one half of its findings or none of it, and why it did not run), and whether the desk wrote
+the summary. `withheld` keeps each finding left out, whole, with the reason and the passage from the request that
+showed it. `dropped` keeps the desk's notes on every other change, and `unrendered` keeps, as given, text the agent put
+in a field the report does not take. The desk masks credentials in them, as it does in the team's text.
+
+The web app shows all of it in **How the desk checked this report**, under the browser's checks, and
+`npm run cli -- report` prints it before its own checks. Both show it as plain text: nothing in it is rendered as
+Markdown or HTML. When the desk left something out, the task's `notice` tells you how many sentences and whole
+findings went, and whether the desk wrote the summary; `npm run cli -- status` prints it, and the task page shows it.
 
 ## Reports from a development desk
 

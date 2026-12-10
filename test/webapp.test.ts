@@ -61,10 +61,10 @@ test("index.html runs no inline code and loads only its own hashed files, each p
 /**
  * The first load: the app's script and its stylesheet as a browser takes them, raw and with brotli. A change that grows
  * them past these numbers fails the build; anything that can wait loads later, as the turning figure does once the page
- * is idle, the workroom's parts do once a page shows one, and the skill checker does once a page checks a skill
- * (docs/web.md).
+ * is idle, the workroom's parts do once a page shows one, the skill checker does once a page checks a skill, and the run
+ * check does once a page reads a run's findings report (docs/web.md).
  */
-const FIRST_LOAD = { raw: 1_104_460, brotli: 268_900 };
+const FIRST_LOAD = { raw: 1_093_632, brotli: 264_192 };
 
 test("the first load stays within its budget, carries English alone of zod's error messages, and holds nothing of the figure or three.js", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;
@@ -121,8 +121,24 @@ test("the skill checker is a module of its own that imports nothing, which the a
   assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /checker/, "the page does not ask for it");
 });
 
-test("the figure, workroom and checker modules call nothing the page's policy refuses", () => {
-  for (const name of [/^figure3d\.[A-Z0-9]+\.js$/, /^workroom\.[A-Z0-9]+\.js$/, /^checker\.[A-Z0-9]+\.js$/]) {
+test("the run check is a module of its own that imports nothing, which the app knows by name and hash and the page does not ask for", () => {
+  const check = first.files.find((f) => /^run-check\.[A-Z0-9]+\.js$/.test(f.path))!;
+  assert.ok(check, "the run check is a file of its own");
+  const text = readFileSync(join(first.out, check.path), "utf8");
+  const app = readFileSync(join(first.out, first.entry.js), "utf8");
+  for (const words of ["Its body is not the one the desk renders from the record.", "## Requests, in order", "Payments outside these requests"]) {
+    assert.ok(text.includes(words), `${words} is in the run check`);
+    assert.ok(!app.includes(words), `${words} is not in the first load`);
+  }
+  // The report page's own words for a run's report stay in the app: only the check waits.
+  assert.ok(app.includes("How the desk checked this report"));
+  assert.doesNotMatch(text, /\bimport\s*[({"'*]|\bfrom\s*["']/, "it imports nothing");
+  assert.ok(app.includes(`/web/${check.path}`) && app.includes(`sha384-${createHash("sha384").update(readFileSync(join(first.out, check.path))).digest("base64")}`), "the app knows the module by name and hash");
+  assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /run-check/, "the page does not ask for it");
+});
+
+test("the figure, workroom, checker and run check modules call nothing the page's policy refuses", () => {
+  for (const name of [/^figure3d\.[A-Z0-9]+\.js$/, /^workroom\.[A-Z0-9]+\.js$/, /^checker\.[A-Z0-9]+\.js$/, /^run-check\.[A-Z0-9]+\.js$/]) {
     const file = first.files.find((f) => name.test(f.path))!;
     const text = readFileSync(join(first.out, file.path), "utf8");
     for (const call of ["eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "importScripts", "new Worker", "createObjectURL", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon"]) assert.ok(!text.includes(call), `${file.path}: ${call}`);

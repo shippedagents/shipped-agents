@@ -5,8 +5,14 @@ import { PRIVATE_SUMMARY, SEALED_SUMMARY, type Deliverable, type Envelope } from
 import { verifyLines, type Line } from "../lines.ts";
 import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
 import { readRegistry } from "../registry.ts";
-import { checkRun } from "../runreport.ts";
+import type { checkRun } from "../runreport.ts";
 import type { TaskView } from "../shapes.ts";
+
+/**
+ * The check of a run's report: `checkRun` in src/runreport.ts, which re-renders the desk's parts by the renderer version
+ * that wrote them. It is handed in rather than imported, so a page loads it only for a report that has a run part.
+ */
+export type RunCheck = typeof checkRun;
 
 /** One thing verified about a report: passed or failed, with what was compared. */
 export interface Check {
@@ -88,9 +94,9 @@ export interface Expected {
 /**
  * Everything that can be checked from the report and its public envelope alone: the report is the one the envelope
  * describes, its parts hash as they say, the transcript chains to the delivery, the attestation covers both, and it is
- * the report of this task.
+ * the report of this task. A run's report is re-rendered with `runCheck`; without it, that check is listed as not made.
  */
-export function offlineChecks(raw: string, envelopeRaw: string, expected: Expected): { checks: Check[]; notChecked: Verdict["notChecked"]; report: Report | null; envelope: Envelope | null } {
+export function offlineChecks(raw: string, envelopeRaw: string, expected: Expected, runCheck?: RunCheck): { checks: Check[]; notChecked: Verdict["notChecked"]; report: Report | null; envelope: Envelope | null } {
   const checks: Check[] = [];
   const notChecked: Verdict["notChecked"] = [];
   const add = (name: string, ok: boolean, detail: string) => checks.push({ name, ok, detail });
@@ -163,8 +169,9 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
   // A run's request list, payments and stops are the desk's rendering of its record, so they are rendered again here,
   // by the renderer version that wrote them. The agent's findings are not what this check covers.
   if (d.run) {
-    const problems = checkRun({ body: d.body, stuck: d.stuck, payments: d.payments, run: d.run }, report.transcript);
-    if (problems === null) notChecked.push({ name: "run", detail: `This report's request list was written by a renderer version this client cannot re-render (${String(d.run.format)}).` });
+    const problems = runCheck ? runCheck({ body: d.body, stuck: d.stuck, payments: d.payments, run: d.run }, report.transcript) : undefined;
+    if (problems === undefined) notChecked.push({ name: "run", detail: "The desk's parts of this run's report were not re-rendered here. Pass checkRun from src/runreport.ts as runCheck." });
+    else if (problems === null) notChecked.push({ name: "run", detail: `This report's request list was written by a renderer version this client cannot re-render (${String(d.run.format)}).` });
     else add("run", problems.length === 0, problems.length ? `The desk's parts of the report (its request list, payments and stops) differ from what its work log records: ${problems.join(" ")}` : "The request list, the payments and where the run stopped, which the desk wrote, are the ones the work log records.");
   }
 

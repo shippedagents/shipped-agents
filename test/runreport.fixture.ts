@@ -72,6 +72,29 @@ export const part = (over: Partial<RunPart> = {}): RunPart => ({
   ...over,
 });
 
+/** What reads as Markdown and HTML, which every surface shows as the text it is. */
+export const MARKUP = "**bold** <b>tag</b> [link](https://x.example) `code`";
+/** The finding a checked report left out, as its run part keeps it: whole, with why and the passage that showed it. */
+export const leftOut: RunPart["withheld"][number] = {
+  finding: { title: `Every call is free ${MARKUP}`, text: "The Overview says a call costs nothing.\nThe block endpoint asked for a payment.", requests: [1, 5], detour: false, guess: false, support: [] },
+  why: "A reading found that request 5 says otherwise.",
+  passage: { request: 5, text: '{"data":{"result":"0x195c714"}}' },
+};
+
+/**
+ * A run part as the desk keeps a report it checked and sent back once: a finding left out, notes for the client and
+ * text in a field the report does not take, each carrying markup. No payments, so a report needs none in its ledger.
+ */
+export const checkedPart = (over: Partial<RunPart> = {}): RunPart =>
+  part({
+    payments: [],
+    withheld: [leftOut],
+    dropped: [`In the finding "${envelope.title}", "${MARKUP}" was left out: it repeats the request list.`, "The desk wrote the summary from the record."],
+    unrendered: `steps:\n# Heading\n${MARKUP}`,
+    check: { sentBack: true, code: "found", reading: { readings: 2, model: "claude-reader", outcome: "found", why: null, coverage: "part" }, summary: "desk" },
+    ...over,
+  });
+
 export const stoppedPart = (over: Partial<RunPart> = {}) => part({ result: { reached: "no", requests: [] }, findings: [envelope], stops: [{ request: 6, finding: null, why: "funds" }, { request: 12, finding: js, why: null }, { request: 3, finding: null, why: "robots" }, { request: 7, finding: null, why: "no_answer" }], ...over });
 
 const json = (n: number, body: string, over: Record<string, unknown> = {}) => ({ request: n, status: 200, contentType: "application/json", body, truncated: false, ...over });

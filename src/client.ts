@@ -20,14 +20,14 @@ import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Un
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
-import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
 import { BRIEF_WINDOW, briefsMessage, catalogMessage, deskName, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
-export type { Check, QuoteVerifier, Report, Verdict } from "./client/report.ts";
+export type { Check, QuoteVerifier, Report, RunCheck, Verdict } from "./client/report.ts";
 export type { Eip1193, Wallet } from "./client/wallet.ts";
 export type { DeskConfig, Product, QuoteInput } from "./client/checks.ts";
 export type { AcceptedView, QuoteView, TaskView };
@@ -138,8 +138,18 @@ export interface ClientOptions {
   verifyAgent?: (agentId: string, options: { allowUnattested: boolean; registry: Address; chainId: number }) => Promise<AgentCheck>;
   /** Shipped's job registry contract, where jobs live. Shipped's own by default. */
   deeds?: Address;
+  /**
+   * Loads the check of a run's report (`checkRun` in src/runreport.ts) the first time a report with a run part is read.
+   * Imported from the checkout by default; the web app fetches it as a module of its own (web/runcheck.ts).
+   */
+  runCheck?: () => Promise<RunCheck>;
   now?: () => number;
 }
+
+// Named rather than written in an import, so a bundle of the client leaves the run check out and takes it from
+// `runCheck` instead.
+const RUN_CHECK = "./runreport.ts";
+const importRunCheck = async () => ((await import(RUN_CHECK)) as { checkRun: RunCheck }).checkRun;
 
 /** A deed Shipped's job registry has settled; with every basis point to the worker, the work was accepted. */
 const SETTLED = 4;
@@ -779,9 +789,10 @@ export function createClient(options: ClientOptions = {}) {
    * and `verdict.ok` false; it is never passed silently.
    */
   async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
-    const { task, raw, envelopeRaw, deliveryRaw } = await readRaw(taskId, headers);
+    const { task, raw, envelopeRaw, deliveryRaw, report: served } = await readRaw(taskId, headers);
     const f = await facts();
-    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw });
+    const run = Boolean((served as { deliverable?: { run?: unknown } } | null)?.deliverable?.run);
+    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw }, run ? await (options.runCheck ?? importRunCheck)() : undefined);
     if (!offline.report) return { verdict: verdictOf(offline.checks, offline.notChecked, []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
     let ledger: PublicClient | null = null;
     try {
