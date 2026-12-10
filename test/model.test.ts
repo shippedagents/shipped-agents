@@ -238,6 +238,15 @@ test("at 80% of the time the model is told to wrap up, once, as a system message
   assert.equal(run.requests[1]!.messages.at(-1)!.role, "user");
 });
 
+test("the last call to deliver comes when the limits say, and two minutes before the cutoff when they say nothing", async () => {
+  const at = (finalAt: number | undefined) => {
+    const run = setup([{ content: [text("Working.")], stop_reason: "end_turn" }, { content: [text("Still working.")], stop_reason: "end_turn" }], { limits: limits({ cutoff: 10_000, ...(finalAt === undefined ? {} : { finalAt }) }), now: () => 10_000 - 500 });
+    return run.go().then(() => systemTexts(run.requests[0]!).join());
+  };
+  assert.match(await at(10_000 - 600), /about to reach its cutoff\. Call deliver now/, "500 s before the cutoff, past a final call set at 600 s before it");
+  assert.doesNotMatch(await at(undefined), /Call deliver now/);
+});
+
 test("out of turns, the model is asked to deliver, other calls are refused, and the run ends if it does not", async () => {
   const run = setup([
     { content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" },

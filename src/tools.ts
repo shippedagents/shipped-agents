@@ -125,6 +125,11 @@ export interface ToolContext {
    * delivery with any goes back once with the list; the second is taken, with the list kept beside it.
    */
   check?: (delivery: Delivery) => string[];
+  /**
+   * The last moment a report is still sent back: after it there is no time left for a rewrite and its checks before the
+   * cutoff, so a report is taken as it is, with what its record does not back listed beside it, as a second attempt is.
+   */
+  sendBackUntil?: number;
 }
 
 /** The model's call that runs a tool: its id ties a payment in the ledger to the call that made it. */
@@ -804,7 +809,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       run: async (delivery, call) => {
         if (ctx.delivered?.()) throw new ToolError("delivered", "This task is already delivered. Stop now.");
         const unbacked = ctx.check?.(delivery) ?? [];
-        if (unbacked.length && !sentBack) {
+        const late = ctx.sendBackUntil !== undefined && (ctx.now?.() ?? Math.floor(Date.now() / 1000)) > ctx.sendBackUntil;
+        if (unbacked.length && !sentBack && !late) {
           sentBack = true;
           throw new ToolError("report_not_backed", `The report was not accepted: ${plural(unbacked.length, "thing")} in it the record does not back, or that does not belong in a report to the product's team, listed under problems. Fix each one or leave it out, and call deliver again. A report comes back only once.`, { problems: unbacked });
         }

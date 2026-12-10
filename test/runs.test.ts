@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { notebook, notebookRoot } from "../src/notes.ts";
 import type { TurnUsage } from "../src/prices.ts";
-import { openRuns, openUsage } from "../src/runs.ts";
+import { deliveryHash, openRuns, openUsage } from "../src/runs.ts";
 import { sealer } from "../src/seal.ts";
 
 const made: string[] = [];
@@ -55,14 +55,16 @@ test("forget removes a task's sealed checkpoint, delivery and evidence, and noth
     runs.save(id, state);
     runs.deliver(id, { summary: "Done.", body: "# Done", stuck: [] });
     runs.interim(id).add("call-1", "{}");
+    runs.startReading(id, deliveryHash({ summary: "Done." }));
   }
-  assert.equal(runs.remembered(["a", "b"]), 4);
+  assert.equal(runs.remembered(["a", "b"]), 6);
   runs.forget(["a"]);
   assert.equal(runs.remembered(["a"]), 0);
   assert.equal(runs.exists("a"), false);
   assert.equal(runs.load("a"), null);
   assert.equal(runs.delivery("a"), null);
   assert.equal(runs.evidenceDocument("a", 1), null);
+  assert.equal(runs.readings("a"), 0);
   assert.equal(runs.delivery("b")?.delivery.summary, "Done.");
   assert.equal(runs.remembered([]), 0);
 });
@@ -96,4 +98,37 @@ test("a notebook wipe removes every note and the notebook's folder", () => {
   assert.equal(book.wipe(), 2);
   assert.equal(existsSync(notebookRoot(data, "seat-7")), false);
   assert.deepEqual(notebook(data, "seat-7", SEALER).list(), []);
+});
+
+test("a reading is claimed before it runs and stored, sealed, under the hash of the delivery it read; a restart finds what became of it", () => {
+  const path = join(dir(), "runs.db");
+  const first = { summary: "The product answered.", body: "# Findings", stuck: [] };
+  const rewritten = { ...first, body: "# Findings, rewritten" };
+  let runs = openRuns(new DatabaseSync(path), SEALER, { publicUrl: "https://desk.example" });
+  assert.equal(deliveryHash(first), deliveryHash({ stuck: [], body: "# Findings", summary: "The product answered." }), "the same delivery, whatever order its keys come in");
+  assert.notEqual(deliveryHash(first), deliveryHash(rewritten));
+  assert.equal(runs.reading("t", deliveryHash(first)), null);
+  assert.equal(runs.startReading("t", deliveryHash(first)), true);
+  assert.equal(runs.startReading("t", deliveryHash(first)), false, "a reading started is not started again");
+  assert.deepEqual(runs.reading("t", deliveryHash(first)), { state: "started" });
+  assert.equal(runs.storeReading("t", deliveryHash(first), { problems: ["Finding 1 found no support in the record."] }), true);
+  assert.equal(runs.storeReading("t", deliveryHash(first), { problems: [] }), false, "a finished reading is not stored over");
+  assert.equal(runs.storeReading("t", deliveryHash(rewritten), { problems: [] }), false, "only a reading this process started is finished");
+  runs.startReading("t", deliveryHash(rewritten));
+  assert.equal(runs.readings("t"), 2, "a reading started counts, finished or not");
+  assert.equal(runs.readings("other"), 0);
+
+  // A crash in the middle of the second reading: after the restart it is not run again, and it did not finish.
+  runs = openRuns(new DatabaseSync(path), SEALER, { publicUrl: "https://desk.example" });
+  assert.deepEqual(runs.reading("t", deliveryHash(first)), { state: "done", result: { problems: ["Finding 1 found no support in the record."] } });
+  assert.deepEqual(runs.reading("t", deliveryHash(rewritten)), { state: "started" });
+  assert.equal(runs.startReading("t", deliveryHash(rewritten)), false);
+  assert.ok(!fs.readFileSync(path).includes("no support in the record"), "sealed on disk");
+
+  // A stored reading that cannot be read back is said so, never thrown, and still counts.
+  const other = openRuns(new DatabaseSync(path), sealer(new Uint8Array(32).fill(5)), { publicUrl: "https://desk.example" });
+  assert.deepEqual(other.reading("t", deliveryHash(first)), { state: "unreadable" });
+  assert.equal(other.readings("t"), 2);
+  runs.forgetReadings("t");
+  assert.equal(runs.readings("t"), 0);
 });
