@@ -206,11 +206,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- The docs say what Shipped's council reads as a job's reviewer, once a desk offers it: step one, which one member
-  reads with its own key and the council judges as read, and nothing else of the job; and that each vote's opinion is
-  public and may say what step one showed. The
-  council is still not offered, and `SA_COUNCIL_READS_STEP_ONE` stays off by default. A test holds a council member to
-  step one on every route, before and after the report's release, and to no step one of a job a wallet reviews.
+- The docs say what Shipped's council reads as a job's reviewer, once a desk offers it: step one, which one member reads
+  with its own key and the council judges as read, and nothing else of the job; and that each vote's opinion is public
+  and may say what step one showed. The council is still not offered, and `SA_COUNCIL_READS_STEP_ONE` stays off by
+  default; with it on, the desk does not start unless `SA_PUBLIC_URL` is spelled as the council names the desk. A test
+  holds a council member to step one on every route, over MCP and A2A, before and after the report's release, and to no
+  step one of a job a wallet reviews.
 - A seat renewal's caps are checked, before signing, against the ones the wallet signed for the seat's latest month,
   unless the request names both caps: the client library, the CLI and the web app read that month's engagement on chain
   (a renewal of an active seat starts where it ends; one from grace renews a month that ended within the grace the desk publishes),

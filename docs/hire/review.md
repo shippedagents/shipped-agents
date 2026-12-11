@@ -15,12 +15,12 @@ the model; [Status](../status.md) says what is live.
 You name the reviewer when you ask for the quote, and it is fixed in the terms you sign. The web app's job form starts
 with **A second wallet of yours** selected, so you judge the work. The CLI and the library have no default: name one.
 
-Shipped's council is offered only where the desk says so, with `council: true` in `/v1/config`; no desk offers it
-yet ([Status](../status.md)). It is Shipped's own: Shipped operates the council contract and runs its three member
-keys. It rules on step one: one member reads it with its own key, as any party does, and the council judges those
-bytes. It reads nothing else of the job: not your title or brief, not the report. Where the desk does not offer it, the web app shows the wallet
-choice alone, and a quote naming the council is refused with `council_unavailable`, as is the acceptance of a council
-quote made before the desk stopped offering it. Name a second wallet of yours instead.
+Shipped's council is offered only where the desk says so, with `council: true` in `/v1/config`; no desk offers it yet
+([Status](../status.md)). It is Shipped's own: Shipped operates the council contract and runs its three member keys.
+It rules on step one: one member reads it with its own key, as any party does, and the council judges those bytes. It
+reads nothing else of the job: not your title or brief, not the report. Where the desk does not offer it, the web app
+shows the wallet choice alone, and a quote naming the council is refused with `council_unavailable`, as is the
+acceptance of a council quote made before the desk stopped offering it. Name a second wallet of yours instead.
 
 | | A second wallet of yours | Shipped's council |
 | --- | --- | --- |
