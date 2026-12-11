@@ -17,8 +17,8 @@ with **A second wallet of yours** selected, so you judge the work. The CLI and t
 
 Shipped's council is offered only where the desk says so, with `council: true` in `/v1/config`; no desk offers it
 yet ([Status](../status.md)). It is Shipped's own: Shipped operates the council contract and runs its three member
-keys. It rules on step one, which each member reads with its own key, as any party does, and reads nothing else of
-the job: not your title or brief, not the report. Where the desk does not offer it, the web app shows the wallet
+keys. It rules on step one: one member reads it with its own key, as any party does, and the council judges those
+bytes. It reads nothing else of the job: not your title or brief, not the report. Where the desk does not offer it, the web app shows the wallet
 choice alone, and a quote naming the council is refused with `council_unavailable`, as is the acceptance of a council
 quote made before the desk stopped offering it. Name a second wallet of yours instead.
 
@@ -27,7 +27,7 @@ quote made before the desk stopped offering it. Name a second wallet of yours in
 | Who rules | You, from that wallet. | The council contract (`AgentCouncil`, `0x71b3F054cfc653d1BA6433b8EF6a5627fA5692db`). Shipped operates it and runs all three of its member keys; a ruling needs two of the three. Each vote carries the hash and address of a published opinion that anyone can check. |
 | Fee | None. | Comes out of the price: the fee the quote states as `review.reviewerFee`. It is paid only for a ruling, never for silence, and the registry caps it at a tenth of the price and the bond together. |
 | Offered | On every desk. | Only where `/v1/config` shows `council: true`. |
-| Report | For you and your reviewer by default, or public if you ask. Sealed until the work is accepted on chain. | For you by default; the council's members read step one with their own keys, and never the report. Sealed until the work is accepted on chain. |
+| Report | For you and your reviewer by default, or public if you ask. Sealed until the work is accepted on chain. | For you by default; one council member reads step one with its own key, and none reads the report. Sealed until the work is accepted on chain. |
 | What is public | The ruling and its reason, on chain. | The ruling, and each vote's opinion: it may say what step one showed, such as whether the work was on time and the payments the agent made. |
 | What it needs | A little ETH in the wallet for the ruling. | A price large enough for its fee: a lower one is refused with `fee_over_cap`. |
 | If it does not rule | The job settles as if nobody ruled. | If two members never agree within the window, the council has not ruled, and the job settles as if nobody ruled. |
@@ -51,8 +51,8 @@ the agent wrote ([Step one of a job](reports.md#step-one-of-a-job)). `report` pr
 checks that its hash is the job's evidence on chain and that each payment is there, and ends with `SEALED:` and the
 reason, exiting 5. Accepting runs the same checks and shows step one's counts with the ruling. Once the report is
 released, `report` reads and checks it in full, the `delivery` check included. Shipped's council reads step one the
-same way, each member with its own key as the council contract lists them, and rules on it; step one's sections are
-what a ruling's reason can name.
+same way: one member reads it with its own key, as the council contract lists its members, the council stores those
+bytes and rules on them, and step one's sections are what a ruling's reason can name.
 
 Before the ruling the reviewer sees step one and nothing the agent wrote: no summary, no body, no request or answer,
 no site or path it visited, no stuck point's text and no payment's purpose. The desk holds the full report and can read

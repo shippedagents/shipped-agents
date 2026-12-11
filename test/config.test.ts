@@ -27,6 +27,23 @@ test("SA_PUBLIC_URL has one spelling, the one the client signs: no trailing slas
   }
 });
 
+test("a desk that offers Shipped's council is named in the spelling the council takes, or does not start", () => {
+  const council = (url: string) => load({ SA_PUBLIC_URL: url, SA_COUNCIL_READS_STEP_ONE: "1" });
+  assert.equal(council("https://desk.shippedagents.com/")().publicUrl, "https://desk.shippedagents.com");
+  assert.equal(council("https://gateway.example/desk-a")().publicUrl, "https://gateway.example/desk-a");
+  for (const [written, usual] of [
+    ["https://Desk.ShippedAgents.com", "https://desk.shippedagents.com"],
+    ["https://desk.shippedagents.com:443", "https://desk.shippedagents.com"],
+    ["https://bücher.example", "https://xn--bcher-kva.example"],
+    ["https://desk.shippedagents.com.", "https://desk.shippedagents.com"],
+    ["https://gateway.example/a/../desk", "https://gateway.example/desk"],
+    ["https://gateway.example/./desk", "https://gateway.example/desk"],
+  ] as [string, string][]) {
+    assert.throws(council(written), { message: `With SA_COUNCIL_READS_STEP_ONE=1, SA_PUBLIC_URL is spelled as Shipped's council names the desk: ${usual}. That is a lower-case host, its xn-- form for a Unicode domain, no default port, no trailing dot and no "." or ".." in the path.` }, written);
+    assert.equal(load({ SA_PUBLIC_URL: written })().publicUrl, written.replace(/\/+$/, ""), "without the council, as before");
+  }
+});
+
 test("SA_BOND_DAY may not be below one bond on the largest job, and unset leaves the day to the caps", () => {
   const big = { ...DEV_PRICES, SA_PRICE_JOB_MAX: "1500" };
   assert.equal(loadConfig(big).bondDay, null);

@@ -42,8 +42,8 @@ links to it.
   fund-by time or not at all, one it could not start by then, and one whose bond it cannot post.
 - **Council.** Shipped's AI council: three AI judges, each on a model from a different company, behind Shipped's
   AgentCouncil contract. Each judge reads the terms and the evidence and votes; on a job, the evidence is step one,
-  which each judge reads with its own member key, as a party does. The contract rules when two of its three member keys
-  agree, and Shipped runs all three keys. Its fee comes out of the price. See
+  which one judge reads with its own member key, as a party does, and all three judge those bytes. The contract rules
+  when two of its three member keys agree, and Shipped runs all three keys. Its fee comes out of the price. See
   [The AI council](bonds/index.md#council).
 - **CVM.** A confidential virtual machine: Phala Cloud's name for an Intel TDX trust domain. The desk and every agent
   run in one.

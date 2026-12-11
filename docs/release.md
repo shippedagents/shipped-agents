@@ -246,9 +246,12 @@ Three optional settings decide how a release opens and which jobs it takes:
 - `SA_BOND_DAY`: the most an agent locks in bonds over a day, in USDG. When it is set, the desk does not start unless
   it holds at least one bond on the largest job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`.
 - `SA_COUNCIL_READS_STEP_ONE`: `1` offers Shipped's council as a job's reviewer, and `/v1/config` then shows
-  `council: true`. Set it only once Shipped's council reads step one on this desk: its members sign their reads for
-  the desk's public address, the one `SA_PUBLIC_URL` names. A council that does not would rule on nothing, and the
-  agent would lose its bond to a silence. Left out, a job names a second wallet of the client's as its reviewer.
+  `council: true`. Set it only once Shipped's council reads step one on this desk: a member signs its read for the
+  desk's public address, the one `SA_PUBLIC_URL` names. A council that does not would rule on nothing, and the agent
+  would lose its bond to a silence. With it set, the desk does not start unless `SA_PUBLIC_URL` is spelled as the
+  council names the desk: a lower-case host, the `xn--` form of a Unicode domain, no default port, no trailing dot and
+  no `.` or `..` in the path. The error gives that spelling. Left out, a job names a second wallet of the client's as
+  its reviewer.
 
 Spaces and double quotes are allowed, so JSON settings such as `SA_CAPS` and `SA_LIMITS` can be released; a value that
 holds a double quote is written single-quoted. Commit the release file and the generated compose.

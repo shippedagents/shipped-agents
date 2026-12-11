@@ -7,6 +7,13 @@ import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { deskName } from "./signing.ts";
 
+/** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
+function parsedAddress(address: string) {
+  const url = new URL(address);
+  url.hostname = url.hostname.replace(/\.$/, "");
+  return deskName(url.href);
+}
+
 export interface Config {
   dataDir: string;
   dev: boolean;
@@ -379,6 +386,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (env.SA_PUBLIC_URL !== undefined && !(URL.canParse(publicUrl) && (publicUrl.startsWith("https://") || (dev && publicUrl.startsWith("http://"))))) throw new Error(dev ? "SA_PUBLIC_URL is the desk's address, an http or https URL such as http://127.0.0.1:8642." : "SA_PUBLIC_URL is the desk's https address, such as https://desk.shippedagents.com. Plain http is for development mode only.");
   // Every signed message names the desk by this address, so it has one spelling: no user name, query or fragment.
   if (env.SA_PUBLIC_URL !== undefined && (/[?#]/.test(publicUrl) || new URL(publicUrl).username !== "" || new URL(publicUrl).password !== "")) throw new Error("SA_PUBLIC_URL is the desk's address alone, such as https://desk.shippedagents.com or https://gateway.example/desk, with no user name, query or fragment.");
+  // Shipped's council signs its reads of step one for the desk's address and takes it only in the spelling an address
+  // parser gives it, so a desk that offers the council is named in that spelling alone.
+  const usual = parsedAddress(publicUrl);
+  if (env.SA_COUNCIL_READS_STEP_ONE === "1" && usual !== publicUrl) throw new Error(`With SA_COUNCIL_READS_STEP_ONE=1, SA_PUBLIC_URL is spelled as Shipped's council names the desk: ${usual}. That is a lower-case host, its xn-- form for a Unicode domain, no default port, no trailing dot and no "." or ".." in the path.`);
   const dataDir = env.SA_DATA_DIR ?? "./data";
   const backupEvery = int(env, "SA_BACKUP_EVERY", 0);
   if (backupEvery > 0 && backupEvery < 3_600) throw new Error("SA_BACKUP_EVERY is a number of seconds of at least 3600, or 0 for no scheduled backups.");
