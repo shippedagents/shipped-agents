@@ -281,6 +281,16 @@ the summary. `withheld` keeps each finding left out, whole, with the reason and 
 showed it. `dropped` keeps the desk's notes on every other change, and `unrendered` keeps, as given, text the agent put
 in a field the report does not take. The desk masks credentials in them, as it does in the team's text.
 
+A desk can also edit a report it has taken for how it reads (`SA_REPORT_EDIT`), in one more call to the model that read
+it. The edit works on the summary and each finding's text. It deletes and reorders the agent's words, and replaces one
+only to take out a claim the record does not show or words about the brief or the run itself, or to name what a pronoun
+stands for in words the same part already has. The desk keeps the edit
+only when every word it adds is already in that part or the run's record, and its code rules find nothing new in it;
+otherwise, or when the call fails, the report goes out as the agent gave it. A summary the edit made too long gets one
+more try. The report's text does not mention the edit. `edit` in the `run` part keeps what went in and what came out,
+whether the desk kept it and why not, and the web app and the CLI show each part it changed, as the agent gave it and
+as edited.
+
 The web app shows all of it in **How the desk checked this report**, under the browser's checks, and
 `npm run cli -- report` prints it before its own checks. Both show it as plain text: nothing in it is rendered as
 Markdown or HTML. When the desk left something out, the task's `notice` tells you how many sentences and whole

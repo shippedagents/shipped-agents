@@ -24,8 +24,9 @@ import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTe
 import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type Exchange, type Holding, type RunState } from "./runs.ts";
 import { sessionOf } from "./sessions.ts";
 import { assetOf, chainName, chainRegistry } from "./chains.ts";
-import { checksReserve, deliverBy, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
+import { checksReserve, deliverBy, editLimit, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
 import { holdToRecord, ordered, REPORT_LIMITS } from "./runcheck.ts";
+import { editBound, editCall, editReport } from "./reportedit.ts";
 import { problemsOf, read, READING_INPUT, readerRequest, readingBound, Unfinished, type Reading } from "./reportread.ts";
 import type { ReadingNote } from "./tools.ts";
 import type { Problem } from "./runcheck.ts";
@@ -159,7 +160,10 @@ export function workerSettings(env: NodeJS.ProcessEnv = process.env) {
   const readingModel = env.SA_REPORT_READING_MODEL?.trim() || null;
   if (readingModel && !priceOf(readingModel)) throw new Error(`SA_REPORT_READING_MODEL names ${readingModel}, which the desk's price table does not list, so its readings could not be metered.`);
   const reading = { on: flag("SA_REPORT_READING"), model: readingModel, input: int("SA_REPORT_READING_INPUT", READING_INPUT, 20_000, READING_INPUT), wider: wider as "send_back" | "leave_out" };
-  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1), runReport: flag("SA_RUN_REPORT"), reading };
+  // The editing pass runs on the reading's model, after a reading, so it is on only with the reading.
+  const edit = { on: flag("SA_REPORT_EDIT") };
+  if (edit.on && !reading.on) throw new Error("SA_REPORT_EDIT is 1 and SA_REPORT_READING is 0: the editing pass runs after a report's reading, on its model.");
+  return { workers: int("SA_WORKERS", 4, 1), maxSeconds: int("SA_TASK_MAX_SECONDS", 7_200, 300, 86_400), margin: int("SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1), attempts: int("SA_WORK_ATTEMPTS", 3, 1), runReport: flag("SA_RUN_REPORT"), reading, edit };
 }
 
 const day = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 10);
@@ -796,7 +800,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    */
   const reportChecked = (task: TaskRow, terms: Terms) => terms.product === "run" && checkReports && !roomyOf(task, terms);
   // A report read before it is taken keeps back the time of two readings; the count can be set for tests.
-  const reportChecks = { readings: reportReadings ?? (settings.reading.on ? MAX_READINGS : 0), rewrite: true };
+  const reportChecks = { readings: reportReadings ?? (settings.reading.on ? MAX_READINGS : 0), rewrite: true, edit: settings.edit.on };
   if (settings.reading.on && !reader) throw new Error("SA_REPORT_READING is 1, and the desk has no model to read reports with.");
   // The longest run has to leave the least work and the checks' reserve, so no checked run is told to wrap up at once.
   if (checkReports && settings.maxSeconds < shortestRun(reportChecks)) throw new Error(`SA_TASK_MAX_SECONDS is ${settings.maxSeconds}, and with report checks on a commissioned run needs at least ${shortestRun(reportChecks)}: ${MIN_RUN} seconds to work and ${checksReserve(reportChecks)} to check its report before it is taken.`);
@@ -1083,6 +1087,35 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         return { reading: { statements: read2.flatMap((r) => r.statements), parts: read2.flatMap((r) => r.parts), result: read2[0]!.result }, model: reader2, coverage: read2.length === halves.length ? "full" : "part", why: null };
       }
     };
+    /**
+     * The editing pass on the report the desk has taken, before it is delivered: within its own time, metered beside
+     * the readings, and the report as delivered whenever the edit fails or does not hold. What went in and came out is
+     * kept in the run part.
+     */
+    const editPass = async (delivery: { summary: string; run: RunDelivery }) => {
+      const model = settings.reading.model ?? config.model.name;
+      const limit = editLimit(limits.cutoff, now());
+      if (limit === null) return { ...delivery, run: { ...delivery.run, edit: { model, before: { summary: delivery.summary, findings: delivery.run.findings.map((f) => f.text) }, after: null, kept: false, why: "Too little time was left before the run's cutoff.", tries: 0 } } };
+      const key = keccak256(stringToBytes(`edit ${deliveryHash(delivery)}`));
+      const n = runs.readings(task.id);
+      const ends = now() + limit;
+      return editReport({
+        delivery,
+        lines: tx.lines(),
+        model,
+        call: async (request) => {
+          try {
+            const out = await editCall(reader!, request, AbortSignal.any([shutdown.signal, AbortSignal.timeout(Math.max(1, ends - now()) * 1000)]));
+            usage.recordCheck(task.id, key, n, out.used, now());
+            return out.edited;
+          } catch (e) {
+            usage.recordCheck(task.id, key, n, (e as { used?: TurnUsage }).used ?? editBound(model), now());
+            log(`task ${task.id}: the report's edit did not finish: ${(e as Error).message}`, "warn");
+            throw e;
+          }
+        },
+      });
+    };
     const budget = (): Budget => ({
       deadline: limits.deadline,
       cutoff: limits.cutoff,
@@ -1131,7 +1164,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         ...(reportChecked(task, terms) ? { check: (delivery: Delivery) => checkReport(delivery, evidenceOf(tx.lines())), sendBackUntil: sendBackUntil(limits.cutoff, reportChecks) } : {}),
         // A findings report is held to the rules of its own form; its time is a stop's reason only when it is delivered
         // at or after the final call, as the report renders it.
-        ...(findings ? { hold: holdReport, lines: () => tx.lines() } : {}),
+        ...(findings ? { hold: holdReport, lines: () => tx.lines(), ...(settings.edit.on && reader ? { edit: editPass } : {}) } : {}),
         now,
         ...(findings ? { report: "run" as const, recorded: () => recorded(tx.lines()), finalAt: limits.finalAt ?? limits.cutoff - 120, final: () => state?.notices.includes("final") ?? false } : {}),
       }),

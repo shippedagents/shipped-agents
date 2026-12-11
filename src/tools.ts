@@ -160,6 +160,8 @@ export interface ToolContext {
    * the record as it stands, from which a report taken with problems is completed.
    */
   hold?: (delivery: { summary: string; run: RunDelivery }) => Promise<{ problems: Problem[]; notes?: string[]; reading: ReadingNote }>;
+  /** The editing pass on a report the desk has taken, before it is delivered: the report as it goes out. */
+  edit?: (delivery: { summary: string; run: RunDelivery }) => Promise<{ summary: string; run: RunDelivery }>;
   lines?: () => readonly Line[];
 }
 
@@ -322,7 +324,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     const told = held.notes?.length ? { ...delivery, run: { ...delivery.run, dropped: [...(delivery.run.dropped ?? []), ...held.notes] } } : delivery;
     const none = { sentences: 0, from: 0, whole: 0 };
     const taken = problems.length ? withhold(told, problems, ctx.lines?.() ?? ctx.history ?? []) : { ...told, leftOut: none };
-    ctx.deliver({ summary: taken.summary, body: "", stuck: [], run: taken.run }, call?.id);
+    const out = ctx.edit ? await ctx.edit({ summary: taken.summary, run: taken.run }) : taken;
+    ctx.deliver({ summary: out.summary, body: "", stuck: [], run: out.run }, call?.id);
     if (!problems.length) return { delivered: true, checks, next: "Stop now." };
     const { sentences, from, whole } = taken.leftOut;
     const parts = [sentences ? `${plural(sentences, "sentence")} from ${plural(from, "finding")}` : null, whole ? `${plural(whole, "whole finding")}` : null].filter(Boolean);

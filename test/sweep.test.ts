@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { decodePaymentRequiredHeader } from "@x402/core/http";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { readingBound } from "../src/reportread.ts";
-import { amountOf, briefOf, certificates, checksMarkdown, chooseSet, onlyFrom, onlyListed, PLANTED_IDS, reportSettings, halves, keptAs, READING_CALLS, readingWorstNanos, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
+import { amountOf, briefOf, certificates, checksMarkdown, chooseSet, editWorstNanos, onlyFrom, onlyListed, PLANTED_IDS, reportSettings, halves, keptAs, READING_CALLS, readingWorstNanos, reportMarkdown, robotsAllow, sweepNet, USER_AGENT, worstCaseNanos } from "../ops/sweep.ts";
 import { PLANTED, serveFaulty } from "../ops/sweep/faulty.ts";
 import { USDG } from "../src/chain.ts";
 import { USDC_BASE } from "../src/chains.ts";
@@ -224,11 +224,12 @@ test("a record says whether the desk took the report at once, on its second try,
 });
 const pick = (r: { reportCheck: unknown; unbacked: unknown }) => [r.reportCheck, r.unbacked];
 
-test("with the reading on, a run's worst case counts six reading calls at their caps, and a listed set runs exactly its list", () => {
+test("with the reading on, a run's worst case counts six reading calls and the edit's two at their caps, and a listed set runs exactly its list", () => {
   assert.equal(READING_CALLS, 6);
   assert.equal(readingWorstNanos({ model: "claude-opus-5-5" }), 6 * (80_000 * 5 + 64_000 * 20) * 1000, "every token read at the cache-write price, every call writing its cap");
   assert.equal(readingWorstNanos({ model: "claude-sonnet-5-5", input: 20_000 }), 6 * readingBound("claude-sonnet-5-5", 20_000).costNanos, "six times the most the desk meters one call at");
-  assert.equal(worstCaseNanos("claude-opus-5-5", undefined, 20, { model: "claude-opus-5-5" }), worstCaseNanos("claude-opus-5-5") + readingWorstNanos({ model: "claude-opus-5-5" }));
+  assert.equal(editWorstNanos({ model: "claude-opus-5-5" }), 2 * (20_000 * 5 + 16_000 * 20) * 1000, "the edit and its one more try, each at its cap");
+  assert.equal(worstCaseNanos("claude-opus-5-5", undefined, 20, { model: "claude-opus-5-5" }), worstCaseNanos("claude-opus-5-5") + readingWorstNanos({ model: "claude-opus-5-5" }) + editWorstNanos({ model: "claude-opus-5-5" }));
   assert.throws(() => readingWorstNanos({ model: "claude-unknown" }), /No price/);
   const listed = [{ id: "b" }, { id: "a" }];
   assert.deepEqual(chooseSet("listed", { planted: [], tune: [], score: [], listed, products: "products.json" }), listed);
@@ -257,12 +258,17 @@ test("a findings report's planted fault is found only in the words the agent wro
   assert.match(md, /## How the desk checked it\n\n- Sent back: no\. Code rules: passed\. Summary: the agent's\.\n- Reading: found, read in part by claude-opus-5-5\./);
   assert.match(md, /## Left out, in full\n\n### Sessions are not documented\n\nGET \/v1\/price answers 401 session_required until a session is passed\.\n\nWhy: Why not\. Request 4 says: "This call needs a session\."/);
   assert.match(md, /## The desk's notes\n\n- A note\./);
+  assert.doesNotMatch(md, /editing pass/, "no edit, no section");
+  const edited = report(run({ edit: { model: "claude-opus-5-5", before: { summary: "The price call answered once paid, as it should.", findings: ["GET /v1/price answers 401."] }, after: { summary: "The price call answered once paid.", findings: ["GET /v1/price answers 401."] }, kept: true, why: null, tries: 1 } }));
+  assert.match(checksMarkdown("Cedar Prices", edited)!, /## The editing pass\n\n- Kept\. Calls: 1\. Model: claude-opus-5-5\.\n\n### The summary\n\n- As delivered: The price call answered once paid, as it should\.\n- As edited: The price call answered once paid\./);
+  assert.ok(!reportMarkdown("Cedar Prices", edited).includes("edit"), "the team's text says nothing of it");
 });
 
 test("the sweep pins every setting that changes what a report says, whatever the shell holds, and --only refuses any product it does not list", () => {
   const shell = { SA_REPORT_READING_WIDER: "leave_out", SA_EFFORT: "max", SA_METER: "1", SA_REPORT_READING: "1", SA_RUN_REPORT: "0" };
-  assert.deepEqual({ ...shell, ...reportSettings({ reading: null, wider: "send_back" }) }, { SA_REPORT_READING_WIDER: "send_back", SA_EFFORT: "high", SA_METER: "0", SA_REPORT_READING: "0", SA_RUN_REPORT: "1", SA_REPORT_READING_MODEL: "", SA_REPORT_READING_INPUT: "80000" });
+  assert.deepEqual({ ...shell, ...reportSettings({ reading: null, wider: "send_back" }) }, { SA_REPORT_READING_WIDER: "send_back", SA_EFFORT: "high", SA_METER: "0", SA_REPORT_READING: "0", SA_RUN_REPORT: "1", SA_REPORT_READING_MODEL: "", SA_REPORT_READING_INPUT: "80000", SA_REPORT_EDIT: "0" });
   assert.equal(reportSettings({ reading: { model: "claude-opus-5-5" }, wider: "leave_out" }).SA_REPORT_READING_WIDER, "leave_out");
+  assert.equal(reportSettings({ reading: { model: "claude-opus-5-5" }, wider: "leave_out" }).SA_REPORT_EDIT, "1", "the edit is on wherever the sweep reads");
   assert.doesNotThrow(() => onlyListed(["acme-quotes", "planted-cedar"], ["acme-quotes"]), "the planted products are always allowed");
   assert.throws(() => onlyListed(["acme-quotes", "globex-search"], ["acme-quotes"]), /globex-search is not in the --only list, so nothing was run/);
   assert.doesNotThrow(() => onlyListed(["globex-search"], null), "no list, no limit");

@@ -343,7 +343,8 @@ test("report shows a run's findings report with the desk's own check of it under
   const taskId = taskIn(hire.text());
   await until(() => h.store.tasks.get(taskId)!.state === "working", "the run to start");
   const hostile = "\u001b[2J‮evil";
-  await h.deliver(taskId, { run: { requests: record.slice(1), part: checkedPart({ dropped: [`A note ${hostile}`] }) } });
+  const edit = { model: "claude-reader", before: { summary: `The block endpoint answered once paid ${hostile}`, findings: ["The Overview gives the base URL."] }, after: { summary: "The block endpoint answered once paid.", findings: ["The Overview gives the base URL."] }, kept: true, why: null, tries: 1 };
+  await h.deliver(taskId, { run: { requests: record.slice(1), part: checkedPart({ dropped: [`A note ${hostile}`], edit }) } });
 
   const read = terminal(null);
   assert.equal(await read.run(["report", taskId, "--allow-unattested"]), EXIT.ok, read.text());
@@ -373,6 +374,12 @@ test("report shows a run's findings report with the desk's own check of it under
       "  steps:",
       "  # Heading",
       `  ${MARKUP}`,
+      "",
+      "Edited for reading:",
+      "  The desk edited the report for how it reads, with claude-reader, and the report shows the edit. The edit deletes and reorders the agent's words. It replaces a word only to take out a claim the record does not show or words about the brief or the run itself, or to name what a pronoun stands for in words the same part already has. The desk keeps an edit only when every word it adds is already in that part or the run's record, and its code rules still pass.",
+      "  The summary",
+      "    As the agent gave it: The block endpoint answered once paid \\u{001B}[2J\\u{202E}evil",
+      "    As edited: The block endpoint answered once paid.",
       "",
     ].join("\n"),
   );

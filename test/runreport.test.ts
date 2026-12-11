@@ -457,6 +457,17 @@ test("a stop alone carries its request's answer, and says each reason so it read
   assert.equal(stopped.body.match(/wallet/g)?.length, 1, "the wallet once, where the run stopped");
 });
 
+test("a stop's line gives its answer's text only when the finding that explains it does not already quote it", () => {
+  const body = '{"error":"session_required","detail":"This call needs a session."}';
+  const lines = request("https://api.acme.example/v1/price?symbol=ETH", true, { request: 1, status: 401, contentType: "application/json", body, truncated: false });
+  const quoting = { title: "The price endpoint asks for a session", text: 'The call answered 401 "session_required", and its detail, "This call needs a session.", names no place to get one.', requests: [1], support: [], detour: false, guess: false };
+  const at = (finding: typeof quoting) => stopOf(renderRun(lines, [], part({ ...V2, result: { reached: "no", requests: [] }, findings: [], payments: [], stops: [{ request: 1, finding, why: null }] })).body, 1);
+  assert.match(at(quoting), /^Request 1, GET `https:\/\/api\.acme\.example\/v1\/price\?symbol=ETH`, answered 401, application\/json\. \*\*The price endpoint asks for a session\.\*\*/);
+  assert.equal(at(quoting).match(/session_required/g)?.length, 1, "the answer given once, in the finding's words");
+  assert.match(at({ ...quoting, text: "The docs never say what a session is or how to get one." }), /answered 401, application\/json: `\{"error":"session_required"/, "a finding that does not quote it: the answer's text stays");
+  assert.match(at({ ...quoting, text: 'The call answered 401 with an "error" field.' }), /: `\{"error"/, "a quote under eight code points is not quoting the answer");
+});
+
 test("each stop for one of the run's own reasons says why in one sentence, once, with the run as its subject", () => {
   const { body } = renderRun(stopsRecord, stopsPayments, stopsPart());
   const own = ["funds", "funds", "funds", "call_cap", "call_cap", "task_cap", "task_cap", "day_cap", "day_cap", "network", "token", "scheme", "terms", "probe", "payee", "signer", "time"];

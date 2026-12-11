@@ -134,6 +134,11 @@ call sees no part of the run's conversation. Before it is sent, the desk masks i
 value given under a credential's name, a value shaped like a secret, what the run sent in a credential's place, and a
 value a page gave after a credential's word.
 
+A desk that also edits such a report for how it reads (`SA_REPORT_EDIT`) sends the report's summary and findings and
+the desk's request list to the same API in one more call, or two when the first edit's summary runs too long, masked
+the same way. That call sees no part of the run's conversation, and of the answers only what the request list says of
+them.
+
 What the model never sees is a seat's secrets. A skill names a secret by reference in a request header, the runtime
 fills in the value on the way out, and scrubs it from every response, work log and delivery ([MCP connectors and secrets
 by reference](../products/connectors.md)). A prepaid card the agent buys is used the same way, by reference.

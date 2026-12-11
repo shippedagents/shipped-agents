@@ -4,7 +4,7 @@
 import { exchangesOf, type Exchange } from "./exchanges.ts";
 import type { Sent, Status } from "./ledger.ts";
 import type { Line, Step } from "./lines.ts";
-import { fallbackSummary, maskerFor, renderRun, summaryWords, RUN_REPORT_FORMAT, type Finding, type PaymentLike, type RunPart, type Standing, type StopWhy } from "./runreport.ts";
+import { fallbackSummary, maskerFor, renderRun, summaryWords, RUN_REPORT_FORMAT, type Finding, type PaymentLike, type ReportEdit, type RunPart, type Standing, type StopWhy } from "./runreport.ts";
 
 type Lines = readonly (Step | Line)[];
 
@@ -34,6 +34,8 @@ export interface RunDelivery {
   dropped?: string[];
   /** Text the agent gave in a field the report does not take, kept for the client unrendered. */
   unrendered?: string;
+  /** The editing pass on the report as the desk took it, when the desk ran one. */
+  edit?: ReportEdit;
   /** Findings the desk left out, kept whole with why: to take a late report, or after the report came back once. */
   withheld?: RunPart["withheld"];
   /** The agent's summary could not be taken: the desk writes one from the record. */
@@ -139,6 +141,8 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tim
     })),
     ...(run.dropped?.length ? { dropped: run.dropped.map(mask) } : {}),
     ...(run.unrendered ? { unrendered: mask(run.unrendered) } : {}),
+    // Masked as the agent's words are: what went into the edit and what came back.
+    ...(run.edit ? { edit: { ...run.edit, before: { summary: mask(run.edit.before.summary), findings: run.edit.before.findings.map(mask) }, after: run.edit.after && { summary: mask(run.edit.after.summary), findings: run.edit.after.findings.map(mask) }, why: run.edit.why && mask(run.edit.why) } } : {}),
     check: { sentBack, code: unbacked ? "found" : "passed", reading: reading ?? { readings: 0, model: null, outcome: "not_run", why: "this desk does not read reports" }, summary: run.summaryFromRecord ? "desk" : "written" },
   };
   const { body, stuck } = renderRun(lines, payments, part);

@@ -1,12 +1,19 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checksReserve, deliverBy, readingLimit, sendBackUntil, wrapUpAt } from "../src/checkclock.ts";
+import { checksReserve, deliverBy, editLimit, readingLimit, sendBackUntil, wrapUpAt } from "../src/checkclock.ts";
 
 test("the checks' reserve is two readings at their limit and one rewrite turn, about seven minutes", () => {
   assert.equal(checksReserve({ readings: 2, rewrite: true }), 420);
   assert.equal(checksReserve({ readings: 0, rewrite: true }), 120, "code checks alone: the rewrite turn");
   assert.equal(checksReserve({ readings: 5, rewrite: true }), 420, "never more than two readings a report");
   assert.equal(checksReserve({ readings: 0, rewrite: false }), 0);
+  assert.equal(checksReserve({ readings: 2, rewrite: true, edit: true }), 480, "the editing pass keeps a minute more");
+});
+
+test("the editing pass has a minute, less when the cutoff is nearer, and none under twenty seconds", () => {
+  assert.equal(editLimit(10_000, 0), 60);
+  assert.equal(editLimit(1_000, 900), 40, "the cutoff's margin comes first");
+  assert.equal(editLimit(1_000, 925), null, "fifteen seconds is too little");
 });
 
 test("the wrap-up comes earlier by the checks' reserve, and never before the start", () => {

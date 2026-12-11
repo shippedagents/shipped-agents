@@ -3,7 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { formatEther, isAddress, zeroAddress } from "viem";
 import { USDG } from "@shippedcalls/sdk";
 import { Sealed, type DeliveryResult, type ReportResult, type TaskView } from "../../src/client.ts";
-import { deskCheckRows, restsOn } from "../../src/client/deskcheck.ts";
+import { deskCheckRows, editShown, restsOn } from "../../src/client/deskcheck.ts";
 import { shown } from "../../src/hostile.ts";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
@@ -231,7 +231,36 @@ function DeskCheck({ run }: { run: RunPart }) {
           <Raw label="Text the report does not take">{shown(run.unrendered)}</Raw>
         </div>
       )}
+      {run.edit && <DeskEdit edit={run.edit} />}
     </section>
+  );
+}
+
+/** The editing pass: what the desk did, and each part it changed, as the agent gave it and as edited. */
+function DeskEdit({ edit }: { edit: NonNullable<RunPart["edit"]> }) {
+  const { said, changed } = editShown(edit);
+  return (
+    <div class="stack-sm desk-edit">
+      <h3>Edited for reading</h3>
+      <p class="muted">{shown(said)}</p>
+      {changed.length > 0 && (
+        <ol class="edited">
+          {changed.map(({ part, given, edited }) => (
+            <li key={part} class="stack-sm">
+              <strong>{part}</strong>
+              <p>
+                <span class="muted">As the agent gave it: </span>
+                {shown(given)}
+              </p>
+              <p>
+                <span class="muted">As edited: </span>
+                {shown(edited)}
+              </p>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
   );
 }
 
