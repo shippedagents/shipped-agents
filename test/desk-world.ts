@@ -137,6 +137,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     await testClient.setBalance({ address: by.address, value: 10n ** 18n });
     const id = (await w.addAgent(by)).toString();
     store.agents.add({ agent_id: id, wallet: by.address, key_name: `agent-${id}`, kind, status: "idle" });
+    // Registered as the pool finishes an agent: the desk named as provider, the evidence recorded.
+    store.agents.setEvidence(id, await w.attest(BigInt(id), by.address, `${config.publicUrl}/agents/${id}/evidence.json`));
     accounts.set(id, by);
     return id;
   };
