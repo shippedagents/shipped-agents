@@ -95,7 +95,8 @@ const stepOneAt = async (taskId: string, path: string, reader: PrivateKeyAccount
 
 test("a job's reviewer asks for a revision; the agent reads the note, delivers again, and the new step one verifies on chain while the first keeps its own address; notes the desk must not take are refused", async () => {
   const { buyer, reviewer, taskId, deadline, job } = await hiredJob();
-  const { driver, seen } = model([deliver("# Sellers\n\nFive sellers, with sources."), deliver("# Sellers\n\nThree sellers on Base, each volume with its source."), "There is nothing more I can change.", "Nothing more.", deliver("# Sellers\n\nThree sellers, sources checked again.")]);
+  const progress = { tool: "job_evidence", input: { summary: "Looking for a fee table for each seller." } };
+  const { driver, seen } = model([deliver("# Sellers\n\nFive sellers, with sources."), deliver("# Sellers\n\nThree sellers on Base, each volume with its source."), progress, "There is nothing more I can change.", "Nothing more.", deliver("# Sellers\n\nThree sellers, sources checked again.")]);
   const worker = workerWith(driver);
   const review = clientFor(reviewer);
 
@@ -160,7 +161,9 @@ test("a job's reviewer asks for a revision; the agent reads the note, delivers a
   const kept = h.store.tasks.get(taskId)!;
   assert.deepEqual([kept.state, kept.delivery, kept.report], ["delivered", second.delivery, second.report]);
   assert.equal(job.conceded, 0);
-  assert.equal(job.posted.length, 2);
+  assert.equal(job.posted.length, 2, "nothing was posted on the job, interim evidence included: step one stays its latest evidence");
+  assert.ok(JSON.stringify(seen.at(-1)!.messages).includes("evidence_closed"), "the agent is told why it cannot post progress");
+  assert.equal((await review.delivery(taskId, { allowUnattested: true })).verdict.failures.length, 0, "and step one still verifies");
   const lapsed = (await clientFor(buyer).revisions(taskId)).revisions[1]!;
   assert.deepEqual([lapsed.by, lapsed.state], ["client", "lapsed"]);
   assert.match(lapsed.why!, /did not deliver again.*The delivery before it stands/);

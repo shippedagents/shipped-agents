@@ -120,7 +120,8 @@ export function openRevisions(db: DatabaseSync) {
      */
     stepOne(taskId: string, d: number, inForce: string | null): string | null {
       const rows = db.prepare("select * from revisions where task_id = ? order by n").all(taskId) as unknown as RevisionRow[];
-      if (d === 1) return rows.find((r) => r.n === 1 && r.state === "delivered")?.replaced ?? inForce;
+      // The first revision delivered replaced the first delivery; until one is, the first is the one in force.
+      if (d === 1) return rows.find((r) => r.state === "delivered")?.replaced ?? inForce;
       const row = rows.find((r) => r.n === d - 1);
       return row && (row.state === "posting" || row.state === "delivered") ? row.step_one : null;
     },

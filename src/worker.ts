@@ -55,6 +55,8 @@ type Stored = { reading: Reading | null; model: string; coverage: "full" | "part
 
 /** A revision round of a delivered job's run: where its delivery goes, what keeps it going, and why it stops. */
 interface Round {
+  /** The revision it works on: its checkpoints carry it, so a round resumed after a restart takes the note in once. */
+  n: number;
   slot: DeliverySlot;
   live: () => boolean;
   signal: AbortSignal;
@@ -1173,6 +1175,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         history: tx.lines(),
         jobId: task.job_id,
         interim: runs.interim(task.id),
+        // Interim evidence would bury step one on the job, and a round that ends without a delivery leaves it in force.
+        ...(round ? { evidenceClosed: "While you work on a revision note, step one stays the job's evidence until you deliver again, so nothing else is posted on the job. Put progress in the delivery." } : {}),
         budget,
         delivered: () => slot.get() !== null,
         deliver: (delivery: Delivery) => slot.put(redact(delivery) as Delivery),
@@ -1274,7 +1278,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       research: terms.product !== "run" && !roomy,
       mcp: set.mcp?.length && !roomy ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined,
       redact,
-      checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, next) },
+      checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, round ? { ...next, revision: round.n } : next) },
       limits: gate && "stop" in gate ? { ...limits, stop: gate.stop } : limits,
       signal: AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : [])]),
       onTurn: (turn, _message, used) => usage.record(task.id, agent.row.agent_id, turn, used),
@@ -1497,7 +1501,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const timer = setInterval(() => void agent.shipped.jobs.get(task.job_id!).then((j: { state: string }) => j.state !== "in_progress" && watch.abort(), () => {}), POLL_EVERY);
       let outcome: string;
       try {
-        outcome = await run(task, agent, { slot, signal: watch.signal, live: () => !watch.signal.aborted && store.tasks.get(task.id)?.state === "delivered", ...(saved ? {} : { note: noteFor(rev, cutoff) }) });
+        outcome = await run(task, agent, { n: rev.n, slot, signal: watch.signal, live: () => !watch.signal.aborted && store.tasks.get(task.id)?.state === "delivered", ...(saved ? {} : { note: noteFor(rev, cutoff) }) });
       } finally {
         clearInterval(timer);
       }

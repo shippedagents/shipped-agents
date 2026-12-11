@@ -238,7 +238,10 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
       },
       async ({ taskId, wallet, at, signature }: { taskId: string; wallet?: string; at?: number; signature?: string }) => {
         const proof = wallet && at !== undefined && signature ? { "x-wallet": wallet, "x-wallet-at": String(at), "x-wallet-signature": signature } : undefined;
-        return client.revisions(taskId, { headers: proof });
+        return client.revisions(taskId, { headers: proof }).catch((error: unknown) => {
+          if (error instanceof ShippedError && error.code === "no_wallet") throw new DeskError(401, "signature_required", `Only the job's client and reviewer read its notes. Pass a party's read signature: ${READ_PROOF}.`);
+          throw error;
+        });
       },
     );
 

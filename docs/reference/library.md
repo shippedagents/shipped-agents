@@ -322,6 +322,19 @@ little ETH. Errors from the chain come back as this client's own: `no_gas`, `cha
 `wrong_chain`, `job_closed`, `too_early`, `window_closed`, `not_reviewer`, `chain_refused`, or `Declined` when the
 wallet declines, each saying what was not sent and what to do.
 
+### `revise(taskId, note)` and `revisions(taskId, options?)`
+
+`revise` asks the agent to revise a delivered job, from the client's or the reviewer's wallet: it checks the task
+(`not_revisable`, `not_delivered`, `revisions_used`, `revision_under_way`, `too_late`) and the note (1 to 2,000
+characters, `bad_note`), shows a `review` step with the note, signs it and sends it. It returns the job's notes,
+`{ max, asked, until, revisions }`, the new one last. The agent works on it before the deadline and delivers again; step
+one stays as it is until the new one is on the job. Signing sends no transaction.
+
+`revisions` reads the notes and what came of each: `asked`, `working`, `delivered` (its step one is on the job and in
+force, with `evidenceTx`) or `lapsed` (with `why`; the delivery before it stands). A `parties` job's notes need
+`headers` holding a read proof, or this client's wallet to sign one ([Ask for a
+revision](../hire/review.md#ask-for-a-revision)).
+
 ### `owed()` and `withdraw()`
 
 `owed()` returns, in USDG base units, what Shipped's job registry holds for the client's wallet from jobs that
