@@ -5,7 +5,7 @@ import type { Address, PrivateKeyAccount } from "viem";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { leaks, routePaths } from "../ops/marker-scan.ts";
 import { A2A_PATH, mountA2a } from "../src/a2a.ts";
-import { signRead } from "../src/access.ts";
+import { partyOf, signRead } from "../src/access.ts";
 import { createClient, Sealed } from "../src/client.ts";
 import { STEP_ONE_WAITS } from "../src/client/endings.ts";
 import { SEALED_SUMMARY } from "../src/envelope.ts";
@@ -205,6 +205,71 @@ test("a job Shipped's council reviews is private by default, and the council's m
   const read = await h.request(`/v1/tasks/${taskId}/delivery`, { headers: await signRead(member, taskId, h.config.publicUrl) });
   assert.equal(read.status, 200, "a member of the council reads step one");
   assert.equal((await h.request(`/v1/tasks/${taskId}/report`, { headers: await signRead(member, taskId, h.config.publicUrl) })).status, 403, "and nothing sealed");
+});
+
+test("a council member reads step one of a job the council reviews and nothing more, on every route, over MCP and A2A, before the release or after it, and nothing of a job a wallet reviews", async () => {
+  const member = await h.client();
+  council = [member.address];
+  const { buyer, taskId, quoteId, termsHash } = await deliveredJob("council");
+  const { a2a, mcp } = surfaces();
+  // The title and the brief's words too: what the client wrote is for the client alone on a job the council reviews.
+  const marks = [...MARKS, "Market scan", "largest x402 sellers"];
+  const fresh = () => h.store.db.prepare("delete from rate_buckets").run();
+  const ask = async (path: string, as: PrivateKeyAccount = member, task = taskId) => {
+    fresh();
+    return h.request(path, { headers: await signRead(as, task, h.config.publicUrl) });
+  };
+  const errorOf = async (res: Response) => [res.status, ((await res.json()) as { error: string }).error];
+  /** Every GET route with the member's read proof: nothing of the marks, no server error, and the status of each. */
+  const sweep = async (when: string) => {
+    const status = new Map<string, number>();
+    for (const { path } of routePaths(h.app.routes, { tasks: [taskId], quotes: [quoteId], terms: [termsHash], agents: [h.agentId] })) {
+      const res = await ask(path);
+      status.set(path, res.status);
+      assert.ok(res.status < 500, `${path} to a council member ${when}: ${res.status}`);
+      assert.deepEqual(leaks(await res.text(), marks), [], `${path} to a council member ${when}`);
+    }
+    fresh();
+    const said = await mcp(taskId, member);
+    assert.deepEqual(leaks(said, marks), [], `MCP to a council member ${when}`);
+    // task_status, read_report and read_step_one, in that order.
+    const [, report, stepOne] = said.split("\n").map((line) => JSON.parse(line) as { content: { text: string }[]; isError?: boolean });
+    const read = JSON.parse(stepOne!.content[0]!.text) as { verdict: { checks: { name: string; ok: boolean }[] }; delivery: { format: string; taskId: string } };
+    assert.deepEqual([read.delivery.format, read.delivery.taskId, read.verdict.checks.find((c) => c.name === "step_one")?.ok], ["shipped-agents/delivery/v1", taskId, true], `read_step_one answers a council member with step one ${when}`);
+    const tools = { report: report!.isError ? report!.content[0]!.text : null };
+    fresh();
+    assert.deepEqual(leaks(await a2a(taskId), marks), [], `A2A GetTask ${when}`);
+    return { status, tools };
+  };
+  const task = `/v1/tasks/${taskId}`;
+  const statusOf = (swept: Map<string, number>) => Object.fromEntries([task, `${task}/delivery`, `${task}/envelope`, `${task}/report`, `${task}/evidence/1`, `${task}/files`, `/v1/terms/${termsHash}`, `/v1/terms/${termsHash}/private`, `/v1/quotes/${quoteId}`].map((p) => [p, swept.get(p)]));
+  const expected = { [task]: 200, [`${task}/delivery`]: 200, [`${task}/envelope`]: 200, [`${task}/report`]: 403, [`${task}/evidence/1`]: 403, [`${task}/files`]: 404, [`/v1/terms/${termsHash}`]: 200, [`/v1/terms/${termsHash}/private`]: 403, [`/v1/quotes/${quoteId}`]: 403 };
+
+  const before = await sweep("before the release");
+  assert.deepEqual(statusOf(before.status), expected);
+  assert.match(before.tools.report ?? "", /^sealed: The report is sealed/, "read_report refuses it: sealed");
+  assert.deepEqual(await errorOf(await ask(`${task}/report`)), [403, "sealed"]);
+  assert.deepEqual(await errorOf(await ask(`/v1/terms/${termsHash}/private`)), [403, "not_a_party"]);
+
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const after = await sweep("after the release");
+  assert.deepEqual(statusOf(after.status), expected);
+  assert.match(after.tools.report ?? "", /^not_a_party: Only the client can read this report/, "read_report refuses it: not a party");
+  assert.equal((await ask(`${task}/report`, buyer)).status, 200, "released to the client");
+  for (const path of [`${task}/report`, `${task}/evidence/1`, `/v1/terms/${termsHash}/private`]) assert.deepEqual(await errorOf(await ask(path)), [403, "not_a_party"], path);
+
+  const reviewed = await deliveredJob((await h.client()).address);
+  assert.deepEqual(await errorOf(await ask(`/v1/tasks/${reviewed.taskId}/delivery`, member, reviewed.taskId)), [403, "not_a_party"]);
+});
+
+test("a read proof as Shipped's council service signs it is the one the desk takes from a member", async () => {
+  // The same vector is in the council service's own tests: a published test key, never funded.
+  const member = "0x19E7E376E7C213B7E7e7e46cc70A5dD086DAff2A";
+  const headers = new Headers({ "x-wallet": member, "x-wallet-at": "1765450000", "x-wallet-signature": "0x8f9fd087cc752035bdd2a4ca046fe2b876e461ed800102f1e8e011b9d581ac33479af4eb47b7eb828ec39ee7487b7fd8b87f2b1dc4c9478ca05204b4bbc953cf1b" });
+  const read = { taskId: "3f2c8a1e-5b7d-4c9e-8a2f-6d1b0e4c7a93", desk: "https://desk.shippedagents.com", parties: [(await h.client()).address], headers, what: "step one of this delivery", member: async (address: Address) => address === member };
+  assert.equal(await partyOf(h.w.reads, { ...read, now: 1_765_450_000 }), member);
+  await assert.rejects(partyOf(h.w.reads, { ...read, desk: "https://desk2.example", now: 1_765_450_000 }), /does not match/);
+  await assert.rejects(partyOf(h.w.reads, { ...read, now: 1_765_450_301 }), /more than five minutes off/);
 });
 
 test("a run paid over x402 is released at delivery", async () => {
