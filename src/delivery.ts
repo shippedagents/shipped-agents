@@ -2,6 +2,7 @@ import { concat, keccak256, stringToBytes, stringToHex, type Hash, type Hex } fr
 import { canonical } from "@shippedcalls/sdk";
 import type { CheckResult, Line } from "./lines.ts";
 import { parse, plainText, type Block, type Inline } from "./markdown.ts";
+import { plural } from "./plural.ts";
 
 /**
  * Step one of a two-step delivery: what a job's reviewer reads before ruling, and what its hash on the job binds.
@@ -295,6 +296,9 @@ export function outlineOf(body: string): OutlineSection[] {
   if (filled(current)) sections.push(current);
   return sections;
 }
+
+/** A section's size as the outline shows it: "180 words, 1 table, 3 links". */
+export const sectionSize = (s: OutlineSection) => [plural(s.words, "word"), s.tables && plural(s.tables, "table"), s.links && plural(s.links, "link"), s.code && plural(s.code, "code block")].filter(Boolean).join(", ");
 
 /**
  * Step one for a stored report, `served` exactly as its parties will read it, the deadline the terms name, and the

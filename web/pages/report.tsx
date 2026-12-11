@@ -4,6 +4,7 @@ import { formatEther, isAddress, zeroAddress } from "viem";
 import { USDG } from "@shippedcalls/sdk";
 import { Sealed, type DeliveryResult, type ReportResult, type TaskView } from "../../src/client.ts";
 import { deskCheckRows, editShown, restsOn } from "../../src/client/deskcheck.ts";
+import { sectionSize } from "../../src/delivery.ts";
 import { shown } from "../../src/hostile.ts";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
@@ -304,7 +305,37 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
         <dt>Report's hash</dt>
         <dd class="addr">{d.report.hash}</dd>
       </dl>
-      <p class="muted">The desk took all of this from the record, none of it from the agent's words, and bound each count to that part's hash: once the report is released, the page checks every count against it.</p>
+      {d.outline ? (
+        <>
+          <p class="muted">The outline's headings and the stuck points below are the agent's own words. The desk took everything else here from the record. The body, the summary and every request and answer stay sealed until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
+          <h3>Outline of the report</h3>
+          {d.outline.length ? (
+            <ol class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+              {d.outline.map((s, i) => (
+                <li key={i} style={{ marginLeft: `${Math.max(0, s.level - 1) * 1.2}em` }}>
+                  {s.heading === null ? <span class="muted">Before the first heading</span> : `${shown(s.heading)}${s.cut ? " …" : ""}`}
+                  <span class="muted"> · {sectionSize(s)}</span>
+                </li>
+              ))}
+            </ol>
+          ) : (
+            <p class="muted">The body has no text.</p>
+          )}
+          {d.outline.some((s) => s.cut) && <p class="muted">A heading longer than eight words shows its first eight, then "…".</p>}
+          <h3>Where the agent got stuck</h3>
+          {d.stuck?.length ? (
+            <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+              {d.stuck.map((line, i) => (
+                <li key={i}>{shown(line)}</li>
+              ))}
+            </ul>
+          ) : (
+            <p class="muted">The agent did not report getting stuck.</p>
+          )}
+        </>
+      ) : (
+        <p class="muted">The desk took all of this from the record, none of it from the agent's words, and bound each count to that part's hash: once the report is released, the page checks every count against it.</p>
+      )}
       <Payments payments={d.payments} />
       {d.workroom && <WorkroomStepOne step={d.workroom} terms={terms} />}
       <h3>Checks</h3>
@@ -344,7 +375,9 @@ export function ReportPage({ taskId }: { taskId: string }) {
     setError(null);
     setReading(true);
     try {
-      const client = task.visibility === "parties" ? (session?.client ?? null) : anon;
+      // A v2 step one is its parties' alone while the report is sealed, even on a public job: the desk asked for a signature.
+      const signs = task.visibility === "parties" || problemOf(error).code === "signature_required";
+      const client = signs ? (session?.client ?? null) : anon;
       if (!client) {
         await connect();
         return;
@@ -355,7 +388,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
       // A job delivered in two steps: the report is held, and its parties read step one in its place.
       setSealed(e);
       try {
-        setStepOne(await (task.visibility === "parties" ? session!.client : anon).delivery(task.id, { allowUnattested: config.runtime === "dev" }));
+        setStepOne(await (session?.client ?? anon).delivery(task.id, { allowUnattested: config.runtime === "dev" }));
       } catch (inner) {
         setError(inner);
       }
@@ -406,6 +439,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
 
   if (task.sealed) {
     const forbidden = problemOf(error).code === "not_a_party" || (error as { status?: number } | null)?.status === 403;
+    const asked = problemOf(error).code === "signature_required";
     return (
       <div class="wrap page">
         {crumbs}
@@ -418,19 +452,19 @@ export function ReportPage({ taskId }: { taskId: string }) {
             <StepOne result={stepOne} terms={terms} />
           ) : (
             <>
-              {task.visibility === "parties" && <p>Step one is read by {task.product === "job" ? "the client and the reviewer" : "the client"}: your wallet signs a message that proves which wallet you are, which grants nothing else and moves no money.</p>}
+              {(task.visibility === "parties" || asked) && <p>Step one is read by {task.product === "job" ? "the client and the reviewer" : "the client"}: your wallet signs a message that proves which wallet you are, which grants nothing else and moves no money.</p>}
               {forbidden ? (
                 <Notice title="This wallet cannot read step one">
                   <p>
                     It is not this job's client or reviewer. The client is <span class="addr">{task.client}</span>. Switch accounts in your wallet, then sign again.
                   </p>
                 </Notice>
-              ) : error !== null ? (
+              ) : error !== null && !asked ? (
                 <ProblemNotice error={error} onRetry={read} />
               ) : null}
               <div class="btn-row">
                 <Button kind="solid" size="lg" busy={reading} onClick={read}>
-                  {task.visibility === "public" || session ? "Read step one" : "Connect a wallet to read step one"}
+                  {(task.visibility === "public" && !asked) || session ? "Read step one" : "Connect a wallet to read step one"}
                 </Button>
               </div>
             </>

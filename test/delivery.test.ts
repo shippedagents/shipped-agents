@@ -6,8 +6,8 @@ import { join } from "node:path";
 import { concat, keccak256, stringToBytes, stringToHex, zeroHash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { signRead } from "../src/access.ts";
-import { createClient } from "../src/client.ts";
-import { checkDelivery, deliveryOf, outcomeOf, sectionsOf, type DeliveryDocument } from "../src/delivery.ts";
+import { createClient, DeskRefusal } from "../src/client.ts";
+import { checkDelivery, DELIVERY_V1, DELIVERY_V2, deliveryOf, HEADING_WORDS, outlineOf, outcomeOf, sectionsOf, type DeliveryDocument } from "../src/delivery.ts";
 import { termsOf } from "../src/quote.ts";
 import { transcript } from "../src/transcript.ts";
 import { until } from "./desk-world.ts";
@@ -24,7 +24,7 @@ after(() => rmSync(dir, { recursive: true, force: true }));
  * A report as the worker stores it: two requests and an answer each, a fetched page, two calls paid over x402 (one
  * answered with a success, one with an error) unless told not to, one payment and a stuck point.
  */
-function reportWith({ salt = null as `0x${string}` | null, paidCalls = true, stuck = [`The signup page asked for a phone: ${MARKS.stuck}.`], payments = [{ mark: "commissioned", product: null, chainId: 4663, amount: "1000000", asset: "0x0000000000000000000000000000000000000001", to: "0x00000000000000000000000000000000000000a1", via: null, purpose: `Quote ${MARKS.purpose}`, tx: `0x${"ab".repeat(32)}`, status: "settled" }] } = {}) {
+function reportWith({ salt = null as `0x${string}` | null, paidCalls = true, body = `# Result\n\n${MARKS.answer}`, stuck = [`The signup page asked for a phone: ${MARKS.stuck}.`], payments = [{ mark: "commissioned", product: null, chainId: 4663, amount: "1000000", asset: "0x0000000000000000000000000000000000000001", to: "0x00000000000000000000000000000000000000a1", via: null, purpose: `Quote ${MARKS.purpose}`, tx: `0x${"ab".repeat(32)}`, status: "settled" }] } = {}) {
   const tx = transcript(join(dir, `${crypto.randomUUID()}.jsonl`), { now: () => 1_800_000_000 });
   tx.add({ type: "brief", text: "Sign up and make a first paid call." });
   tx.add({ type: "tool_call", id: "c1", name: "http_request", input: { url: "https://api.example.com/v1/signup?ref=x", method: "POST", body: MARKS.body, purpose: "Sign up" } });
@@ -40,7 +40,7 @@ function reportWith({ salt = null as `0x${string}` | null, paidCalls = true, stu
     tx.add({ type: "tool_call", id: "c5", name: "http_request", input: { url: "https://api.example.com/v1/quote", purpose: "Paid call again" } });
     tx.add({ type: "tool_result", id: "c5", name: "http_request", ok: true, output: { status: 502, body: MARKS.answer, paid } });
   }
-  const deliverable = { format: "shipped-agents/deliverable/v1", heading: "Delivered", taskId: "6f1c0b8e-1111-4111-8111-111111111111", product: "job", agentId: "12", agentWallet: "0x00000000000000000000000000000000000000c2", client: "0x00000000000000000000000000000000000000c1", engagementId: "7", jobId: "101", termsHash: `0x${"11".repeat(32)}`, summary: `The docs say 0.10 and the API asks 0.75: ${MARKS.summary}.`, body: `# Result\n\n${MARKS.answer}`, stuck, payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: 1_800_000_100 };
+  const deliverable = { format: "shipped-agents/deliverable/v1", heading: "Delivered", taskId: "6f1c0b8e-1111-4111-8111-111111111111", product: "job", agentId: "12", agentWallet: "0x00000000000000000000000000000000000000c2", client: "0x00000000000000000000000000000000000000c1", engagementId: "7", jobId: "101", termsHash: `0x${"11".repeat(32)}`, summary: `The docs say 0.10 and the API asks 0.75: ${MARKS.summary}.`, body, stuck, payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: 1_800_000_100 };
   const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
   tx.add({ type: "deliver", deliverable: deliverableHash });
   return canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { type: "dev", quote: null, attestation: null, reportData: zeroHash }, ...(salt ? { salt } : {}) });
@@ -95,6 +95,91 @@ test("a report that differs from its step one fails the check, naming the sectio
   assert.equal(problems(`${reportWith()} `), "The report does not hash to the report hash step one holds.", "served with a byte more, it is not the report step one binds, whatever it counts");
   const edited = JSON.parse(doc) as DeliveryDocument;
   assert.match(checkDelivery(canonical({ ...edited, counts: { ...edited.counts, requests: 9 } }), JSON.stringify(JSON.parse(reportWith()))).join(" "), /Step one counts 9 requests, and the report holds 5\./);
+});
+
+// A body as a job delivers it: text before the first heading, a table with links, a code block, a list and a heading
+// that states its finding, which step one cuts to eight words.
+const BODY = `Read on 3 December. Sources: <https://a.example/one>.
+
+# Summary
+
+Five vendors, ranked by price. ${MARKS.answer}.
+
+## Vendors compared
+
+| Vendor | Price | Source |
+| --- | --- | --- |
+| Acme | 5 USDG | [pricing](https://acme.example/pricing) |
+| Beta | 7 USDG | https://beta.example/plans |
+
+\`\`\`sh
+curl https://acme.example/pricing
+\`\`\`
+
+## The cheapest vendor is Acme at five USDG a month for its starter plan
+
+- Starter plan, ${MARKS.body}
+- [Plan page](https://acme.example/starter)
+`;
+
+test("v1 is what it was: a job quoted before v2 gets a step one with no outline and no stuck points, checked as before", () => {
+  const report = reportWith({ body: BODY });
+  const doc = deliveryOf(report, 1_800_000_200);
+  assert.deepEqual(doc, deliveryOf(report, 1_800_000_200, DELIVERY_V1), "v1 stays the default");
+  assert.equal(doc.format, DELIVERY_V1);
+  assert.ok(!("outline" in doc) && !("stuck" in doc), "no field of v2's");
+  for (const [what, mark] of Object.entries(MARKS)) assert.ok(!canonical(doc).includes(mark), `v1 holds no ${what}`);
+  assert.deepEqual(checkDelivery(canonical(doc), report), []);
+  assert.deepEqual(checkDelivery(canonical({ ...doc, outline: outlineOf(BODY) }), report), ["The report's body does not have the outline step one shows."], "a v1 step one that grew an outline is not the one its job binds");
+});
+
+test("v2 shows the body's outline and every stuck point, and checks both against the released report", () => {
+  const stuck = [`The signup page asked for a phone: ${MARKS.stuck}.`, "Beta's prices need an account, so they are from its public plans page."];
+  const report = reportWith({ body: BODY, stuck });
+  const doc = deliveryOf(report, 1_800_000_200, DELIVERY_V2);
+  assert.equal(doc.format, DELIVERY_V2);
+  assert.deepEqual(doc.outline, [
+    { level: 0, heading: null, cut: false, words: 6, tables: 0, links: 1, code: 0 },
+    { level: 1, heading: "Summary", cut: false, words: 6, tables: 0, links: 0, code: 0 },
+    { level: 2, heading: "Vendors compared", cut: false, words: 11, tables: 1, links: 2, code: 1 },
+    { level: 2, heading: "The cheapest vendor is Acme at five USDG", cut: true, words: 5, tables: 0, links: 1, code: 0 },
+  ]);
+  assert.deepEqual(doc.stuck, stuck, "the stuck points in full, in the agent's words");
+  const { outline: _outline, stuck: _stuck, format: _format, ...rest } = doc;
+  const { format: _v1, ...v1 } = deliveryOf(report, 1_800_000_200);
+  assert.deepEqual(rest, v1, "and everything v1 shows, unchanged");
+  for (const [what, mark] of Object.entries(MARKS).filter(([what]) => what !== "stuck")) assert.ok(!canonical(doc).includes(mark), `step one holds no ${what}`);
+  assert.deepEqual(checkDelivery(canonical(doc), report), [], "the released report holds the outline and the stuck points step one showed");
+});
+
+test("a step one whose outline or stuck points the released report does not bear out fails the check", () => {
+  const report = reportWith({ body: BODY });
+  const doc = deliveryOf(report, 1_800_000_200, DELIVERY_V2);
+  const check = (edited: DeliveryDocument) => checkDelivery(canonical(edited), report);
+  const outline = doc.outline!;
+  assert.deepEqual(check({ ...doc, outline: outline.map((s, i) => (i === 2 ? { ...s, words: 900 } : s)) }), ["The report's body does not have the outline step one shows."], "a section made to look longer");
+  assert.deepEqual(check({ ...doc, outline: outline.map((s, i) => (i === 1 ? { ...s, heading: "Full results" } : s)) }), ["The report's body does not have the outline step one shows."], "a heading reworded");
+  assert.deepEqual(check({ ...doc, outline: [...outline, { level: 2, heading: "Appendix", cut: false, words: 400, tables: 2, links: 0, code: 0 }] }), ["The report's body does not have the outline step one shows."], "a section the report does not have");
+  assert.deepEqual(check({ ...doc, stuck: [] }), ["The report's stuck points are not the ones step one shows."], "a stuck point left out");
+  assert.deepEqual(check({ ...doc, stuck: ["Nothing blocked the work."] }), ["The report's stuck points are not the ones step one shows."], "a stuck point reworded");
+  const { outline: _gone, ...without } = doc;
+  assert.deepEqual(check(without as DeliveryDocument), ["The report's body does not have the outline step one shows."], "a v2 step one with no outline");
+  // The report's body itself changed after step one was bound: its hash fails, and so does the outline.
+  assert.ok(checkDelivery(canonical(doc), reportWith({ body: `${BODY}\n## Appendix\n\nMore.` })).includes("The report's body does not have the outline step one shows."));
+});
+
+test("a heading longer than eight words is cut to its first eight, and its section is still shown", () => {
+  assert.equal(HEADING_WORDS, 8);
+  const [long] = outlineOf("## The cheapest vendor is Acme at five USDG a month for its starter plan\n\nTwo words.");
+  assert.deepEqual(long, { level: 2, heading: "The cheapest vendor is Acme at five USDG", cut: true, words: 2, tables: 0, links: 0, code: 0 });
+  const [eight] = outlineOf("# One two three four five six seven eight");
+  assert.deepEqual([eight!.heading, eight!.cut], ["One two three four five six seven eight", false], "eight words are kept whole");
+  const joined = "Acme-5-USDG-Beta-7-USDG-Gamma-9-USDG-Delta-11-USDG-Epsilon-13-USDG-Zeta-15-USDG-Eta-17-USDG";
+  const [one] = outlineOf(`# ${joined}`);
+  assert.deepEqual([one!.heading, one!.cut], [joined.slice(0, 80), true], "words run together are cut at 80 characters");
+  const [marked] = outlineOf("### **Method**, with [sources](https://a.example)");
+  assert.deepEqual(marked, { level: 3, heading: "Method, with sources", cut: false, words: 0, tables: 0, links: 1, code: 0 }, "a heading's markup is dropped, and its link counted");
+  assert.deepEqual(outlineOf("Setext heading\n==\n\n```\n# not a heading\n```"), [{ level: 1, heading: "Setext heading", cut: false, words: 0, tables: 0, links: 0, code: 1 }], "read as the web app renders the body");
 });
 
 let h: HireWorld;
@@ -152,6 +237,87 @@ test("a job delivered in two steps posts step one's hash as its evidence and ser
   const check = (name: string) => read.verdict.checks.find((c) => c.name === name);
   assert.ok(check("delivery")?.ok, check("delivery")?.detail);
   assert.ok(check("evidence")?.ok, check("evidence")?.detail);
+});
+
+/** A job quoted, accepted, funded and delivered with `BODY` and a stuck point, its step one posted as the evidence. */
+async function deliveredJob(visibility: "public" | "parties", terms?: (row: Record<string, unknown>) => Record<string, unknown>) {
+  const buyer = await h.client(20_000_000n);
+  const reviewer = await h.client();
+  const q = await h.quote({ product: "job", client: buyer.address, title: "Vendor scan", brief: "Compare five vendors' starter plans, with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer: reviewer.address, visibility });
+  if (terms) {
+    // The terms as a desk quoted them before v2, hashed and signed as such.
+    const row = h.store.quotes.get(q.quoteId)!;
+    const document = canonical(terms(JSON.parse(row.terms) as Record<string, unknown>));
+    const termsHash = keccak256(stringToBytes(document));
+    h.store.db.prepare("update quotes set terms = ?, terms_hash = ?, message = ? where id = ?").run(document, termsHash, JSON.stringify({ ...JSON.parse(row.message), termsHash }), q.quoteId);
+    q.typedData.message.termsHash = termsHash;
+  }
+  const accepted = await h.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await h.sign(buyer, q) });
+  const taskId = ((await accepted.json()) as { task: { id: string } }).task.id;
+  await until(() => h.store.tasks.get(taskId)!.state === "awaiting_funds", "the job to open");
+  h.fundJob();
+  await h.deliver(taskId, { body: BODY, stuck: [`The signup page asked for a phone: ${MARKS.stuck}.`] });
+  await h.postDelivered(taskId);
+  return { buyer, reviewer, taskId };
+}
+
+test("a v2 step one is read by the job's parties alone while the report is sealed, public job or not, and checked in the library", async () => {
+  const { buyer, reviewer, taskId } = await deliveredJob("public");
+  const stranger = await h.client();
+  const doc = JSON.parse(h.store.tasks.get(taskId)!.delivery!) as DeliveryDocument;
+  assert.equal(doc.format, DELIVERY_V2, "a job quoted now names v2 in its terms");
+  assert.deepEqual(doc.outline!.map((s) => s.heading), [null, "Summary", "Vendors compared", "The cheapest vendor is Acme at five USDG"]);
+  assert.deepEqual(doc.stuck, [`The signup page asked for a phone: ${MARKS.stuck}.`]);
+
+  const unsigned = await h.request(`/v1/tasks/${taskId}/delivery`);
+  assert.equal(unsigned.status, 401, "it quotes the agent's words, so nobody reads it unsigned");
+  assert.match(((await unsigned.json()) as { detail: string }).detail, /^Only the client and the reviewer can read step one of this delivery\./);
+  assert.equal((await h.request(`/v1/tasks/${taskId}/delivery`, { headers: await signRead(stranger, taskId, h.config.publicUrl) })).status, 403, "nor anyone but a party");
+  for (const party of [buyer, reviewer]) {
+    const served = await h.request(`/v1/tasks/${taskId}/delivery`, { headers: await signRead(party, taskId, h.config.publicUrl) });
+    assert.equal(served.status, 200);
+    assert.equal(served.headers.get("cache-control"), "private, no-store");
+    assert.equal(await served.text(), h.store.tasks.get(taskId)!.delivery);
+  }
+
+  // The library reads a public job's step one unsigned first, and signs when the desk asks for a party.
+  const reading = createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1 });
+  const stepOne = await reading.delivery(taskId, { allowUnattested: true });
+  assert.deepEqual(stepOne.verdict.failures, [], JSON.stringify(stepOne.verdict.checks));
+  assert.deepEqual(stepOne.delivery!.stuck, doc.stuck);
+  const anyone = createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, fetch: h.fetcher(), maxWait: 1 });
+  await assert.rejects(anyone.delivery(taskId), (e: unknown) => e instanceof DeskRefusal && e.status === 401);
+
+  // A desk that served v1 for it would hide what the client signed for: the library fails step one.
+  const v1 = canonical(deliveryOf(h.store.tasks.get(taskId)!.report!, doc.delivered.deadline, DELIVERY_V1));
+  const kept = h.store.tasks.get(taskId)!.delivery!;
+  h.store.tasks.update(taskId, { delivery: v1 });
+  const downgraded = await reading.delivery(taskId, { allowUnattested: true });
+  assert.equal(downgraded.verdict.checks.find((c) => c.name === "step_one")?.detail, "Step one is in shipped-agents/delivery/v1, and the job's terms name shipped-agents/delivery/v2.");
+  h.store.tasks.update(taskId, { delivery: kept });
+
+  // Released on the acceptance: a public job's report is anyone's, and so is its step one.
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const open = await h.request(`/v1/tasks/${taskId}/delivery`);
+  assert.equal(open.status, 200);
+  assert.equal(await open.text(), kept);
+  const read = await anyone.report(taskId, { allowUnattested: true });
+  assert.ok(read.verdict.checks.find((c) => c.name === "delivery")?.ok, read.verdict.checks.find((c) => c.name === "delivery")?.detail);
+});
+
+test("a job quoted before v2 keeps a v1 step one, read and checked as before", async () => {
+  const { taskId } = await deliveredJob("public", ({ stepOne: _v2, ...terms }) => terms);
+  const doc = JSON.parse(h.store.tasks.get(taskId)!.delivery!) as DeliveryDocument;
+  assert.equal(doc.format, DELIVERY_V1);
+  assert.ok(!("outline" in doc) && !("stuck" in doc));
+  assert.ok(!h.store.tasks.get(taskId)!.delivery!.includes(MARKS.stuck), "the stuck point stays sealed");
+  assert.equal((await h.request(`/v1/tasks/${taskId}/delivery`)).status, 200, "a public job's v1 step one is anyone's, as it was");
+  const anyone = createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, fetch: h.fetcher(), maxWait: 1 });
+  const stepOne = await anyone.delivery(taskId, { allowUnattested: true });
+  assert.deepEqual(stepOne.verdict.failures, [], JSON.stringify(stepOne.verdict.checks));
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const read = await anyone.report(taskId, { allowUnattested: true });
+  assert.ok(read.verdict.checks.find((c) => c.name === "delivery")?.ok, read.verdict.checks.find((c) => c.name === "delivery")?.detail);
 });
 
 test("a run, and a job whose terms predate v2, are delivered whole with no step one", async () => {
