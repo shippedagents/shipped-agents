@@ -81,6 +81,21 @@ test("a quote goes to the agent the client chose when it is free, and is refused
   assert.deepEqual([renewal.status, renewal.error, renewal.detail], [400, "bad_request", "A renewal keeps its seat's agent. Leave agent out."]);
 });
 
+test("an agent whose registration has not finished is not free and is quoted to nobody, alone, chosen or in a bundle", async () => {
+  const client = await d.client(20_000_000n);
+  const ready = await d.addAgent("seat");
+  const unfinished = await d.addAgent("seat");
+  // As the pool leaves an agent between its row and its evidence: the desk may not be its provider on chain yet.
+  d.store.db.prepare("update agents set evidence = null where agent_id = ?").run(unfinished);
+  for (const id of (await roster()).filter((a) => a.free && a.takes.includes("seat") && a.agentId !== ready && a.agentId !== unfinished).map((a) => a.agentId)) d.store.agents.setStatus(id, "active");
+  assert.deepEqual((await roster()).filter((a) => a.takes.includes("seat") && a.free).map((a) => a.agentId), [ready], "the unfinished agent is not listed free");
+  for (let i = 0; i < 3; i++) assert.equal(((await d.quote({ product: "seat", client: client.address, brief })).terms as { agentId: string }).agentId, ready, "a seat quote names the finished agent, however many quotes it already has");
+  const chosen = await refusal({ product: "seat", client: client.address, brief, agent: unfinished });
+  assert.deepEqual([chosen.status, chosen.error], [409, "agent_unavailable"]);
+  const bundle = await d.post("/v1/bundles", { seats: 2, request: { product: "seat", client: client.address, brief } });
+  assert.deepEqual([bundle.status, ((await bundle.json()) as { error: string }).error], [409, "not_enough_seats"], "a bundle counts only finished agents");
+});
+
 async function listProduct(id: string) {
   const owner = privateKeyToAccount(generatePrivateKey());
   const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });

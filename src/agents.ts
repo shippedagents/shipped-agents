@@ -239,9 +239,10 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     /**
      * The agent a new quote names. Jobs and runs share the pool agent; a seat gets an agent of its own. Nothing is
      * provisioned here: a quote is unauthenticated, so it must never spend gas. `keep` tops the pool up in the background.
+     * An agent is named only once `finish` has recorded its evidence, the last step after it names the desk its provider.
      */
     pick(kind: AgentKind): Agent | null {
-      const rows = (kind === "pool" ? store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired") : store.agents.idle("seat")).filter((r) => !rotating(r.agent_id));
+      const rows = (kind === "pool" ? store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired") : store.agents.idle("seat")).filter((r) => r.evidence !== null && !rotating(r.agent_id));
       return rows[0] ? load(rows[0]) : null;
     },
     /** Agents whose attestation keeps failing: since when, and the last error. */

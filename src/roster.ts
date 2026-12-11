@@ -34,8 +34,11 @@ export interface RosterEntry {
   };
 }
 
-/** Whether an agent can take `product` now. */
-export const freeFor = (row: Pick<AgentRow, "kind" | "status">, product: "job" | "run" | "seat") => (TAKES[row.kind] as readonly string[]).includes(product) && (row.kind === "seat" ? row.status === "idle" : row.status !== "retired");
+/**
+ * Whether an agent can take `product` now. Only once its registration has finished, which its evidence marks: until then
+ * the registry may not name the desk as its provider yet, and an engagement with it is refused on chain.
+ */
+export const freeFor = (row: Pick<AgentRow, "kind" | "status" | "evidence">, product: "job" | "run" | "seat") => row.evidence !== null && (TAKES[row.kind] as readonly string[]).includes(product) && (row.kind === "seat" ? row.status === "idle" : row.status !== "retired");
 
 /** A seat agent a client holds or is paying for: what it loads is that client's, so the roster shows none of it. */
 export const held = (row: Pick<AgentRow, "kind" | "status">) => row.kind === "seat" && row.status !== "idle";
