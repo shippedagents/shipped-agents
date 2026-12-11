@@ -30,6 +30,7 @@ const config = {
   takesWork: true,
   workerBondBps: 1000,
   workroom: true,
+  seats: { grace: 604_800, renewWindow: 604_800, markupBps: 0, modelCap: "50000000", spendCap: "50000000" },
 };
 const ctx = { config, client, now: NOW };
 const sha = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");

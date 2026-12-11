@@ -122,6 +122,7 @@ server signs, it drops `accept_job`.
 | `skills` | array | no | Seats only. Up to 20 catalog skill names; list_catalog shows them. |
 | `agentId` | string | no | Seats only. The seat the client holds, to renew it. |
 | `agent` | string | no | The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are. |
+| `caps` | object | no | Seats only. Caps of the client's own on what the seat's usage may come to; the desk's apply where none is set. Usage is billed on the next renewal, so these bound that bill. A renewal keeps the seat's caps unless it names new ones. |
 | `ownPayees` | array | no | Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled Commissioned. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
 
@@ -276,6 +277,7 @@ Hints: openWorld.
 | `skills` | array | no | Catalog skill ids to load, up to 20. list_catalog shows them. |
 | `renewAgentId` | string | no | A seat this wallet holds, to renew it. |
 | `agent` | string | no | The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are. |
+| `caps` | object | no | Seats only. Caps of the client's own on what the seat's usage may come to; the desk's apply where none is set. Usage is billed on the next renewal, so these bound that bill. A renewal keeps the seat's caps unless it names new ones. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
 | `maxPrice` | string | no | The most you allow this seat to cost, in USDG as a decimal string. /v1/config publishes the seat price. |
 | `resumeQuoteId` | string | no | The quoteId of a hire this session started that stopped partway. It continues without signing or paying twice. |

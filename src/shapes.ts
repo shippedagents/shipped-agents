@@ -42,6 +42,7 @@ export const quoteViewSchema = z.strictObject({
   termsURI: text,
   typedData: typedDataSchema,
   next: z.union([z.strictObject({ pay: text, body: text, payment: z.literal("x402") }), z.strictObject({ accept: text, body: text })]),
+  notices: z.array(text).optional().describe("What to know before signing, such as a renewal asked for without the holder's read proof, which carries the caps the request sent or the desk's."),
 });
 
 export const paymentSchema = z.strictObject({
@@ -111,8 +112,9 @@ export const seatViewSchema = z.strictObject({
   endedBy: nullable(z.enum(["expiry", "operator", "client"])),
   inbox: nullable(text),
   periods: z.array(z.strictObject({ taskId: text, engagementId: nullable(text), start: at, end: at, endedAt: nullable(at), fee: units, usage: units, paid: nullable(units), released: units, refunded: units })),
-  usage: nullable(z.strictObject({ model: usageCap, spend: usageCap, reached: nullable(z.enum(["model", "spend"])) })),
+  usage: nullable(z.strictObject({ model: usageCap, spend: usageCap, allSeats: nullable(usageCap).describe("Every seat this wallet holds together, each over its current month, against the cap across them its terms carry; null when none carries one."), reached: nullable(z.enum(["model", "spend", "allSeats"])) })),
   credit: units,
+  caps: nullable(z.strictObject({ model: units, spend: units, allSeats: nullable(units) })).describe("The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."),
   notices: z.array(z.strictObject({ at, text })),
   next: nullable(text).describe("What to do next, when there is something to do."),
 });
@@ -178,6 +180,7 @@ export const statementSchema = z.strictObject({
   bills: z.array(z.strictObject({ taskId: text, fee: units, usage: nullable(usageBillSchema), total: units })),
   unbilled: z.strictObject({ from: at, to: at, cost: units, charge: units }),
   credit: units,
+  allSeats: nullable(usageCap).describe("Every seat this wallet holds together now, each over its current month, against the cap across them its terms carry; null when none carries one."),
   topups: z.array(topupSchema),
   notices: z.array(z.strictObject({ at, text })),
 });

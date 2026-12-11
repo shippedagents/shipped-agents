@@ -53,6 +53,14 @@ const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 h
 const taskId = z.uuid().describe("The task id: hiring returns it, and every task has one.");
 const agentId = z.string().regex(/^\d+$/, "a decimal agent id").describe("The agent's number, such as 12. A seat's id is its agent's id.");
 const chosen = agentId.optional().describe("The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are.");
+const seatCaps = z
+  .object({
+    model: z.string().optional().describe("The most the seat's model use may come to in a month, in USDG, at most /v1/config's seats.modelCap."),
+    spend: z.string().optional().describe("The most the seat's spending may come to in a month, in USDG, at most seats.spendCap."),
+    allSeats: z.string().optional().describe("The most every seat this wallet holds may use together, in USDG, each counted over its current month."),
+  })
+  .optional()
+  .describe("Seats only. Caps of the client's own on what the seat's usage may come to; the desk's apply where none is set. Usage is billed on the next renewal, so these bound that bill. A renewal keeps the seat's caps unless it names new ones.");
 
 const READ_PROOF = `personal_sign over the four lines "Shipped Agents", "Read task <taskId>", "Desk <publicUrl>", "At <unix seconds>", passed as wallet, at and signature`;
 const CHECKS = "it is the report its public envelope describes, its transcript hash chain is whole, the attestation covers it, the job's evidence on chain is its hash, the engagement on the Engagement Registry names this client, and each payment it lists is on chain";
@@ -121,6 +129,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
         skills: z.array(z.string()).optional().describe("Seats only. Up to 20 catalog skill names; list_catalog shows them."),
         agentId: z.string().optional().describe("Seats only. The seat the client holds, to renew it."),
         agent: chosen,
+        caps: seatCaps,
         ownPayees: z.array(address).optional().describe("Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled Commissioned."),
         visibility: z.enum(["public", "parties"]).optional().describe(VISIBILITY),
       }),
@@ -327,10 +336,10 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     },
   );
 
-  const paid = (product: "run" | "seat") => async (a: { docsUrl?: string; brief: string; skills?: string[]; renewAgentId?: string; agent?: string; visibility?: "public" | "parties"; maxPrice?: string; resumeQuoteId?: string }) => {
+  const paid = (product: "run" | "seat") => async (a: { docsUrl?: string; brief: string; skills?: string[]; renewAgentId?: string; agent?: string; caps?: { model?: string; spend?: string; allSeats?: string }; visibility?: "public" | "parties"; maxPrice?: string; resumeQuoteId?: string }) => {
     const prior = resume(a.resumeQuoteId);
     const own = a.agent ? { agent: a.agent } : {};
-    const request = prior?.request ?? (product === "run" ? { product, client: signing.address, docsUrl: a.docsUrl!, brief: a.brief, ...own, ...(a.visibility ? { visibility: a.visibility } : {}) } : { product, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.renewAgentId ? { agentId: a.renewAgentId } : {}), ...own, ...(a.visibility ? { visibility: a.visibility } : {}) });
+    const request = prior?.request ?? (product === "run" ? { product, client: signing.address, docsUrl: a.docsUrl!, brief: a.brief, ...own, ...(a.visibility ? { visibility: a.visibility } : {}) } : { product, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.renewAgentId ? { agentId: a.renewAgentId } : {}), ...own, ...(a.caps ? { caps: a.caps } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) });
     const options = { resume: prior, onProgress: keep, maxPrice: a.maxPrice };
     const { hire, task } = product === "run" ? await client.commissionRun(request as never, options) : await client.takeSeat(request as never, options);
     return { quoteId: hire.quote.quoteId, price: formatUsdg(BigInt(hire.quote.terms.price.amount)), task, summary: describeState(task) };
@@ -364,6 +373,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
         skills: z.array(z.string()).optional().describe("Catalog skill ids to load, up to 20. list_catalog shows them."),
         renewAgentId: agentId.optional().describe("A seat this wallet holds, to renew it."),
         agent: chosen,
+        caps: seatCaps,
         visibility,
         maxPrice: z.string().optional().describe("The most you allow this seat to cost, in USDG as a decimal string. /v1/config publishes the seat price."),
         resumeQuoteId: resumeId,

@@ -985,6 +985,28 @@
                         "type": "string",
                         "pattern": "^\\d{1,20}$"
                       },
+                      "caps": {
+                        "description": "Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms' private part carries the caps that apply, yours or the desk's, so your signature covers them and the public terms do not show them. A renewal keeps the seat's caps unless it names new ones.",
+                        "type": "object",
+                        "properties": {
+                          "model": {
+                            "description": "The most this seat's model use may come to in a month, at most the desk's seats.modelCap.",
+                            "type": "string",
+                            "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                          },
+                          "spend": {
+                            "description": "The most this seat's spending may come to in a month, at most the desk's seats.spendCap.",
+                            "type": "string",
+                            "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                          },
+                          "allSeats": {
+                            "description": "The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month. It is the wallet's: it replaces the one it set before and holds until it sets another.",
+                            "type": "string",
+                            "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                          }
+                        },
+                        "additionalProperties": false
+                      },
                       "figure": {
                         "description": "The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture.",
                         "type": "object",
@@ -1871,6 +1893,41 @@
                               "description": "With checks, and only then: what they decide.",
                               "type": "string",
                               "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
+                            },
+                            "caps": {
+                              "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
+                              "type": "object",
+                              "properties": {
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "The most the month's model use may come to, at cost plus the handling fee."
+                                },
+                                "spend": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "The most the month's spending may come to, at cost plus the handling fee."
+                                },
+                                "allSeats": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."
+                                }
+                              },
+                              "required": [
+                                "model",
+                                "spend",
+                                "allSeats"
+                              ],
+                              "additionalProperties": false
                             }
                           },
                           "required": [
@@ -1882,7 +1939,7 @@
                             "uploads"
                           ],
                           "additionalProperties": false,
-                          "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
+                          "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
                         },
                         {
                           "type": "null"
@@ -1976,6 +2033,13 @@
                           "additionalProperties": false
                         }
                       ]
+                    },
+                    "notices": {
+                      "description": "What to know before signing, such as a renewal asked for without the holder's read proof, which carries the caps the request sent or the desk's.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
@@ -3789,6 +3853,41 @@
                                   "description": "With checks, and only then: what they decide.",
                                   "type": "string",
                                   "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
+                                },
+                                "caps": {
+                                  "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
+                                  "type": "object",
+                                  "properties": {
+                                    "model": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "The most the month's model use may come to, at cost plus the handling fee."
+                                    },
+                                    "spend": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "The most the month's spending may come to, at cost plus the handling fee."
+                                    },
+                                    "allSeats": {
+                                      "anyOf": [
+                                        {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ],
+                                      "description": "A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."
+                                    }
+                                  },
+                                  "required": [
+                                    "model",
+                                    "spend",
+                                    "allSeats"
+                                  ],
+                                  "additionalProperties": false
                                 }
                               },
                               "required": [
@@ -3800,7 +3899,7 @@
                                 "uploads"
                               ],
                               "additionalProperties": false,
-                              "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
+                              "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
                             },
                             {
                               "type": "null"
@@ -3894,6 +3993,13 @@
                               "additionalProperties": false
                             }
                           ]
+                        },
+                        "notices": {
+                          "description": "What to know before signing, such as a renewal asked for without the holder's read proof, which carries the caps the request sent or the desk's.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
                       "required": [
@@ -5273,6 +5379,41 @@
                       "description": "With checks, and only then: what they decide.",
                       "type": "string",
                       "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
+                    },
+                    "caps": {
+                      "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
+                      "type": "object",
+                      "properties": {
+                        "model": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "The most the month's model use may come to, at cost plus the handling fee."
+                        },
+                        "spend": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "The most the month's spending may come to, at cost plus the handling fee."
+                        },
+                        "allSeats": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."
+                        }
+                      },
+                      "required": [
+                        "model",
+                        "spend",
+                        "allSeats"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -5284,7 +5425,7 @@
                     "uploads"
                   ],
                   "additionalProperties": false,
-                  "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
+                  "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
                 }
               }
             }
@@ -8797,13 +8938,46 @@
                               ],
                               "additionalProperties": false
                             },
+                            "allSeats": {
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "used": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "cap": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "percent": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "used",
+                                    "cap",
+                                    "percent"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Every seat this wallet holds together, each over its current month, against the cap across them its terms carry; null when none carries one."
+                            },
                             "reached": {
                               "anyOf": [
                                 {
                                   "type": "string",
                                   "enum": [
                                     "model",
-                                    "spend"
+                                    "spend",
+                                    "allSeats"
                                   ]
                                 },
                                 {
@@ -8815,6 +8989,7 @@
                           "required": [
                             "model",
                             "spend",
+                            "allSeats",
                             "reached"
                           ],
                           "additionalProperties": false
@@ -8828,6 +9003,47 @@
                       "type": "string",
                       "pattern": "^\\d+$",
                       "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                    },
+                    "caps": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "model": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "spend": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "allSeats": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "model",
+                            "spend",
+                            "allSeats"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
                     },
                     "notices": {
                       "type": "array",
@@ -8871,6 +9087,7 @@
                     "periods",
                     "usage",
                     "credit",
+                    "caps",
                     "notices",
                     "next"
                   ],
@@ -11256,6 +11473,38 @@
                       "pattern": "^\\d+$",
                       "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                     },
+                    "allSeats": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "used": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "cap": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "percent": {
+                              "type": "number"
+                            }
+                          },
+                          "required": [
+                            "used",
+                            "cap",
+                            "percent"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "Every seat this wallet holds together now, each over its current month, against the cap across them its terms carry; null when none carries one."
+                    },
                     "topups": {
                       "type": "array",
                       "items": {
@@ -11370,6 +11619,7 @@
                     "bills",
                     "unbilled",
                     "credit",
+                    "allSeats",
                     "topups",
                     "notices"
                   ],
@@ -12252,13 +12502,46 @@
                                   ],
                                   "additionalProperties": false
                                 },
+                                "allSeats": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "used": {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        },
+                                        "cap": {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        },
+                                        "percent": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": [
+                                        "used",
+                                        "cap",
+                                        "percent"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Every seat this wallet holds together, each over its current month, against the cap across them its terms carry; null when none carries one."
+                                },
                                 "reached": {
                                   "anyOf": [
                                     {
                                       "type": "string",
                                       "enum": [
                                         "model",
-                                        "spend"
+                                        "spend",
+                                        "allSeats"
                                       ]
                                     },
                                     {
@@ -12270,6 +12553,7 @@
                               "required": [
                                 "model",
                                 "spend",
+                                "allSeats",
                                 "reached"
                               ],
                               "additionalProperties": false
@@ -12283,6 +12567,47 @@
                           "type": "string",
                           "pattern": "^\\d+$",
                           "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        },
+                        "caps": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "spend": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "allSeats": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "model",
+                                "spend",
+                                "allSeats"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
                         },
                         "notices": {
                           "type": "array",
@@ -12326,6 +12651,7 @@
                         "periods",
                         "usage",
                         "credit",
+                        "caps",
                         "notices",
                         "next"
                       ],
@@ -22446,6 +22772,41 @@
                     "description": "With checks, and only then: what they decide.",
                     "type": "string",
                     "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
+                  },
+                  "caps": {
+                    "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
+                    "type": "object",
+                    "properties": {
+                      "model": {
+                        "type": "string",
+                        "pattern": "^\\d+$",
+                        "description": "The most the month's model use may come to, at cost plus the handling fee."
+                      },
+                      "spend": {
+                        "type": "string",
+                        "pattern": "^\\d+$",
+                        "description": "The most the month's spending may come to, at cost plus the handling fee."
+                      },
+                      "allSeats": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^\\d+$",
+                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."
+                      }
+                    },
+                    "required": [
+                      "model",
+                      "spend",
+                      "allSeats"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -22457,7 +22818,7 @@
                   "uploads"
                 ],
                 "additionalProperties": false,
-                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
+                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
               },
               {
                 "type": "null"
@@ -22551,6 +22912,13 @@
                 "additionalProperties": false
               }
             ]
+          },
+          "notices": {
+            "description": "What to know before signing, such as a renewal asked for without the holder's read proof, which carries the caps the request sent or the desk's.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -22931,6 +23299,28 @@
                 "type": "string",
                 "pattern": "^\\d{1,20}$"
               },
+              "caps": {
+                "description": "Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms' private part carries the caps that apply, yours or the desk's, so your signature covers them and the public terms do not show them. A renewal keeps the seat's caps unless it names new ones.",
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "description": "The most this seat's model use may come to in a month, at most the desk's seats.modelCap.",
+                    "type": "string",
+                    "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                  },
+                  "spend": {
+                    "description": "The most this seat's spending may come to in a month, at most the desk's seats.spendCap.",
+                    "type": "string",
+                    "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                  },
+                  "allSeats": {
+                    "description": "The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month. It is the wallet's: it replaces the one it set before and holds until it sets another.",
+                    "type": "string",
+                    "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                  }
+                },
+                "additionalProperties": false
+              },
               "figure": {
                 "description": "The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture.",
                 "type": "object",
@@ -23164,13 +23554,46 @@
                     ],
                     "additionalProperties": false
                   },
+                  "allSeats": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "used": {
+                            "type": "string",
+                            "pattern": "^\\d+$",
+                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                          },
+                          "cap": {
+                            "type": "string",
+                            "pattern": "^\\d+$",
+                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                          },
+                          "percent": {
+                            "type": "number"
+                          }
+                        },
+                        "required": [
+                          "used",
+                          "cap",
+                          "percent"
+                        ],
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Every seat this wallet holds together, each over its current month, against the cap across them its terms carry; null when none carries one."
+                  },
                   "reached": {
                     "anyOf": [
                       {
                         "type": "string",
                         "enum": [
                           "model",
-                          "spend"
+                          "spend",
+                          "allSeats"
                         ]
                       },
                       {
@@ -23182,6 +23605,7 @@
                 "required": [
                   "model",
                   "spend",
+                  "allSeats",
                   "reached"
                 ],
                 "additionalProperties": false
@@ -23195,6 +23619,47 @@
             "type": "string",
             "pattern": "^\\d+$",
             "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+          },
+          "caps": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "pattern": "^\\d+$",
+                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                  },
+                  "spend": {
+                    "type": "string",
+                    "pattern": "^\\d+$",
+                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                  },
+                  "allSeats": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^\\d+$",
+                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "model",
+                  "spend",
+                  "allSeats"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
           },
           "notices": {
             "type": "array",
@@ -23238,6 +23703,7 @@
           "periods",
           "usage",
           "credit",
+          "caps",
           "notices",
           "next"
         ],
@@ -23642,6 +24108,38 @@
             "pattern": "^\\d+$",
             "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
           },
+          "allSeats": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "used": {
+                    "type": "string",
+                    "pattern": "^\\d+$",
+                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                  },
+                  "cap": {
+                    "type": "string",
+                    "pattern": "^\\d+$",
+                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                  },
+                  "percent": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "used",
+                  "cap",
+                  "percent"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Every seat this wallet holds together now, each over its current month, against the cap across them its terms carry; null when none carries one."
+          },
           "topups": {
             "type": "array",
             "items": {
@@ -23756,6 +24254,7 @@
           "bills",
           "unbilled",
           "credit",
+          "allSeats",
           "topups",
           "notices"
         ],

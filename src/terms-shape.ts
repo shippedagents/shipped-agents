@@ -112,16 +112,24 @@ export const privateTermsSchema = z
     inputs: inputsSchema.optional().describe("A workroom hire's files, each by name, size and sha256: the client uploads each before accepting, and the agent reads them in /in. Absent when it brings none."),
     checks: checksSchema.optional().describe("A workroom job's acceptance checks, each a command and its timeout: once the agent delivers, the desk runs each on the delivered files in a fresh workroom, and records whether it passed. Absent when the job names none."),
     evidence: z.literal(EVIDENCE).optional().describe("With checks, and only then: what they decide."),
+    caps: z
+      .strictObject({
+        model: units.describe("The most the month's model use may come to, at cost plus the handling fee."),
+        spend: units.describe("The most the month's spending may come to, at cost plus the handling fee."),
+        allSeats: nullable(units).describe("A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."),
+      })
+      .optional()
+      .describe("A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire."),
   })
-  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private.");
+  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private.");
 
 /**
- * Whether a private part holds only what its hire takes: a docs address for a run alone, own skills for a seat alone,
+ * Whether a private part holds only what its hire takes: a docs address for a run alone, own skills and caps for a seat alone,
  * files for a workroom hire alone, and acceptance checks, with what they decide, for a workroom job alone.
  */
-export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string }, workroom = false) =>
+export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown }, workroom = false) =>
   (product === "run") === (part.docsUrl !== null) &&
-  (product === "seat" || part.uploads.length === 0) &&
+  (product === "seat" || (part.uploads.length === 0 && part.caps === undefined)) &&
   (workroom || part.inputs === undefined) &&
   ((product === "job" && workroom) || part.checks === undefined) &&
   (part.checks !== undefined) === (part.evidence !== undefined);

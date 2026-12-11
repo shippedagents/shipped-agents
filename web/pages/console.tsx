@@ -6,7 +6,7 @@ import type { RosterEntry } from "../../src/roster.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, changedOf, chosenAt, pinnedElsewhere, roomy, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsewhere, roomy, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
@@ -378,7 +378,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     brief: checking === draftKey ? `${briefSummary(build)} · checking with the desk` : advice?.decision === "declined" ? "Declined by the desk" : advice?.complete ? `${briefSummary(build)} · accepted by the desk` : briefSummary(build),
     skills: skillsSummary(build),
     terms: termsSummary(build, now),
-    wallet: walletSummary(capsOf(config)),
+    wallet: build.product === "seat" && Object.keys(seatCapsOf(build)).length ? "Caps of your own on the seat's usage" : walletSummary(capsOf(config)),
     review: !hire ? "Not quoted yet" : seatActive ? `Seat ${build.seat?.agentId ?? ""} is active` : hire.signature ? "Signed, pending until the hire is recorded" : stale ? "Quote out of date: the build changed" : phase === "review" ? "Reviewing what you sign" : `Quoted, agent ${hire.quote.terms.agentId}`,
   };
 
@@ -471,7 +471,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
             {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} onSign={config.inviteOnly === true && session ? () => void checkBrief(true) : null} locked={locked} />} />)}
             {step("skills", <>{unsent && <Notice tone="ink" role="alert" title="Your skill's files did not reach the desk"><p>Add it again here, then ask for the quote again.</p></Notice>}<SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} /></>)}
             {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
-            {step("wallet", <WalletStep build={build} />)}
+            {step("wallet", <WalletStep build={build} update={update} locked={locked} err={err} />)}
             {step(
               "review",
               build.seat ? (
@@ -1107,13 +1107,13 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
   );
 }
 
-function WalletStep({ build }: { build: Build }) {
+function WalletStep({ build, update, locked, err }: StepProps) {
   const { config } = useApp();
   const caps = capsOf(config);
   const markup = config.seats.markupBps;
   return (
     <div class="stack">
-      <p>The agent pays for what the work needs from its own wallet, which the desk funds. These are the most it may spend. They are the desk's limits and apply to every hire; there is nothing to set here.</p>
+      <p>The agent pays for what the work needs from its own wallet, which the desk funds. These are the most it may spend. They are the desk's limits and apply to every hire{build.product === "seat" ? "." : "; there is nothing to set here."}</p>
       {caps.length === 0 ? (
         <p class="muted">This desk publishes no spending caps, so its agents make no payments.</p>
       ) : (
@@ -1130,15 +1130,7 @@ function WalletStep({ build }: { build: Build }) {
           ))}
         </dl>
       )}
-      {build.product === "seat" && (
-        <div class="stack-sm">
-          <h3>The seat's month</h3>
-          <p>
-            Model use up to {usdg(config.seats.modelCap)} and spending up to {usdg(config.seats.spendCap)} each month. At either allowance the seat takes no new messages until you top it up or the next month starts.
-          </p>
-          <p class="muted">Usage is billed with your next renewal quote{markup > 0 ? `, with a handling fee of ${markup / 100}%` : ", with no handling fee"}. Nothing is taken from your wallet without your signature on a quote or a top-up.</p>
-        </div>
-      )}
+      {build.product === "seat" && <SeatCaps build={build} update={update} locked={locked} err={err} markup={markup} />}
       <div class="stack-sm">
         <h3>How each payment is labelled</h3>
         <ul class="legend">
@@ -1147,6 +1139,35 @@ function WalletStep({ build }: { build: Build }) {
         </ul>
         {build.product === "run" && <p class="muted">Payments to your product's site, and to the payment addresses under Terms, are labelled Commissioned.</p>}
       </div>
+    </div>
+  );
+}
+
+/** A seat's month: the desk's caps, and fields for lower ones of the client's own, which go into the terms it signs. */
+function SeatCaps({ build, update, locked, err, markup }: StepProps & { markup: number }) {
+  const { config } = useApp();
+  const set = (patch: Partial<Build["caps"]>) => update({ caps: { ...build.caps, ...patch } });
+  const field = (kind: "model" | "spend" | "allSeats", id: string, label: string, hint: string, error: string | null | undefined) => (
+    <Field id={id} label={label} optional hint={hint} error={error}>
+      <div class="input-suffix">
+        <input type="text" inputMode="decimal" class="mono" {...described(id, { hint: true, error })} value={build.caps[kind]} onInput={(e) => set({ [kind]: e.currentTarget.value.replace(",", ".") })} autoComplete="off" />
+        <span>USDG</span>
+      </div>
+    </Field>
+  );
+  return (
+    <div class="stack-sm">
+      <h3>The seat's month</h3>
+      <p>
+        The seat's model use and spending are billed with your next renewal{markup > 0 ? `, at cost plus a handling fee of ${markup / 100}%` : ", at cost"}. Caps bound that bill. The desk's are {usdg(config.seats.modelCap)} of model use and {usdg(config.seats.spendCap)} of spending a month; set lower ones here, and they go into the terms you sign.
+      </p>
+      <fieldset disabled={locked} class="stack-sm">
+        <legend class="visually-hidden">Caps of your own</legend>
+        {field("model", "c-cap-model", "Model use a month", `Empty: the desk's ${usdg(config.seats.modelCap)}.`, err("capModel"))}
+        {field("spend", "c-cap-spend", "Spending a month", `What the agent pays from its wallet for your work. Empty: the desk's ${usdg(config.seats.spendCap)}.`, err("capSpend"))}
+        {field("allSeats", "c-cap-all", "Across all your seats", "Model use and spending of every seat this wallet holds on the desk, each over its current month. It is your wallet's, so it replaces the one you set before. Empty: the one you set last, if any, holds.", err("capAllSeats"))}
+      </fieldset>
+      <p class="muted">At a cap the seat takes no new messages until you top it up or its next month starts. Nothing is taken from your wallet without your signature on a quote or a top-up.</p>
     </div>
   );
 }
@@ -1287,7 +1308,7 @@ function OrderLine({ build, hire }: { build: Build; hire: Hire | null }) {
     build.product === null
       ? { amount: "Not set", note: "Set by the engagement" }
       : later.month
-        ? { amount: `Model use up to ${usdg(later.month.model)}, spending up to ${usdg(later.month.spend)}`, note: "This month, billed with a renewal quote" }
+        ? { amount: `Model use up to ${usdg(later.month.model)}, spending up to ${usdg(later.month.spend)}`, note: later.month.allSeats === null ? "This month, billed with a renewal quote" : `This month, billed with a renewal quote; up to ${usdg(later.month.allSeats)} across your seats` }
         : later.caps.length
           ? { amount: `Up to ${perChain(later.caps, (c) => c.perTask, "a task")}`, note: "From the agent's own wallet, which the desk funds. Not billed to you" }
           : { amount: "Nothing", note: "This desk's agents make no payments" };

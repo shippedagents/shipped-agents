@@ -192,7 +192,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   /** Refuses new work at a usage cap, with what to do about it; otherwise returns the warnings to pass on. */
   function admit(h: HoldingRow, period: PeriodRow): string[] {
     const caps = usage.caps(h, period);
-    if (caps.reached) throw new DeskError(409, "usage_cap", `${caps.warnings[0] ?? "This seat reached its allowance for the month."} Top up with POST ${config.publicUrl}/v1/seats/${h.agent_id}/topups.`);
+    if (caps.reached) throw new DeskError(409, "usage_cap", `${caps.refusal ?? "This seat reached its allowance for the month."} Top up with POST ${config.publicUrl}/v1/seats/${h.agent_id}/topups.`);
     return caps.warnings;
   }
 
@@ -531,7 +531,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     const months = periods.map((p) => {
       const to = Math.min(at + 1, p.ended_at ?? p.end_at, p.end_at);
       const used = usage.meter(h.agent_id, p.start_at, Math.max(p.start_at, to));
-      const caps = usage.caps(h, p, Math.max(p.start_at, Math.min(at, p.end_at - 1)));
+      const caps = usage.caps(h, p, Math.max(p.start_at, Math.min(at, p.end_at - 1)), { all: false });
       return {
         taskId: p.task_id,
         start: p.start_at,
@@ -546,6 +546,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       return [{ taskId: p.task_id, fee: bill.fee, usage: bill.usage, total: bill.total }];
     });
     const unbilled = usage.meter(h.agent_id, h.billed_through, at + 1);
+    const together = h.state === "active" ? usage.across(h.client, at) : null;
     return {
       agentId: h.agent_id,
       client: getAddress(h.client as Address),
@@ -555,6 +556,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       bills,
       unbilled: { from: h.billed_through, to: at, cost: (unbilled.cost.model + unbilled.cost.spend).toString(), charge: usage.charge(unbilled.cost.model + unbilled.cost.spend).toString() },
       credit: usage.credit(h.id).toString(),
+      allSeats: together ? { used: together.used.toString(), cap: together.cap.toString(), percent: together.percent } : null,
       topups: usage.topups(h.id).map((t) => usage.topupView(t, config.publicUrl)),
       notices: store.seats.notices(h.id).map((n) => ({ at: n.at, text: n.text })),
     };

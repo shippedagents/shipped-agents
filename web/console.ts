@@ -47,6 +47,8 @@ export interface Build {
   uploads: Staged[];
   /** The seat this build became, once signed, while its uploads go up. */
   seat: { taskId: string; agentId: string } | null;
+  /** A seat's caps of the client's own, in USDG as typed: empty for the desk's, or for no cap across its seats. */
+  caps: SeatCapsForm;
   /** The desk's last answer on the brief, and the draft it answered: it holds only while the draft is unchanged. */
   check: BriefCheck | null;
   /** The quote asked for this build, kept in the browser as every hire is. */
@@ -60,6 +62,12 @@ export interface Build {
   figure: DraftFigure | null;
 }
 
+export interface SeatCapsForm {
+  model: string;
+  spend: string;
+  allSeats: string;
+}
+
 export interface DraftFigure {
   id: string;
   version: number;
@@ -68,7 +76,7 @@ export interface DraftFigure {
 export const emptyBuild = (): Build => {
   const { brief: _job, ...job } = emptyJob();
   const { brief: _run, ...run } = emptyRun();
-  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, renew: null, agent: null, workroom: false, inputs: [], check: null, quoteId: null, confirmed: [], figure: null };
+  return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, caps: { model: "", spend: "", allSeats: "" }, renew: null, agent: null, workroom: false, inputs: [], check: null, quoteId: null, confirmed: [], figure: null };
 };
 
 /** A new draft id: a version 4 UUID from the browser's random source, which every page has, secure or not. */
@@ -176,7 +184,7 @@ const MAX_AMOUNT = 10n ** 15n;
 export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)): Build {
   const empty = emptyBuild();
   if (!raw || typeof raw !== "object") return empty;
-  const r = raw as Record<string, unknown> & { job?: Record<string, unknown>; run?: Record<string, unknown>; seat?: Record<string, unknown> };
+  const r = raw as Record<string, unknown> & { job?: Record<string, unknown>; run?: Record<string, unknown>; seat?: Record<string, unknown>; caps?: Record<string, unknown> };
   const product = r.product === "job" || r.product === "run" || r.product === "seat" ? r.product : null;
   const job = r.job && typeof r.job === "object" ? r.job : {};
   const run = r.run && typeof r.run === "object" ? r.run : {};
@@ -204,6 +212,7 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
           .slice(0, 40)
       : [],
     seat: r.seat && typeof r.seat.taskId === "string" && UUID.test(r.seat.taskId) && typeof r.seat.agentId === "string" && /^\d{1,20}$/.test(r.seat.agentId) ? { taskId: r.seat.taskId, agentId: r.seat.agentId } : null,
+    caps: { model: text(r.caps?.model, 40), spend: text(r.caps?.spend, 40), allSeats: text(r.caps?.allSeats, 40) },
     renew: typeof r.renew === "string" && /^\d{1,20}$/.test(r.renew) ? r.renew : null,
     agent: typeof r.agent === "string" && /^\d{1,20}$/.test(r.agent) ? r.agent : null,
     workroom: r.workroom === true,
@@ -219,7 +228,7 @@ export const jobForm = (b: Build): JobForm => ({ ...b.job, brief: b.brief });
 export const runForm = (b: Build): RunForm => ({ ...b.run, brief: b.brief });
 
 export interface Context {
-  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps" | "workroom">;
+  config: Pick<DeskConfig, "engagementRegistry" | "till" | "revenueWallet" | "prices" | "takesWork" | "workerBondBps" | "workroom" | "seats">;
   client: Address | null;
   now: number;
   /** The catalog's product ids once read: a chosen skill no longer listed stops the quote, as the desk would. */
@@ -240,7 +249,7 @@ const FIELDS: Record<StepKey, string[]> = {
   brief: ["title", "brief", "docsUrl", "workroom", "inputs", "checks"],
   skills: ["skills"],
   terms: ["amount", "deadline", "reviewerWallet", "payees"],
-  wallet: [],
+  wallet: ["capModel", "capSpend", "capAllSeats"],
   review: [],
 };
 
@@ -283,9 +292,32 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
     brief: { ...(advice?.decision === "declined" ? { brief: declineText(advice) } : own), ...roomProblems(build, config) },
     skills,
     terms: pick(all, FIELDS.terms),
-    wallet: {},
+    wallet: capProblems(build, config),
     review: {},
   };
+}
+
+const CAP_FIELDS = { model: "capModel", spend: "capSpend", allSeats: "capAllSeats" } as const;
+
+/** What stops a seat's own caps from going into the quote: an amount that is not one, zero, or above the desk's cap. */
+function capProblems(build: Pick<Build, "product" | "caps">, config: Pick<DeskConfig, "seats">): Errors {
+  if (build.product !== "seat") return {};
+  const errors: Errors = {};
+  const desk = { model: BigInt(config.seats.modelCap), spend: BigInt(config.seats.spendCap) };
+  for (const kind of ["model", "spend", "allSeats"] as const) {
+    const typed = build.caps[kind].trim();
+    if (!typed) continue;
+    const units = unitsOf(typed);
+    if (units === null) errors[CAP_FIELDS[kind]] = "Give an amount in USDG, such as 20 or 12.5.";
+    else if (units === 0n) errors[CAP_FIELDS[kind]] = kind === "allSeats" ? "Give an amount above 0, or leave it empty for no cap across your seats." : "Give an amount above 0, or leave it empty for the desk's cap.";
+    else if (kind !== "allSeats" && units > desk[kind]) errors[CAP_FIELDS[kind]] = `The desk's cap is ${usdg(desk[kind])}. Yours can be that or lower.`;
+  }
+  return errors;
+}
+
+/** The caps a seat build asks for, as the request sends them: only those typed. */
+export function seatCapsOf(build: Pick<Build, "caps">): { model?: string; spend?: string; allSeats?: string } {
+  return Object.fromEntries((["model", "spend", "allSeats"] as const).flatMap((k) => (build.caps[k].trim() ? [[k, build.caps[k].trim()]] : [])));
 }
 
 /** What stops a workroom from going into the quote: a desk that offers none, the files, or a job's checks. */
@@ -375,7 +407,7 @@ export function statusOf(key: StepKey, build: Build, problems: Record<StepKey, E
     case "skills":
       return !takesSkills(build.product) ? "none" : bad ? "problem" : shown ? "done" : "todo";
     case "wallet":
-      return "info";
+      return bad ? (shown ? "problem" : "todo") : "info";
     case "review":
       return signed ? "pending" : "todo";
     default:
@@ -447,7 +479,8 @@ export function requestOf(build: Build, client: Address): QuoteInput {
   const figure = { ...(build.figure ? { figure: { seed: build.figure.id, version: build.figure.version } } : {}), ...(build.agent && !build.renew ? { agent: build.agent } : {}) };
   if (build.product === "job") return { ...jobRequest(jobForm(build), client, build.skills), ...roomOf(build), ...figure };
   if (build.product === "run") return { ...runRequest(runForm(build), client), ...(roomOf(build) as Partial<Extract<QuoteInput, { product: "run" }>>), ...figure };
-  return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...figure };
+  const caps = seatCapsOf(build);
+  return { ...seatRequest({ brief: build.brief, skills: build.skills }, client, build.renew, build.uploads.filter((u) => u.state === "waiting")), ...(Object.keys(caps).length ? { caps } : {}), ...figure };
 }
 
 /** True when a saved quote was asked for exactly this build, by this wallet. The agent's figure is not a term. */
@@ -468,7 +501,8 @@ export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build 
   if (request.product === "run") {
     return { ...base, ...room, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "public" ? "public" : "parties", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };
   }
-  return { ...base, product: "seat", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), renew: typeof r.agentId === "string" ? r.agentId : null, quoteId: null };
+  const caps = (r.caps ?? {}) as Record<string, unknown>;
+  return { ...base, product: "seat", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), renew: typeof r.agentId === "string" ? r.agentId : null, caps: { model: text(caps.model), spend: text(caps.spend), allSeats: text(caps.allSeats) }, quoteId: null };
 }
 
 const AMOUNT = /^\d+(\.\d{1,6})?$/;
@@ -518,13 +552,23 @@ export function capsOf(config: Pick<DeskConfig, "caps">): Cap[] {
 export interface Later {
   /** The most one payment and one task may spend, per asset and chain. */
   caps: Cap[];
-  /** A seat's month: the two allowances and the handling fee on usage, billed with a renewal. Null for one-off work. */
-  month: { model: bigint; spend: bigint; markupBps: number } | null;
+  /**
+   * A seat's month: the two allowances, the client's own where it set them, its cap across its seats, and the handling
+   * fee on usage, billed with a renewal. Null for one-off work.
+   */
+  month: { model: bigint; spend: bigint; allSeats: bigint | null; markupBps: number } | null;
 }
 
 /** What the agent may spend later, kept apart from what is due now and never added to it. */
 export function spendLater(build: Build, config: Pick<DeskConfig, "caps" | "seats">): Later {
-  return { caps: capsOf(config), month: build.product === "seat" ? { model: BigInt(config.seats.modelCap), spend: BigInt(config.seats.spendCap), markupBps: config.seats.markupBps } : null };
+  if (build.product !== "seat") return { caps: capsOf(config), month: null };
+  const own = (kind: "model" | "spend" | "allSeats") => {
+    const units = unitsOf(build.caps[kind]);
+    return units !== null && units > 0n ? units : null;
+  };
+  const desk = { model: BigInt(config.seats.modelCap), spend: BigInt(config.seats.spendCap) };
+  const lower = (kind: "model" | "spend") => (own(kind) !== null && own(kind)! < desk[kind] ? own(kind)! : desk[kind]);
+  return { caps: capsOf(config), month: { model: lower("model"), spend: lower("spend"), allSeats: own("allSeats"), markupBps: config.seats.markupBps } };
 }
 
 export const SKILL_LIMIT = LIMITS.skills;

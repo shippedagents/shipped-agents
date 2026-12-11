@@ -31,6 +31,9 @@ import type { SeatUsage } from "./usage.ts";
 
 export { DeskError };
 
+/** Why a renewal quote asked for without the holder's read proof carries the desk's caps, or those the request sent. */
+export const RENEWAL_CAPS = "This renewal quote carries the caps the request sent, or the desk's: your seat's own caps travel only with the read proof of the wallet that holds it, in X-Wallet headers. Send them in caps, or ask again with the proof.";
+
 /** What the desk uses of the agent pool; tests stand in for it with the real registry and plain accounts. */
 export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "deskWrites" | "attest"> & Partial<Pick<AgentPool, "rotating">>;
 
@@ -245,9 +248,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return agent;
   }
 
-  function quote(input: unknown, caller: string): Quote {
+  /**
+   * A quote for `input`. A renewal carries its seat's own caps only when `holder` says the request came with the read
+   * proof of the wallet that holds the seat: the caps say what that client budgets, and the answer holds the private
+   * part for whoever asked.
+   */
+  function quote(input: unknown, caller: string, { holder = false }: { holder?: boolean } = {}): Quote {
     const parsed = quoteRequest.safeParse(input);
-    if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
+    if (!parsed.success) {
+      const caps = parsed.error.issues.some((i) => i.path[0] === "caps");
+      throw new DeskError(400, caps ? "bad_caps" : "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
+    }
     const request = parsed.data;
     // The holder of a seat renews it while the desk is paused: the pause stops new work, not a month already held.
     const renewing = request.product === "seat" && Boolean(request.agentId);
@@ -271,11 +282,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const agent = agentFor(request);
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
     const own = seat ? seatFigure(agent.row.agent_id) : null;
+    const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
     try {
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, ...(own ? { figure: own } : {}) });
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, ...(own ? { figure: own } : {}) });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
+      if (seat && !holder) return { ...q, notices: [RENEWAL_CAPS] };
       return q;
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
@@ -283,14 +296,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
   }
 
-  /** The figure of the seat an agent works now, from its latest month's terms; null for a seat hired without one. */
-  function seatFigure(agentId: string): Terms["figure"] | null {
+  /** The terms of the latest month of the seat an agent works now, or null when nobody holds it. */
+  function latestTerms(agentId: string): Terms | null {
     const h = holdings.live(agentId);
     const last = h ? store.seats.periods(h.id).at(-1) : undefined;
     const task = last ? store.tasks.get(last.task_id) : undefined;
     const row = task ? store.quotes.get(task.quote_id) : undefined;
-    return row ? (termsOfRow(row).figure ?? null) : null;
+    return row ? termsOfRow(row) : null;
   }
+
+  /** The figure of the seat an agent works now, from its latest month's terms; null for a seat hired without one. */
+  const seatFigure = (agentId: string): Terms["figure"] | null => latestTerms(agentId)?.figure ?? null;
 
   /**
    * The quote, checked against the client's signature over its engagement. A quote that already has a task returns it

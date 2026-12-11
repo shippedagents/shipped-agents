@@ -311,13 +311,19 @@ function checksOf(values: Values) {
 
 async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" } });
+  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" } });
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
   const prior = resumed(io, values.resume);
   const files = inputFiles(list(values, "input"));
   const checks = checksOf(values);
   if (product === "seat" && (values.workroom || files.listed.length || checks.length)) throw new Usage("A seat has no workroom: --workroom, --input and --check go with hire job or hire run.");
+  const capFlags = { model: values["model-cap"], spend: values["spend-cap"], allSeats: values["all-seats-cap"] };
+  if (product !== "seat" && Object.values(capFlags).some((v) => v !== undefined)) throw new Usage("--model-cap, --spend-cap and --all-seats-cap go with hire seat.");
+  for (const [flag, value] of [["--model-cap", capFlags.model], ["--spend-cap", capFlags.spend], ["--all-seats-cap", capFlags.allSeats]] as const) {
+    if (value !== undefined && !/^\d{1,12}(\.\d{1,6})?$/.test(value)) throw new Usage(`${flag} is an amount in USDG, such as 20 or 12.5.`);
+  }
+  const caps = Object.fromEntries(Object.entries(capFlags).filter(([, v]) => v !== undefined)) as { model?: string; spend?: string; allSeats?: string };
   if (product === "run" && checks.length) throw new Usage("Acceptance checks are for jobs, whose reviewer weighs them before ruling. A run has no reviewer.");
   if (!prior && !values.workroom && (files.listed.length || checks.length)) throw new Usage(`${files.listed.length ? "--input" : "--check"} goes with --workroom.`);
   const room = values.workroom ? { workroom: true as const, ...(files.listed.length ? { inputs: files.listed } : {}) } : {};
@@ -379,6 +385,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       brief: await need(io, values.brief, "--brief", "What should the seat work on for you? ", brief),
       skills: list(values, "skill"),
       ...(values.renew ? { agentId: values.renew } : {}),
+      ...(Object.keys(caps).length ? { caps } : {}),
     };
   }
   const unsent = (request.product === "seat" ? [] : (request.inputs ?? [])).filter((f) => !files.bytes[f.name]).map((f) => f.name);
@@ -952,7 +959,7 @@ Example:
   },
   "hire seat": {
     summary: "Take a monthly seat: an agent that works only for you for 30 days.",
-    usage: `Usage: ${CLI} hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>] [--agent <id>]
+    usage: `Usage: ${CLI} hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>] [--agent <id>] [--model-cap <usdg>] [--spend-cap <usdg>] [--all-seats-cap <usdg>]
 
 Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402 into
 the desk's till. The till releases the month's fee to the desk in steps as the month passes; if the seat ends early,
@@ -963,6 +970,13 @@ the unused part comes back to you. Then run the seat with ${CLI} seat.
                         without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
+  --model-cap <usdg>    The most the seat's model use may come to in a month, at most the desk's own cap. Usage is
+                        billed on your next renewal, so this bounds that bill. The desk's cap without it.
+  --spend-cap <usdg>    The same for what the agent spends from its wallet.
+  --all-seats-cap <usdg>
+                        The most every seat this wallet holds may use together, each over its current month. It is
+                        the wallet's: it replaces the one you set before. A renewal keeps the seat's caps unless you
+                        pass new ones. With --visibility public, anyone with the terms' hash reads the caps.
   --visibility <who>    parties, the default: you read the brief and the seat's reports, which the desk holds.
                         public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled

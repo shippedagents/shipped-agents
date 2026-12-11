@@ -14,6 +14,7 @@ import { submitHash, type ProductInput } from "../src/catalog.ts";
 import { contactsSchema, messageSchema, messagesSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, termsSchema, wipeSchema } from "../src/hiring.ts";
 import { messageHash, nextDue, notebookMarkdown, seatMessage } from "../src/seats.ts";
 import { seatUsage } from "../src/usage.ts";
+import { RENEWAL_CAPS } from "../src/desk.ts";
 import { toBundle, type Entry } from "../src/skills/check.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { deskWipers, openHoldings, type Wiper } from "../src/lifecycle.ts";
@@ -847,4 +848,155 @@ test("a renewal keeps the seat's picture whatever its request names", async () =
   }
   const { q } = await renew(client, agentId);
   assert.deepEqual((q.terms as { figure?: unknown }).figure, figure, "the renewal is recorded with the seat's picture");
+});
+
+test("a client's own caps hold its seat as the desk's do: a warning at 80% of them, new work refused at them, purchases held to them", async () => {
+  const { client, agentId, holding } = await buy(undefined, { caps: { model: "1", spend: "0.5" } });
+  const period = d.holdings.covering(holding(), now())!;
+  assert.equal(d.usage.spendLeft(holding(), period), 500_000n, "a run's purchases are held to the client's spending cap");
+  const first = sentSchema.parse(await (await send(client, agentId, "Check the partner inbox.")).json());
+  spendModel(agentId, first.taskId, 0.85);
+  const warned = sentSchema.parse(await (await send(client, agentId, "Check it again.")).json());
+  assert.deepEqual(warned.warnings, ["This seat used 85% of its model usage allowance for the month: 0.85 USDG of 1 USDG. A top-up raises it."]);
+  spendModel(agentId, warned.taskId, 0.2);
+  const capped = await send(client, agentId, "And once more.");
+  assert.equal(capped.status, 409);
+  assert.match(((await capped.json()) as { detail: string }).detail, /^This seat reached its model usage allowance for the month: 1\.05 USDG of 1 USDG\. New messages are refused until you top up/);
+  const status = seatViewSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}`)).json());
+  assert.deepEqual([status.usage!.model.cap, status.usage!.spend.cap, status.usage!.allSeats, status.usage!.reached], ["1000000", "500000", null, "model"]);
+  const statement = statementSchema.parse(await (await read(client, agentId, `/v1/seats/${agentId}/usage`)).json());
+  assert.deepEqual([statement.months[0]!.model.cap, statement.months[0]!.spend.cap, statement.allSeats], ["1000000", "500000", null]);
+});
+
+test("a cap across a wallet's seats holds every one of them: it warns, refuses new work on each, holds purchases to what is left, and a top-up on one raises it", async () => {
+  const client = await d.client(20_000_000n);
+  const a = await buy(client, { caps: { allSeats: "3" } });
+  const b = await buy(client, { caps: { allSeats: "2" } });
+  const other = await buy(undefined, { caps: { allSeats: "1" } });
+  assert.equal(d.usage.walletCap(client.address), 2_000_000n, "the wallet's cap is the one it signed last");
+  const first = sentSchema.parse(await (await send(client, a.agentId, "Check the partner inbox.")).json());
+  spendModel(a.agentId, first.taskId, 1);
+  const second = sentSchema.parse(await (await send(client, b.agentId, "Check the other inbox.")).json());
+  assert.deepEqual(second.warnings, [], "half of the wallet's cap across its seats");
+  spendModel(b.agentId, second.taskId, 0.7);
+  const warned = sentSchema.parse(await (await send(client, b.agentId, "And the third inbox.")).json());
+  assert.deepEqual(warned.warnings, ["Your seats together used 85% of the cap you set across them: 1.7 USDG of 2 USDG this month. A top-up on any of them raises it."]);
+  const period = () => d.holdings.covering(a.holding(), now())!;
+  assert.equal(d.usage.spendLeft(a.holding(), period()), 300_000n, "a purchase on one seat is held to what is left across them");
+
+  spendModel(b.agentId, warned.taskId, 0.3);
+  for (const seat of [a, b]) {
+    const refused = await send(client, seat.agentId, "Anything new?");
+    assert.equal(refused.status, 409, seat.agentId);
+    const body = (await refused.json()) as { error: string; detail: string };
+    assert.equal(body.error, "usage_cap");
+    assert.match(body.detail, /^Your seats together reached the cap you set across them: 2 USDG of 2 USDG this month\. New messages to any of them are refused until you top one up or its next month starts\. Top up with POST/);
+  }
+  assert.equal(d.usage.caps(a.holding(), period()).reached, "allSeats", "scheduled runs and mail wait as messages do");
+  assert.equal(d.usage.spendLeft(a.holding(), period()), 0n);
+  assert.equal((await send(other.client, other.agentId, "Another wallet's seat is not held by this one.")).status, 202);
+  const status = seatViewSchema.parse(await (await read(client, a.agentId, `/v1/seats/${a.agentId}`)).json());
+  assert.deepEqual([status.usage!.allSeats, status.usage!.reached], [{ used: "2000000", cap: "2000000", percent: 100 }, "allSeats"]);
+  assert.ok(status.notices.some((n) => n.text.startsWith("Your seats together reached the cap you set across them")));
+
+  const order = await d.post(`/v1/seats/${b.agentId}/topups`, { model: "1000000", spend: "0", ...(await act(client, b.agentId, hashJson({ action: "usage.topup", model: "1000000", spend: "0" }))) });
+  assert.equal(order.status, 201);
+  const { topup } = (await order.json()) as { topup: { id: string } };
+  assert.equal((await pay(client, `/v1/seats/${b.agentId}/topups/${topup.id}/pay`)).status, 202);
+  await until(() => d.usage.get(topup.id)!.state === "paid", "the top-up to settle");
+  assert.equal((await send(client, a.agentId, "Anything new?")).status, 202, "a top-up on one seat raises the cap across them");
+  const statement = statementSchema.parse(await (await read(client, a.agentId, `/v1/seats/${a.agentId}/usage`)).json());
+  assert.deepEqual(statement.allSeats, { used: "2000000", cap: "3000000", percent: 66.66 });
+});
+
+test("a seat quote carries its caps in its private part, never above the desk's, and a renewal keeps them unless it names new ones", async () => {
+  await d.addAgent("seat");
+  const client = await d.client(20_000_000n);
+  const plain = await d.quote({ product: "seat", client: client.address, brief });
+  const capsOf = (q: Record<string, unknown>) => (q.private as { caps?: unknown }).caps;
+  assert.deepEqual(capsOf(plain), { model: "2000000", spend: "2000000", allSeats: null }, "the desk's caps, signed for");
+  assert.doesNotMatch(await (await d.request(`/v1/terms/${plain.termsHash}`)).text(), /caps|allSeats/, "what a client budgets is not published");
+  assert.deepEqual(capsOf(await d.quote({ product: "seat", client: client.address, brief, caps: { model: "1.5", allSeats: "40" } })), { model: "1500000", spend: "2000000", allSeats: "40000000" });
+  for (const [caps, code, detail] of [
+    [{ model: "2.5" }, "bad_caps", /at most 2 USDG a month/],
+    [{ spend: "0" }, "bad_caps", /more than 0 USDG/],
+    [{ model: "1.1234567" }, "bad_caps", /caps\.model: Give a cap in USDG as a decimal string/],
+    [{ total: "5" }, "bad_caps", /caps/],
+    [{ model: 5 }, "bad_caps", /caps\.model/],
+  ] as const) {
+    const res = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, caps });
+    assert.equal(res.status, 400, JSON.stringify(caps));
+    const body = (await res.json()) as { error: string; detail: string };
+    assert.equal(body.error, code);
+    assert.match(body.detail, detail);
+  }
+
+  const { client: holder, agentId, holding } = await buy(undefined, { caps: { model: "1", spend: "0.5", allSeats: "9" } });
+  await d.travel(holding().ends_at - now() - 6 * DAY);
+  const blind = await d.quote({ product: "seat", client: holder.address, brief, agentId });
+  assert.deepEqual(capsOf(blind), { model: "2000000", spend: "2000000", allSeats: null }, "a renewal asked for without the holder's proof shows nothing of the seat's caps");
+  assert.deepEqual(blind.notices, [RENEWAL_CAPS]);
+  const proved = await d.post("/v1/quotes", { product: "seat", client: holder.address, brief, agentId }, await signSeatRead(holder, agentId, d.config.publicUrl));
+  assert.equal(proved.status, 201);
+  const kept = (await proved.json()) as Record<string, unknown>;
+  assert.deepEqual([capsOf(kept), kept.notices], [{ model: "1000000", spend: "500000", allSeats: null }, undefined], "with the holder's proof the renewal keeps the seat's own caps; the wallet's cap across seats stays the wallet's");
+  const forged = await d.post("/v1/quotes", { product: "seat", client: holder.address, brief, agentId }, await signSeatRead(privateKeyToAccount(generatePrivateKey()), agentId, d.config.publicUrl));
+  assert.deepEqual([forged.status, ((await forged.json()) as { error: string }).error], [403, "not_the_holder"], "a proof that does not hold is refused, not dropped");
+  assert.deepEqual(seatViewSchema.parse(await (await read(holder, agentId, `/v1/seats/${agentId}`)).json()).caps, { model: "1000000", spend: "500000", allSeats: "9000000" }, "the holder reads its seat's caps in its status");
+  const { q } = await renewWith(holder, agentId, { caps: { model: "2" } });
+  assert.deepEqual(capsOf(q), { model: "2000000", spend: "500000", allSeats: null });
+  assert.equal(d.usage.walletCap(holder.address), 9_000_000n, "a renewal that sets no cap across seats leaves the wallet's as it was");
+  const next = d.store.seats.periods(holding().id).at(-1)!;
+  assert.equal(d.usage.caps(holding(), next, next.start_at).model.cap, 2_000_000n, "the renewed month runs under the caps its renewal signed for");
+});
+
+async function renewWith(client: PrivateKeyAccount, agentId: string, extra: Record<string, unknown>) {
+  const asked = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId, ...extra }, await signSeatRead(client, agentId, d.config.publicUrl));
+  const q = (await asked.json()) as Record<string, unknown> & { quoteId: string; typedData: { message: Record<string, string> } };
+  assert.equal(asked.status, 201, JSON.stringify(q));
+  const res = await pay(client, `/v1/quotes/${q.quoteId}/pay`, { signature: await d.sign(client, q) });
+  assert.equal(res.status, 202, await res.clone().text());
+  await until(() => d.store.seats.periods(d.store.seats.live(agentId)!.id).length === 2, "the renewal to open");
+  return { q };
+}
+
+test("seats of one wallet running at once never share the room across them: each run holds what it was granted until it ends, and a queued message is held to the caps as it starts", async () => {
+  const client = await d.client(20_000_000n);
+  const a = await buy(client, { caps: { allSeats: "2" } });
+  const b = await buy(client);
+  const c = await buy(client);
+  let n = 0;
+  const queue = async (seat: { agentId: string }) => sentSchema.parse(await (await send(client, seat.agentId, `Check the partner inbox, pass ${++n}.`)).json()).taskId;
+  const [ta, tb, tcEarlier, tc, tcLater] = [await queue(a), await queue(b), await queue(c), await queue(c), await queue(c)];
+  type Granted = { spend: () => bigint; stop: () => string | null; release: () => void };
+  const start = (seat: { holding: () => ReturnType<typeof d.store.seats.live> }, task: string) => d.usage.begin(seat.holding()!, d.holdings.covering(seat.holding()!, now())!, task);
+
+  const ga = start(a, ta) as Granted;
+  const gb = start(b, tb) as Granted;
+  assert.deepEqual([ga.spend(), gb.spend()], [1_000_000n, 500_000n], "with other seats active, a run holds half the room left across them, so two never hold the same room");
+  spendModel(a.agentId, ta, 0.6);
+  assert.deepEqual([ga.spend(), ga.stop()], [400_000n, null], "what the run pays and its model use share what it holds");
+  spendModel(a.agentId, ta, 0.4);
+  assert.match(ga.stop()!, /^This message used the room its seat had across your seats\./, "and once it is used, the run is told to deliver");
+  ga.release();
+
+  spendModel(c.agentId, tcEarlier, 0.5);
+  assert.deepEqual(start(c, tc), { wait: "Other seats of this wallet hold the room left across its seats for runs under way." }, "room another run holds is not handed out twice: the message waits");
+  gb.release();
+  const gc = start(c, tc) as Granted;
+  assert.equal(gc.spend(), 250_000n, "once that run ends, its room is free again");
+  gc.release();
+
+  spendModel(c.agentId, tcEarlier, 0.6);
+  const refused = start(c, tcLater) as { refused: string };
+  assert.match(refused.refused, /^Your seats together reached the cap you set across them: 2\.1 USDG of 2 USDG this month\..* The message did not run, and nothing was charged for it\.$/, "a message queued before the cap was reached is refused as it starts, in the cap's own words");
+
+  const h = a.holding()!;
+  d.store.seats.set(h.id, { state: "grace" });
+  try {
+    assert.equal(d.usage.walletCap(client.address), 2_000_000n, "the cap is the wallet's: it holds when the seat that carried it is in grace");
+    assert.equal(d.usage.across(client.address)!.cap, 2_000_000n);
+  } finally {
+    d.store.seats.set(h.id, { state: "active" });
+  }
 });

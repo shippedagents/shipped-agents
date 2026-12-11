@@ -121,7 +121,7 @@ function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLaunc
     log: (m, level = "info") => logs.push(`${level} ${m}`),
     settings: { ...workerSettings({}), workers: 4 },
     net: () => guard({ resolve: publicDns, transport }),
-    seatAllowance: () => 10n ** 12n,
+    seatGate: () => ({ left: () => 10n ** 12n, stop: () => null, release: () => {} }),
     workrooms: rooms,
     files,
     ...(clock ? { clock } : {}),
