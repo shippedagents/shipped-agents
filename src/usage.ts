@@ -411,7 +411,26 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
       const used = charge(meter(holding.agent_id, period.start_at, Math.min(now() + 1, period.end_at)).cost.model);
       return used >= cap ? `This seat reached its model usage allowance for the month: ${usdg(used)} of ${usdg(cap)}. Deliver what you have now; the client can top up or send the rest next month.` : null;
     };
-    if (walletCap(holding.client) === null) return { spend: own, stop: modelStop, release: () => {} };
+    const across_ = "This message used the room its seat had across your seats. Send the rest as a new message once your other seats' runs finish, or top up.";
+    if (walletCap(holding.client) === null) {
+      // No cap across the wallet's seats as the run starts, so it holds no share; one the client sets while it runs
+      // holds it at its next payment and its next turn, to the room left under it.
+      const room = () => {
+        const wallet = across(holding.client);
+        return wallet === null ? null : wallet.cap - wallet.used - heldByOthers(holding.client, holding.agent_id);
+      };
+      return {
+        spend: () => {
+          const left = room();
+          return left === null ? own() : lower(own(), left > 0n ? atCost(left) : 0n);
+        },
+        stop: () => {
+          const left = room();
+          return left !== null && left <= 0n ? across_ : modelStop();
+        },
+        release: () => {},
+      };
+    }
     const together = across(holding.client, at)!;
     const free = together.cap - together.used - heldByOthers(holding.client, holding.agent_id);
     if (free <= 0n && together.cap > together.used) return { wait: "Other seats of this wallet hold the room left across its seats for runs under way." };
@@ -427,7 +446,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     };
     return {
       spend: () => lower(own(), left() > 0n ? atCost(left()) : 0n),
-      stop: () => (left() <= 0n ? "This message used the room its seat had across your seats. Send the rest as a new message once your other seats' runs finish, or top up." : modelStop()),
+      stop: () => (left() <= 0n ? across_ : modelStop()),
       release: () => void reserved.delete(taskId),
     };
   }

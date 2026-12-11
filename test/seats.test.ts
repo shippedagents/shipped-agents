@@ -1066,6 +1066,22 @@ test("lowered caps hold whatever order they come in, and hold runs already under
   assert.equal(d.usage.walletCap(client.address), 9_000_000n, "a cap signed in a quote issued after it does");
 });
 
+test("a run that began before its wallet had a cap across seats is held by one set while it runs", async () => {
+  const { client, agentId, holding } = await buy();
+  assert.equal(d.usage.walletCap(client.address), null);
+  const month = d.holdings.covering(holding(), now())!;
+  const message = sentSchema.parse(await (await send(client, agentId, "Buy the closes as they come.")).json());
+  const gate = d.usage.begin(holding(), month, message.taskId);
+  assert.ok("spend" in gate);
+  assert.equal(gate.spend(), 2_000_000n, "no cap across seats: its own spending room");
+  const set = await d.post(`/v1/seats/${agentId}/caps`, { allSeats: "1000000", ...(await act(client, agentId, lowerCapsHash({ allSeats: "1000000" }))) });
+  assert.equal(set.status, 200);
+  assert.equal(gate.spend(), 1_000_000n, "a cap set mid-run holds it at its next payment");
+  spendModel(agentId, message.taskId, 1);
+  assert.match(gate.stop() ?? "", /^This message used the room its seat had across your seats\./, "and at its next turn");
+  gate.release();
+});
+
 test("a seat's model cap lowered while a run goes on stops the run at its next turn", async () => {
   const { client, agentId, holding } = await buy(undefined, { caps: { model: "1.5" } });
   const month = d.holdings.covering(holding(), now())!;
