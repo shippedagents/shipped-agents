@@ -534,7 +534,7 @@ export interface Wake {
  * The brief of a run started by mail. It names the thread and the sender only: a subject or a body is a third
  * party's text and never goes into a brief.
  */
-export const wakeBrief = (wake: Wake) => `New mail from ${wake.from} is in thread ${wake.thread}. Read it with email_read, then do what the client's earlier messages ask for mail like it. If they ask for nothing, deliver a short note saying the mail arrived and what it is about.`;
+export const wakeBrief = (wake: Wake) => `New mail from ${wake.from} is in thread ${wake.thread}. Read it with email_read, then do what the client's earlier signed messages ask for mail like it. If they ask for nothing, deliver a short note saying the mail arrived and what it is about.`;
 
 const DB = `
 create table if not exists mail_keys (id integer primary key check (id = 1), sealed blob not null);

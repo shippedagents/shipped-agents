@@ -35,7 +35,7 @@ export interface SeatView {
 interface Message {
   id: string;
   state: string;
-  source: "client" | "schedule" | "mail";
+  source: "client" | "session" | "schedule" | "mail";
   text: string | null;
   createdAt: number;
   updatedAt: number;
@@ -88,29 +88,24 @@ export function SeatsPage() {
     <div class="wrap page">
       <header class="page-head">
         <h1 tabIndex={-1}>Your seats</h1>
-        <p class="lede">A seat is run from its console: messages, skills, secrets, schedules, usage and notes. Only the wallet that holds it can open it.</p>
+        <p class="lede">Every seat your wallet holds on this desk, with its month, what it used and its latest messages. One signature opens them all for up to eight hours, and messages then go without a signature each.</p>
       </header>
+      <Fleet />
       {seats.length ? (
-        <ul class="work-list">
-          {seats.map((s) => (
-            <li key={s.id}>
-              <A href={href.seat(s.id)} class="title">
-                Seat {s.id}
-              </A>
-              <span class="meta">Opened in this browser {date(s.at)}</span>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <div class="empty">
-          <p>No seat was taken or opened in this browser yet.</p>
-          <div class="btn-row">
-            <A href={href.console({ product: "seat" })} class="btn btn-solid">
-              Take a seat
-            </A>
-          </div>
-        </div>
-      )}
+        <section class="section stack-sm" aria-labelledby="seats-here">
+          <h2 id="seats-here">Opened in this browser</h2>
+          <ul class="work-list">
+            {seats.map((s) => (
+              <li key={s.id}>
+                <A href={href.seat(s.id)} class="title">
+                  Seat {s.id}
+                </A>
+                <span class="meta">Opened in this browser {date(s.at)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
       <form
         class="section stack"
         style={{ maxWidth: "480px" }}
@@ -131,6 +126,230 @@ export function SeatsPage() {
     </div>
   );
 }
+
+interface Listed {
+  wallet: string;
+  expiresAt: number;
+  seats: { seat: SeatView; messages: Message[] }[];
+}
+
+/** True for a refusal that means the session is gone: it ended, ran its hours, or was never opened here. */
+const sessionGone = (error: unknown) => {
+  const code = (error as { code?: string } | null)?.code ?? "";
+  return code === "no_session" || code.startsWith("session_");
+};
+
+/** Every seat the connected wallet holds, on one session: each one's month and use, its latest messages, and a box to message it. */
+function Fleet() {
+  const { session, connect } = useApp();
+  const [list, setList] = useState<Listed | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [busy, setBusy] = useState(false);
+  const [ended, setEnded] = useState<string | null>(null);
+  const [hours, setHours] = useState(1);
+  const [spend, setSpend] = useState("0");
+
+  const load = async () => {
+    if (!session) return;
+    try {
+      setList((await session.client.seats.list()) as unknown as Listed);
+      setError(null);
+    } catch (e) {
+      setList(null);
+      if (!sessionGone(e)) setError(e);
+    }
+  };
+
+  useEffect(() => {
+    setList(null);
+    setError(null);
+    if (!session) return;
+    void (async () => {
+      if (await session.client.seats.session()) await load();
+    })();
+  }, [session]);
+
+  if (!session) {
+    return (
+      <Notice title="Connect the wallet that holds your seats" actions={<Button kind="solid" onClick={() => void connect()}>Connect wallet</Button>}>
+        <p>Your seats are listed for the wallet that holds them, once it signs.</p>
+      </Notice>
+    );
+  }
+
+  const spendOk = /^\d{1,12}(\.\d{1,6})?$/.test(spend.trim());
+  const spendError = spendOk ? null : "Give an amount in USDG, such as 0 or 5.";
+  const openAll = async () => {
+    if (!spendOk) return;
+    setBusy(true);
+    setError(null);
+    setEnded(null);
+    try {
+      await session.client.seats.open({ hours, spend: spend.trim() });
+      await load();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const end = async (every: boolean) => {
+    setBusy(true);
+    try {
+      const done = every ? await session.client.seats.endAll() : await session.client.seats.end();
+      const stopped = done.stopped ? ` ${done.stopped === 1 ? "1 message it sent had not started, and will not run." : `${done.stopped} messages it sent had not started, and will not run.`}` : "";
+      setList(null);
+      setEnded(every ? `Every session on your seats is ended, here and elsewhere.${stopped}` : `The session is ended. Nothing more is read or sent on it.${stopped}`);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (!list) {
+    return (
+      <section class="stack-sm" aria-labelledby="fleet-open">
+        <h2 id="fleet-open">All your seats on one signature</h2>
+        <p>
+          Sign once to read every seat this wallet holds and send them messages for the hours you choose, without a signature for each message. Anyone who takes the session from this tab can do the same until it ends. Messages sent this way pay nothing unless you set an amount below; one that needs to pay says so in its answer, and you send it signed. Each message counts against its seat's allowances, and its agent can read the seat's notes and put what they say in its answer.
+        </p>
+        <p class="muted">The session cannot top up, renew, schedule, add contacts, skills or secrets, open a note or delete anything. Messages it sent that have not started when it ends never run.</p>
+        <div class="row" style={{ alignItems: "flex-end" }}>
+          <Field id="fleet-hours" label="Open for">
+            <select id="fleet-hours" value={hours} onChange={(e) => setHours(Number(e.currentTarget.value))}>
+              {[1, 2, 4, 8].map((h) => (
+                <option key={h} value={h}>
+                  {h === 1 ? "1 hour" : `${h} hours`}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field id="fleet-spend" label="Its messages may pay in all" hint="Across every seat, within each seat's own allowance. 0 lets them pay nothing." error={spendError}>
+            <div class="input-suffix">
+              <input type="text" inputMode="decimal" class="mono" {...described("fleet-spend", { hint: true, error: spendError })} value={spend} onInput={(e) => setSpend(e.currentTarget.value.replace(",", "."))} autoComplete="off" />
+              <span>USDG</span>
+            </div>
+          </Field>
+        </div>
+        {ended && <p role="status">{ended}</p>}
+        {error !== null && <ProblemNotice error={error} />}
+        <div class="btn-row">
+          <Button kind="solid" busy={busy} disabled={!spendOk} onClick={() => void openAll()}>
+            Sign and open your seats
+          </Button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section class="stack" aria-labelledby="fleet-head">
+      <div class="row" style={{ justifyContent: "space-between" }}>
+        <h2 id="fleet-head">
+          {list.seats.length === 1 ? "1 seat" : `${list.seats.length} seats`} held by <span class="mono">{list.wallet}</span>
+        </h2>
+        <div class="btn-row">
+          <span class="field-hint">Open until {dateTime(list.expiresAt)}</span>
+          <Button size="sm" busy={busy} onClick={() => void end(false)}>
+            End this session
+          </Button>
+          <Button size="sm" kind="quiet" busy={busy} onClick={() => void end(true)}>
+            Sign and end every session on your seats
+          </Button>
+        </div>
+      </div>
+      {error !== null && <ProblemNotice error={error} />}
+      {list.seats.length === 0 ? (
+        <p>This wallet holds no seat on this desk now.</p>
+      ) : (
+        <ul class="fleet">
+          {list.seats.map((item) => (
+            <FleetSeat key={item.seat.agentId} item={item} onSent={load} />
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+function FleetSeat({ item, onSent }: { item: Listed["seats"][number]; onSent: () => Promise<void> }) {
+  const { session } = useApp();
+  const { seat, messages } = item;
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [problem, setProblem] = useState<unknown>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const field = `fleet-message-${seat.agentId}`;
+  const length = text.trim().length;
+
+  const send = async (event: Event) => {
+    event.preventDefault();
+    if (!session || length === 0) return;
+    setSending(true);
+    setProblem(null);
+    try {
+      const sent = await session.client.seats.message(seat.agentId, text.trim());
+      setWarnings(sent.warnings ?? []);
+      setText("");
+      await onSent();
+    } catch (e) {
+      setProblem(e);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return (
+    <li class="fleet-seat stack-sm">
+      <div class="row" style={{ justifyContent: "space-between" }}>
+        <h3>
+          <A href={href.seat(seat.agentId)}>Seat {seat.agentId}</A>
+        </h3>
+        <Stamp size="sm" word={STATE_WORD[seat.state]} tone={seat.state === "active" ? "live" : "stopped"} />
+      </div>
+      <p class="field-hint">{seat.state === "grace" ? `Month over. Data kept until ${dateTime(seat.graceUntil ?? seat.endsAt)}.` : `This month ends ${dateTime(seat.endsAt)}.`}</p>
+      {seat.usage && (
+        <div class="meters">
+          <Meter label="Model use this month" cap={seat.usage.model} />
+          <Meter label="Spending this month" cap={seat.usage.spend} />
+        </div>
+      )}
+      {messages.length ? (
+        <ul class="legend" aria-label={`Seat ${seat.agentId}'s latest messages`}>
+          {messages.map((m) => (
+            <li key={m.id}>
+              <span class="mono">{dateTime(m.createdAt)}</span> {m.state === "working" ? "Working" : m.state === "failed" ? "Stopped" : "Done"}: {shown(clip(m.text ?? "", 160))}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p class="field-hint">No messages yet.</p>
+      )}
+      {seat.state === "active" && (
+        <form class="stack-sm" onSubmit={send}>
+          <Field id={field} label={`Message seat ${seat.agentId}`} count={{ n: length, max: 10_000 }}>
+            <textarea {...described(field, {})} value={text} onInput={(e) => setText(e.currentTarget.value)} rows={2} placeholder="Draft replies to the three newest partner threads." />
+          </Field>
+          {problem !== null && <ProblemNotice error={problem} />}
+          {warnings.map((w) => (
+            <Notice key={w} tone="gold">
+              <p>{w}</p>
+            </Notice>
+          ))}
+          <div>
+            <Button kind="solid" type="submit" busy={sending} disabled={length === 0 || length > 10_000}>
+              Send
+            </Button>
+          </div>
+        </form>
+      )}
+    </li>
+  );
+}
+
+const clip = (text: string, most: number) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);
 
 export function SeatPage({ agentId, tab }: { agentId: string; tab: SeatTab }) {
   const { session, connect, saved } = useApp();
@@ -364,7 +583,7 @@ export function Meter({ label, cap }: { label: string; cap: Cap }) {
   );
 }
 
-const SOURCE: Record<Message["source"], string> = { client: "You", schedule: "Your schedule", mail: "Mail to the seat" };
+const SOURCE: Record<Message["source"], string> = { client: "You", session: "You, on a session", schedule: "Your schedule", mail: "Mail to the seat" };
 
 function MessagesTab() {
   const { session } = useApp();

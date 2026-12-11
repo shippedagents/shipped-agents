@@ -88,7 +88,7 @@ const COUNCIL_ABI = parseAbi(["function isMember(address account) view returns (
 /** Headers for an answer that holds what only a hire's parties read. */
 const PRIVATE_HEADERS = { "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" };
 
-const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats/*", "/v1/agents", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats", "/v1/seats/*", "/v1/sessions", "/v1/sessions/*", "/v1/agents", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
@@ -228,7 +228,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const allowed = cors({
     origin: config.corsOrigins.includes("*") ? "*" : config.corsOrigins,
     allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
-    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-engagement-signature", "x-wallet", "x-wallet-at", "x-wallet-nonce", "x-wallet-signature", "x-seat-session", "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
+    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-engagement-signature", "x-wallet", "x-wallet-at", "x-wallet-nonce", "x-wallet-signature", "x-seat-session", "x-client-session", "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
     exposeHeaders: ["payment-required", "payment-response", "x-payment-response", "x-request-id", "retry-after"],
     maxAge: 600,
   });
@@ -591,6 +591,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.route("/v1/seats", seats.routes());
   // The agents a client can choose when quoting, with what each takes, whether it is free, its skills and its record.
   app.get("/v1/agents", (c) => c.json({ agents: roster({ store, skills: (agentId) => seatSkills.record(agentId) }) }, 200, { "cache-control": "no-cache" }));
+  app.route("/v1/sessions", seats.sessionRoutes());
   const verify = verifier(reads);
   mountSeatSkills(app, { skills: seatSkills, db: store.db, desk: config.publicUrl, seatClient: seats.seatClient, verify, reader: seats.reader });
   mountStaged(app, { staged, reader: seats.reader });

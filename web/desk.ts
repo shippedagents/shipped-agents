@@ -128,7 +128,7 @@ export function session({ origin, config, settings, provider, account, confirm }
   };
   return {
     account,
-    client: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: provider, confirm, maxWait: 30, runCheck, ...(jobs ? { jobs } : {}) }),
+    client: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: provider, confirm, maxWait: 30, runCheck, clientSessions: sessions, ...(jobs ? { jobs } : {}) }),
     reader: createClient({ desk: origin, chainId: config.chainId, rpc, wallet: reads.wallet, now: () => reads.now(), maxWait: 30, seatSessions: sessions, runCheck }),
     expireReads: reads.expire,
     readsFresh: (agentId) => reads.fresh() || (agentId !== undefined && sessionFor(agentId) !== null),

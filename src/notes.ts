@@ -48,3 +48,6 @@ export function notebook(dir: string, scope: string, sealer: Sealer) {
 }
 
 export type Notebook = ReturnType<typeof notebook>;
+
+/** A notebook whose every note written through it opens with `line`, so whoever reads it later knows where it came from. */
+export const labelled = (book: Notebook, line: string): Notebook => ({ ...book, write: (name, text) => book.write(name, `${line}\n\n${text}`) });
