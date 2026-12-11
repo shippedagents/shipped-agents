@@ -22,6 +22,7 @@ import { DOLLAR_DECIMALS } from "./policy.ts";
 import type { SeatStart, SeatUsage } from "./usage.ts";
 import type { SeatStart as RunStart } from "./worker.ts";
 import type { Trading } from "./trading/seat.ts";
+import { STOP_TRADING } from "./trading/mandate.ts";
 
 const FRESH = 600;
 export { SESSION_KEY, sessionOf };
@@ -177,9 +178,6 @@ export interface SeatsDeps {
   log?: Logger;
   now?: () => number;
 }
-
-/** What a seat's holder signs to stop its trading: `hashJson` of this. */
-export const STOP_TRADING = { action: "trading.stop" } as const;
 
 export function createSeats({ config, store, reads, holdings, usage, notebook, mail = null, trading = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
   const { db } = store;

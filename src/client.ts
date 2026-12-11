@@ -28,6 +28,7 @@ import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
 import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 import type { RosterEntry } from "./roster.ts";
+import { mandateLines, STOP_TRADING, venueName } from "./trading/mandate.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, RunCheck, Verdict } from "./client/report.ts";
@@ -422,6 +423,10 @@ export function createClient(options: ClientOptions = {}) {
       lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
       if (usage) lines.push(`Of that, ${usdgText(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
       if (words.caps) lines.push(capLine(words.caps, f));
+      if (words.trading) {
+        lines.push(`Trading mandate: the agent trades your own account on ${venueName(words.trading.venue)} within these limits, and the desk signs nothing outside them.`);
+        for (const line of mandateLines(words.trading)) lines.push(`${line.label}: ${line.text}`);
+      }
     }
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
@@ -1552,6 +1557,16 @@ export function createClient(options: ClientOptions = {}) {
       const proof = await seatAction(agentId, hashJson({ action: "caps.lower", ...asked }), { title: `Lower caps on seat ${agentId}`, lines });
       const body = Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== null));
       return api.post<{ seat: Record<string, unknown> }>(`/v1/seats/${agentId}/caps`, { ...body, ...proof });
+    },
+    /** The seat's trading: its mandate, every order, cancel and refusal, the agent's fills, and the account read now. */
+    trading: (agentId: string) => seatGet<Record<string, unknown>>(agentId, "/trading"),
+    /**
+     * Stops the seat's trading for the rest of its mandate: the desk cancels the orders the agent placed and closes the
+     * mandate's positions with reduce-only orders, then signs only cancels and reduce-only orders. Answers what it did.
+     */
+    async stopTrading(agentId: string) {
+      const proof = await seatAction(agentId, hashJson(STOP_TRADING), { title: `Stop trading on seat ${agentId}`, lines: [`Sign to stop seat ${agentId}'s trading. The desk cancels the orders the agent placed and closes the positions in the mandate's markets with reduce-only orders. From then on it signs only cancels and orders that reduce a position. To end the key's access on the venue as well, revoke it there.`] });
+      return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/trading/stop`, proof);
     },
     /** Takes back a paid renewal whose month has not started; its fee is refunded. Nothing renews by itself. */
     async cancelRenewal(agentId: string) {

@@ -11,6 +11,9 @@ export type Network = (typeof NETWORKS)[number];
 export const VENUES = ["hyperliquid"] as const;
 export type VenueName = (typeof VENUES)[number];
 
+/** What a seat's holder signs to stop its trading: `hashJson` of this. */
+export const STOP_TRADING = { action: "trading.stop" } as const;
+
 /** The skill that carries trading, as it ships with the runtime. */
 export const TRADE_SKILL = "trade";
 
