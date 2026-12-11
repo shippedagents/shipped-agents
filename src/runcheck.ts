@@ -7,6 +7,7 @@ import { pageText } from "./pagetext.ts";
 import type { Line, Step } from "./lines.ts";
 import { markedAsGuess, runsOwn, whyOf, type RunDelivery } from "./runpart.ts";
 import { requestEntries, type Finding } from "./runreport.ts";
+import { quotes } from "./runreport/v2/render.ts";
 
 type Lines = readonly (Step | Line)[];
 
@@ -166,7 +167,7 @@ const within = (a: Set<string>, b: Set<string>) => (a.size === 0 ? 0 : [...a].fi
 const ownWords = (text: string) => text.replace(/`[^`]*`/g, " ").replace(/"[^"\n]*"|“[^”\n]*”/g, " ");
 
 /** The thresholds the rules that compare text use. */
-export const THRESHOLDS = { sameFindings: 0.6, repeatsSummary: 0.7, listOnly: 0.8 };
+export const THRESHOLDS = { sameFindings: 0.6, repeatsSummary: 0.7, listOnly: 0.8, saidAgain: 0.8 };
 
 /** What a set of requests gives as evidence: their bytes, what counts only when quoted as such, and their statuses. */
 interface Evidence {
@@ -382,6 +383,42 @@ function runPhrase(pattern: RegExp, text: string, bytes: string): string | null 
   for (const m of text.matchAll(pattern)) if (!folded.includes(fold(m[0]))) return m[0];
   return null;
 }
+
+/** A sentence of a finding said again: the finding, the sentence, what already says it, and the share of its words there. */
+export interface SaidAgain {
+  finding: number;
+  sentence: string;
+  of: string;
+  share: number;
+}
+
+/**
+ * The sentences of each finding's text that say again what its title, its stop's line or an earlier sentence of the
+ * same text says: at least `threshold` of their content words are there already. A stop's line gives the call, its
+ * status and type, and the answer's excerpt unless the finding quotes the answer (src/runreport/v2/render.ts). Not one
+ * of the rules a report is held to: nothing is sent back or left out for it. The editing pass is given these sentences
+ * to delete (src/reportedit.ts).
+ */
+export function saidAgain(run: Pick<RunDelivery, "findings" | "stops">, lines: Lines, threshold = THRESHOLDS.saidAgain): SaidAgain[] {
+  const byRequest = new Map(exchangesOf(lines).filter((x) => x.request !== null).map((x) => [x.request!, x]));
+  const apart = (text: string) => text.replace(/[/?=&.:]+/g, " ");
+  return run.findings.flatMap((f, i) => {
+    const stop = run.stops.find((s) => s.finding === i + 1);
+    const x = stop ? byRequest.get(stop.request) : undefined;
+    const line = x && `${x.method} ${safeDecode(x.url)} answered ${x.status ?? ""} ${x.contentType ?? ""} ${quotes(f, x) ? "" : [...(x.body ?? "")].slice(0, 300).join("")}`;
+    const said: [string, Set<string>][] = [["its title", content(apart(f.title))], ...(line ? [["its stop's line", content(apart(line))] as [string, Set<string>]] : [])];
+    const sentences = sentencesOf(f.text);
+    return sentences.flatMap((sentence, at) => {
+      const own = content(apart(sentence));
+      if (own.size < SAID_AGAIN_WORDS) return [];
+      const against = [...said, ...sentences.slice(0, at).map((t, n): [string, Set<string>] => [`sentence ${n + 1}`, content(apart(t))])];
+      const best = against.map(([of, words]) => ({ of, share: within(own, words) })).sort((a, b) => b.share - a.share)[0];
+      return best && best.share >= threshold ? [{ finding: i + 1, sentence, of: best.of, share: best.share }] : [];
+    });
+  });
+}
+/** A sentence with fewer content words than this says too little to be held to repeat anything. */
+const SAID_AGAIN_WORDS = 4;
 
 /** Everything in a run's delivery the record does not back, or that does not belong in a report to the product's team. */
 export function holdToRecord(delivery: { summary: string; run: RunDelivery }, lines: Lines, { timeUp = false }: { timeUp?: boolean } = {}): Problem[] {

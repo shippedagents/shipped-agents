@@ -661,7 +661,7 @@ const sameFinding = (a: Finding, b: Finding) => a.title === b.title && a.text ==
  * Whether a finding quotes an answer: a passage it puts in quotes or a code span, of eight code points or more, that
  * the answer's text holds word for word.
  */
-function quotes(f: Finding, x: Exchange): boolean {
+export function quotes(f: Finding, x: Exchange): boolean {
   if (!x.body) return false;
   const passages = [...`${f.title}\n${f.text}`.matchAll(/"([^"\n]+)"|\u201c([^\u201d\n]+)\u201d|`([^`\n]+)`/g)].map((m) => (m[1] ?? m[2] ?? m[3])!.trim());
   return passages.some((p) => [...p].length >= 8 && x.body!.includes(p));
