@@ -106,7 +106,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
   const server = new McpServer(
     { name: "shipped-agents", title: "Shipped Agents", version: pkg.version },
     {
-      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then check the job against its agreement and fund its price as fund.how says. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
+      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job; before the deadline the client or the reviewer can ask the agent for a revision with request_revision." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then check the job against its agreement and fund its price as fund.how says. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
     },
   );
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
@@ -225,6 +225,20 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
         const proof = wallet && at !== undefined && signature ? { "x-wallet": wallet, "x-wallet-at": String(at), "x-wallet-signature": signature } : undefined;
         const result = await client.delivery(taskId, { headers: proof });
         return { verdict: result.verdict, delivery: result.delivery };
+      },
+    );
+
+    tool(
+      "read_revisions",
+      {
+        title: "Read a job's revision notes",
+        description: `The notes a delivered job's client and reviewer sent its agent, in order, with who sent each and what came of it: asked, working, delivered (the new step one is on the job and in force) or lapsed (with why; the delivery before it stands), and until when the desk takes another. ${signs ? `Read with a signature from ${signing!.address}, which grants read access only.` : `A private job's notes need the client's or the reviewer's read signature: ${READ_PROOF}.`}`,
+        inputSchema: signs ? z.object({ taskId }) : z.object({ taskId, wallet: address.optional(), at: z.number().int().optional(), signature: z.string().regex(/^0x[0-9a-fA-F]+$/).optional() }),
+        annotations: { readOnlyHint: true, openWorldHint: false },
+      },
+      async ({ taskId, wallet, at, signature }: { taskId: string; wallet?: string; at?: number; signature?: string }) => {
+        const proof = wallet && at !== undefined && signature ? { "x-wallet": wallet, "x-wallet-at": String(at), "x-wallet-signature": signature } : undefined;
+        return client.revisions(taskId, { headers: proof });
       },
     );
 
@@ -421,6 +435,17 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     },
     ({ taskId, decision, reason, force, allowUnattested }: { taskId: string; decision: "accept" | "reject"; reason?: string; force?: boolean; allowUnattested?: boolean }) =>
       decision === "accept" ? client.accept(taskId, reason ?? "", { force, allowUnattested }) : client.reject(taskId, reason ?? "", { allowUnattested }),
+  );
+
+  tool(
+    "request_revision",
+    {
+      title: "Ask the agent to revise a delivered job",
+      description: "Send the agent a note on step one of a delivered job, signed by this wallet, which must be the job's client or its reviewer wallet. The agent works on it before the deadline, within the same price and budget, and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a time, until the time task_status shows in revisions.until. Signs a message; sends no transaction and moves no money.",
+      inputSchema: z.object({ taskId, note: z.string().min(1).max(2_000).describe("What the agent should change, as the client or reviewer would say it. The other party reads it too.") }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    ({ taskId, note }: { taskId: string; note: string }) => client.revise(taskId, note),
   );
 
   tool(

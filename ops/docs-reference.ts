@@ -58,6 +58,7 @@ const CLI_COMMANDS: [string, string[]][] = [
   ["status", ["status"]],
   ["list", ["list"]],
   ["report", ["report"]],
+  ["revise", ["revise"]],
   ["accept", ["accept"]],
   ["reject", ["reject"]],
   ["withdraw", ["withdraw"]],
