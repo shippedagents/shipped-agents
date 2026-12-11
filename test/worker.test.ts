@@ -296,6 +296,32 @@ test("runs of different agents go side by side under the limit, one per agent, o
   assert.ok(ids.every((id) => w.store.tasks.get(id)!.state === "delivered"));
 });
 
+test("a pass runs a delivered run's hooks once and then never reads its saved conversation again", async () => {
+  const w = await world();
+  const ids = ["1", "2", "3"].map((id) => (agentIn(w, id), taskIn(w, id, { brief: `${id} piece of work for the brief` })));
+  const hooked: string[] = [];
+  const driver: Driver = {
+    async run(run) {
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  const { worker } = workerIn(w, driver, { hooks: { delivered: async (task) => void hooked.push(task.id) } });
+  await worker.tick();
+  await until(() => ids.every((id) => w.store.tasks.get(id)!.state === "delivered"));
+  await worker.tick();
+  await worker.idle();
+  assert.deepEqual(hooked.sort(), [...ids].sort(), "each delivery's hooks ran once");
+  const read: string[] = [];
+  const prepare = w.store.db.prepare.bind(w.store.db);
+  w.store.db.prepare = (sql: string) => (read.push(sql), prepare(sql));
+  await worker.tick();
+  await worker.idle();
+  w.store.db.prepare = prepare;
+  assert.equal(hooked.length, 3, "and never again");
+  assert.deepEqual(read.filter((sql) => /\bfrom runs where task_id\b/.test(sql)), [], "a pass reads no delivered run's row, which keeps its whole conversation");
+});
+
 test("a slow model run blocks neither funding watches nor settlement, even for the same agent", async () => {
   const w = await world();
   const paidJobs = { get: async () => ({ state: "paid" }), owed: async () => "0", evidence: async () => ({ tx: { hash: `0x${"11".repeat(32)}` } }) };

@@ -4,6 +4,7 @@ import { canonical } from "@shippedcalls/sdk";
 import type { BetaMessageParam, BetaToolUnion } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { TurnUsage } from "./prices.ts";
 import type { Sealer } from "./seal.ts";
+import type { TaskRow } from "./store.ts";
 import type { Connector } from "./skills/connectors.ts";
 import type { Delivery, Interim } from "./tools.ts";
 
@@ -12,6 +13,7 @@ create table if not exists runs (
   task_id text primary key, state blob, delivery blob, delivered_at integer, attempts integer not null default 0,
   evidence_tx text, hooked integer not null default 0, updated_at integer not null
 );
+create index if not exists runs_unhooked on runs(task_id) where hooked = 0;
 create table if not exists run_usage (
   task_id text not null, agent_id text not null, turn integer not null, at integer not null, model text not null,
   input integer not null, output integer not null, cache_read integer not null, cache_write_5m integer not null,
@@ -119,6 +121,12 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
 
   return {
     exists: (taskId: string) => runBegun(db, taskId),
+    /**
+     * Delivered tasks with work left after their delivery, oldest first: a job until it settles, and any other task until
+     * its delivery hooks have run. Runs whose hooks ran are found through `runs_unhooked` alone: their rows, which keep
+     * the whole saved conversation, are never read, however many seat messages and runs a desk has delivered.
+     */
+    deliveredOpen: () => db.prepare("select * from tasks where state = 'delivered' and (job_id is not null or id in (select task_id from runs where hooked = 0)) order by created_at").all() as unknown as TaskRow[],
     /** Marks the run begun as the worker launches it, before anything else it does (`runBegun`). */
     begin: (taskId: string) => void ensure(taskId),
     load: (taskId: string) => open<RunState>(taskId, "state", row(taskId)?.state ?? null),
