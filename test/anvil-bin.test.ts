@@ -10,7 +10,7 @@ import { RPC_URLS } from "@shippedcalls/sdk";
 import { createPublicClient, createTestClient, http } from "viem";
 import { USDG } from "../src/chain.ts";
 import { anvilBin, forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
-import { freeForkPort, freePort, tool } from "./anvil.ts";
+import { freeForkPort, freePort, inStep, tool } from "./anvil.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sa-anvil-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -282,4 +282,27 @@ test("the fork scripts send the whale's USDG with the gas estimated first, so a 
   await usdgFromWhale(url, to, 1_000_000n);
   const [sent] = (await reads.getBlock({ includeTransactions: true })).transactions;
   assert.ok(sent && sent.gas < 100_000n, "sent with its estimate, not the block's gas limit");
+});
+
+test("a test world's chain keeps this machine's clock when anvil starts a second behind it", async (t) => {
+  // A genesis time a second back leaves anvil where a second turning while it starts does: its offset from the wall
+  // clock is -1, and every block runs a second behind.
+  const port = await freePort();
+  const node = spawn(tool("anvil"), ["--port", String(port), "--timestamp", String(Math.floor(Date.now() / 1000) - 1), "--silent"], { stdio: "ignore" });
+  t.after(() => node.kill("SIGTERM"));
+  const url = `http://127.0.0.1:${port}`;
+  const reads = createPublicClient({ transport: http(url) });
+  for (let i = 0; !(await reads.getChainId().then(() => true, () => false)); i++) {
+    if (i > 100) assert.fail("anvil did not start");
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  const anvil = createTestClient({ mode: "anvil", transport: http(url) });
+  const offset = () => anvil.increaseTime({ seconds: 0 }).then(Number);
+  assert.ok((await offset()) < 0, "the chain starts behind");
+
+  await inStep(url);
+  assert.equal(await offset(), 0);
+  const at = Math.floor(Date.now() / 1000);
+  await anvil.mine({ blocks: 1 });
+  assert.ok(Number((await reads.getBlock()).timestamp) >= at, "the next block is on this machine's clock");
 });
