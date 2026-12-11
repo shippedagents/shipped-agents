@@ -298,6 +298,9 @@ function sentenceOf(f: Finding, s: Reading["statements"][number]): { in: "title"
  * counted as unverified and sends nothing back, unless the passage is in that request only in text not shown on the
  * page and the statement is about what the page says or shows: then it goes back as a problem of its own.
  */
+/** A statement that something is missing, unclear, unsaid or cannot be told. */
+const ABSENT = /\b(?:no|not|never|nothing|none|cannot|without|missing|unclear|lacks?|omits?)\b|n't\b/i;
+
 export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: string; run: RunDelivery }, { leaveOut = false }: { leaveOut?: boolean } = {}): { problems: Problem[]; notes: string[]; unverified: number } {
   const byRequest = new Map(exchangesOf(lines).flatMap((x) => (x.request === null ? [] : [[x.request, x] as const])));
   const { run } = delivery;
@@ -319,7 +322,9 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
     const hidden = verdict === "found" && s.request !== null && !seen(byRequest.get(s.request), s.passage) && hiddenOnly(byRequest.get(s.request), s.passage) && aboutThePage(`${s.statement} ${s.sentence}`);
     if (verdict === "found" && s.request !== null && !seen(byRequest.get(s.request), s.passage) && !hidden) unverified += 1;
     if ((verdict === "found" && !hidden) || verdict === "not_checked") continue;
-    if (verdict === "contradicted" && (s.request === null || !seen(byRequest.get(s.request), s.passage) || (finding?.support.length && !finding.support.some((p) => p.request === s.request)))) continue;
+    // A finding's own passages stand against other requests; a statement that something is absent, unclear or cannot be
+    // told does not, since any answer in the record may say it.
+    if (verdict === "contradicted" && (s.request === null || !seen(byRequest.get(s.request), s.passage) || (finding?.support.length && !finding.support.some((p) => p.request === s.request) && !ABSENT.test(s.statement)))) continue;
     const at = finding ? sentenceOf(finding, s) : null;
     const add = (rule: string, text: string, why: string, keep: boolean, passage: Problem["passage"] = null) =>
       problems.push({ rule, part, finding: finding ? k : null, text, why, sentence: at ? { in: at.in, at: at.at } : null, passage, keep: keep || (finding !== undefined && at === null) || part.startsWith("stop") || part === "result" });

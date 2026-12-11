@@ -103,6 +103,8 @@ test("what a reading sends back: a contradiction only on a passage a person sees
   assert.equal(c!.text, 'finding 1: "Calls cost two cents.". Request 13 says otherwise: "Calls cost one cent".');
   const supported = delivery({ findings: [finding({ requests: [1, 13], support: [{ request: 1, text: "Overview" }] })] });
   assert.deepEqual(problemsOf(reading({ statements: [said({ verdict: "contradicted", request: 13, passage: "Calls cost one cent" })] }), priced, supported).problems, [], "not in the request of the finding's own passage");
+  const absent = said({ verdict: "contradicted", request: 13, passage: "Calls cost one cent", statement: "A customer cannot tell what a call costs." });
+  assert.deepEqual(problemsOf(reading({ statements: [absent] }), priced, supported).problems.map((p) => [p.rule, p.passage?.request]), [["RC", 13]], "an absence any answer in the record answers, whichever request it is in");
 });
 
 test("what a reading sends back: not found, wider, a guess as fact, each part judged other than ok, and a result that does not match; found and not checked send nothing", () => {
