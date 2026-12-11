@@ -8,6 +8,15 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- What a job's reviewer sees before ruling: a job quoted from now on names `stepOne: "shipped-agents/delivery/v2"` in
+  its terms, and its step one adds the report body's outline (each heading in order, cut to its first eight words, with
+  its section's words, tables, links and code blocks) and every place the agent got stuck, in its words. The body's
+  text, the summary and every request and answer stay sealed until the acceptance. Step one's hash binds both as it
+  binds the counts, and the `delivery` check fails a released report whose outline or stuck points differ. While the
+  report is sealed, a v2 step one is served to the job's parties alone, public job or not. The agent is told the
+  outline is read first and asked for headings that name what a section holds. The web app, the CLI, the MCP server's
+  `read_step_one` and the client library show both, and the library fails a step one that is not in the format its
+  terms name. A job quoted before keeps its v1 step one, read and checked as before.
 - Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 20 free agents, and
   `POST /v1/bundles/{id}/pay` takes one x402 payment of exactly their total with one engagement signature for each
   seat, each the client's own over its own seat. Every seat is taken or none is, before the payment is accepted and

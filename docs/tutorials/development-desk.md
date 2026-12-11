@@ -568,10 +568,10 @@ The reviewer then runs accept or reject; an acceptance releases the report.
 #### Step one before the ruling
 
 The job is delivered in two steps. The desk holds the report and can read it, and keeps it sealed, to the client and
-the reviewer too, until the chain shows the work accepted. The reviewer rules on step one instead: what came of the
-work as the desk reads it from the record, a count of each checklist section with its hash and of the sites the
-requests went to, each payment with its transaction, and the report's hashes, and nothing the agent wrote
-([Step one of a job](../hire/reports.md#step-one-of-a-job)). The reviewer reads it with its own wallet:
+the reviewer too, until the chain shows the work accepted. The reviewer rules on step one instead: the report's outline
+and every place the agent got stuck, what came of the work as the desk reads it from the record, a count of each
+checklist section with its hash and of the sites the requests went to, each payment with its transaction, and the
+report's hashes ([Step one of a job](../hire/reports.md#step-one-of-a-job)). The reviewer reads it with its own wallet:
 
 ```sh
 SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- report 98b88c23-4a94-4f58-b450-dee8cf60b7c5 --allow-unattested
@@ -588,6 +588,13 @@ Report hash  0xa08abcf124043ab4eee4c905ef8f910a8c531cccfb4e958799d1066f3ea109bb
 
 Payments the agent made:
   settled        0.25 USDG to 0x068a410A9b37fFf1AB26eD88D404B24B14f83417  earned  0xcd04c9f114ee5df54a7399cdf7795dcccdb6d39bb216389cf30fe476fbf52c7d
+
+Outline of the report, as the agent headed it:
+  Canned result  35 words
+    The brief as the agent received it  13 words
+
+Where the agent got stuck, in its words:
+  - Nothing was researched: a script played the model.
 
 Checks
   ok    step_one     Step one is task 98b88c23-4a94-4f58-b450-dee8cf60b7c5's, for client 0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032 and agent 26893.
@@ -615,7 +622,7 @@ SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- accept 98b88c23-4a94-4f58-b450-d
 ```text
 Accept job 11
 …
-  - Step one: 0 requests to 0 endpoints on 0 sites, 1 payment, 1 place it got stuck; delivered 2026-12-08 10:40:50Z, by the deadline.
+  - Step one: 0 requests to 0 endpoints on 0 sites, 1 payment, 1 place it got stuck; delivered 2026-12-08 10:40:50Z, by the deadline. The report's outline holds 2 sections and 48 words.
   - The desk releases the full report to you and the client once it sees the acceptance on chain.
   - Reason, on the record: Five sellers, each with a source.
   - This sends a transaction from the reviewer wallet and needs a little ETH for gas.
@@ -670,7 +677,8 @@ Envelope    http://127.0.0.1:8642/v1/tasks/98b88c23-4a94-4f58-b450-dee8cf60b7c5/
 Updated     2026-12-08 10:41:39Z
 ```
 
-The client reads it with its own signature, and the `delivery` check holds it to every count step one showed:
+The client reads it with its own signature, and the `delivery` check holds it to every count, the outline and the
+stuck point step one showed:
 
 ```sh
 npm run cli -- report 98b88c23-4a94-4f58-b450-dee8cf60b7c5 --allow-unattested
@@ -708,7 +716,7 @@ Checks
   ok    transcript   The transcript's 9 lines chain from the brief to the delivery.
   ok    attestation  The attestation's report data covers this deliverable and this transcript.
   ok    task         The report is task 98b88c23-4a94-4f58-b450-dee8cf60b7c5's, for client 0x68d2c1B3340B157a4e84020Ad58e364fAEc2C032 and agent 26893.
-  ok    delivery     The report is the one step one binds, and holds every count step one showed, section by section.
+  ok    delivery     The report is the one step one binds, and holds everything step one showed, section by section.
   ok    engagement   Engagement 1 on the Engagement Registry names this agent, this client and these terms.
   ok    evidence     The evidence on job 11 is this step one's hash.
   ok    payments     Each of the 1 settled payments is on chain as the report lists it.

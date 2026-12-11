@@ -191,7 +191,7 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
   if (expected.termsHash) add("terms", same(d.termsHash, expected.termsHash), same(d.termsHash, expected.termsHash) ? "The report is made under the terms you signed." : "The report names terms other than the ones you signed.");
   if (expected.delivery) {
     const problems = checkDelivery(expected.delivery, raw);
-    add("delivery", problems.length === 0, problems.length ? `The report differs from step one: ${problems.join(" ")}` : "The report is the one step one binds, and holds every count step one showed, section by section.");
+    add("delivery", problems.length === 0, problems.length ? `The report differs from step one: ${problems.join(" ")}` : "The report is the one step one binds, and holds everything step one showed, section by section.");
   }
   return { checks, notChecked, report, envelope };
 }
