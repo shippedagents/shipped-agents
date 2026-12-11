@@ -8,6 +8,22 @@ import { fallbackSummary, maskerFor, renderRun, summaryWords, RUN_REPORT_FORMAT,
 
 type Lines = readonly (Step | Line)[];
 
+/**
+ * Whether a finding's own words mark it as a guess: its title opens with "Guess", or a sentence of its text says it is
+ * a guess. Words in quotes or code are someone else's and mark nothing. The words are the mark: the `guess` field
+ * follows them.
+ */
+export function markedAsGuess(f: Pick<Finding, "title" | "text">): boolean {
+  const own = (text: string) => text.replace(/`[^`]*`/g, " ").replace(/"[^"\n]*"|“[^”\n]*”/g, " ");
+  if (/^\W*guess\b/i.test(own(f.title))) return true;
+  return own(f.text)
+    .split(/(?<=[.!?])\s+/)
+    .some((s) => /^\W*guess\b|\ba guess\b/i.test(s) && !/\bnot (?:just |only )?a guess\b/i.test(s));
+}
+
+/** A finding with its `guess` field set from its own words, as the desk takes and records it. */
+export const withGuessMark = <F extends Finding>(f: F): F => (f.guess || !markedAsGuess(f) ? f : { ...f, guess: true });
+
 /** What the agent gives when it delivers a run's report: everything else the desk writes from the record. */
 export interface RunDelivery {
   result: { reached: "yes" | "partly" | "no"; requests: number[] };
@@ -96,7 +112,7 @@ export function runReportOf({ lines, delivery, payments, sentBack, unbacked, tim
   const exchanges = exchangesOf(lines);
   const byRequest = new Map(exchanges.flatMap((x) => (x.request === null ? [] : [[x.request, x] as const])));
   const last = exchanges.findLast((x) => x.request !== null)?.request ?? null;
-  const { run } = delivery;
+  const run = { ...delivery.run, findings: delivery.run.findings.map(withGuessMark) };
   const mask = maskerFor(lines);
   // A finding explains a stop only where the stop is the product's; one at a stop of the run's own stays a finding.
   const explaining = new Set(run.stops.flatMap((s) => (s.finding === undefined || runsOwn(whyOf(byRequest.get(s.request), last, timeUp)) ? [] : [s.finding - 1])));
