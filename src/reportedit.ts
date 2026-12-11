@@ -13,13 +13,13 @@ import { exchangesOf } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import type { MessagesApi } from "./model.ts";
 import { chargedAt, usageOf, type TurnUsage } from "./prices.ts";
-import { holdToRecord, saidAgain, type Problem, type SaidAgain } from "./runcheck.ts";
+import { holdToRecord, saidAgain, sentencesOf, type Problem, type SaidAgain } from "./runcheck.ts";
 import type { RunDelivery } from "./runpart.ts";
 import { maskerFor, requestList, type ReportEdit } from "./runreport.ts";
 
 type Lines = readonly (Step | Line)[];
 
-export const EDITOR = `You edit a report about a product before it goes to the product's team. Its facts have been checked against the record of the run, and you change how it reads. The one exception: where a part gives a request's payment terms a network, price or scheme that the desk's part does not list for that request, take out the words that claim it. The team has never heard of the sender: after one reading they should know what was tried, what happened and where it stopped.
+export const EDITOR = `You edit a report about a product before it goes to the product's team. Its facts have been checked against the record of the run, and you change how it reads. The team has never heard of the sender: after one reading they should know what was tried, what happened and where it stopped.
 
 What you may change: the summary, and the text of each finding. Each finding's title, the requests it rests on and the passages it quotes stay as they are, and so does the desk's part of the report, which you are given only so you know the result.
 
@@ -33,6 +33,7 @@ Make it read plainly:
 
 How you may change it:
 - Delete words and sentences, and put a part's sentences in another order, as you need. Delete a whole clause, never part of one: what is left may not say anything the delivered text did not.
+- Never delete a word between "only", "every", "all", "no", "none" or "just" and the end of its clause, nor that word itself while keeping its clause: either changes what the clause claims. Delete the whole clause, or keep it as it is.
 - Replace words only to take out a claim the record does not show or a sentence about the sender, and then only with words that part already has or the desk's part shows. Otherwise keep each sentence's own words.
 - One more replacement: where a reader cannot place an "it", "they" or "this", or a sentence has no subject, you may put in a noun phrase copied word for word from the same part, its title or its text. "If it takes the first offer" may become "If the client takes the first offer" only when that part says "the client". Never a noun phrase the part does not have.
 - Add nothing: no fact, number, name, quote, page, endpoint, price, cause or claim that the same part does not already give. Every number, name, quoted passage and code span you keep is copied exactly from that part.
@@ -138,6 +139,55 @@ export function broughtIn(before: string, after: string, record: Set<string>): s
   return [...facts.map((t) => `the fact ${JSON.stringify(t)}`), ...words.map((w) => `the word "${w}"`)];
 }
 
+/** Words that set how far a clause's claim reaches: cutting into what follows one, or the word alone, changes the claim. */
+const QUANTIFIERS = new Set(["only", "every", "all", "no", "none", "just"]);
+const tokens = (text: string) => text.match(/[\w$.'/-]+|[,;:.!?]/g)?.map((t) => (/^[,;:.!?]$/.test(t) ? t : t.toLowerCase().replace(/[.]+$/, ""))) ?? [];
+/** The words of `a` that `b` keeps in order, by a longest common subsequence: true where kept. */
+function kept(a: string[], b: string[]): boolean[] {
+  const n = a.length;
+  const m = b.length;
+  const lcs = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i -= 1) for (let j = m - 1; j >= 0; j -= 1) lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+  const out = new Array<boolean>(n).fill(false);
+  for (let i = 0, j = 0; i < n && j < m; ) {
+    if (a[i] === b[j]) {
+      out[i] = true;
+      i += 1;
+      j += 1;
+    } else if (lcs[i + 1]![j]! >= lcs[i]![j + 1]!) i += 1;
+    else j += 1;
+  }
+  return out;
+}
+
+/**
+ * Where an edit cut into a clause that "only", "every", "all", "no", "none" or "just" governs: a word deleted between
+ * the quantifier and the end of its clause, or the quantifier deleted while its clause stays. Each delivered sentence is
+ * held to the edited sentence that keeps most of its words, so sentences may move; a sentence or clause deleted whole is
+ * no cut.
+ */
+export function quantifiedCuts(before: string, after: string): string[] {
+  const edited = sentencesOf(after).map(tokens);
+  return sentencesOf(before).flatMap((sentence) => {
+    const words = tokens(sentence);
+    if (!words.some((w) => QUANTIFIERS.has(w))) return [];
+    const best = edited.map((e) => kept(words, e)).sort((x, y) => y.filter(Boolean).length - x.filter(Boolean).length)[0];
+    // A sentence no edited sentence keeps half of was deleted whole.
+    if (!best || best.filter(Boolean).length * 2 < words.length) return [];
+    const cuts: string[] = [];
+    let start = 0;
+    for (let i = 0; i <= words.length; i += 1) {
+      if (i < words.length && !/^[,;:.!?]$/.test(words[i]!)) continue;
+      const clause = words.slice(start, i).map((w, k) => ({ w, keep: best[start + k]! }));
+      const q = clause.findIndex((c) => QUANTIFIERS.has(c.w));
+      // A clause stays when a word of its own, not a function word, stays.
+      if (q >= 0 && clause.some((c) => c.keep && !FUNCTION.has(c.w)) && clause.slice(q).some((c) => !c.keep)) cuts.push(`"${clause.slice(q).map((c) => c.w).join(" ")}" lost ${clause.slice(q).filter((c) => !c.keep).map((c) => `"${c.w}"`).join(", ")}`);
+      start = i + 1;
+    }
+    return cuts;
+  });
+}
+
 const key = (p: Problem) => `${p.rule} ${p.part}: ${p.text}`;
 
 /**
@@ -172,6 +222,8 @@ export async function editReport({ delivery, lines, model, call }: { delivery: {
     if (numbers !== before.findings.map((_, i) => i + 1).join(",")) return held ?? notKept(after, `The edit gave back findings ${numbers || "none"}, not each of the report's.`, tries);
     const brought = [...(own ? broughtIn(before.summary, after.summary, record).map((b) => `the summary, ${b}`) : []), ...before.findings.flatMap((t, i) => broughtIn(`${masked.run.findings[i]!.title}\n${t}`, after!.findings[i]!, record).map((b) => `finding ${i + 1}, ${b}`))];
     if (brought.length) return held ?? notKept(after, `The edit brought in what neither the report nor its record has: ${brought.join("; ")}.`, tries);
+    const narrowed = [...(own ? quantifiedCuts(before.summary, after.summary).map((c) => `the summary, ${c}`) : []), ...before.findings.flatMap((t, i) => quantifiedCuts(t, after!.findings[i]!).map((c) => `finding ${i + 1}, ${c}`))];
+    if (narrowed.length) return held ?? notKept(after, `The edit cut into a clause a word like "only" governs: ${narrowed.join("; ")}.`, tries);
     const run = { ...delivery.run, findings: delivery.run.findings.map((f, i) => ({ ...f, text: after!.findings[i]! })) };
     const result = { summary: after.summary, run };
     const found = holdToRecord(result, lines).filter((p) => !delivered.has(key(p)));
