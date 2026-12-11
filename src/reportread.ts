@@ -368,7 +368,13 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
     const quoted = `"${s.statement.trim().slice(0, 200)}"`;
     const k = findingOf(part);
     const finding = Number.isNaN(k) ? undefined : run.findings[k - 1];
-    const verdict = s.verdict;
+    // A statement left unchecked because it rests on an answer the record shows only in part is about what the record
+    // does not show: unsupported, as not found.
+    const cut = (n: number | null) => {
+      const x = n === null ? undefined : byRequest.get(n);
+      return x !== undefined && (x.truncated || [...answerText(x)].length > ANSWER_CHARS);
+    };
+    const verdict = s.verdict === "not_checked" && (cut(s.request) || (s.request === null && (finding?.requests ?? []).some(cut))) ? "not_found" : s.verdict;
     const hidden = verdict === "found" && s.request !== null && !seen(byRequest.get(s.request), s.passage) && hiddenOnly(byRequest.get(s.request), s.passage) && aboutThePage(`${s.statement} ${s.sentence}`);
     if (verdict === "found" && s.request !== null && !seen(byRequest.get(s.request), s.passage) && !hidden) unverified += 1;
     if ((verdict === "found" && !hidden) || verdict === "not_checked") continue;

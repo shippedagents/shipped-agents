@@ -285,4 +285,8 @@ test("a cut answer's line gives its size and what the record holds; past the cut
   assert.doesNotMatch(text, /for "passes"/, "a term the record does not hold at all has no excerpt");
   assert.ok((text.match(/\[excerpt at/g) ?? []).length <= EXCERPTS.perAnswer);
   assert.match(READER, /A statement about what an answer holds past the part the record shows [^]* is not_found unless one of the excerpts below that answer shows it/);
+  const past = said({ part: "finding 1", verdict: "not_checked", request: 1, passage: null, statement: "The answer is cut off partway through the reports entries.", sentence: 'It is 119,374 characters and lists "Cardano files" and "passes".' });
+  assert.deepEqual(problemsOf(reading({ statements: [past] }), catalog, report).problems.map((p) => p.rule), ["RN"], "unchecked for resting on a cut answer: unsupported, left out like any other");
+  const whole = request("https://www.blockchainiq.co/api/x402/v1", true, { request: 1, status: 200, contentType: "application/json", body: '{"resources":[]}', truncated: false });
+  assert.deepEqual(problemsOf(reading({ statements: [past] }), whole, report).problems, [], "an answer held whole: not checked stays not checked");
 });
