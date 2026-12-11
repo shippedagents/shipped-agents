@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { concat, createTestClient, encodeAbiParameters, http, keccak256, numberToHex, pad, stringToBytes, toEventSelector, toHex, zeroHash, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
+import { concat, createTestClient, encodeAbiParameters, http, keccak256, numberToHex, pad, size, stringToBytes, toEventSelector, toFunctionSelector, toHex, zeroHash, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical, DEEDS } from "@shippedcalls/sdk";
 import { USDG } from "../src/chain.ts";
@@ -20,10 +20,15 @@ import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 /**
  * Runtime code for the address of Shipped's job registry that only emits
  * `EvidencePosted(deedId, msg.sender, uri, contentHash)`: the calldata is the job id, then the ABI-encoded uri and
- * hash. Enough for the client to find a job's evidence on chain.
+ * hash, or an ABI postEvidence call. Enough for the client to find a job's evidence on chain.
  */
-const evidenceEmitter = (): Hex =>
-  concat(["0x336000357f", toEventSelector("EvidencePosted(uint256,address,string,bytes32)"), "0x602036038060206000376000a300"]);
+const evidenceEmitter = (): Hex => {
+  const event = toEventSelector("EvidencePosted(uint256,address,string,bytes32)");
+  const plain = concat(["0x336000357f", event, "0x602036038060206000376000a300"]);
+  const call = concat(["0x336004357f", event, "0x6024360380602460003760406000526000a300"]);
+  const dispatch = concat(["0x60003560e01c63", toFunctionSelector("postEvidence(uint256,string,bytes32)"), "0x1460", numberToHex(15 + size(plain), { size: 1 }), "0x57"]);
+  return concat([dispatch, plain, "0x5b", call]);
+};
 
 export type Payment = Deliverable["payments"][number];
 

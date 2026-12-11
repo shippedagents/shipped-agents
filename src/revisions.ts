@@ -52,6 +52,7 @@ export interface RevisionRow {
   step_one: string | null;
   /** The step one this revision's replaced once its evidence landed, kept so every evidence address still serves its bytes. */
   replaced: string | null;
+  /** The signed evidence transaction, saved before broadcast and retained until its outcome is known. */
   evidence_tx: string | null;
   /** Why the revision ended without a new delivery. */
   why: string | null;

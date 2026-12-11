@@ -71,6 +71,7 @@ const STANDS = "The delivery before it stands, and the reviewer can still accept
 const RULED_FIRST = "The job was ruled on before the agent delivered again, so the ruling is on the delivery before it.";
 const PAST_DEADLINE = "The job's deadline passed before the agent's new delivery was on the job, so the delivery before it stands.";
 const NO_BUDGET = `The agent had used its model budget for this job, so it could not work on the note. ${STANDS}`;
+const RELEASE_HELD = "The accepted delivery could not be matched to the confirmed record on chain. The report stays sealed while the desk checks it.";
 
 /** Why a report was not read: the desk does not read reports (SA_REPORT_READING is 0). */
 const NOT_READING = "this desk does not read reports";
@@ -1425,7 +1426,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   /**
    * What follows a stored report: the evidence on the job, the desk's hook, and for a job the settlement. The release
    * and the settlement never wait on the evidence: a reviewer may accept a job whose evidence has not landed, and its
-   * report is released all the same. Evidence that failed is posted again on a later pass while the job is open; the
+   * first report is released all the same. A revised report must match finalized evidence. Evidence that failed is
+   * posted again on a later pass while the job is open; the
    * registry refuses evidence on a settled job.
    */
   async function afterDelivery(task: TaskRow, agent: Agent) {
@@ -1541,20 +1543,39 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * Posts a revised delivery's step one on the job at an address of its own, then puts it in force: the report, the
    * deliverable and step one the parties read are the new ones from then on. The chain decides which delivery is in
    * force. Evidence already there, from a try before a restart, is not posted again; a job ruled on first refuses it, and
-   * the delivery before it stands. Nothing is posted past the deadline.
+   * the delivery before it stands. Sends start before the deadline; a signed send stays under way until reconciled.
    */
   async function post(task: TaskRow, agent: Agent, rev: RevisionRow) {
     const hash = keccak256(stringToBytes(rev.step_one!));
     let tx = await landed(task, agent, hash, rev.delivered_at!);
+    if (!tx && rev.evidence_tx) {
+      const receipt = await chains.reads.getTransactionReceipt({ hash: rev.evidence_tx as Hash });
+      if (receipt.status === "success") {
+        tx = await landed(task, agent, hash, rev.delivered_at!);
+        if (!tx) throw new Error("The revision's receipt is mined, but its evidence could not be read yet.");
+      } else {
+        revisions.set(task.id, rev.n, { evidence_tx: null });
+      }
+    }
     if (!tx) {
       const job = await agent.shipped.jobs.get(task.job_id!);
-      if (job.state !== "in_progress") return lapse(task, rev, job.state === "in_review" || job.state === "refundable" ? PAST_DEADLINE : RULED_FIRST);
-      try {
-        tx = (await sends("evidence", task, () => agent.shipped.jobs.evidence(task.job_id!, `${config.publicUrl}/v1/tasks/${task.id}/deliveries/${rev.n + 1}`, hash))).tx.hash as Hash;
-      } catch (error) {
-        const after = await agent.shipped.jobs.get(task.job_id!).catch(() => null);
-        if (after && after.state !== "in_progress") return lapse(task, rev, RULED_FIRST);
-        throw error;
+      if (job.state !== "in_progress") {
+        tx = await landed(task, agent, hash, rev.delivered_at!);
+        if (!tx) return lapse(task, rev, job.state === "in_review" || job.state === "refundable" ? PAST_DEADLINE : RULED_FIRST);
+      } else {
+        const uri = `${config.publicUrl}/v1/tasks/${task.id}/deliveries/${rev.n + 1}`;
+        const data = encodeFunctionData({ abi: deedsAbi, functionName: "postEvidence", args: [BigInt(task.job_id!), uri, hash] });
+        const onSigned = (signed: Hash) => revisions.set(task.id, rev.n, { evidence_tx: signed });
+        try {
+          const receipt = await sends("evidence", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: DEEDS, data }, onSigned), { onSigned }));
+          tx = receipt.transactionHash;
+        } catch (error) {
+          tx = await landed(task, agent, hash, rev.delivered_at!);
+          if (!tx) {
+            if (error instanceof SendError && (error.code === "rejected" || error.code === "reverted")) revisions.set(task.id, rev.n, { evidence_tx: null });
+            throw error;
+          }
+        }
       }
     }
     store.tx(() => {
@@ -1568,21 +1589,25 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   /** The transaction that posted `hash` as the agent's evidence on the task's job since `since`, or null. */
   async function landed(task: TaskRow, agent: Agent, hash: Hash, since: number): Promise<Hash | null> {
     const head = await chains.reads.getBlockNumber({ cacheTime: 0 });
+    return (await evidenceSince(task, agent, since, head)).find((e) => e.hash === hash)?.tx ?? null;
+  }
+
+  async function evidenceSince(task: TaskRow, agent: Agent, since: number, head: bigint) {
     const from = await blockAt(chains.reads, BigInt(since - CLOCK_MARGIN), head);
+    const found: { hash: Hash; uri: string; tx: Hash }[] = [];
     for (let start = from; start <= head; start += LOG_SPAN) {
       const end = start + LOG_SPAN - 1n < head ? start + LOG_SPAN - 1n : head;
-      const logs = await chains.reads.getLogs({ address: DEEDS, event: EVIDENCE_POSTED, args: { deedId: BigInt(task.job_id!), by: agent.account.address }, fromBlock: start, toBlock: end });
-      const found = logs.find((l) => l.args.contentHash === hash);
-      if (found) return found.transactionHash;
+      const logs = await chains.reads.getLogs({ address: DEEDS, event: EVIDENCE_POSTED, args: { deedId: BigInt(task.job_id!), by: agent.account.address }, fromBlock: start, toBlock: end, strict: true });
+      found.push(...logs.map((l) => ({ hash: l.args.contentHash, uri: l.args.uri, tx: l.transactionHash })));
     }
-    return null;
+    return found;
   }
 
   /**
    * Releases a job's sealed report once its acceptance is RELEASE_DEPTH blocks below the head. Read there and not at
    * the head, so an acceptance a reorg takes back has released nothing. Until then a later pass asks again.
    */
-  async function release(task: TaskRow) {
+  async function release(task: TaskRow, agent: Agent) {
     if (task.released_at !== null || !task.job_id) return;
     const head = await chains.reads.getBlockNumber({ cacheTime: 0 });
     if (head < RELEASE_DEPTH) return;
@@ -1591,7 +1616,20 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (error instanceof BaseError && error.walk((e) => e instanceof ContractFunctionRevertedError)) return null;
       throw error;
     });
-    if (deed?.status === SETTLED && deed.remainderBps === ACCEPTED_BPS) store.tasks.update(task.id, { released_at: now() });
+    if (deed?.status !== SETTLED || deed.remainderBps !== ACCEPTED_BPS) return;
+    const notes = revisions.list(task.id);
+    if (notes.length) {
+      const delivery = (notes.findLast((r) => r.state === "delivered")?.n ?? 0) + 1;
+      const latest = (await evidenceSince(task, agent, task.created_at, head - RELEASE_DEPTH)).at(-1);
+      if (!task.delivery || latest?.hash !== keccak256(stringToBytes(task.delivery)) || latest.uri !== `${config.publicUrl}/v1/tasks/${task.id}/deliveries/${delivery}`) {
+        if (task.notice !== RELEASE_HELD) {
+          store.tasks.update(task.id, { notice: RELEASE_HELD });
+          log(`task ${task.id}: release held: finalized evidence does not name delivery ${delivery}`, "error");
+        }
+        return;
+      }
+    }
+    store.tasks.update(task.id, { released_at: now(), ...(task.notice === RELEASE_HELD ? { notice: null } : {}) });
   }
 
   /** What a seat message asked and what came of it goes into the seat's memory for its next run. */
@@ -1756,7 +1794,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // The chain shows the work accepted: a report held until then is released once the acceptance is deep enough, before
     // the money is collected and swept where it already is, so its client waits on the chain alone. Not deep yet, the
     // money goes on and a later pass releases it. A restart before this line meets the same chain on the next pass.
-    if (job.state === "paid" && task.released_at === null) await release(task).catch((error: Error) => log(`task ${task.id}: release not read: ${error.message.slice(0, 160)}`, "warn"));
+    if (job.state === "paid" && task.released_at === null) await release(task, agent).catch((error: Error) => log(`task ${task.id}: release not read: ${error.message.slice(0, 160)}`, "warn"));
     const book = books(agent.id);
     const scope = `task:${task.id}`;
     const terms = termsOf(task);

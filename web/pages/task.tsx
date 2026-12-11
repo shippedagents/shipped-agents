@@ -46,7 +46,7 @@ export function useTerms(task: TaskView | null): Shown | null {
     if (local) return setTerms(local);
     if (!task.envelope) return;
     let stop = false;
-    fetch(`${origin}/v1/tasks/${task.id}/envelope`)
+    fetch(`${origin}/v1/tasks/${task.id}/envelope`, { cache: "no-cache" })
       .then((r) => (r.ok ? r.json() : null))
       .then(async (envelope: { termsHash?: string } | null) => {
         if (!envelope?.termsHash) return null;

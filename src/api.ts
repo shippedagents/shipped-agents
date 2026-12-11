@@ -709,7 +709,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       envelope = sealed ? envelopeOf(task.report, false, SEALED_SUMMARY) : envelopeOf(task.report, !privateHire(desk.termsOf(task)));
       store.tasks.update(task.id, { envelope });
     }
-    return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });
+    return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": revisable(desk.termsOf(task)) ? "no-cache" : "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });
   });
 
   app.post("/v1/seats/:agentId/topups/:id/pay", async (c) => {

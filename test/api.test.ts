@@ -323,11 +323,19 @@ test("the envelope route serves the same bytes every time, and keeps them", asyn
   d.store.tasks.update(id, { state: "working" });
   const report = JSON.stringify({ deliverable: { taskId: id, product: "job", agentId: poolId, agentWallet: "0x", client: "0x", engagementId: null, jobId: null, termsHash: "0x", summary: "s", deliveredAt: 1, ledgerHead: `0x${"00".repeat(32)}` }, deliverableHash: `0x${"11".repeat(32)}`, transcript: [{ hash: `0x${"22".repeat(32)}` }], attestation: { type: "dev", quote: null, attestation: null, reportData: `0x${"33".repeat(32)}` } });
   d.store.tasks.update(id, { state: "delivered", report });
-  const a = await (await d.request(`/v1/tasks/${id}/envelope`)).text();
+  const first = await d.request(`/v1/tasks/${id}/envelope`);
+  assert.equal(first.headers.get("cache-control"), "no-cache");
+  const a = await first.text();
   const b = await (await d.request(`/v1/tasks/${id}/envelope`)).text();
   assert.equal(a, b);
   assert.equal(JSON.parse(a).reportHash, keccak256(stringToBytes(report)));
   assert.equal(d.store.tasks.get(id)!.envelope, a, "what was served is what is kept");
+  const revised = report.replace('"deliveredAt":1', '"deliveredAt":2');
+  d.store.tasks.update(id, { report: revised, envelope: null });
+  const next = await d.request(`/v1/tasks/${id}/envelope`, { headers: { "if-none-match": first.headers.get("etag")! } });
+  assert.equal(next.status, 200);
+  assert.notEqual(next.headers.get("etag"), first.headers.get("etag"));
+  assert.equal(JSON.parse(await next.text()).reportHash, keccak256(stringToBytes(revised)));
 });
 
 test("a delivered job its reviewer left past the window is refunded to the client by the agent", async () => {

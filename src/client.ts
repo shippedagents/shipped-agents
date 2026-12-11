@@ -861,7 +861,7 @@ export function createClient(options: ClientOptions = {}) {
     const task = await getTask(taskId);
     if (!task.report) throw new ShippedError("not_delivered", `Task ${taskId} has no report yet: ${describeState(task)} Follow it until it is delivered (waitFor, or status --wait in the CLI).`);
     if (task.sealed) throw await sealedError(task);
-    const envelopeRaw = (await api.send("GET", `/v1/tasks/${taskId}/envelope`)).text;
+    const envelopeRaw = (await api.send("GET", `/v1/tasks/${taskId}/envelope`, { cache: "no-cache" })).text;
     const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
     const raw = (await api.send("GET", `/v1/tasks/${taskId}/report`, { headers: proof })).text;
     const deliveryRaw = task.delivery ? (await api.send("GET", `/v1/tasks/${taskId}/delivery`, { headers: proof })).text : null;

@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { concat, encodeAbiParameters, keccak256, numberToHex, pad, stringToBytes, type Hash, type Hex, type PrivateKeyAccount } from "viem";
+import { concat, encodeAbiParameters, keccak256, numberToHex, pad, parseAbiItem, stringToBytes, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { CallsError, DEEDS } from "@shippedcalls/sdk";
@@ -20,6 +20,8 @@ before(async () => {
   h = await hireWorld();
 });
 after(() => h.stop());
+
+const postedJobs = new Map<string, { posted: { uri: string; hash: Hash; tx: Hash }[] }>();
 
 const NOTE = "Give the source for each seller's monthly volume, and drop the two sellers on testnets.";
 const deliver = (body: string) => ({ tool: "deliver", input: { summary: "Listed the five largest x402 sellers with sources.", body, stuck: [] } });
@@ -72,13 +74,25 @@ async function hiredJob() {
       return { id, tx: { hash: tx } };
     },
   });
+  postedJobs.set(h.store.tasks.get(taskId)!.job_id!, job);
   h.store.tasks.update(taskId, { state: "working" });
   return { buyer, reviewer, taskId, deadline, job };
 }
 
 const agent = () => ({ id: BigInt(h.agentId), row: h.store.agents.get(h.agentId)!, account: h.agent, shipped: { jobs: h.jobs.get(h.agentId) } }) as unknown as Agent;
-const workerWith = (driver: ReturnType<typeof model>["driver"]) =>
-  createWorker({ config: h.config, chains: h.chains, store: h.store, pool: { get: () => agent(), all: () => [agent()] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
+const workerWith = (driver: ReturnType<typeof model>["driver"]) => {
+  const worker = createWorker({ config: h.config, chains: h.chains, store: h.store, pool: { get: () => agent(), all: () => [agent()] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
+  return {
+    ...worker,
+    async tick() {
+      await worker.tick();
+      for (const [id, job] of postedJobs) {
+        const events = await h.chains.reads.getLogs({ address: DEEDS, event: parseAbiItem("event EvidencePosted(uint256 indexed deedId, address indexed by, string uri, bytes32 contentHash)"), args: { deedId: BigInt(id) }, fromBlock: 0n, toBlock: "latest" });
+        job.posted.splice(0, job.posted.length, ...events.map((e) => ({ uri: e.args.uri!, hash: e.args.contentHash!, tx: e.transactionHash })));
+      }
+    },
+  };
+};
 const clientFor = (wallet: PrivateKeyAccount) => createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet, fetch: h.fetcher(), maxWait: 1 });
 
 /** A note as the desk takes it, signed by `by` as revision `n`, sent without the library's checks. */
