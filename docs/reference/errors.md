@@ -129,7 +129,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
-| `bad_request` | The body is not JSON. (and 23 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
+| `bad_request` | The body is not JSON. (and 24 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `POST /v1/ops/featured`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `bad_schedule` | List each time once. | `/v1/seats` |
 | `bad_seat` | The seat's … folder is a link or a file. (and 2 more) | `/v1/seats/{agentId}/secrets` |
 | `bad_time_zone` | … is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York. | `/v1/seats` |
@@ -194,7 +194,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `no_seat` | This wallet does not hold that seat, so it cannot renew it. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
 | `no_workrooms` | This desk runs no workrooms, so it takes no files. | `/v1/quotes/{quoteId}/inputs` on a desk that offers no workroom |
 | `not_delivered` | The report is not ready yet. Follow the task until it is delivered. (and 1 more) | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery` |
-| `not_found` | Not found. (and 22 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/tasks`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
+| `not_found` | Not found. (and 22 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/ops/featured`; `/v1/tasks`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `not_in_terms` | This quote's terms name no file called …. Upload each file under the name you gave it in the quote request. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `not_listed` | Nothing is listed in the catalog as …. (and 1 more) | `/v1/seats/{agentId}/skills` |
 | `unknown_bundle` | No bundle has that id. Ask for one first. | `/v1/bundles/{bundleId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -229,6 +229,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_empty` | This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory. | `POST /v1/ops/restore` on a running desk |
 | `not_enough_seats` | This desk has … free now, so a bundle takes at most …. Nothing was quoted. Ask for fewer, or again later. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `not_featurable` | Varies. | `POST /v1/ops/featured` |
 | `not_held` | The payment is …; only money still in the till can be refunded. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_in_terms` | The quote names no skill of your own with these files: its terms list each by its name and its files' hash. Nothing was staged. Check the folder against the one you named when you asked for the quote, or ask for a new quote that lists it. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `not_lower` | Your seats together are capped at …, and a cap here only goes lower. Raise it with a top-up on one of your seats, or in the terms of your next seat or renewal. Nothing was changed. (and 1 more) | `/v1/seats/{agentId}/topups` |
@@ -324,7 +325,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | Wallet rotation is not available on this desk. (and 6 more) | `/v1/ops` |
+| `unavailable` | Wallet rotation is not available on this desk. (and 7 more) | `/v1/ops` |
 
 ### 507
 

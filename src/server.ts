@@ -15,6 +15,7 @@ import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
 import { openEnclave, type Enclave } from "./enclave.ts";
+import { openFeatured, readerCheck } from "./featured.ts";
 import { fundingNeeds } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
 import { keystore, type Keystore } from "./keystore.ts";
@@ -342,6 +343,8 @@ export async function boot(config: Config, options: BootOptions) {
   const chainState = { notice: null as string | null };
   const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null };
   const views = options.views(booted);
+  // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
+  const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl }) });
   const app = createApi({
     files,
     config,
@@ -371,7 +374,9 @@ export async function boot(config: Config, options: BootOptions) {
     log,
     work,
     chainNotice: () => chainState.notice,
+    featured,
   });
+  if (featured.state()) void featured.refresh();
   return { ...booted, views, app, ready, log, cards };
 }
 

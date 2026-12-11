@@ -286,6 +286,29 @@ export const rosterSchema = z.strictObject({
   ),
 });
 
+/** The report the desk features, as /v1/featured serves it while the report stands as an example. */
+export const featuredSchema = z.strictObject({
+  taskId: text,
+  product: z.enum(["job", "run"]),
+  agentId: text,
+  jobId: nullable(text).describe("The job on Shipped's job registry. Null for a run."),
+  title: text.describe("The title the client gave the work."),
+  brief: text.describe("The brief, as the agent received it."),
+  docsUrl: nullable(text).describe("A run's docs address. Null for a job."),
+  heading: text.describe("The report's heading."),
+  summary: text.describe("The agent's one-line summary of what it delivered."),
+  deliveredAt: at,
+  price: units.describe("What the client paid, in USDG base units."),
+  spent: z
+    .array(z.strictObject({ chainId: z.number().int(), asset: text, symbol: nullable(text), decimals: nullable(z.number().int()), amount: text.describe("In the asset's own smallest unit."), payments: z.number().int() }))
+    .describe("The agent's own settled payments for the work, summed per asset. Empty when it paid for nothing."),
+  report: text.describe("The report's page, which checks it in the browser."),
+  check: text.describe("The command that runs every check on it from a checkout of the repository."),
+  checkedAt: at.describe("When the desk last ran every check on it, as a reader would, and each one passed."),
+  checks: z.array(text).describe("The checks it passed."),
+});
+export type FeaturedView = z.infer<typeof featuredSchema>;
+
 /** A bundle as quoted: its total and every seat's quote, in the order their signatures are sent. */
 export const bundleQuoteSchema = z.strictObject({ bundleId: text, total: units, expiresAt: at, quotes: z.array(quoteViewSchema) });
 /** A bundle as its client follows it: each seat's quote, and its task once taken. */

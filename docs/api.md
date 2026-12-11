@@ -1711,6 +1711,18 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
+### `GET /v1/featured`
+
+The report this desk features as an example of finished work: a public job its reviewer accepted, or a public commissioned run, with what was asked, what came back, what it cost and where to check it. Served only while the report passes every check a reader makes with npm run cli -- report, which the desk runs again every few minutes through its own API; nothing is served in its place.
+
+Answers:
+
+- `200` The featured report. Fields: `taskId`, `product`, `agentId`, `jobId`, `title`, `brief`, `docsUrl`, `heading`, `summary`, `deliveredAt`, `price`, `spent`, `report`, `check`, `checkedAt`, `checks`.
+- `404` No report is featured, or the one named does not pass every check right now.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
 ### `GET /v1/agents/{agentId}/skills`
 
 An agent's skill record: what it loads now and every change, with hashes.
@@ -2321,6 +2333,74 @@ Signed: **operator**.
 Answers:
 
 - `200` The pause, or null, and the open alerts.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/featured`
+
+The report featured, since when, and the last run of the checks on it: shown or not, each check passed, failed or not made, and why it is not shown.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The featured report, or null.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/featured`
+
+Feature a report: taskId names a public job its reviewer accepted, or a public commissioned run, whose report is released. The checks run before the answer, which says how they went; /v1/featured serves it only while they pass.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The featured report and the first run of the checks on it.
+- `400` taskId is missing or is not a task id.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No task has that id.
+- `409` The task could never be featured: a seat's work, a private report, a sealed report or a job not accepted.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `DELETE /v1/ops/featured`
+
+Feature no report.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The report that was featured, or null.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.

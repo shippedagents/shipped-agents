@@ -226,3 +226,36 @@ test("a payment still open when the report was made is said as it stood: collect
     "A payment of 1000 to 0x00000000000000000000000000000000000000b1 was authorized and not yet signed when the report was made.",
   ]);
 });
+
+test("a job's evidence is looked for from its delivery to the first posting of the report's hash, however old the report", async () => {
+  const agentWallet = getAddress("0x00000000000000000000000000000000000000a1");
+  const deeds = getAddress("0x00000000000000000000000000000000000000de");
+  const raw = '{"report":"as served"}';
+  const expected = keccak256(stringToBytes(raw));
+  const START = 1_799_000_000;
+  const deliveredBlock = 500_000n;
+  const scan = (head: bigint, postings: [bigint, Hash][]) => {
+    const asked: [bigint, bigint][] = [];
+    const reads = {
+      getBlockNumber: async () => head,
+      getBlock: async ({ blockNumber }: { blockNumber: bigint }) => ({ timestamp: BigInt(START) + blockNumber * 2n }),
+      getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => {
+        asked.push([fromBlock, toBlock]);
+        return postings.filter(([at]) => at >= fromBlock && at <= toBlock).map(([, contentHash]) => ({ args: { deedId: 77n, by: agentWallet, uri: "x", contentHash } }));
+      },
+    } as unknown as PublicClient;
+    const report = { deliverable: { agentId: "12", agentWallet, client: task.client, engagementId: null, jobId: "77", termsHash: `0x${"aa".repeat(32)}`, payments: [], deliveredAt: START + Number(deliveredBlock) * 2 } } as unknown as Report;
+    return { asked, run: () => chainChecks(raw, "", report, "public", { reads, chainId: 4663, registry: getAddress("0x00000000000000000000000000000000000000e9"), deeds }) };
+  };
+
+  const old = scan(50_000_000n, [[deliveredBlock - 100n, `0x${"11".repeat(32)}`], [deliveredBlock + 40n, expected]]);
+  const fresh = await old.run();
+  assert.deepEqual(fresh.checks.map((c) => [c.name, c.ok]), [["evidence", true]], "interim evidence posted before the delivery does not count against it");
+  assert.equal(old.asked.length, 1, "one range read, a year of blocks after it unread");
+  assert.equal(old.asked[0]![0], deliveredBlock - 300n, "from ten minutes before the delivery");
+
+  const other = scan(deliveredBlock + 20_000n, [[deliveredBlock + 40n, `0x${"22".repeat(32)}`]]);
+  assert.deepEqual((await other.run()).checks.map((c) => [c.name, c.ok, c.detail]), [["evidence", false, "The evidence the agent posted on job 77 is not this report's hash."]]);
+  const none = scan(deliveredBlock + 20_000n, []);
+  assert.deepEqual((await none.run()).checks.map((c) => [c.name, c.ok, c.detail]), [["evidence", false, "The agent posted no evidence on job 77 since the delivery."]]);
+});

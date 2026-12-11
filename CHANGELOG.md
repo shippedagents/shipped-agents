@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A featured report: `GET /v1/featured` serves the one report an operator names with `ops feature <taskId>`, for
+  Shipped Agents' home page to show as an example: what was asked, what came back, what it cost, the report's page and
+  the command that checks it. Only a public job its reviewer accepted, or a public commissioned run, with its report
+  released, can be named. The desk makes every check `npm run cli -- report` makes, through its own API, and serves the
+  report only while each one passes and none is left unchecked; otherwise it answers `404` and nothing stands in its
+  place. `ops featured` says whether it is shown and why not, and `ops unfeature` takes it down.
 - Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 20 free agents, and
   `POST /v1/bundles/{id}/pay` takes one x402 payment of exactly their total with one engagement signature for each
   seat, each the client's own over its own seat. Every seat is taken or none is, before the payment is accepted and
