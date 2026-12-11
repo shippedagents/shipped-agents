@@ -98,6 +98,11 @@ export interface ToolContext {
    * and so are payments to a catalog product with a host on it.
    */
   ownHosts: readonly string[];
+  /**
+   * A commissioned run, whose brief is a first paid call: it pays an offer it can pay before it takes a call at no
+   * charge, which it takes only when no other offer can be paid. A job or a seat takes a call at no charge first.
+   */
+  preferPaid?: boolean;
   notes: Notebook;
   jobs: Pick<JobsClient, "get" | "evidence">;
   store: Store;
@@ -465,7 +470,9 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         const reads = readsFor(chainId);
         const balance = reads ? await reads.readContract({ address: rule.asset, abi: erc20Abi, functionName: "balanceOf", args: [walletOn(chainId).address] }).catch(() => null) : null;
         if (balance !== null && balance < value) short.set(offerKey(o), balance);
-        return { o, covered: balance === null ? 1 : balance >= value ? 0 : 2, price: value * 10n ** BigInt(36 - rule.decimals), home: chainId === home ? 0 : 1 };
+        // For a run, a call at no charge comes after any offer the wallet holds enough for, or may: before none it cannot.
+        const covered = ctx.preferPaid && value === 0n ? 1.5 : balance === null ? 1 : balance >= value ? 0 : 2;
+        return { o, covered, price: value * 10n ** BigInt(36 - rule.decimals), home: chainId === home ? 0 : 1 };
       }),
     );
     return scored.sort((a, b) => a.covered - b.covered || (a.price < b.price ? -1 : a.price > b.price ? 1 : 0) || a.home - b.home).map((s) => s.o);
@@ -547,7 +554,24 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     const paid = { amount: format(BigInt(bought.entry.amount), rule), chain: nameOf(bought.entry.chainId), to: bought.entry.to, mark: bought.entry.mark, status: status.status, tx: status.tx, detail: bought.detail, scheme: bought.taken?.scheme ?? null, asset: bought.entry.asset, units: String(bought.entry.amount), reason: bought.reason };
     // The 402 the payment answered, as the product sent it, so what a report says of it can be checked.
     const challenge = answer ? { required: bought.required ?? null, ...(await answerOf(answer)) } : null;
-    return { ...(await answerOf(bought.res!)), paid, refused: bought.refused, ...terms, ...(challenge ? { challenge } : {}) };
+    const unpaid = ctx.preferPaid && BigInt(bought.entry.amount) === 0n ? paidPassedOver(bought, opts, url.host, short) : null;
+    return { ...(await answerOf(bought.res!)), paid, refused: bought.refused, ...terms, ...(challenge ? { challenge } : {}), ...(unpaid ? { declined: unpaid } : {}) };
+  }
+
+  /**
+   * Why a run that took a call at no charge did not pay an offer: what its wallet held, or why the rules refused it.
+   * A run takes the call at no charge only then, so this is said beside it. Null when the 402 made no paid offer.
+   */
+  function paidPassedOver(bought: Awaited<ReturnType<typeof payFetch>>, opts: Paying, host: string, short: Map<string, bigint>): Declined | null {
+    const paid = bought.offers.filter((o) => /^[1-9]\d*$/.test(String(o.amount)));
+    const judged = paid.map((o) => ({ o, why: declineOf(opts, host)(o) }));
+    const held = judged.find((j) => j.why === null && short.has(offerKey(j.o)));
+    if (held) {
+      const rule = ruleFor(policy, chainOfOffer(held.o)!, getAddress(held.o.asset))!;
+      return { kind: "funds", amount: format(BigInt(held.o.amount), rule), chain: nameOf(chainOfOffer(held.o)!), held: format(short.get(offerKey(held.o))!, rule) };
+    }
+    const first = DECLINED_ORDER.map((kind) => judged.find((j) => j.why?.kind === kind)).find(Boolean);
+    return first ? { kind: first.why!.kind, ...offerAmount(first.o) } : null;
   }
 
   /** Why a 402 went unpaid when the wallet could have paid it: the key's refusal, or the reason that says most of the offers'. */

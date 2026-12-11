@@ -540,6 +540,20 @@ test("version 2 shows no stop where the run's paid call succeeded: the finding g
   assert.match(stopOf(body, 20), /answered 400, application\/json: `\{"error":"missing_symbol"\}`\. \*\*The API Reference pages/, "the request and its answer, then the finding's point");
 });
 
+test("a run that took a call at no charge because it could not pay the paid offers says why, beside the payment and in the desk's summary", () => {
+  const free = [
+    ...request("https://api.acme.example/v1/try", true, {
+      request: 1, status: 200, contentType: "application/json", body: '{"rows":3}', truncated: false, refused: null, asked: ["0 USDC on Base", "0.01 USDC on Base"],
+      paid: { amount: "0 USDC", chain: "Base", to: PAYEE, mark: "commissioned", status: "settled", tx: null, detail: "", scheme: "exact", asset: offer({}).asset, units: "0", reason: null },
+      offers: [offer({ amount: "0 USDC", units: "0" }), offer({ amount: "0.01 USDC", units: "10000" })],
+      declined: { kind: "funds", amount: "0.01 USDC", chain: "Base", held: "0 USDC" },
+    }),
+  ];
+  const reached = { ...part({ result: { reached: "yes", requests: [1] }, findings: [], stops: [] }), ...V2 };
+  assert.match(entryOf(renderRun(free, [], reached).body, 1), /Signed a payment of 0 USDC to 0x[0-9a-fA-F]{40} by the exact scheme\.\n\s+- The paid offers were not tried: the run's wallet held no funds on Base\.\n/);
+  assert.equal(fallbackSummary(free, reached), "The call succeeded at no charge: `GET /v1/try` offered a free call on Base, the run took it, and it answered 200. The paid offers were not tried: the run's wallet held no funds on Base.");
+});
+
 test("a call at no charge the run took is said as one: in the summary, and beside the 402's other offers", () => {
   const free = [
     ...request("https://api.acme.example/v1/try", true, {
