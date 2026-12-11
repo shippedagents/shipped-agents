@@ -1,6 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
-import { createServer } from "node:net";
+import { connect, createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPublicClient, createWalletClient, http, keccak256, stringToBytes, type Abi, type Address, type Hash, type Hex, type PrivateKeyAccount, type PublicClient } from "viem";
@@ -37,6 +37,40 @@ export const freePort = () =>
       server.close(() => resolve(port));
     });
   });
+
+/** The ports a fork script takes from FORK_PORT: that one for the fork, the next for the desk, up to five after it. */
+export const FORK_PORTS = 6;
+
+const listening = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = connect(port, "127.0.0.1");
+    socket.once("connect", () => (socket.destroy(), resolve(true)));
+    socket.once("error", () => resolve(false));
+  });
+const held = (port: number) =>
+  new Promise<Server | null>((resolve) => {
+    const server = createServer();
+    server.once("error", () => resolve(null));
+    server.listen(port, "127.0.0.1", () => resolve(server));
+  });
+
+/**
+ * A FORK_PORT whose whole run of ports is free: none answers on 127.0.0.1, as the scripts' own check asks, and each can
+ * be listened on. All of them are held at once before any is let go. A port taken anywhere in the run moves the search
+ * to another first port.
+ */
+export async function freeForkPort(count = FORK_PORTS): Promise<number> {
+  for (let tries = 0; tries < 50; tries += 1) {
+    const first = await freePort();
+    if (first + count - 1 > 65_535) continue;
+    const ports = Array.from({ length: count }, (_, i) => first + i);
+    if ((await Promise.all(ports.map(listening))).some(Boolean)) continue;
+    const servers = await Promise.all(ports.map(held));
+    await Promise.all(servers.map((s) => s && new Promise<void>((done) => s.close(() => done()))));
+    if (servers.every(Boolean)) return first;
+  }
+  throw new Error(`No run of ${count} free ports was found.`);
+}
 
 function mockIdentity(): { abi: Abi; bytecode: Hex } {
   const contracts = join(import.meta.dirname, "..", "contracts");
