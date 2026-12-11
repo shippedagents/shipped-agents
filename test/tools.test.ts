@@ -67,6 +67,91 @@ test("offers are chosen by the policy, cheapest first; other networks, schemes a
   assert.equal(none.seen.length, 0);
 });
 
+test("a 402 that offers a call at no charge is paid with an EIP-3009 authorization of zero to its payee, recorded as a payment of nothing, even from an empty wallet", async () => {
+  const shop = mockSeller([offer({ amount: "900000" }), offer({ amount: "0" })]);
+  const { call, book, ctx } = context({}, { seller: shop });
+  const read = ctx.reads.readContract.bind(ctx.reads);
+  ctx.reads.readContract = (async (args: { functionName: string }) => (args.functionName === "balanceOf" ? 0n : read(args as never))) as never;
+  const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "The free trial", skill: "acme-data" });
+  assert.equal(result.ok, true, JSON.stringify(result.output));
+  const out = output(result) as { status: number; paid: { amount: string; status: string } };
+  assert.deepEqual([out.status, out.paid.amount, out.paid.status], [200, "0 USDG", "settled"]);
+  assert.equal(shop.seen.length, 1);
+  assert.equal(shop.seen[0]!.authorization.value, "0");
+  assert.equal(shop.seen[0]!.authorization.to.toLowerCase(), seller.toLowerCase());
+  const [entry] = book.payments();
+  assert.deepEqual([String(entry!.amount), entry!.status, entry!.mark], ["0", "settled", "earned"]);
+  assert.ok(!("zero" in entry!), "the ledger records the amount, nothing more");
+});
+
+test("a funded wallet takes a call at no charge before a paid offer; once the host answers it with 402, its zeros are refused and the paid offer is taken", async () => {
+  const shop = mockSeller([offer({ amount: "900000" }), offer({ amount: "0" })], undefined, (seen) => {
+    if (seen.authorization.value === "0") return new Response(JSON.stringify({ error: "trial_used" }), { status: 402, headers: { "content-type": "application/json" } });
+    settleOnChain(4663, `0x${"ab".repeat(32)}`, seen);
+    return new Response(JSON.stringify({ rows: 3 }), { status: 200, headers: { "content-type": "application/json", "PAYMENT-RESPONSE": encodePaymentResponseHeader({ success: true, transaction: `0x${"ab".repeat(32)}`, network: "eip155:4663", payer: "0x0" } as never) } });
+  });
+  const { call } = context({}, { seller: shop });
+  const first = await call("http_request", { url: "https://api.acme.test/rows", purpose: "The free trial", skill: "acme-data" });
+  assert.equal(shop.seen[0]!.authorization.value, "0", "the call at no charge comes first, though the wallet could pay");
+  assert.equal((output(first) as { status: number }).status, 402);
+  const second = await call("http_request", { url: "https://api.acme.test/rows", purpose: "The paid call", skill: "acme-data" });
+  assert.equal(shop.seen.length, 2);
+  assert.equal(shop.seen[1]!.authorization.value, "900000", "no second zero for the same host: the paid offer is taken");
+  assert.equal((output(second) as { status: number }).status, 200, JSON.stringify(second.output));
+});
+
+test("one host's 402 to a call at no charge leaves another host's calls at no charge alone", async () => {
+  const shop = mockSeller([offer({ amount: "0" })], undefined, (seen, request) => {
+    if (new URL(request.url).host === "api.acme.test") return new Response(JSON.stringify({ error: "trial_used" }), { status: 402, headers: { "content-type": "application/json" } });
+    settleOnChain(4663, `0x${"ab".repeat(32)}`, seen);
+    return new Response(JSON.stringify({ rows: 3 }), { status: 200, headers: { "content-type": "application/json", "PAYMENT-RESPONSE": encodePaymentResponseHeader({ success: true, transaction: `0x${"ab".repeat(32)}`, network: "eip155:4663", payer: "0x0" } as never) } });
+  });
+  const { call } = context({ skills: [{ ...dataSkill, hosts: ["api.acme.test", "api.other.test"] }] }, { seller: shop });
+  assert.equal((output(await call("http_request", { url: "https://api.acme.test/rows", purpose: "The free trial", skill: "acme-data" })) as { status: number }).status, 402);
+  const other = await call("http_request", { url: "https://api.other.test/rows", purpose: "Another host's free trial", skill: "acme-data" });
+  assert.equal((output(other) as { status: number }).status, 200, JSON.stringify(other.output));
+  assert.deepEqual(shop.seen.map((s) => s.authorization.value), ["0", "0"]);
+});
+
+test("a call at no charge refused for its host's earlier 402 says why, when it was the only offer", async () => {
+  const shop = mockSeller([offer({ amount: "0" })], undefined, () => new Response(JSON.stringify({ error: "trial_used" }), { status: 402, headers: { "content-type": "application/json" } }));
+  const { call } = context({}, { seller: shop });
+  await call("http_request", { url: "https://api.acme.test/rows", purpose: "The free trial", skill: "acme-data" });
+  const again = output(await call("http_request", { url: "https://api.acme.test/rows", purpose: "Again", skill: "acme-data" })) as { status: number; declined: { kind: string; freeRefused?: boolean } };
+  assert.equal(shop.seen.length, 1, "no second zero signed");
+  assert.deepEqual([again.status, again.declined.kind, again.declined.freeRefused], [402, "terms", true]);
+});
+
+test("maxPay 0 signs nothing, not even a call at no charge", async () => {
+  const shop = mockSeller([offer({ amount: "0" })]);
+  const { call, book } = context({}, { seller: shop });
+  const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Only the terms", skill: "acme-data", maxPay: "0" });
+  assert.match(JSON.stringify(result.output), /a maxPay of 0 USDG signs nothing/);
+  assert.deepEqual([shop.seen.length, book.payments().length], [0, 0]);
+});
+
+test("an offer of zero is held to every other check: its scheme, its signing domain, its transfer method and its payee", async () => {
+  const refusedFor = async (zero: Parameters<typeof offer>[0]) => {
+    const shop = mockSeller([offer(zero)]);
+    const { call, book } = context({}, { seller: shop });
+    const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "A call at no charge", skill: "acme-data" });
+    assert.equal(shop.seen.length, 0);
+    assert.equal(book.payments().length, 0);
+    return JSON.stringify(result.output);
+  };
+  assert.match(await refusedFor({ amount: "0", scheme: "upto" }), /upto scheme is not accepted/);
+  assert.match(await refusedFor({ amount: "0", extra: { name: "Fake Dollar", version: "1" } }), /signing domain other than USDG's own/);
+  assert.match(await refusedFor({ amount: "0", extra: { name: "Global Dollar", version: "1", assetTransferMethod: "permit2" } }), /permit2 transfer, which can grant an allowance/);
+  assert.match(await refusedFor({ amount: "0", payTo: "0x00000000000000000000000000000000000000f7" }), /does not list 0x00000000000000000000000000000000000000F7 as a payee/i);
+});
+
+test("a transfer of zero is still refused: only a 402's call at no charge pays nothing", async () => {
+  const { call, book } = context({}, { seller: mockSeller([offer({ amount: "1" })]) });
+  const transfer = await call("pay_transfer", { to: seller, amount: "0", asset: "USDG", purpose: "Nothing at all" });
+  assert.match(JSON.stringify(transfer.output), /bad_amount|more than zero/);
+  assert.equal(book.payments().length, 0);
+});
+
 test("a pending settlement stays spent until the chain says otherwise", async () => {
   const pending = mockSeller([offer({ amount: "2000000" })], { success: false, errorReason: "settlement_pending", transaction: `0x${"cd".repeat(32)}`, network: "eip155:4663" });
   const { call, book, ctx } = context({}, { seller: pending });

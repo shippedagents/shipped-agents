@@ -49,6 +49,8 @@ test("each figure follows its method and leaves out wallets Shipped Agents runs"
     { kind: "payment" as const, status: "sent" as const, label: "earned" as const, client: a(1), chainId: 4663, asset: USDG, amount: "9000000" },
     { kind: "payment" as const, status: "settled" as const, label: "commissioned" as const, client: a(2), chainId: 4663, asset: USDG, amount: "3000000" },
     { kind: "sweep" as const, status: "settled" as const, label: null, client: a(1), chainId: 4663, asset: USDG, amount: "100000000" },
+    // A call at no charge, in a token nothing else was paid in: it moved no money, so no line of zero appears for it.
+    { kind: "payment" as const, status: "settled" as const, label: "earned" as const, client: a(1), chainId: 8453, asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913" as const, amount: "0" },
   ];
   const out = Object.fromEntries(figures({ hires, jobs, payments, excluded: [{ address: ours, role: "operator" }] }).map((f) => [f.id, f]));
 

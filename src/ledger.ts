@@ -346,7 +346,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
      */
     authorize(policy: Policy, self: Address, auth: Authorization, cardLimits?: CardLimits): Authorized {
       checks(policy, self, auth, cardLimits);
-      const { call, via, card, ...rest } = auth;
+      const { call, via, card, zero: _zero, ...rest } = auth;
       const body = { ...rest, ...(call ? { call } : {}), ...(via ? { via: getAddress(via) } : {}), ...(card ? { card } : {}), type: "authorized" as const, to: getAddress(auth.to), asset: getAddress(auth.asset), amount: auth.amount.toString() };
       return append(body) as Authorized;
     },

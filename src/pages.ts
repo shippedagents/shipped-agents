@@ -837,7 +837,8 @@ ${ledgerSection(d)}
     const name = listing?.name ?? product!.name;
     const filter = { id: productId, payees: [...new Set([...(product?.payees ?? []), ...(listing?.provenPayees ?? [])])] };
     const shipped = new Set((options.excluded?.() ?? []).map((w) => w.address.toLowerCase()));
-    const ofLabel = (mark: Mark) => rec.productPayments(filter, { label: mark, limit: -1 }).map(paymentView);
+    // A call at no charge moved no money: it is neither listed nor counted as demand.
+    const ofLabel = (mark: Mark) => rec.productPayments(filter, { label: mark, limit: -1 }).filter((p) => BigInt(p.amount) > 0n).map(paymentView);
     const byLabel = Object.fromEntries(MARKS.map((m) => [m, ofLabel(m)])) as Record<Mark, PaymentView[]>;
     const outside = (p: PaymentView) => !(p.client && shipped.has(p.client.toLowerCase()));
     const earned = byLabel.earned.filter((p) => p.status === "paid");

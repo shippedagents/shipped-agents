@@ -21,6 +21,16 @@ const policy = policyOf([{ chainId: 4663, asset: USDG, symbol: "USDG", decimals:
 const dir = () => mkdtempSync(join(tmpdir(), "sa-"));
 const pay = (amount: bigint, scope = "job:1", to: Address = shop) => ({ kind: "payment" as const, agentId: "7", scope, client: hirer, mark: "earned" as const, product: null, skill: "pay", purpose: "data", chainId: 4663, asset: USDG, amount, to });
 
+test("a payment of zero is booked only as a 402's call at no charge, to an allowed payee, and the ledger keeps its amount alone", () => {
+  const book = ledger(join(dir(), "ledger.jsonl"));
+  assert.throws(() => book.authorize(policy, self, pay(0n)), { code: "bad_amount" });
+  assert.throws(() => book.authorize(policy, self, { ...pay(0n, "job:1", blocked), zero: true }), { code: "payee_not_allowed" });
+  assert.throws(() => book.authorize(policy, self, { ...pay(-1n), zero: true }), { code: "bad_amount" });
+  const entry = book.authorize(policy, self, { ...pay(0n), zero: true });
+  assert.equal(String(entry.amount), "0");
+  assert.ok(!("zero" in entry));
+});
+
 test("caps hold per payment, per job and per day", () => {
   let clock = 1_000_000;
   const book = ledger(join(dir(), "ledger.jsonl"), { now: () => clock });

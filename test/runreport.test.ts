@@ -53,7 +53,7 @@ test("version 2 says why a 402 went unpaid once, as the run's own fact naming th
   const trial = [...request("https://api.acme.example/v1/try", false, { request: 1, error: "waiting_for_funds", detail: "", asked: ["0 USDC on Base", "0.01 USDC on Base"], offers: [zero, offer({ amount: "0.01 USDC", units: "10000" }), offer({ amount: "0.01 USDC", units: "10000", network: "eip155:137", chain: "Polygon" })], declined: { kind: "funds", amount: "0.01 USDC", chain: "Base", held: "0 USDC" }, answer: { status: 402, contentType: "application/json", body: "{}", truncated: false } })];
   const stopped = { ...part({ result: { reached: "no", requests: [] }, findings: [], stops: [{ request: 1, finding: null, why: "funds" }] }), ...V2 };
   const at = stopOf(renderRun(trial, [], stopped).body, 1);
-  assert.match(at, /answered 402, asking 0\.01 USDC on Base to 0x[0-9a-fA-F]{40} by the exact scheme\. The 402 also offered 0\.01 USDC on Polygon, and a call at no charge \(0 USDC on Base\), which this run did not take: it signs no payment of zero\. This run did not pay 0\.01 USDC on Base: its wallet held nothing there\.$/, "the offer it tried first, the others by name, a call at no charge said as one, then the reason once");
+  assert.match(at, /answered 402, asking 0\.01 USDC on Base to 0x[0-9a-fA-F]{40} by the exact scheme\. The 402 also offered 0\.01 USDC on Polygon, and a call at no charge \(0 USDC on Base\), which this run did not take\. This run did not pay 0\.01 USDC on Base: its wallet held nothing there\.$/, "the offer it tried first, the others by name, a call at no charge said as one, then the reason once");
   assert.doesNotMatch(at, /other offers?\b|of token|\bdesk\b/, "never counted, never raw units, never the desk");
   const summarized = renderRun(trial, [], { ...stopped, check: { ...stopped.check, summary: "desk" } }).body;
   assert.doesNotMatch(summarized, /This run did not pay/, "when the desk writes the summary, the reason is said there, once");
@@ -500,6 +500,31 @@ test("the desk's summary, when the agent's is left out, gives the result first, 
   const refused = [...request("https://api.acme.example/v1/price", true, { request: 1, status: 401, contentType: "application/json", body: '{"error":"session_required","detail":"This call needs a session."}', truncated: false })];
   assert.equal(fallbackSummary(refused, part({ result: { reached: "no", requests: [] }, stops: [{ request: 1, finding: null, why: null }] })), "The run stopped before any payment was asked: `GET /v1/price` answered 401 with `session_required`.");
   for (const said of [fallbackSummary(record, part({ result: { reached: "no", requests: [] }, stops: [unpaid] }))]) assert.doesNotMatch(said, /below|see /i, "never a pointer to another section");
+});
+
+test("a call at no charge refused because the seller answered one with 402 earlier says so, in the stop and in the desk's summary", () => {
+  const refused = [...request("https://api.acme.example/v1/try", true, { request: 1, status: 402, contentType: "application/json", body: "{}", truncated: false, paid: null, refused: "", asked: ["0 USDC on Base"], offers: [offer({ amount: "0 USDC", units: "0" })], declined: { kind: "terms", amount: "0 USDC", chain: "Base", freeRefused: true } })];
+  const stopped = { ...part({ result: { reached: "no", requests: [] }, findings: [], stops: [{ request: 1, finding: null, why: "terms" }] }), ...V2 };
+  assert.match(stopOf(renderRun(refused, [], stopped).body, 1), /This run did not take the call at no charge: the seller had answered one with 402 earlier in the run, so it signed no other\.$/);
+  assert.equal(fallbackSummary(refused, stopped), "The run reached the paid call and did not pay it: `GET /v1/try` answered 402 asking 0 USDC on Base, and the seller had answered a call at no charge with 402 earlier in the run, so the run signed no other.");
+});
+
+test("a call at no charge the run took is said as one: in the summary, and beside the 402's other offers", () => {
+  const free = [
+    ...request("https://api.acme.example/v1/try", true, {
+      request: 1, status: 200, contentType: "application/json", body: '{"rows":3}', truncated: false, refused: null, asked: ["0 USDC on Base", "0.01 USDC on Base"],
+      paid: { amount: "0 USDC", chain: "Base", to: PAYEE, mark: "commissioned", status: "settled", tx: null, detail: "", scheme: "exact", asset: offer({}).asset, units: "0", reason: null },
+      offers: [offer({ amount: "0 USDC", units: "0" }), offer({ amount: "0.01 USDC", units: "10000" }), offer({ amount: "0 USDC", units: "0", network: "eip155:137", chain: "Polygon" })],
+    }),
+  ];
+  const reached = { ...part({ result: { reached: "yes", requests: [1] }, findings: [], stops: [] }), ...V2 };
+  assert.equal(fallbackSummary(free, reached), "The call succeeded at no charge: `GET /v1/try` offered a free call on Base, the run took it, and it answered 200.");
+  const line = entryOf(renderRun(free, [], reached).body, 1);
+  assert.match(line, /Answered 402, asking 0 USDC on Base by the exact scheme\. The 402 also offered 0\.01 USDC on Base, and a call at no charge \(0 USDC on Polygon\), which this run did not take\./);
+  assert.doesNotMatch(line, /signs no payment/);
+  // Paid in full beside a call at no charge on another network: that one is still the one not taken.
+  const paidBeside = [...request("https://api.acme.example/v1/try", true, { request: 1, status: 200, contentType: "application/json", body: "{}", truncated: false, refused: null, asked: [], paid: { amount: "0.01 USDC", chain: "Base", to: PAYEE, mark: "commissioned", status: "settled", tx: null, detail: "", scheme: "exact", asset: offer({}).asset, units: "10000", reason: null }, offers: [offer({ amount: "0.01 USDC", units: "10000" }), offer({ amount: "0 USDC", units: "0", network: "eip155:137", chain: "Polygon" })] })];
+  assert.match(entryOf(renderRun(paidBeside, [], reached).body, 1), /a call at no charge \(0 USDC on Polygon\), which this run did not take\./);
 });
 
 test("the requests held only in part are named for the client's checks", () => {

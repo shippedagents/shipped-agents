@@ -947,8 +947,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const redact = scrubOf(task, secrets);
     const tx = transcriptOf(task, secrets);
     const saved = runs.load(task.id);
-    if (!saved && book.payments((e) => e.scope === scope && e.kind === "payment").length > 0) {
-      // Payments with no checkpoint to resume from: rerunning from the brief could pay twice.
+    if (!saved && book.payments((e) => e.scope === scope && e.kind === "payment" && BigInt(e.amount) > 0n).length > 0) {
+      // Payments with no checkpoint to resume from: rerunning from the brief could pay twice. A call at no charge
+      // spent nothing, and taking it again costs nothing.
       return "The run stopped after it had spent, and there is no saved conversation to resume it from.";
     }
     const limits = limitsOf(task, terms, saved);

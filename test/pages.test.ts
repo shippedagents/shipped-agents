@@ -117,6 +117,8 @@ before(async () => {
   assert.throws(() => pay(1_000_000n, blocked, clientA.address, "earned", "tools"), { code: "payee_not_allowed" });
   book.fail(pay(4_000_000n, shop, clientA.address, "earned", "shop").seq, "reverted");
   book.settle(pay(1_500_000n, shop, shippedClient, "earned", "shop").seq, `0x${"cc".repeat(32)}`);
+  // A call at no charge: settled, and neither listed nor counted as demand.
+  book.settle(book.authorize(policy, agent.address, { kind: "payment", agentId: dev.toString(), scope: `task:${clientA.address}`, client: clientA.address, mark: "earned", product: "shop", skill: "pay", purpose: "the free trial", chainId: 31337, asset: USDG, amount: 0n, to: shop, zero: true }).seq, `0x${"dd".repeat(32)}`);
 
   index = indexer({ db: store.db, reads: w.reads, registry: w.registry, confirmations: 0n });
   await index.sync();
@@ -163,7 +165,7 @@ test("an agent page carries who runs it, its evidence, its hirers, its Shipped r
   assert.ok(!page.includes("Related"), "two labels only");
   assert.ok(!page.includes("4 USDG"), "a failed payment is not shown");
   assert.ok(!page.includes("data for the client's study"), "purposes stay private");
-  assert.ok(page.includes("It has 9 entries.") && page.includes("No checkpoint has been made yet."));
+  assert.ok(page.includes("It has 11 entries.") && page.includes("No checkpoint has been made yet."));
   assert.ok(page.includes("npm run cli -- verify ledger 1"));
 
   assert.ok(html.includes("-webkit-font-smoothing:antialiased") && html.includes('name="viewport"') && html.includes('<th scope="col">'));
@@ -182,10 +184,10 @@ test("agentData is the same content as JSON, with failed, not checked and passed
   assert.deepEqual(json.hirers.map((h: { client: string }) => h.client), [w.accounts.clientA.address, w.accounts.clientB.address]);
   assert.equal(json.hirers[1].engagements[0].endedEarly, true);
   assert.equal(json.record.record.opened, 3);
-  assert.deepEqual(json.payments.items.map((p: { mark: string; status: string }) => `${p.mark}:${p.status}`), ["earned:paid", "earned:pending", "commissioned:paid", "earned:paid"]);
+  assert.deepEqual(json.payments.items.map((p: { mark: string; status: string }) => `${p.mark}:${p.status}`), ["earned:paid", "earned:paid", "earned:pending", "commissioned:paid", "earned:paid"], "the agent's own payments, a call at no charge among them");
   assert.equal(json.payments.items.at(-1).client, w.accounts.clientB.address);
   assert.equal(json.payments.items.at(-1).product.name, "Shop");
-  assert.equal(json.ledger.count, 9);
+  assert.equal(json.ledger.count, 11);
   assert.equal(json.ledger.skillChain, "/agents/1/skills.jsonl", "the record points to the skill chain beside the ledger");
   assert.deepEqual(json.legend, Object.values(LEGEND));
 });
@@ -313,6 +315,8 @@ test("a product page shows earned first, commissioned apart, and the listing", (
 
   const data = views.productData("shop")!;
   assert.deepEqual(data.totals.earned.totals.map((t) => t.amount), ["2000000"]);
+  assert.deepEqual([data.totals.earned.payments, data.totals.earned.clients], [1, 1], "a call at no charge is not counted as demand");
+  assert.ok(data.payments.earned.items.every((p) => p.amount.value !== "0"), "nor listed");
   assert.deepEqual(Object.keys(data.totals), ["earned", "commissioned"]);
   assert.deepEqual(Object.keys(data.payments), ["earned", "commissioned"]);
   assert.equal(views.productData("shop", { label: "earned" })!.shown, "earned");
@@ -349,7 +353,7 @@ test("the routes serve HTML and JSON with caching headers, the ledger export wit
   const exported = await app.request("/agents/1/ledger.jsonl");
   assert.equal(exported.status, 200);
   const lines = (await exported.text()).trim().split("\n");
-  assert.equal(lines.length, 9);
+  assert.equal(lines.length, 11);
   assert.ok(lines.every((line) => canonical(JSON.parse(line)) === line));
   const etag = exported.headers.get("etag")!;
   assert.equal((await app.request("/agents/1/ledger.jsonl", { headers: { "if-none-match": etag } })).status, 304);
@@ -360,7 +364,7 @@ test("the routes serve HTML and JSON with caching headers, the ledger export wit
   await record.checkpoint("1", "schedule");
   const checkpoints = (await (await app.request("/agents/1/checkpoints.json")).json()) as { checkpoints: unknown[]; latest: { count: number; attestation: { type: string } } };
   assert.equal(checkpoints.checkpoints.length, 1);
-  assert.equal(checkpoints.latest.count, 9);
+  assert.equal(checkpoints.latest.count, 11);
   assert.equal(checkpoints.latest.attestation.type, "dev");
   assert.equal((await app.request("/agents/1/checkpoints/0.json")).status, 200);
   assert.equal((await app.request("/agents/1/checkpoints/7.json")).status, 404);
