@@ -1,0 +1,98 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { broughtIn, EDIT_CALLS, EDIT_OUTPUT, editBound, EDITOR, editReport, editRequest, recordWords, type Edited } from "../src/reportedit.ts";
+import type { RunDelivery } from "../src/runpart.ts";
+import type { Finding } from "../src/runreport.ts";
+import { record, TOKEN } from "./runreport.fixture.ts";
+
+const finding = (over: Partial<Finding> = {}): Finding => ({ title: "The Overview page names the base URL", text: "The Overview page gives the base URL https://api.acme.example. It says nothing more about it.", requests: [1], support: [], detour: false, guess: false, ...over });
+const delivery = (over: Partial<RunDelivery> = {}, summary = "The block endpoint answered once paid, and the Overview page gives the base URL."): { summary: string; run: RunDelivery } => ({ summary, run: { result: { reached: "partly", requests: [5] }, stops: [], findings: [finding()], ...over } });
+const edits = (...answers: (Edited | Error)[]) => {
+  const requests: ReturnType<typeof editRequest>[] = [];
+  const call = async (request: ReturnType<typeof editRequest>) => {
+    requests.push(request);
+    const next = answers.shift();
+    if (!next || next instanceof Error) throw next ?? new Error("no answer");
+    return next;
+  };
+  return { requests, call };
+};
+
+test("an edit's request carries the rules, the desk's part for the result, the parts by number, and the rule a last try broke", () => {
+  const request = editRequest({ model: "claude-opus-5-5", lines: record, delivery: delivery() });
+  assert.equal(request.system, EDITOR);
+  assert.equal(request.max_tokens, EDIT_OUTPUT);
+  assert.match(EDITOR, /Replace words only to take out a claim the record does not show or a sentence about the sender, and then only with words that part already has or the desk's part shows\./);
+  assert.match(EDITOR, /Keep the summary to two sentences and 60 words at most\./);
+  const [desk, parts] = request.messages[0]!.content.map((b) => b.text);
+  assert.match(desk!, /## Requests, in order/);
+  assert.deepEqual(JSON.parse(parts!.replace(/^The parts to edit:\n/, "")).findings.map((f: { n: number }) => f.n), [1]);
+  const again = editRequest({ model: "claude-opus-5-5", lines: record, delivery: delivery(), broke: "The summary runs to 3 sentences." });
+  assert.match(again.messages[0]!.content.at(-1)!.text, /^Your last edit broke this rule of the desk's, so it was not kept: The summary runs to 3 sentences\./);
+  assert.equal(editBound("claude-opus-5-5").estimated, true);
+  assert.equal(EDIT_CALLS, 2);
+});
+
+test("an edit may bring in no fact its part does not name, and no word that neither its part nor the record holds", () => {
+  const words = recordWords(record);
+  assert.deepEqual(broughtIn("The quote endpoint asks for a payment and nothing more.", "The quote endpoint asks for a payment.", words), [], "deleting brings in nothing");
+  assert.deepEqual(broughtIn("A payment, which the quote endpoint asks for.", "The quote endpoint asks for a payment.", words), [], "reordering, with function words, brings in nothing");
+  assert.deepEqual(broughtIn("The quote endpoint asks for a payment.", "The quote endpoint demands a payment.", words), ['the word "demands"']);
+  assert.deepEqual(broughtIn("The quote endpoint asks for a payment.", "The quote endpoint's answer asks for a payment.", words).filter((b) => b.includes("endpoint")), [], "a possessive is its word");
+  assert.ok(broughtIn("The quote endpoint asks for a payment.", "The quote endpoint asks for 5 USDC.", words).includes('the fact "5"'), "a number its part does not give");
+  assert.deepEqual(broughtIn("The quote endpoint asks for a payment.", 'The quote endpoint asks for a "payment".', words), ['the fact "\\"payment\\""']);
+});
+
+test("the editing pass keeps an edit that holds, with what went in and came out", async () => {
+  const { requests, call } = edits({ summary: "The block endpoint answered once paid.", findings: [{ n: 1, text: "The Overview page gives the base URL https://api.acme.example." }] });
+  const out = await editReport({ delivery: delivery(), lines: record, model: "claude-opus-5-5", call });
+  assert.equal(requests.length, 1);
+  assert.equal(out.summary, "The block endpoint answered once paid.");
+  assert.equal(out.run.findings[0]!.text, "The Overview page gives the base URL https://api.acme.example.");
+  assert.deepEqual(out.run.findings[0]!.requests, [1], "a finding keeps its requests and passages");
+  assert.deepEqual(out.run.edit, { model: "claude-opus-5-5", before: { summary: delivery().summary, findings: [finding().text] }, after: { summary: "The block endpoint answered once paid.", findings: ["The Overview page gives the base URL https://api.acme.example."] }, kept: true, why: null, tries: 1 });
+});
+
+test("a summary over the rules' length gets one more try with the rule stated; any other failure keeps the report as delivered", async () => {
+  const long = { summary: "The block endpoint answered. It answered once paid. The Overview page gives the base URL.", findings: [{ n: 1, text: finding().text }] };
+  const short = { summary: "The block endpoint answered once paid.", findings: [{ n: 1, text: finding().text }] };
+  const retried = edits(long, short);
+  const kept = await editReport({ delivery: delivery(), lines: record, model: "claude-opus-5-5", call: retried.call });
+  assert.equal(retried.requests.length, 2);
+  assert.match(retried.requests[1]!.messages[0]!.content.at(-1)!.text, /^Your last edit broke this rule of the desk's, so it was not kept: The summary runs to 3 sentences/);
+  assert.deepEqual([kept.summary, kept.run.edit.kept, kept.run.edit.tries], ["The block endpoint answered once paid.", true, 2]);
+
+  const twice = edits(long, long);
+  const notKept = await editReport({ delivery: delivery(), lines: record, model: "claude-opus-5-5", call: twice.call });
+  assert.deepEqual([notKept.summary, notKept.run.edit.kept, notKept.run.edit.tries], [delivery().summary, false, 2]);
+  assert.match(notKept.run.edit.why!, /^The code rules found in the edit what they had not found in the report: The summary/);
+
+  const outside = edits({ summary: "The block endpoint demands payment.", findings: [{ n: 1, text: finding().text }] });
+  const wrong = await editReport({ delivery: delivery(), lines: record, model: "claude-opus-5-5", call: outside.call });
+  assert.equal(outside.requests.length, 1, "no second try for a word from outside");
+  assert.deepEqual([wrong.summary, wrong.run.findings[0]!.text, wrong.run.edit.kept], [delivery().summary, finding().text, false]);
+
+  const missing = edits({ summary: delivery().summary, findings: [] });
+  assert.match((await editReport({ delivery: delivery(), lines: record, model: "claude-opus-5-5", call: missing.call })).run.edit.why!, /^The edit gave back findings none, not each of the report's\.$/);
+
+  const failed = edits(new Error("overloaded"));
+  const down = await editReport({ delivery: delivery(), lines: record, model: "claude-opus-5-5", call: failed.call });
+  assert.deepEqual([down.summary, down.run.edit.kept, down.run.edit.why], [delivery().summary, false, "The edit did not come back: overloaded"]);
+});
+
+test("the parts go to the model masked as the report masks them, and a kept edit comes back masked", async () => {
+  const withToken = delivery({ findings: [finding({ text: `The Sessions page gives the session ${TOKEN}. It says nothing more about it.` })] });
+  const { requests, call } = edits({ summary: withToken.summary, findings: [{ n: 1, text: "The Sessions page gives the session [masked]." }] });
+  const out = await editReport({ delivery: withToken, lines: record, model: "claude-opus-5-5", call });
+  assert.ok(!JSON.stringify(requests[0]).includes(TOKEN), "the session's value never goes to the model");
+  assert.equal(out.run.edit.kept, true, out.run.edit.why ?? "");
+  assert.equal(out.run.findings[0]!.text, "The Sessions page gives the session [masked].");
+  assert.ok(!JSON.stringify(out.run.edit).includes(TOKEN));
+});
+
+test("a summary the desk wrote from the record is the desk's: the edit leaves it as it is", async () => {
+  const { call } = edits({ summary: "The block endpoint answered once paid.", findings: [{ n: 1, text: finding().text }] });
+  const desk = delivery({ summaryFromRecord: true }, "The run reached the paid call and did not pay it.");
+  const out = await editReport({ delivery: desk, lines: record, model: "claude-opus-5-5", call });
+  assert.equal(out.summary, "The run reached the paid call and did not pay it.");
+});

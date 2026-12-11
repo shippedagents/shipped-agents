@@ -9,7 +9,7 @@ import { USDG } from "../chain.ts";
 import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
 import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
-import { deskCheckRows, restsOn } from "../client/deskcheck.ts";
+import { deskCheckRows, editShown, restsOn } from "../client/deskcheck.ts";
 import { endingLine } from "../client/endings.ts";
 import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
@@ -529,6 +529,12 @@ function printDeskCheck(io: Pick<Io, "out">, run: RunPart) {
   }
   if (run.dropped?.length) io.out(`Notes from the desk:\n${run.dropped.map((note) => `  - ${shown(note).replace(/\n/g, "\n    ")}`).join("\n")}\n`);
   if (run.unrendered) io.out(`Text the report does not take, kept as the agent gave it:\n${block(run.unrendered, "  ")}\n`);
+  if (run.edit) {
+    const { said, changed } = editShown(run.edit);
+    io.out(`Edited for reading:\n${block(said, "  ")}`);
+    for (const { part, given, edited } of changed) io.out(`  ${part}\n${block(`As the agent gave it: ${given}`, "    ")}\n${block(`As edited: ${edited}`, "    ")}`);
+    io.out("");
+  }
 }
 
 /** "VERIFIED" only when every check ran and passed. A failure allowed by --allow-unattested is named, never counted as a pass. */

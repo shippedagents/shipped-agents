@@ -446,9 +446,9 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 .desk-check { margin-top: 24px; padding: 18px 20px; border: 1px solid var(--line-strong); border-radius: var(--r); background: var(--stock); font-size: 14.5px; }
 .desk-check h2 { font-size: 24px; line-height: 1.1; }
 .desk-check h3 { font-size: 17px; }
-.desk-check .left-out { display: grid; gap: 14px; padding: 0; list-style: none; }
-.desk-check .left-out > li { padding-top: 14px; border-top: 1px solid var(--line); }
-.desk-check .left-out p { white-space: pre-line; }
+.desk-check .left-out, .desk-check .edited { display: grid; gap: 14px; padding: 0; list-style: none; }
+.desk-check .left-out > li, .desk-check .edited > li { padding-top: 14px; border-top: 1px solid var(--line); }
+.desk-check .left-out p, .desk-check .edited p { white-space: pre-line; }
 .desk-check blockquote { margin: 0; padding-left: 12px; border-left: 1px solid var(--line-strong); color: var(--ink-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 
 /* Payments and their labels: the app's table, a rounded hairline box with a mono caps header row. */

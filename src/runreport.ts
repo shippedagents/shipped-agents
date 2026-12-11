@@ -56,6 +56,20 @@ export interface Standing {
   seller: string | null;
 }
 
+/**
+ * The editing pass, when the desk ran it: the agent's summary and each finding's text as the desk took them and as the
+ * edit gave them back (findings numbered with the stops' own first), whether the edit was kept, why not, and in how
+ * many calls. The report's text never mentions it; the client sees it here.
+ */
+export interface ReportEdit {
+  model: string;
+  before: { summary: string; findings: string[] };
+  after: { summary: string; findings: string[] } | null;
+  kept: boolean;
+  why: string | null;
+  tries: number;
+}
+
 export interface RunPart {
   format: string;
   /** Whether the run did what its brief asks, and the requests whose answers show what it reached. */
@@ -74,6 +88,8 @@ export interface RunPart {
   unrendered?: string;
   /** Findings left out of the report after it came back once, whole, with why and the passage that showed it. */
   withheld: { finding: Finding; why: string; passage: { request: number; text: string } | null }[];
+  /** The editing pass, when the desk ran one. */
+  edit?: ReportEdit;
   /** How the desk checked the report before it took it. */
   check: {
     sentBack: boolean;

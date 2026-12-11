@@ -42,6 +42,7 @@ import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { logger } from "../src/log.ts";
 import { past, priceOf } from "../src/prices.ts";
+import { EDIT_CALLS, editBound } from "../src/reportedit.ts";
 import { READING_INPUT, readingBound } from "../src/reportread.ts";
 import { guard, NetError, type Net } from "../src/net.ts";
 import { anvilBin, forkEndpoints, forkPatience, portFree, startFork, usdgFromWhale } from "./anvil.ts";
@@ -115,16 +116,16 @@ export function worstCaseNanos(model: string, caps: RunCaps = CAPS, searches = 2
   if (!price) throw new Error(`No price for ${model} in src/prices.ts, so its use cannot be held to the budget.`);
   const input = caps.input + 3 * COMPACT_AT;
   const output = caps.output + 3 * (caps.perTurn ?? TURN_OUTPUT);
-  return Math.round((input * Math.max(price.input, price.write5m) + output * price.output) * 1000) + (caps.turns + 2) * searches * SEARCH_NANOS + (reading ? readingWorstNanos(reading) : 0);
+  return Math.round((input * Math.max(price.input, price.write5m) + output * price.output) * 1000) + (caps.turns + 2) * searches * SEARCH_NANOS + (reading ? readingWorstNanos(reading) + editWorstNanos(reading) : 0);
 }
 
 /**
  * Every desk setting that changes what a run's report says, from the sweep's own flags and never from the shell: the
- * findings form, the reading (its six calls are in the worst case and the budget stop), what a reading does with a wider
- * claim after the send-back, the model's effort and its meter line.
+ * findings form, the reading (its six calls are in the worst case and the budget stop), the editing pass after it (its
+ * two calls too), what a reading does with a wider claim after the send-back, the model's effort and its meter line.
  */
 export function reportSettings({ reading, wider }: { reading: Reading | null; wider: Wider }): Record<string, string> {
-  return { SA_RUN_REPORT: "1", SA_REPORT_READING: reading ? "1" : "0", SA_REPORT_READING_MODEL: reading?.model ?? "", SA_REPORT_READING_INPUT: String(reading?.input ?? READING_INPUT), SA_REPORT_READING_WIDER: wider, SA_EFFORT: "high", SA_METER: "0" };
+  return { SA_RUN_REPORT: "1", SA_REPORT_READING: reading ? "1" : "0", SA_REPORT_READING_MODEL: reading?.model ?? "", SA_REPORT_READING_INPUT: String(reading?.input ?? READING_INPUT), SA_REPORT_READING_WIDER: wider, SA_REPORT_EDIT: reading ? "1" : "0", SA_EFFORT: "high", SA_METER: "0" };
 }
 export type Wider = "send_back" | "leave_out";
 
@@ -160,6 +161,9 @@ export interface Reading {
  * not in the reader's shape, two halves), each at `readingBound`, the most the desk meters one reading call at.
  */
 export const READING_CALLS = 6;
+/** The most a report's editing pass can cost: its call and its one more try, each at the edit's bound. */
+export const editWorstNanos = ({ model }: Reading): number => EDIT_CALLS * editBound(model).costNanos;
+
 export function readingWorstNanos({ model, input = READING_INPUT }: Reading): number {
   if (!priceOf(model)) throw new Error(`No price for ${model} in src/prices.ts, so its readings cannot be held to the budget.`);
   return READING_CALLS * readingBound(model, input).costNanos;
@@ -554,12 +558,15 @@ export const reportMarkdown = (title: string, report: Report) => {
 export const checksMarkdown = (title: string, report: Report): string | null => {
   const d = report.deliverable;
   if (!d.run) return null;
-  const { check, withheld, dropped } = d.run;
+  const { check, withheld, dropped, edit } = d.run;
   const reading = check.reading;
   const checks = ["## How the desk checked it", "", `- Sent back: ${check.sentBack ? "yes, once" : "no"}. Code rules: ${check.code}. Summary: ${check.summary === "desk" ? "written by the desk" : "the agent's"}.`, `- Reading: ${reading.outcome}${reading.coverage ? `, read ${reading.coverage === "full" ? "in full" : reading.coverage === "part" ? "in part" : "not at all"}` : ""}${reading.model ? ` by ${reading.model}` : ""}${reading.why ? ` (${reading.why})` : ""}.`, ""];
   const left = withheld.length ? ["## Left out, in full", "", ...withheld.flatMap((w) => [`### ${w.finding.title}`, "", w.finding.text, "", `Why: ${w.why}${w.passage ? ` Request ${w.passage.request} says: "${w.passage.text}"` : ""}`, ""])] : [];
   const notes = dropped?.length ? ["## The desk's notes", "", ...dropped.map((n) => `- ${n}`), ""] : [];
-  return [`# ${title}: the desk's checks`, "", ...checks, ...left, ...notes].join("\n");
+  // The editing pass: kept or not, why not, and each part it changed, as delivered and as edited.
+  const changed = edit?.after ? [...(edit.after.summary !== edit.before.summary ? [["The summary", edit.before.summary, edit.after.summary]] : []), ...edit.before.findings.flatMap((t, i) => (edit.after!.findings[i] !== t ? [[`Finding ${i + 1}`, t, edit.after!.findings[i]!]] : []))] : [];
+  const edited = edit ? ["## The editing pass", "", `- ${edit.kept ? "Kept" : `Not kept: ${edit.why}`}. Calls: ${edit.tries}. Model: ${edit.model}.`, "", ...changed.flatMap(([part, before, after]) => [`### ${part}`, "", `- As delivered: ${before}`, `- As edited: ${after}`, ""])] : [];
+  return [`# ${title}: the desk's checks`, "", ...checks, ...left, ...notes, ...edited].join("\n");
 };
 
 const MODELS = ["claude-opus-5-5", "claude-fable-5-2"];

@@ -24,6 +24,7 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
+import { EDITOR } from "../src/reportedit.ts";
 import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
 import { SESSION_STOPPED } from "../src/seats.ts";
 import { deliveryHash, openRuns, openUsage, runBegun, type RunState } from "../src/runs.ts";
@@ -1988,7 +1989,7 @@ function readerOf(reply: () => Reading, calls: unknown[] = []): MessagesApi {
 }
 
 /** A findings report delivered up to twice with the reading on, `before` seconds before the cutoff. */
-async function readAndDeliver(reader: MessagesApi, report: Record<string, unknown>, { before = 1_200, times = 2 }: { before?: number; times?: number } = {}) {
+async function readAndDeliver(reader: MessagesApi, report: Record<string, unknown>, { before = 1_200, times = 2, env = {} }: { before?: number; times?: number; env?: Record<string, string> } = {}) {
   const w = await world();
   agentIn(w, "1");
   const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
@@ -2002,12 +2003,48 @@ async function readAndDeliver(reader: MessagesApi, report: Record<string, unknow
       return { text: "", stop: outs.some((o) => o.ok) ? "delivered" : "aborted", refusal: null };
     },
   };
-  await workerIn(w, driver, { clock: () => t, env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1" }, reader }).worker.tick();
+  await workerIn(w, driver, { clock: () => t, env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1", ...env }, reader }).worker.tick();
   const task = w.store.tasks.get(id)!;
   return { w, id, outs, task, report: task.report ? (JSON.parse(task.report) as { deliverable: Taken }).deliverable : null };
 }
 
 const backed = { summary: "The start page loads, and the quote endpoint asks for a payment.", result: { reached: "partly", requests: [1] }, stops: [{ request: 1, finding: 1 }], findings: [{ title: "The start page names the quote endpoint", text: "The Start page says Call /v1/quote and nothing more about it.", requests: [1], support: [], detour: false, guess: false }] };
+
+/** A reader that reads, and edits when it is asked to edit: the edit's answer from `edit`, as the model would give it. */
+function editingReader(reading: () => Reading, edit: (params: { messages: { content: { text: string }[] }[] }) => unknown, calls: unknown[] = []): MessagesApi {
+  return {
+    stream(params) {
+      calls.push(params);
+      const editing = (params as { system: string }).system === EDITOR;
+      const text = JSON.stringify(editing ? edit(params as never) : reading());
+      return {
+        finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, content: [{ type: "text", text }], usage: { input_tokens: editing ? 3_000 : 18_000, output_tokens: editing ? 400 : 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }) as unknown as BetaMessage,
+      };
+    },
+  };
+}
+
+test("with SA_REPORT_EDIT, the report the desk takes is edited before it is delivered: kept in the run part, metered beside the reading, and the report as delivered whenever the edit does not hold", async () => {
+  const passed = (): Reading => ({ statements: [], parts: [], result: { matches: true, why: null } });
+  const calls: unknown[] = [];
+  const tightened = { summary: "The quote endpoint asks for a payment.", findings: [{ n: 1, text: "The Start page says Call /v1/quote and nothing more about it." }] };
+  const { w, id, report } = await readAndDeliver(editingReader(passed, () => tightened, calls), backed, { env: { SA_REPORT_EDIT: "1" } });
+  assert.equal(report!.summary, "The quote endpoint asks for a payment.", "the edited summary goes out");
+  assert.deepEqual(report!.run.edit, { model: "claude-opus-5-5", before: { summary: backed.summary, findings: [backed.findings[0]!.text] }, after: { summary: tightened.summary, findings: [tightened.findings[0]!.text] }, kept: true, why: null, tries: 1 });
+  assert.doesNotMatch(report!.body, /edit/i, "the report's text says nothing of it");
+  assert.equal((calls as { system: string }[]).filter((c) => c.system === EDITOR).length, 1);
+  assert.deepEqual(openUsage(w.store.db).checkUsageFor(id).map((u) => [u.input, u.output]).sort((a, b) => b[0]! - a[0]!), [[18_000, 900], [3_000, 400]], "the reading and the edit, each metered");
+
+  const outside = await readAndDeliver(editingReader(passed, () => ({ ...tightened, summary: "The quote endpoint demands a payment." })), backed, { env: { SA_REPORT_EDIT: "1" } });
+  assert.equal(outside.report!.summary, backed.summary, "a word from neither the summary nor the record: delivered as it was");
+  assert.match(outside.report!.run.edit!.why!, /the word "demands"/);
+  const failing = await readAndDeliver(editingReader(passed, () => { throw new Error("overloaded"); }), backed, { env: { SA_REPORT_EDIT: "1" } });
+  assert.equal(failing.report!.summary, backed.summary, "a failed call: delivered as it was");
+  assert.equal(failing.report!.run.edit!.kept, false);
+  const off = await readAndDeliver(editingReader(passed, () => tightened), backed);
+  assert.equal(off.report!.run.edit, undefined, "off by default");
+  assert.throws(() => workerSettings({ SA_REPORT_EDIT: "1" }), /SA_REPORT_EDIT is 1 and SA_REPORT_READING is 0/);
+});
 
 test("a reading's problems go back with the code rules' once; the same delivery reuses its stored reading; what still does not hold is left out with why", async () => {
   const calls: unknown[] = [];

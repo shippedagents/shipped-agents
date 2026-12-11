@@ -20,6 +20,23 @@ export function deskCheckRows({ sentBack, code, reading, summary }: RunPart["che
   ];
 }
 
+/**
+ * The editing pass, as the CLI and the web app show it: what the desk did, and each part it changed, as the agent gave
+ * it and as edited. A part the edit left as it was is not listed.
+ */
+export function editShown(edit: NonNullable<RunPart["edit"]>): { said: string; changed: { part: string; given: string; edited: string }[] } {
+  const said = edit.kept
+    ? `The desk edited the report for how it reads, with ${edit.model}, and the report shows the edit. The edit deletes and reorders the agent's words, and replaces one only to take out a claim the record does not show or words about the brief or the run itself. The desk keeps an edit only when every word it adds is already in that part or the run's record, and its code rules still pass.`
+    : `The desk tried an edit for how the report reads${edit.after ? `, with ${edit.model},` : ""} and kept the report as the agent gave it. ${edit.why ?? ""}`.trim();
+  const after = edit.after;
+  if (!after) return { said, changed: [] };
+  const changed = [
+    ...(after.summary !== edit.before.summary ? [{ part: "The summary", given: edit.before.summary, edited: after.summary }] : []),
+    ...edit.before.findings.flatMap((given, i) => (after.findings[i] !== undefined && after.findings[i] !== given ? [{ part: `Finding ${i + 1}`, given, edited: after.findings[i]! }] : [])),
+  ];
+  return { said, changed };
+}
+
 /** The requests a finding rests on: "Rests on requests 1 and 5." */
 export function restsOn(requests: readonly number[]): string | null {
   if (!requests.length) return null;

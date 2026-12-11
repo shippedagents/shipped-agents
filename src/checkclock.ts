@@ -11,16 +11,21 @@ export const CUTOFF_MARGIN = 60;
 export const REWRITE_SECONDS = 120;
 /** At most this many readings of one report: the first delivery's and the rewrite's. */
 export const MAX_READINGS = 2;
+/** The time a report's editing pass keeps back, its one more try included, in seconds. */
+export const EDIT_SECONDS = 60;
+const EDIT_FLOOR = 20;
 
 /** The checks a run's report goes through before it is taken: how many readings, and whether it can be sent back once. */
 export interface ReportChecks {
   readings: number;
   rewrite: boolean;
+  /** Whether the report taken goes through the editing pass. */
+  edit?: boolean;
 }
 
-/** The time the checks need before the cutoff: each reading at its limit, and one rewrite turn. */
-export function checksReserve({ readings, rewrite }: ReportChecks): number {
-  return Math.min(readings, MAX_READINGS) * READING_SECONDS + (rewrite ? REWRITE_SECONDS : 0);
+/** The time the checks need before the cutoff: each reading at its limit, one rewrite turn, and the editing pass. */
+export function checksReserve({ readings, rewrite, edit = false }: ReportChecks): number {
+  return Math.min(readings, MAX_READINGS) * READING_SECONDS + (rewrite ? REWRITE_SECONDS : 0) + (edit ? EDIT_SECONDS : 0);
 }
 
 /**
@@ -51,6 +56,12 @@ export function wrapUpAt(startedAt: number, cutoff: number, reserve = 0): number
  * A reading's time limit, in seconds: the lesser of READING_SECONDS and the time left before the cutoff less
  * CUTOFF_MARGIN. Null when that is under READING_FLOOR: no reading is run, and the code checks alone decide.
  */
+/** The editing pass's time limit, in seconds: as a reading's, with its own share and floor. */
+export function editLimit(cutoff: number, now: number): number | null {
+  const limit = Math.min(EDIT_SECONDS, cutoff - now - CUTOFF_MARGIN);
+  return limit < EDIT_FLOOR ? null : limit;
+}
+
 export function readingLimit(cutoff: number, now: number): number | null {
   const limit = Math.min(READING_SECONDS, cutoff - now - CUTOFF_MARGIN);
   return limit < READING_FLOOR ? null : limit;

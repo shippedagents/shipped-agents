@@ -414,7 +414,8 @@ it("a run's findings report shows the desk's own check of it under the checks, a
   const id = await taskId(page);
   await reaches(world, id, "working");
   assert.deepEqual(fetched, [], "the hire never fetches it");
-  await world.deliver(id, { run: { requests: record.slice(1), part: checkedPart({ dropped: [`A note: ${MARKUP} ${HOSTILE}`] }) } });
+  const edit = { model: "claude-reader", before: { summary: `The block endpoint answered once paid ${HOSTILE}`, findings: ["The Overview gives the base URL."] }, after: { summary: "The block endpoint answered once paid.", findings: ["The Overview gives the base URL."] }, kept: true, why: null, tries: 1 };
+  await world.deliver(id, { run: { requests: record.slice(1), part: checkedPart({ dropped: [`A note: ${MARKUP} ${HOSTILE}`], edit }) } });
   await page.getByRole("link", { name: "Read the report" }).click({ timeout: 30_000 });
   await page.getByRole("button", { name: "Sign and read the report" }).click();
   await page.getByRole("heading", { level: 2, name: /checks passed/ }).waitFor({ timeout: 20_000 });
@@ -436,6 +437,10 @@ it("a run's findings report shows the desk's own check of it under the checks, a
   assert.equal(await finding.locator("blockquote").textContent(), '{"data":{"result":"0x195c714"}}');
   assert.deepEqual(await desk.locator("h3 + ul li").allTextContents(), [`A note: ${MARKUP} ${HOSTILE_SHOWN}`]);
   assert.equal(await desk.locator("pre.raw").textContent(), `steps:\n# Heading\n${MARKUP}`);
+  const edited = desk.locator(".desk-edit");
+  assert.equal(await edited.locator("h3").textContent(), "Edited for reading");
+  assert.match((await edited.locator("p.muted").textContent()) ?? "", /^The desk edited the report for how it reads, with claude-reader, and the report shows the edit\./);
+  assert.deepEqual(await edited.locator("li").allTextContents(), [`The summaryAs the agent gave it: The block endpoint answered once paid ${HOSTILE_SHOWN}As edited: The block endpoint answered once paid.`], "only the part it changed, as text");
   assert.equal(await desk.locator("b, a, code, h1, img, script").count(), 0, "nothing in it becomes an element");
   assert.doesNotMatch((await page.locator(".prose").textContent()) ?? "", /Every call is free/, "what was left out is not in the team's text");
   assert.doesNotMatch((await page.locator("main").textContent()) ?? "", RAW_CONTROLS);
