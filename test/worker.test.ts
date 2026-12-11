@@ -25,7 +25,8 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { EDITOR } from "../src/reportedit.ts";
-import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
+import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, STEP_ONE_NOTE, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
+import { DELIVERY_V2 } from "../src/delivery.ts";
 import { SESSION_STOPPED } from "../src/seats.ts";
 import { deliveryHash, openRuns, openUsage, runBegun, type RunState } from "../src/runs.ts";
 import { READING_OUTPUT, readingBound, type Reading } from "../src/reportread.ts";
@@ -177,11 +178,11 @@ function agentIn(w: World, id: string, jobs: Record<string, unknown> = {}): Agen
   return agent;
 }
 
-function taskIn(w: World, agentId: string, { product = "run", format = "shipped-agents/terms/v1", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy, price = 10_000_000n }: { format?: string; product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number; price?: bigint } = {}): string {
+function taskIn(w: World, agentId: string, { product = "run", format = "shipped-agents/terms/v1", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy, price = 10_000_000n, stepOne }: { format?: string; product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number; price?: bigint; stepOne?: string } = {}): string {
   const id = randomUUID();
   const quoteId = randomUUID();
   const review = bond === null ? null : { reviewer: seller, reviewerFee: "0", window: 3_600, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: 909, ...(fundBy === undefined ? {} : { fundBy }) };
-  const terms = { format, quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: price.toString(), asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ownPayees: [], issuedAt: 0, validUntil: 0 };
+  const terms = { format, quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: price.toString(), asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ...(stepOne ? { stepOne } : {}), ownPayees: [], issuedAt: 0, validUntil: 0 };
   w.store.quotes.add({ id: quoteId, product, agent_id: agentId, client, caller: null, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: price.toString(), expires_at: 0 });
   w.store.tasks.add({ id, product, quote_id: quoteId, engagement_id: "1", agent_id: agentId, client, job_id: jobId, payment_key: null, signature: null, parent: null, brief: null, state });
   return id;
@@ -316,6 +317,29 @@ test("a slow model run blocks neither funding watches nor settlement, even for t
   assert.equal(w.store.tasks.get(slow)!.state, "working", "the slow run is still going");
   await worker.stop();
   assert.equal(w.store.tasks.get(slow)!.state, "working", "stopping leaves the run to resume");
+});
+
+test("a job whose step one shows the outline is told to give headings that name a section, never what it found", async () => {
+  const w = await world();
+  const prompts = new Map<string, string>();
+  agentIn(w, "1", { get: async () => ({ state: "in_progress", escrow: "10000000" }) });
+  agentIn(w, "2", { get: async () => ({ state: "in_progress", escrow: "10000000" }) });
+  const deadline = Math.floor(Date.now() / 1000) + 86_400;
+  taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "91", brief: "1 job quoted under v2", deadline, stepOne: DELIVERY_V2 });
+  taskIn(w, "2", { product: "job", state: "awaiting_funds", jobId: "92", brief: "2 job quoted before v2", deadline });
+  const { worker } = workerIn(w, {
+    async run(run) {
+      prompts.set(briefOf(run), run.prompt);
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  });
+  worker.start({ every: 20 });
+  await until(() => prompts.size === 2);
+  await worker.stop();
+  assert.match(STEP_ONE_NOTE, /its top-level headings, the first 12 of them, .* Deeper headings are not shown\. It also reads your stuck list: the first 10 points, each cut to 25 words, with addresses left out\. So give each top-level section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most 8 words; a longer heading is cut\. A stuck point states what blocked you, never what you found\./);
+  assert.ok(prompts.get("1 job quoted under v2")!.includes(STEP_ONE_NOTE), "told before the brief");
+  assert.ok(!prompts.get("2 job quoted before v2")!.includes(STEP_ONE_NOTE), "a job quoted before v2 is told what it was told then");
 });
 
 test("a job's report is released when the chain shows the work accepted 20 blocks deep, and after a restart too", async () => {

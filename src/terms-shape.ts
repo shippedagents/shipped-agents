@@ -44,6 +44,7 @@ const termsFields = {
     silenceSplitBps: z.number().int().optional().describe("The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it."),
     fundBy: z.number().int().optional().describe("Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back."),
   })),
+  stepOne: z.literal("shipped-agents/delivery/v2").optional().describe("A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (its top-level headings, at most twelve, each cut to eight words, with its section's size) and the stuck points in full. A job quoted before it carries none, and its step one is v1."),
   visibility: z.enum(["public", "parties"]),
   ownPayees: z.array(wallet),
   bill: nullable(billSchema).optional(),

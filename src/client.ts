@@ -5,7 +5,7 @@ import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePayment
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { DraftInput } from "./briefs.ts";
-import type { DeliveryDocument } from "./delivery.ts";
+import { DELIVERY_V1, DELIVERY_V2, type DeliveryDocument, type DeliveryFormat } from "./delivery.ts";
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
 import type { SkillState } from "./skills/staged.ts";
@@ -914,7 +914,8 @@ export function createClient(options: ClientOptions = {}) {
         missing = `The check of the desk's parts could not be loaded${why ? `: ${why}` : ""}. Read the report again to try once more.`;
       }
     }
-    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw }, runCheck, missing);
+    const stepOne = deliveryRaw ? await stepOneFormat((served as { deliverable?: { termsHash?: string } } | null)?.deliverable?.termsHash) : undefined;
+    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw, stepOne }, runCheck, missing);
     if (!offline.report) return { verdict: verdictOf(offline.checks, offline.notChecked, []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
     let ledger: PublicClient | null = null;
     try {
@@ -956,15 +957,28 @@ export function createClient(options: ClientOptions = {}) {
     const task = await getTask(taskId);
     if (!task.delivery) throw new ShippedError("no_step_one", task.report ? `Task ${taskId}'s report is delivered whole, with no step one. Read it with report.` : `Task ${taskId} has no step one yet: ${describeState(task)} Follow it until it is delivered.`);
     const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
-    const raw = (await api.send("GET", `/v1/tasks/${taskId}/delivery`, { headers: proof })).text;
+    const read = (signed?: Record<string, string>) => api.send("GET", `/v1/tasks/${taskId}/delivery`, { headers: signed });
+    // A v2 step one shows the agent's headings and stuck points, so the desk serves it to the parties alone while the
+    // report is sealed, even for a public job.
+    const raw = (
+      await read(proof).catch(async (error: unknown) => {
+        if (proof || !(error instanceof DeskRefusal && error.code === "signature_required") || !options.wallet) throw error;
+        return read(await readHeaders(taskId));
+      })
+    ).text;
     let doc: DeliveryDocument;
     try {
       doc = JSON.parse(raw) as DeliveryDocument;
     } catch {
       return { verdict: verdictOf([{ name: "step_one", ok: false, detail: "Step one is not JSON." }], [], []), delivery: null, raw, task };
     }
-    const wrong = [doc.format !== "shipped-agents/delivery/v1" && "format", doc.taskId !== task.id && "task", doc.agentId !== task.agentId && "agent", doc.client.toLowerCase() !== task.client.toLowerCase() && "client", doc.jobId !== task.jobId && "job"].filter(Boolean);
+    const wrong = [doc.taskId !== task.id && "task", doc.agentId !== task.agentId && "agent", doc.client.toLowerCase() !== task.client.toLowerCase() && "client", doc.jobId !== task.jobId && "job"].filter(Boolean);
     const own = { name: "step_one", ok: wrong.length === 0, detail: wrong.length ? `Step one is not this task's: it names another ${wrong.join(", ")}.` : `Step one is task ${task.id}'s, for client ${task.client} and agent ${task.agentId}.` };
+    // The format is the terms', never step one's own word for it: a v1 step one for a v2 job hides what the client
+    // signed for. Terms that cannot be read leave the format not checked, never passed.
+    const named = doc.format === DELIVERY_V1 || doc.format === DELIVERY_V2 ? await stepOneFormat(doc.termsHash) : { failed: `Step one is in a format this client does not know (${String(doc.format)}).` };
+    const format = typeof named === "string" ? [{ name: "format", ok: doc.format === named, detail: doc.format === named ? `Step one is in ${named}, the format the job's terms name.` : `Step one is in ${doc.format}, and the job's terms name ${named}.` }] : "failed" in named ? [{ name: "format", ok: false, detail: named.failed }] : [];
+    const unread = typeof named === "object" && "unread" in named ? [{ name: "format", detail: `Step one's format was not checked against the job's terms: ${named.unread}` }] : [];
     const f = await facts();
     let onChain: Awaited<ReturnType<typeof chainChecks>> = { checks: [], notChecked: [{ name: "chain", detail: `No RPC for chain ${chainId}, so the job's evidence and the payments were not read from the chain. Pass rpc.` }], warnings: [] };
     try {
@@ -979,7 +993,23 @@ export function createClient(options: ClientOptions = {}) {
     const covers = doc.report.attestation.reportData === attestedData(doc.report.deliverableHash, doc.report.transcriptHead);
     const attestation = { name: "attestation", ok: covers, detail: covers ? "The attestation step one carries covers the deliverable and the work log it names." : "The attestation step one carries covers another deliverable or work log." };
     const enclave = await runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks({ attestation: doc.report.attestation } as Report, { evidence, verifyQuote: options.verifyQuote, allowUnattested }));
-    return { verdict: verdictOf([own, attestation, ...onChain.checks, ...enclave.checks], [...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
+    return { verdict: verdictOf([own, ...format, attestation, ...onChain.checks, ...enclave.checks], [...unread, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
+  }
+
+  /**
+   * The step-one format a job's terms name, v1 when they name none, read from the desk by the terms' hash. Terms the
+   * desk serves that do not hash to it have `failed`; terms it does not serve are `unread`, and whatever rests on them
+   * is listed as not checked.
+   */
+  async function stepOneFormat(termsHash: string | undefined): Promise<DeliveryFormat | { failed: string } | { unread: string }> {
+    if (!termsHash) return { unread: "the report names no terms." };
+    try {
+      return (await termsOf(termsHash)).stepOne ?? DELIVERY_V1;
+    } catch (error) {
+      if (error instanceof CheckFailed) return { failed: error.message };
+      if (error instanceof ShippedError) return { unread: `the desk did not serve them (${error.message})` };
+      throw error;
+    }
   }
 
   async function runtimeEvidence(agentId: string, f: Facts) {
@@ -1050,7 +1080,10 @@ export function createClient(options: ClientOptions = {}) {
     const c = d.counts;
     const when = `delivered ${formatTime(d.delivered.at)}${d.outcome.onTime === false ? ", after the deadline" : d.outcome.onTime ? ", by the deadline" : ""}`;
     const paid = d.outcome.paidCalls ? ` ${d.outcome.paidCalls.succeeded} of ${plural(d.outcome.paidCalls.paid, "paid call")} answered with a success.` : "";
-    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}`;
+    const words = d.outline?.reduce((sum, s) => sum + s.words, 0) ?? 0;
+    const sections = d.outline?.reduce((sum, s) => sum + (s.more ?? (s.heading === null ? 0 : 1)), 0) ?? 0;
+    const outline = d.outline ? ` The report's outline holds ${plural(sections, "section")} and ${plural(words, "word")}.` : "";
+    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}${outline}`;
   }
 
   /** USDG, in base units, that Shipped's job registry holds for this wallet: refunds and other payouts of settled jobs. */

@@ -5,6 +5,7 @@ import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToU
 import { checksSchema, inputsSchema, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
 import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
 import { caip10, USDG } from "./chain.ts";
+import { DELIVERY_V2 } from "./delivery.ts";
 import { priceFloor, usdgText } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import { format } from "./policy.ts";
@@ -172,6 +173,11 @@ export interface Terms {
    * the price to the client and the bond to the agent. Terms issued before these held carry none of them.
    */
   review: { reviewer: Address | "council"; reviewerFee: string; window: number; workerBond: string; bondAfterFunding?: boolean; silenceSplitBps?: number; fundBy?: number } | null;
+  /**
+   * A job's step one: v2 shows the reviewer the report's outline and the stuck points in full. Absent from jobs quoted
+   * before it, whose step one stays v1.
+   */
+  stepOne?: typeof DELIVERY_V2;
   /** `parties`: only the client and the reviewer read the report; the job's evidence is an envelope of its hashes. */
   visibility: Visibility;
   /** Payments to these addresses, or to products these addresses publish, are marked commissioned on the record. */
@@ -464,6 +470,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
+    ...(request.product === "job" ? { stepOne: DELIVERY_V2 } : {}),
     review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds - checksTime } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,

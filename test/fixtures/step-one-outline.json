@@ -1,0 +1,214 @@
+[
+  {
+    "name": "setext headings, level 1 and 2",
+    "body": "Vendors compared\n================\n\nFive vendors, ranked by price.\n\nAcme\n----\n\nStarter plan at 5 USDG.\n\nMethod\n======\n\nRead each pricing page.",
+    "outline": [
+      {
+        "heading": "Vendors compared",
+        "cut": false,
+        "words": 11,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      },
+      {
+        "heading": "Method",
+        "cut": false,
+        "words": 4,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      }
+    ]
+  },
+  {
+    "name": "front matter is text before the first heading: its first rule is a rule, and its lines one paragraph",
+    "body": "---\ntitle: Vendors\ndate: 2026-12-11\n---\n\n# Summary\n\nFive vendors, ranked by price.",
+    "outline": [
+      {
+        "heading": null,
+        "cut": false,
+        "words": 4,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      },
+      {
+        "heading": "Summary",
+        "cut": false,
+        "words": 5,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      }
+    ]
+  },
+  {
+    "name": "HTML comments are text, and a heading line inside one is a heading",
+    "body": "<!-- # Hidden in a comment -->\n\n# Shown\n\nText after it.\n\n<!--\n# Inside a comment block\n-->",
+    "outline": [
+      {
+        "heading": null,
+        "cut": false,
+        "words": 7,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      },
+      {
+        "heading": "Shown",
+        "cut": false,
+        "words": 4,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      },
+      {
+        "heading": "Inside a comment block",
+        "cut": false,
+        "words": 1,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      }
+    ]
+  },
+  {
+    "name": "headings in fenced code are code",
+    "body": "```\n# not a heading\n```\n\n# Real heading\n\n~~~md\n## also not a heading\n~~~\n\nText.",
+    "outline": [
+      {
+        "heading": null,
+        "cut": false,
+        "words": 0,
+        "tables": 0,
+        "links": 0,
+        "code": 1
+      },
+      {
+        "heading": "Real heading",
+        "cut": false,
+        "words": 1,
+        "tables": 0,
+        "links": 0,
+        "code": 1
+      }
+    ]
+  },
+  {
+    "name": "headings in table cells are cells",
+    "body": "| # Not a heading | ## Nor this |\n| --- | --- |\n| a | b |\n\n# After the table\n\nText.",
+    "outline": [
+      {
+        "heading": null,
+        "cut": false,
+        "words": 9,
+        "tables": 1,
+        "links": 0,
+        "code": 0
+      },
+      {
+        "heading": "After the table",
+        "cut": false,
+        "words": 1,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      }
+    ]
+  },
+  {
+    "name": "closing hashes are dropped; the first level used is the top",
+    "body": "## Closed heading ##\n\nText here.\n\n## Second\n\nMore.\n\n###### Deep heading\n\nDeepest text.",
+    "outline": [
+      {
+        "heading": "Closed heading",
+        "cut": false,
+        "words": 2,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      },
+      {
+        "heading": "Second",
+        "cut": false,
+        "words": 5,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      }
+    ]
+  },
+  {
+    "name": "headings inside a list or a quote are text of their section",
+    "body": "# Top\n\n- # In a list\n\n> # In a quote\n\nText.",
+    "outline": [
+      {
+        "heading": "Top",
+        "cut": false,
+        "words": 7,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      }
+    ]
+  },
+  {
+    "name": "no space after the hashes, or four spaces before them, is no heading",
+    "body": "#NoSpace\n\n    # Indented four\n\n# Real\n\nText.",
+    "outline": [
+      {
+        "heading": null,
+        "cut": false,
+        "words": 4,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      },
+      {
+        "heading": "Real",
+        "cut": false,
+        "words": 1,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      }
+    ]
+  },
+  {
+    "name": "text before the first heading is its own line",
+    "body": "Read on 3 December, from [the docs](https://a.example/docs).\n\n# Summary\n\nDone.",
+    "outline": [
+      {
+        "heading": null,
+        "cut": false,
+        "words": 7,
+        "tables": 0,
+        "links": 1,
+        "code": 0
+      },
+      {
+        "heading": "Summary",
+        "cut": false,
+        "words": 1,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      }
+    ]
+  },
+  {
+    "name": "a body with no heading is one line",
+    "body": "Just text, with a link https://a.example/x and `code`.\n\n```\nblock\n```",
+    "outline": [
+      {
+        "heading": null,
+        "cut": false,
+        "words": 8,
+        "tables": 0,
+        "links": 1,
+        "code": 1
+      }
+    ]
+  }
+]

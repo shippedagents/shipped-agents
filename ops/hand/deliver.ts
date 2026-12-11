@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { canonical } from "@shippedcalls/sdk";
 import { keccak256, stringToBytes, type Hash } from "viem";
-import { DELIVERY_FORMAT, type DeliveryDocument } from "../../src/delivery.ts";
+import { DELIVERY_V1, type DeliveryDocument } from "../../src/delivery.ts";
 import type { Combined } from "../sweep/combined.ts";
 import { scheduleOf, startsIn } from "../sweep/panel.ts";
 import type { SweepRecord } from "../sweep/record.ts";
@@ -61,7 +61,7 @@ export async function main(args: string[] = process.argv.slice(2), say = (line: 
   const doc = JSON.parse(stepOne) as DeliveryDocument;
   say(`${fresh ? "Sealed" : "Read back"} the report for ${jobName(job.jobId)} in ${join(values.out, "delivery")}: sealed.json, step-one.json and step-one.md. Step one says the report's fingerprint is ${doc.report.hash}, and its own is ${stepOneHash}.`);
   say(`${doc.outcome.onTime === false ? `Late: the delivery date was ${day(job.deadline)}.` : `On time for ${day(job.deadline)}.`}\n`);
-  await carry([onRegistry("Post step one's hash as the job's evidence", address, "postEvidence", [BigInt(job.jobId), DELIVERY_FORMAT, stepOneHash])], { reads, account, dryRun: values["dry-run"], say });
+  await carry([onRegistry("Post step one's hash as the job's evidence", address, "postEvidence", [BigInt(job.jobId), DELIVERY_V1, stepOneHash])], { reads, account, dryRun: values["dry-run"], say });
   if (values["dry-run"]) return;
   writeFileSync(jobFile(values.out), `${JSON.stringify({ ...job, evidence: { hash: stepOneHash, at: now } }, null, 2)}\n`);
   say(`\nSend the client delivery/step-one.md and delivery/step-one.json now. Keep sealed.json: it goes to the client and the reviewer only once the acceptance is on chain, 20 blocks deep (ops/hand/status.ts says when).`);

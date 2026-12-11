@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import type { Listing } from "../types.ts";
 import { A, useApp } from "../app.tsx";
 import { bytes, dateTime, plural, short } from "../format.ts";
-import { hostOf } from "../markdown.ts";
+import { hostOf } from "../../src/markdown.ts";
 import { href } from "../routes.ts";
 import { bundleOf, checkPicked, readPicked, type Picked, type Report } from "../skills.ts";
 import { Button, described, Field, Loading, Notice, ProblemNotice, Skeleton } from "../ui.tsx";

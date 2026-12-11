@@ -168,7 +168,7 @@ test("hire job with flags; the reviewer reads step one while the report is seale
   assert.match(following.text(), /^The job holds the client's payment and waits for the agent's bond\.$/m);
   assert.doesNotMatch(following.text(), /waits for the client's payment/, "a funded job's wait does not ask for the payment again");
 
-  await h.deliver(taskId, { payments: [await h.pay(privateKeyToAccount(generatePrivateKey()).address, 250_000n)] });
+  await h.deliver(taskId, { payments: [await h.pay(privateKeyToAccount(generatePrivateKey()).address, 250_000n)], body: "# Result\n\nThe work, in full.\n\n## Sources\n\n- [One](https://one.example)\n- [Two](https://two.example)", stuck: ["The second vendor's prices need an account."] });
   await h.postDelivered(taskId);
 
   // While the report is sealed, the state says so, and the next step is step one.
@@ -187,7 +187,9 @@ test("hire job with flags; the reviewer reads step one while the report is seale
   assert.match(read.text(), /^  \w+ +0\.25 USDG to 0x[0-9a-fA-F]{40}  /m, "a purchase reads in its token, with the symbol");
   assert.doesNotMatch(read.text(), /\d units\b/, "never in base units");
   assert.match(read.text(), /^SEALED: The report is sealed until the reviewer accepts the work on chain/m);
-  assert.doesNotMatch(read.text(), /The work, in full/, "nothing of the report");
+  assert.match(read.text(), /^Outline of the report, as the agent headed it:\n  Result  7 words, 2 links$/m, "the outline, before the ruling");
+  assert.match(read.text(), /^Where the agent got stuck, in its words:\n  - The second vendor's prices need an account\.$/m);
+  assert.doesNotMatch(read.text(), /The work, in full|Sources|one\.example/, "and nothing else of the report, a deeper heading included");
   const anyone = terminal(null);
   assert.equal(await anyone.run(["report", taskId]), EXIT.waiting, anyone.text());
   assert.match(anyone.text(), /^Step one is read with the client's or the reviewer's key/m);
@@ -197,7 +199,7 @@ test("hire job with flags; the reviewer reads step one while the report is seale
   assert.equal(await refused.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes"]), EXIT.check, refused.text());
   assert.equal(refused.text(), `Step one failed verification (enclave): the desk runs in development mode, so nothing proves where the report was made. Nothing was sent. Read it with npm run cli -- report ${taskId} --allow-unattested; to accept it anyway, run accept again with --allow-unattested.`, "on a development desk the hint is the flag for its runtime");
   const posted = h.store.tasks.get(taskId)!.delivery!;
-  h.store.tasks.update(taskId, { delivery: posted.replace('"stuck":0', '"stuck":4') });
+  h.store.tasks.update(taskId, { delivery: posted.replace('"stuck":1', '"stuck":4') });
   const tampered = terminal(reviewerKey);
   assert.equal(await tampered.run(["accept", taskId, "--reason", "Five sellers with sources.", "--yes", "--allow-unattested"]), EXIT.check, tampered.text());
   assert.equal(tampered.text(), `Step one failed verification (evidence). Nothing was sent. Read it with npm run cli -- report ${taskId}; to accept it anyway, run accept again with --force.`);
