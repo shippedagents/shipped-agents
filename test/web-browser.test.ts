@@ -158,14 +158,17 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   assert.deepEqual(jobs.filter((j) => j.op === "fund").map((j) => (j.args[1] as { amount: string }).amount), ["10000000"]);
   assert.ok(client.calls.includes("eth_signTypedData_v4"));
 
-  await world.deliver(id);
+  await world.deliver(id, { stuck: ["The second vendor's prices need an account."] });
   await world.postDelivered(id);
   // Delivered in two steps: until the acceptance is on chain the report is sealed, and the parties read step one.
   await page.getByRole("link", { name: "Read step one" }).click({ timeout: 20_000 });
   await heading(page, "This report is sealed");
   await page.getByRole("button", { name: "Read step one" }).click();
   await page.getByRole("heading", { level: 2, name: "Step one" }).waitFor({ timeout: 20_000 });
-  assert.match((await page.locator("#step-one-head").locator("..").textContent()) ?? "", /The evidence on job \d+ is this step one's hash/);
+  const stepOne = (await page.locator("#step-one-head").locator("..").textContent()) ?? "";
+  assert.match(stepOne, /The evidence on job \d+ is this step one's hash/);
+  assert.match(stepOne, /Outline of the reportResult · 4 words/, "the outline, before the ruling");
+  assert.match(stepOne, /Where the agent got stuckThe second vendor's prices need an account\./);
   assert.doesNotMatch((await page.locator("body").textContent()) ?? "", /The work, in full/, "nothing of the report");
   assert.equal(await page.getByRole("link", { name: "Back to the task to rule on it" }).count(), 0, "only the reviewer is sent back to rule");
   const reviewing = await world.open({ wallet: reviewer });

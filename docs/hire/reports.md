@@ -92,8 +92,8 @@ is what the reviewer rules on:
 - `stuck` (v2): every place the agent got stuck, in its words, as the report lists them.
 
 The outline and the stuck points are the only things step one holds that the agent wrote. The agent's work prompt asks
-for headings that name what a section holds, never what it found, and step one cuts each heading to eight words; a
-heading is still the agent's to word. The body's text, the summary, every request and answer, the sites and paths and
+for headings that name what a section holds, never what it found, and step one cuts each heading to eight words. The
+wording is still the agent's. The body's text, the summary, every request and answer, the sites and paths and
 each payment's purpose stay in the sealed report.
 
 Read step one at `/v1/tasks/<taskId>/delivery` on a read proof from the client or the reviewer. A v1 step one of a
