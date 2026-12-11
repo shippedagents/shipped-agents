@@ -105,7 +105,7 @@ test("before an acceptance is on chain, no route or client serves the report, it
   h.store.db.prepare("delete from rate_buckets").run();
   assert.ok((await mcp(taskId, buyer)).includes(STEP_ONE_WAITS), "and so does the MCP server's task status");
   h.store.db.prepare("delete from rate_buckets").run();
-  assert.match(await mcp(taskId, reviewer), /heading\\*":\\*"Result/, "its read_step_one gives the reviewer the report's outline");
+  assert.match(await mcp(taskId, reviewer), /heading\\*": *\\*"Result/, "its read_step_one gives the reviewer the report's outline");
   const view = (await (await h.request(`/v1/tasks/${taskId}`)).json()) as { sealed: string | null };
   assert.match(view.sealed!, /^The report is sealed until the reviewer accepts the work on chain/);
 
