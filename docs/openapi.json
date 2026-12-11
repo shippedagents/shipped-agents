@@ -4134,7 +4134,7 @@
                               ]
                             },
                             "delivery": {
-                              "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                              "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                               "type": [
                                 "string",
                                 "null"
@@ -5670,7 +5670,7 @@
                           ]
                         },
                         "delivery": {
-                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                           "type": [
                             "string",
                             "null"
@@ -6086,7 +6086,7 @@
                           ]
                         },
                         "delivery": {
-                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                           "type": [
                             "string",
                             "null"
@@ -6686,7 +6686,7 @@
                           ]
                         },
                         "delivery": {
-                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                           "type": [
                             "string",
                             "null"
@@ -7017,7 +7017,7 @@
                           ]
                         },
                         "delivery": {
-                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                          "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                           "type": [
                             "string",
                             "null"
@@ -8677,7 +8677,7 @@
                                     ]
                                   },
                                   "delivery": {
-                                    "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                                    "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                                     "type": [
                                       "string",
                                       "null"
@@ -9121,7 +9121,7 @@
                             ]
                           },
                           "delivery": {
-                            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                             "type": [
                               "string",
                               "null"
@@ -9455,7 +9455,7 @@
                             ]
                           },
                           "delivery": {
-                            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                             "type": [
                               "string",
                               "null"
@@ -9912,7 +9912,7 @@
                       ]
                     },
                     "delivery": {
-                      "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                      "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                       "type": [
                         "string",
                         "null"
@@ -21303,7 +21303,7 @@
                             ]
                           },
                           "delivery": {
-                            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+                            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
                             "type": [
                               "string",
                               "null"
@@ -25755,7 +25755,7 @@
             ]
           },
           "delivery": {
-            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public.",
+            "description": "For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released.",
             "type": [
               "string",
               "null"
