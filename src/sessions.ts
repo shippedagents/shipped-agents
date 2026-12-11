@@ -7,6 +7,10 @@ import type { HoldingRow } from "./store.ts";
 export { SESSION_HOURS };
 /** Sessions one holding keeps open at once; opening another ends the oldest. */
 export const MAX_SESSIONS = 10;
+/** The key every message a session sends starts with, then the session's hash: never "msg:", which a signed message's is. */
+export const SESSION_KEY = "session:";
+/** The hash of the session a seat message was sent on, or null for one signed, scheduled or woken by mail. */
+export const sessionOf = (task: { quote_id: string }) => (task.quote_id.startsWith(SESSION_KEY) ? task.quote_id.slice(SESSION_KEY.length).split(":")[0]! : null);
 export const SESSION_HEADER = "x-seat-session";
 
 const digest = (token: string) => createHash("sha256").update(token).digest("hex");

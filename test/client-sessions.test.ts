@@ -48,6 +48,14 @@ const act = async (account: PrivateKeyAccount, agentId: string, text: string) =>
   const at = now();
   return { at, signature: await account.signMessage({ message: seatMessage(agentId, d.config.publicUrl, at, messageHash(text)) }) };
 };
+/** What a message's run may still pay from now, as its gate grants it, and the words that stop a payment; given back at once. */
+const allowed = (taskId: string, started = false) => {
+  const gate = d.seats.gate(d.store.tasks.get(taskId)!, started);
+  if (!("spend" in gate)) throw new Error(`the gate did not grant: ${JSON.stringify(gate)}`);
+  const granted = { left: gate.spend(), why: gate.why?.() ?? null };
+  gate.release();
+  return granted;
+};
 const LISTS = (agentId: string) => ["", "/messages", "/contacts", "/schedules", "/usage", "/notes"].map((p) => `/v1/seats/${agentId}${p}`);
 
 test("one signature opens a session that lists every seat the wallet holds, reads each one's lists and sends each one messages", async () => {
@@ -108,7 +116,8 @@ test("a session's message is held to the seat's allowances, and a key makes a re
   d.runUsage.record(String(first.body!.taskId), agentId, 1, { model: "claude-opus-5-5", input: 1000, output: 100, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos: 1_100_000_000 });
   const capped = await call(`/v1/seats/${agentId}/messages`, token, { method: "POST", body: { text: "And once more." } });
   assert.deepEqual([capped.status, capped.body?.error], [409, "usage_cap"], "the allowance holds as it does for a signed message");
-  assert.match(d.seats.hold(d.store.tasks.get(queued)!)!, /^This seat reached its model usage allowance for the month: .* The message did not run, and nothing was charged for it\.$/, "and a message queued before the cap was reached is held to it as it starts");
+  const held = d.seats.gate(d.store.tasks.get(queued)!, false);
+  assert.match("refused" in held ? held.refused : "", /^This seat reached its model usage allowance for the month: .* The message did not run, and nothing was charged for it\.$/, "and a message queued before the cap was reached is refused as it starts");
 });
 
 test("opening a session takes the wallet's own signature over its lines, within five minutes, once, for 1 to 8 hours, and a wallet with a seat", async () => {
@@ -215,22 +224,22 @@ test("a session's messages pay nothing unless the signed session names what they
   const none = (await open(client)).body;
   assert.equal(none.spend, "0");
   const first = await sendOn(none.token, agentId, "Buy last week's closes and keep them in a note.");
-  const nothing = d.seats.allowance(task(first));
+  const nothing = allowed(first);
   assert.equal(nothing.left, 0n, "by default a session's messages pay nothing");
   assert.match(nothing.why!, /^This message came through a session that lets its messages pay nothing\. Do not pay: report the purchase as stuck and say what it costs, so the client can send this message signed/);
 
   const some = (await open(client, { spend: "1.5" })).body;
   const a = await sendOn(some.token, agentId, "Buy last week's closes for TSLA.");
   const b = await sendOn(some.token, second.agentId, "Buy last week's closes for AAPL.");
-  assert.deepEqual([d.seats.allowance(task(a)).left, d.seats.allowance(task(b)).left], [1_500_000n, 1_500_000n]);
+  assert.deepEqual([allowed(a).left, allowed(b).left], [1_500_000n, 1_500_000n]);
   const paid = d.books(agentId).authorize(policyOf(d.config.caps), d.store.agents.get(agentId)!.wallet as Address, { kind: "payment", agentId, scope: `task:${a}`, client: client.address, mark: "earned", product: null, skill: null, purpose: "Closes", chainId: 31337, asset: USDG, amount: 1_000_000n, to: getAddress("0x8ba1f109551bD432803012645Ac136ddd64DBA72") });
   d.books(agentId).settle(paid.seq, `0x${"ab".repeat(32)}`);
-  assert.equal(d.seats.allowance(task(a)).left, 1_500_000n, "what a run may pay in all counts what it paid");
-  const other = d.seats.allowance(task(b));
+  assert.equal(allowed(a, true).left, 500_000n, "what a run may still pay is counted from now: what it paid is gone from the session's ceiling");
+  const other = allowed(b);
   assert.equal(other.left, 500_000n, "the ceiling is the session's, across all its messages and seats");
   assert.match(other.why!, /pay at most 1\.5 USDG in all, and 0\.5 USDG of it is left/);
   const signed = sentSchema.parse(await (await d.post(`/v1/seats/${second.agentId}/messages`, { text: "Buy last week's closes for MSFT.", ...(await act(client, second.agentId, "Buy last week's closes for MSFT.")) })).json()).taskId;
-  assert.deepEqual(d.seats.allowance(task(signed)), { left: d.config.seats.spendCap, why: null }, "a signed message pays from the seat's own allowance");
+  assert.deepEqual(allowed(signed), { left: d.config.seats.spendCap, why: null }, "a signed message pays from the seat's own allowance");
 });
 
 test("a seat holds at most five messages a session sent that have not started, and every one of them is stopped when the session ends or runs its hours", async () => {
@@ -251,9 +260,9 @@ test("a seat holds at most five messages a session sent that have not started, a
 
   const later = (await open(client, { hours: 1 })).body.token;
   const waiting = String((await call(`/v1/seats/${agentId}/messages`, later, { method: "POST", body: { text: "Summarise the partner inbox." } })).body!.taskId);
-  assert.equal(d.seats.hold(d.store.tasks.get(waiting)!), null);
+  assert.ok(!("refused" in d.seats.gate(d.store.tasks.get(waiting)!, false)));
   await d.travel(3600);
-  assert.equal(d.seats.hold(d.store.tasks.get(waiting)!), SESSION_STOPPED, "a worker about to start it finds its session over");
+  assert.deepEqual(d.seats.gate(d.store.tasks.get(waiting)!, false), { refused: SESSION_STOPPED }, "a worker about to start it finds its session over");
   d.seats.fire();
   assert.deepEqual([d.store.tasks.get(waiting)!.state, d.store.tasks.get(waiting)!.error], ["failed", SESSION_STOPPED], "the seats' loop stops what a session that ran its hours left queued");
 });

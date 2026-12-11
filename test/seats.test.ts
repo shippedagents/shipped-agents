@@ -9,7 +9,7 @@ import { hashJson } from "@shippedcalls/sdk";
 import { signSeatRead } from "../src/access.ts";
 import { USDG } from "../src/chain.ts";
 import { PolicyError } from "../src/policy.ts";
-import { LIVE } from "../src/store.ts";
+import { LIVE, type HoldingRow, type PeriodRow } from "../src/store.ts";
 import { submitHash, type ProductInput } from "../src/catalog.ts";
 import { contactsSchema, messageSchema, messagesSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, termsSchema, wipeSchema } from "../src/hiring.ts";
 import { messageHash, nextDue, notebookMarkdown, seatMessage } from "../src/seats.ts";
@@ -84,6 +84,15 @@ async function renew(client: PrivateKeyAccount, agentId: string) {
   await until(() => d.store.tasks.get(body.task.id)!.state === "working", "the renewal to open");
   return { q, taskId: body.task.id };
 }
+
+/** What a run of the seat starting now may pay from now, as its gate grants it, given back at once. */
+const room = (usage: ReturnType<typeof seatUsage>, h: HoldingRow, period: PeriodRow) => {
+  const gate = usage.begin(h, period, randomUUID(), { started: true });
+  if (!("spend" in gate)) throw new Error(`the gate did not grant: ${JSON.stringify(gate)}`);
+  const left = gate.spend();
+  gate.release();
+  return left;
+};
 
 let turn = 0;
 /** Model cost for the seat agent, recorded as the worker does for one turn of a message. */
@@ -269,9 +278,9 @@ test("a seat's spending allowance is what can still be paid before the charge fo
   const { holding } = await buy();
   const h = holding();
   const period = d.holdings.covering(h, now())!;
-  assert.equal(d.usage.spendLeft(h, period), 2_000_000n, "nothing spent yet: the whole cap");
+  assert.equal(room(d.usage, h, period), 2_000_000n, "nothing spent yet: the whole cap");
   const marked = seatUsage({ store: d.store, books: d.books, runs: d.runUsage, till: d.till, settings: { ...d.config.seats, markupBps: 1_500 } });
-  const left = marked.spendLeft(h, period);
+  const left = room(marked, h, period);
   assert.ok(marked.charge(left) <= 2_000_000n && marked.charge(left + 1n) > 2_000_000n, String(left));
 });
 
@@ -866,7 +875,7 @@ test("a renewal keeps the seat's picture whatever its request names", async () =
 test("a client's own caps hold its seat as the desk's do: a warning at 80% of them, new work refused at them, purchases held to them", async () => {
   const { client, agentId, holding } = await buy(undefined, { caps: { model: "1", spend: "0.5" } });
   const period = d.holdings.covering(holding(), now())!;
-  assert.equal(d.usage.spendLeft(holding(), period), 500_000n, "a run's purchases are held to the client's spending cap");
+  assert.equal(room(d.usage, holding(), period), 500_000n, "a run's purchases are held to the client's spending cap");
   const first = sentSchema.parse(await (await send(client, agentId, "Check the partner inbox.")).json());
   spendModel(agentId, first.taskId, 0.85);
   const warned = sentSchema.parse(await (await send(client, agentId, "Check it again.")).json());
@@ -895,7 +904,7 @@ test("a cap across a wallet's seats holds every one of them: it warns, refuses n
   const warned = sentSchema.parse(await (await send(client, b.agentId, "And the third inbox.")).json());
   assert.deepEqual(warned.warnings, ["Your seats together used 85% of the cap you set across them: 1.7 USDG of 2 USDG this month. A top-up on any of them raises it."]);
   const period = () => d.holdings.covering(a.holding(), now())!;
-  assert.equal(d.usage.spendLeft(a.holding(), period()), 300_000n, "a purchase on one seat is held to what is left across them");
+  assert.equal(room(d.usage, a.holding(), period()), 150_000n, "a run on one seat may pay half of the 0.3 USDG left across them, the rest kept for the wallet's other seat");
 
   spendModel(b.agentId, warned.taskId, 0.3);
   for (const seat of [a, b]) {
@@ -906,7 +915,7 @@ test("a cap across a wallet's seats holds every one of them: it warns, refuses n
     assert.match(body.detail, /^Your seats together reached the cap you set across them: 2 USDG of 2 USDG this month\. New messages to any of them are refused until you top one up or its next month starts\. Top up with POST/);
   }
   assert.equal(d.usage.caps(a.holding(), period()).reached, "allSeats", "scheduled runs and mail wait as messages do");
-  assert.equal(d.usage.spendLeft(a.holding(), period()), 0n);
+  assert.equal(room(d.usage, a.holding(), period()), 0n, "a run that resumes at the cap may pay nothing");
   assert.equal((await send(other.client, other.agentId, "Another wallet's seat is not held by this one.")).status, 202);
   const status = seatViewSchema.parse(await (await read(client, a.agentId, `/v1/seats/${a.agentId}`)).json());
   assert.deepEqual([status.usage!.allSeats, status.usage!.reached], [{ used: "2000000", cap: "2000000", percent: 100 }, "allSeats"]);

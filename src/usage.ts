@@ -72,10 +72,17 @@ export interface TopupRow {
 
 /**
  * How a seat message's run may go as it starts: refused at a cap, waiting for room the wallet's other running seats
- * hold, or granted. A grant says what the run may pay in all (USDG units at cost), why it must wrap up when its room
- * is used, and is released when the run ends.
+ * hold, or granted. A grant says what the run may still pay from now (USDG units at cost), why it must wrap up when its
+ * room is used, and is released when the run ends.
  */
-export type SeatStart = { refused: string } | { wait: string } | { spend: () => bigint; stop: () => string | null; release: () => void };
+export type SeatStart = { refused: string } | { wait: string } | SeatGrant;
+export interface SeatGrant {
+  spend: () => bigint;
+  stop: () => string | null;
+  release: () => void;
+  /** What the agent is told when this grant, not the seat's own allowance, is what stops a payment. */
+  why?: () => string | null;
+}
 
 export interface CapState {
   model: { used: bigint; cap: bigint; percent: number };
@@ -229,21 +236,26 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
 
   /**
    * Room a run of one of the wallet's seats holds against its cap across seats while it runs, in charge units, by
-   * task: what it was granted less what it has used so far, so two seats running at once never share the same room.
+   * task: what it was granted less what it has used since, so two seats running at once never share the same room.
+   * `at` is what the task had used when the grant was made: a retried run's earlier use is already in the month's.
    */
-  const reserved = new Map<string, { client: string; agentId: string; grant: bigint }>();
+  const reserved = new Map<string, { client: string; agentId: string; grant: bigint; at: bigint }>();
   const chargeOf = (taskId: string) => {
     const task = store.tasks.get(taskId);
     if (!task) return 0n;
     const used = meterTask(task);
     return charge(used.model) + charge(used.spend);
   };
+  const usedSince = (taskId: string) => {
+    const r = reserved.get(taskId);
+    return r ? chargeOf(taskId) - r.at : 0n;
+  };
   /** What the wallet's other running seats still hold of their grants. */
   function heldByOthers(client: string, agentId: string): bigint {
     let sum = 0n;
     for (const [taskId, r] of reserved) {
       if (r.client !== client.toLowerCase() || r.agentId === agentId) continue;
-      const left = r.grant - chargeOf(taskId);
+      const left = r.grant - usedSince(taskId);
       if (left > 0n) sum += left;
     }
     return sum;
@@ -312,18 +324,6 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     return state;
   }
 
-  /**
-   * What the seat may still pay this month, in USDG units before the handling fee: the most its agent can spend before
-   * the charge for it passes the month's spending allowance, top-ups included, or the client's room across its seats,
-   * whichever is less.
-   */
-  function spendLeft(holding: HoldingRow, period: PeriodRow, at = now()): bigint {
-    const room = seatSpendRoom(holding, period, at);
-    const together = across(holding.client, at);
-    if (!together) return room;
-    return lower(room, together.cap > together.used ? atCost(together.cap - together.used) : 0n);
-  }
-
   /** What the seat may still pay this month against its own spending allowance alone, at cost. */
   function seatSpendRoom(holding: HoldingRow, period: PeriodRow, at = now()): bigint {
     const cap = base(period).spend + raisedIn(holding, period).spend;
@@ -336,9 +336,13 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
    * A seat message as its run starts or resumes. A message that has not started is refused at a cap it has reached,
    * with the cap's own words, as it would have been when it was sent. Under a cap across seats, the run is granted room
    * it holds while it runs, so the wallet's seats running at once never spend the same room: the room left across the
-   * seats less what its other running seats hold, all of it when the wallet has no other active seat and half of it
-   * otherwise, so the seats that start next still find some. A message whose seat finds no such room left, only
-   * because others hold it, waits for them. The grant bounds what the run may pay and, with what it pays, its model use.
+   * seats less what its other running seats hold, all of it when the wallet has no other active seat and half of it,
+   * rounded up, otherwise, so the seats that start next still find some. A run that would be granted nothing while
+   * room is left, because other runs hold it, waits for them; one that resumes with the cap reached starts with
+   * nothing, to wrap up. The grant bounds what the run may pay and, with what it pays, its model use.
+   *
+   * `spend` is what the run may still pay from now, read at each payment: the seat's own spending room and what is left
+   * of its grant, whichever is less.
    */
   function begin(holding: HoldingRow, period: PeriodRow, taskId: string, { started = false }: { started?: boolean } = {}): SeatStart {
     const at = now();
@@ -346,25 +350,18 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
       const state = caps(holding, period, at);
       if (state.reached) return { refused: `${state.refusal} The message did not run, and nothing was charged for it.` };
     }
-    const own = seatSpendRoom(holding, period, at);
-    const ceiling = walletCap(holding.client);
-    if (ceiling === null) return { spend: () => own, stop: () => null, release: () => {} };
+    const own = () => seatSpendRoom(holding, period);
+    if (walletCap(holding.client) === null) return { spend: own, stop: () => null, release: () => {} };
     const together = across(holding.client, at)!;
-    const others = heldByOthers(holding.client, holding.agent_id);
-    const free = together.cap - together.used - others;
-    if (free <= 0n && !started && together.cap > together.used) return { wait: "Other seats of this wallet hold the room left across its seats for runs under way." };
+    const free = together.cap - together.used - heldByOthers(holding.client, holding.agent_id);
+    if (free <= 0n && together.cap > together.used) return { wait: "Other seats of this wallet hold the room left across its seats for runs under way." };
     const alone = activeOf(holding.client, at).every((s) => s.holding.id === holding.id);
-    const grant = free <= 0n ? 0n : alone ? free : free / 2n;
-    reserved.set(taskId, { client: holding.client.toLowerCase(), agentId: holding.agent_id, grant });
-    const used = () => chargeOf(taskId);
+    const grant = free <= 0n ? 0n : alone ? free : (free + 1n) / 2n;
+    reserved.set(taskId, { client: holding.client.toLowerCase(), agentId: holding.agent_id, grant, at: chargeOf(taskId) });
+    const left = () => grant - usedSince(taskId);
     return {
-      // What the run may pay in all: its own allowance, or what its grant leaves beside the model use it has had.
-      spend: () => {
-        const task = store.tasks.get(taskId);
-        const model = task ? charge(meterTask(task).model) : 0n;
-        return lower(own, grant > model ? atCost(grant - model) : 0n);
-      },
-      stop: () => (used() >= grant ? "This message used the room its seat had across your seats. Send the rest as a new message once your other seats' runs finish, or top up." : null),
+      spend: () => lower(own(), left() > 0n ? atCost(left()) : 0n),
+      stop: () => (left() <= 0n ? "This message used the room its seat had across your seats. Send the rest as a new message once your other seats' runs finish, or top up." : null),
       release: () => void reserved.delete(taskId),
     };
   }
@@ -472,7 +469,6 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     /** The caps a month runs under before top-ups: its terms', held to the desk's caps now, in USDG units. */
     monthCaps: base,
     begin,
-    spendLeft,
     bill,
     billed,
     close,

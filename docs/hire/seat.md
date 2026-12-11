@@ -272,9 +272,12 @@ messages without a signature each. A seat that passes to another client drops ou
 - **What else it opens.** Each message runs as a signed one does, so its agent can read the seat's notes and put what
   they say in its answer. The session cannot top up, renew, schedule, add contacts, skills or secrets, open a note or
   the notebook directly, or delete anything; those keep their own signatures. A message it sends adds no mail contact.
+- **How far a message goes.** A message sent on a session steers its own run only. The seat remembers it as sent on a
+  session (`source: "session"` in its messages), and later runs, mail included, never take it as a standing
+  instruction or as leave to pay or mail beyond that run. Instructions meant to last go in a signed message.
 - **How much it can queue.** At most 5 of its messages wait to start on one seat; a sixth is refused with 429
   `too_many_queued`. When the session ends or runs its hours, its messages that have not started never run and fail
-  with that reason, at no charge.
+  with that reason, at no charge. A message whose run has started finishes, within what it may pay.
 
 <!-- tabs -->
 
@@ -310,7 +313,7 @@ and [Who can read what](privacy.md#sessions-over-all-your-seats) what a session'
 
 Each message's result holds the agent's `summary`, the full `body`, where it got `stuck`, and the `payments` it made,
 each with its label (`mark`), product, amount and transaction. Messages come newest first; `source` says whether you
-sent it (`client`), a schedule did (`schedule`) or mail woke the seat (`mail`). `notice` is null unless the desk has
+sent it signed (`client`), on a session (`session`), a schedule did (`schedule`) or mail woke the seat (`mail`). `notice` is null unless the desk has
 something to tell you about how the message ran, such as a payment that waited for funds
 ([Top up](seat-month.md#top-up)); the console shows it under the message.
 

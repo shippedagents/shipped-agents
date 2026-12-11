@@ -8898,13 +8898,46 @@
                                         ],
                                         "additionalProperties": false
                                       },
+                                      "allSeats": {
+                                        "anyOf": [
+                                          {
+                                            "type": "object",
+                                            "properties": {
+                                              "used": {
+                                                "type": "string",
+                                                "pattern": "^\\d+$",
+                                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                              },
+                                              "cap": {
+                                                "type": "string",
+                                                "pattern": "^\\d+$",
+                                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                              },
+                                              "percent": {
+                                                "type": "number"
+                                              }
+                                            },
+                                            "required": [
+                                              "used",
+                                              "cap",
+                                              "percent"
+                                            ],
+                                            "additionalProperties": false
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "Every seat this wallet holds together, each over its current month, against the cap across them its terms carry; null when none carries one."
+                                      },
                                       "reached": {
                                         "anyOf": [
                                           {
                                             "type": "string",
                                             "enum": [
                                               "model",
-                                              "spend"
+                                              "spend",
+                                              "allSeats"
                                             ]
                                           },
                                           {
@@ -8916,6 +8949,7 @@
                                     "required": [
                                       "model",
                                       "spend",
+                                      "allSeats",
                                       "reached"
                                     ],
                                     "additionalProperties": false
@@ -8929,6 +8963,47 @@
                                 "type": "string",
                                 "pattern": "^\\d+$",
                                 "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "caps": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "model": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "spend": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "allSeats": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "pattern": "^\\d+$",
+                                            "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "model",
+                                      "spend",
+                                      "allSeats"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
                               },
                               "notices": {
                                 "type": "array",
@@ -8972,6 +9047,7 @@
                               "periods",
                               "usage",
                               "credit",
+                              "caps",
                               "notices",
                               "next"
                             ],
@@ -9003,10 +9079,11 @@
                                   "type": "string",
                                   "enum": [
                                     "client",
+                                    "session",
                                     "schedule",
                                     "mail"
                                   ],
-                                  "description": "Who started it: your message, one of your schedules, or mail to the seat."
+                                  "description": "Who started it: your signed message, your message sent on a session (it steers its own run only), one of your schedules, or mail to the seat."
                                 },
                                 "text": {
                                   "type": [
@@ -10422,10 +10499,11 @@
                             "type": "string",
                             "enum": [
                               "client",
+                              "session",
                               "schedule",
                               "mail"
                             ],
-                            "description": "Who started it: your message, one of your schedules, or mail to the seat."
+                            "description": "Who started it: your signed message, your message sent on a session (it steers its own run only), one of your schedules, or mail to the seat."
                           },
                           "text": {
                             "type": [
@@ -10697,10 +10775,11 @@
                       "type": "string",
                       "enum": [
                         "client",
+                        "session",
                         "schedule",
                         "mail"
                       ],
-                      "description": "Who started it: your message, one of your schedules, or mail to the seat."
+                      "description": "Who started it: your signed message, your message sent on a session (it steers its own run only), one of your schedules, or mail to the seat."
                     },
                     "text": {
                       "type": [

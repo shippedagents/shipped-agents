@@ -270,15 +270,20 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     return rule ? dollarValue(policy, p.chainId, rule.asset, p.amount, rule.decimals) : null;
   }
 
-  /** What is left of the policy's seat allowance for one agent, open payments counted, or null without one. */
-  function allowanceLeft(policy: Policy, agentId: string): bigint | null {
-    if (!policy.allowance) return null;
+  /** What one agent's payments since the policy's seat allowance began count against it, open ones included. */
+  function allowanceUsed(policy: Policy, agentId: string): bigint {
     let used = 0n;
-    for (const e of entries.slice(policy.allowance.from)) {
+    for (const e of entries.slice(policy.allowance?.from ?? entries.length)) {
       if (!counted(e) || e.kind !== "payment" || e.agentId !== agentId) continue;
       used += allowanceValue(policy, { ...e, amount: BigInt(e.amount) }) ?? 0n;
     }
-    return left(policy.allowance.left, used);
+    return used;
+  }
+
+  /** What is left of the policy's seat allowance for one agent, open payments counted, or null without one. */
+  function allowanceLeft(policy: Policy, agentId: string): bigint | null {
+    if (!policy.allowance) return null;
+    return left(policy.allowance.left, allowanceUsed(policy, agentId));
   }
 
   function checks(policy: Policy, self: Address, auth: Authorization, cardLimits?: CardLimits, ahead = 0n) {
@@ -335,6 +340,8 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     },
     /** What is left of a seat run's spending allowance, in dollars at 18 decimals; null when the policy sets none. */
     allowanceLeft,
+    /** What a seat run's payments so far count against its allowance, in dollars at 18 decimals: what `allowanceLeft` takes off. */
+    allowanceUsed,
     /** Runs every check `authorize` runs and records nothing: for choosing among offers before one is paid. */
     preview: (policy: Policy, self: Address, auth: Authorization, cardLimits?: CardLimits) => checks(policy, self, auth, cardLimits),
     /** `preview` for a bond, with `ahead` more already promised to jobs accepted and not bonded yet. */

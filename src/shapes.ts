@@ -124,7 +124,7 @@ export const sentSchema = z.strictObject({ taskId: text, status: text, warnings:
 export const messageSchema = z.strictObject({
   id: text,
   state: z.enum(TASK_STATES),
-  source: z.enum(["client", "schedule", "mail"]).describe("Who started it: your message, one of your schedules, or mail to the seat."),
+  source: z.enum(["client", "session", "schedule", "mail"]).describe("Who started it: your signed message, your message sent on a session (it steers its own run only), one of your schedules, or mail to the seat."),
   text: nullable(text),
   createdAt: at,
   updatedAt: at,

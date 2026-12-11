@@ -24,8 +24,9 @@ import type { Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
-import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SkillSource } from "../src/worker.ts";
-import { deliveryHash, openRuns, openUsage, type RunState } from "../src/runs.ts";
+import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
+import { SESSION_STOPPED } from "../src/seats.ts";
+import { deliveryHash, openRuns, openUsage, runBegun, type RunState } from "../src/runs.ts";
 import { READING_OUTPUT, readingBound, type Reading } from "../src/reportread.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { checkRun, type RunPart } from "../src/runreport.ts";
@@ -185,7 +186,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; seatAllowance?: Parameters<typeof createWorker>[0]["seatAllowance"]; seatHold?: Parameters<typeof createWorker>[0]["seatHold"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -206,8 +207,6 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     vault: extra.vault,
     cards: extra.cards,
     seatGate: extra.seatGate ?? (() => ({ left: () => 0n, stop: () => null, release: () => {} })),
-    seatAllowance: extra.seatAllowance ?? (() => ({ left: 0n, why: null })),
-    ...(extra.seatHold ? { seatHold: extra.seatHold } : {}),
     gas: extra.gas,
     ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
     ...(extra.reportReadings === undefined ? {} : { reportReadings: extra.reportReadings }),
@@ -2289,8 +2288,8 @@ test("a seat's run pays only what is left of the month's allowance, and a job's 
     },
   };
   let asked = 0;
-  await workerIn(w, driver, { seatAllowance: (task) => (asked++, assert.equal(task.product, "seat", "only a seat's run asks for an allowance"), { left: 1_500_000_000_000_000_000n, why: null }) }).worker.tick();
-  assert.ok(asked > 0, "the seat's run asks for its allowance as it pays");
+  await workerIn(w, driver, { seatGate: (task) => (asked++, assert.equal(task.product, "seat", "only a seat's run passes the seat gate"), { left: () => 1_500_000_000_000_000_000n, stop: () => null, release: () => {} }) }).worker.tick();
+  assert.equal(asked, 1, "the seat's run passes its gate once, as it starts");
   const seat = seen.get("seat")!;
   assert.deepEqual(seat.refused, { code: "over_seat_allowance", message: "This seat has $1.50 left of its spending allowance this month. Pay less, or report the purchase as stuck: a top-up by the client raises the allowance." });
   assert.deepEqual((seat.status.seat as { leftThisMonth: string }).leftThisMonth, "$1.50");
@@ -2580,19 +2579,28 @@ test("a seat message is held to its seat's caps as it starts: refused at a cap w
   assert.equal(released, 1, "the room goes back when the run ends");
 });
 
-test("a seat message held back as it starts fails with the reason, and its model never runs", async () => {
+test("a seat message's run is begun in the step its gate lets it start, never when refused, and its retry passes the gate as begun", async () => {
   const w = await world();
   agentIn(w, "7");
-  const id = seatIn(w, "7")("Draft replies to the newest partner threads.");
-  const runs: Run[] = [];
-  const driver: Driver = {
-    async run(run) {
-      runs.push(run);
-      await deliverIn(run);
-      return { text: "", stop: "delivered", refusal: null };
+  const send = seatIn(w, "7");
+  const begun = (id: string) => runBegun(w.store.db, id);
+  const refused = send("Draft replies to the newest partner threads.");
+  const never: Driver = { run: async () => assert.fail("a refused message runs no model") };
+  await workerIn(w, never, { seatGate: () => ({ refused: SESSION_STOPPED }) }).worker.tick();
+  assert.deepEqual([w.store.tasks.get(refused)!.state, w.store.tasks.get(refused)!.error, begun(refused)], ["failed", SESSION_STOPPED, false], "a refused message fails with its reason and never begins");
+
+  const id = send("Summarise yesterday's threads in five lines.");
+  let atRun: boolean | null = null;
+  const down: Driver = {
+    run: async () => {
+      atRun = begun(id);
+      throw new Error("API down");
     },
   };
-  const why = "The session this message was sent on ended before it started, so it did not run. Nothing was charged for it. Send it again on a new session, or signed.";
-  await workerIn(w, driver, { seatHold: () => why }).worker.tick();
-  assert.deepEqual([w.store.tasks.get(id)!.state, w.store.tasks.get(id)!.error, runs.length], ["failed", why, 0]);
+  const started: boolean[] = [];
+  const gate: SeatGate = (_task, s) => (started.push(s), { left: () => 0n, stop: () => null, release: () => {} });
+  await workerIn(w, down, { seatGate: gate }).worker.tick();
+  assert.equal(atRun, true, "begun before the run does anything");
+  await workerIn(w, down, { seatGate: gate }).worker.tick();
+  assert.deepEqual(started, [false, true], "its retry passes the gate as begun, so nothing that stops queued messages can stop it");
 });

@@ -34,7 +34,12 @@ All notable changes to this project are recorded here. The format follows
   lists as a read session does; and sends any of them messages with no signature, an optional `key` making a retried
   send the same message. Its messages pay within the session's amount, across its seats, and within each seat's own
   allowance; they add no mail contact; at most 5 a seat wait to start; and those that have not started when the session
-  ends or runs its hours never run. A seat the wallet does not hold answers `403 not_the_holder`, and every other action
+  ends or runs its hours never run, while one already started finishes. A message sent on one steers its own run only:
+  its seat lists it with `source: "session"` and remembers it as one, and later runs never take it as a standing
+  instruction or as leave to pay or mail beyond it. A seat message starts through one gate that decides, as its run
+  begins, whether it runs, waits for room its wallet's other seats hold, or is refused; what its run may pay is read at
+  each payment, from then on, as the least of its seat's own room, its share across the wallet's seats and its session's
+  remainder, so a run that resumes after paying gets none of it back. A seat the wallet does not hold answers `403 not_the_holder`, and every other action
   keeps its own signature. `POST /v1/sessions/end` and a signed `/v1/sessions/end-all`, which ends read sessions on each
   seat too, end them; the desk keeps only their hashes. The client library's `seats.open`, `list`, `message`, `end` and
   `endAll`, and the web app's Your seats page, use it.

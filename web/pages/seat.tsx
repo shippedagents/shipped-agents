@@ -35,7 +35,7 @@ export interface SeatView {
 interface Message {
   id: string;
   state: string;
-  source: "client" | "schedule" | "mail";
+  source: "client" | "session" | "schedule" | "mail";
   text: string | null;
   createdAt: number;
   updatedAt: number;
@@ -583,7 +583,7 @@ export function Meter({ label, cap }: { label: string; cap: Cap }) {
   );
 }
 
-const SOURCE: Record<Message["source"], string> = { client: "You", schedule: "Your schedule", mail: "Mail to the seat" };
+const SOURCE: Record<Message["source"], string> = { client: "You", session: "You, on a session", schedule: "Your schedule", mail: "Mail to the seat" };
 
 function MessagesTab() {
   const { session } = useApp();
