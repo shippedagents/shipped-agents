@@ -27,6 +27,8 @@ export interface SeatView {
   endedBy: string | null;
   inbox: string | null;
   usage: { model: Cap; spend: Cap; allSeats?: Cap | null; reached: "model" | "spend" | "allSeats" | null } | null;
+  /** The caps the month runs under before top-ups, and the wallet's across its seats, in USDG units. */
+  caps?: { model: string; spend: string; allSeats: string | null } | null;
   credit: string;
   notices: { at: number; text: string }[];
   next: string | null;
@@ -799,7 +801,8 @@ function BillingTab() {
   const { data, error, reload: again } = useSeatData((r) => r.seat.usage(agentId) as unknown as Promise<Statement>, [agentId]);
   const [model, setModel] = useState("");
   const [spend, setSpend] = useState("");
-  const [busy, setBusy] = useState<"topup" | "cancel" | null>(null);
+  const [busy, setBusy] = useState<"topup" | "cancel" | "lower" | null>(null);
+  const [lowered, setLowered] = useState({ model: "", spend: "", allSeats: "" });
   const [problem, setProblem] = useState<unknown>(null);
   const [done, setDone] = useState<string | null>(null);
   const AMOUNT = /^\d{0,9}(\.\d{1,6})?$/;
@@ -818,6 +821,35 @@ function BillingTab() {
       setDone(`Paid ${total} USDG. The allowance rises once the payment settles.`);
       setModel("");
       setSpend("");
+      again();
+      reload();
+    } catch (e) {
+      setProblem(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // A cap here only goes lower, to more than 0: each typed amount below the cap in force, or empty to leave it.
+  const units = (v: string) => BigInt(Math.round(Number(v) * 1e6));
+  const lowerProblem = (kind: "model" | "spend" | "allSeats") => {
+    const v = lowered[kind];
+    if (v === "") return null;
+    if (!valid(v) || Number(v) <= 0) return "Write an amount above 0, such as 20 or 12.5.";
+    const now = seat.caps?.[kind] ?? null;
+    return now !== null && units(v) >= BigInt(now) ? `The cap is ${usdg(now)}. A cap here only goes lower; a top-up raises it.` : null;
+  };
+  const canLower = seat.state === "active" && (["model", "spend", "allSeats"] as const).some((k) => lowered[k] !== "") && (["model", "spend", "allSeats"] as const).every((k) => lowerProblem(k) === null);
+  const lower = async (event: Event) => {
+    event.preventDefault();
+    if (!session || !canLower) return;
+    setBusy("lower");
+    setProblem(null);
+    setDone(null);
+    try {
+      await session.client.seat.lowerCaps(agentId, Object.fromEntries(Object.entries(lowered).filter(([, v]) => v !== "")));
+      setDone("The caps are lowered. New messages and purchases are held to them now, for the rest of this month.");
+      setLowered({ model: "", spend: "", allSeats: "" });
       again();
       reload();
     } catch (e) {
@@ -878,6 +910,43 @@ function BillingTab() {
           </div>
         </form>
       </section>
+
+      {seat.state === "active" && seat.caps && (
+        <section class="stack section">
+          <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Lower a cap</h3>
+          <p class="muted">
+            This month runs under {usdg(seat.caps.model)} of model use and {usdg(seat.caps.spend)} of spending before top-ups{seat.caps.allSeats ? `, and your seats together under ${usdg(seat.caps.allSeats)}` : ""}. Lower any of them for the rest of the month; a cap here only goes lower, and your next renewal carries the caps its terms name.
+          </p>
+          <form class="stack" onSubmit={lower}>
+            <div class="meters">
+              <Field id="lower-model" label="Lower model use to" error={lowerProblem("model")}>
+                <div class="input-suffix">
+                  <input type="text" inputMode="decimal" class="mono" {...described("lower-model", { error: lowerProblem("model") })} value={lowered.model} onInput={(e) => setLowered({ ...lowered, model: e.currentTarget.value.replace(",", ".") })} placeholder={usdg(seat.caps.model).replace(/ USDG$/, "")} />
+                  <span>USDG</span>
+                </div>
+              </Field>
+              <Field id="lower-spend" label="Lower spending to" error={lowerProblem("spend")}>
+                <div class="input-suffix">
+                  <input type="text" inputMode="decimal" class="mono" {...described("lower-spend", { error: lowerProblem("spend") })} value={lowered.spend} onInput={(e) => setLowered({ ...lowered, spend: e.currentTarget.value.replace(",", ".") })} placeholder={usdg(seat.caps.spend).replace(/ USDG$/, "")} />
+                  <span>USDG</span>
+                </div>
+              </Field>
+              <Field id="lower-all" label="Lower your seats together to" error={lowerProblem("allSeats")}>
+                <div class="input-suffix">
+                  <input type="text" inputMode="decimal" class="mono" {...described("lower-all", { error: lowerProblem("allSeats") })} value={lowered.allSeats} onInput={(e) => setLowered({ ...lowered, allSeats: e.currentTarget.value.replace(",", ".") })} placeholder={seat.caps.allSeats ? usdg(seat.caps.allSeats).replace(/ USDG$/, "") : "none"} />
+                  <span>USDG</span>
+                </div>
+              </Field>
+            </div>
+            <p class="field-hint">Your wallet signs the new caps. Nothing is paid.</p>
+            <div>
+              <Button type="submit" busy={busy === "lower"} disabled={!canLower || busy !== null}>
+                Sign and lower
+              </Button>
+            </div>
+          </form>
+        </section>
+      )}
 
       <section class="stack section">
         <h3 style={{ fontSize: "22px", fontFamily: "var(--display)", fontWeight: 300 }}>Renewal</h3>

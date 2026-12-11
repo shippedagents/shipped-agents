@@ -13299,6 +13299,529 @@
         }
       }
     },
+    "/v1/seats/{agentId}/caps": {
+      "post": {
+        "summary": "Lower this seat's caps for the rest of its month, or the wallet's cap across its seats, any of the three, in USDG units. A cap here only goes lower, to more than 0; a top-up raises one. A renewal carries the caps signed in its terms. Sign hashJson({ action: \"caps.lower\", model, spend, allSeats }), null for a cap left as it is.",
+        "tags": [
+          "seats"
+        ],
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "pattern": "^\\d{1,18}$"
+                  },
+                  "spend": {
+                    "type": "string",
+                    "pattern": "^\\d{1,18}$"
+                  },
+                  "allSeats": {
+                    "type": "string",
+                    "pattern": "^\\d{1,18}$"
+                  },
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "at",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The seat, with its caps as they are now.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "seat": {
+                      "type": "object",
+                      "properties": {
+                        "agentId": {
+                          "type": "string"
+                        },
+                        "client": {
+                          "type": "string"
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "active",
+                            "grace",
+                            "releasing",
+                            "released"
+                          ],
+                          "description": "grace: the month ended; new messages are refused, schedules pause, the data is kept and the seat can still be renewed."
+                        },
+                        "since": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "endsAt": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "graceUntil": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "renews": {
+                          "type": "boolean",
+                          "description": "True while a paid month follows the current one. Nothing renews by itself: a seat continues only when its holder pays a renewal quote."
+                        },
+                        "endedBy": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "expiry",
+                                "operator",
+                                "client"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "inbox": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "periods": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "taskId": {
+                                "type": "string"
+                              },
+                              "engagementId": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "start": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "end": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "endedAt": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "fee": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "usage": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "paid": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "pattern": "^\\d+$",
+                                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "released": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "refunded": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              }
+                            },
+                            "required": [
+                              "taskId",
+                              "engagementId",
+                              "start",
+                              "end",
+                              "endedAt",
+                              "fee",
+                              "usage",
+                              "paid",
+                              "released",
+                              "refunded"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "usage": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "model": {
+                                  "type": "object",
+                                  "properties": {
+                                    "used": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "cap": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "percent": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "used",
+                                    "cap",
+                                    "percent"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "spend": {
+                                  "type": "object",
+                                  "properties": {
+                                    "used": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "cap": {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    "percent": {
+                                      "type": "number"
+                                    }
+                                  },
+                                  "required": [
+                                    "used",
+                                    "cap",
+                                    "percent"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "allSeats": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "used": {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        },
+                                        "cap": {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                        },
+                                        "percent": {
+                                          "type": "number"
+                                        }
+                                      },
+                                      "required": [
+                                        "used",
+                                        "cap",
+                                        "percent"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ],
+                                  "description": "Every seat this wallet holds together, each over its current month, against the cap across them its terms carry; null when none carries one."
+                                },
+                                "reached": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "enum": [
+                                        "model",
+                                        "spend",
+                                        "allSeats"
+                                      ]
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "model",
+                                "spend",
+                                "allSeats",
+                                "reached"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "credit": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        },
+                        "caps": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "spend": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "allSeats": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "model",
+                                "spend",
+                                "allSeats"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
+                        },
+                        "notices": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "at": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "text": {
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "at",
+                              "text"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "next": {
+                          "description": "What to do next, when there is something to do.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "agentId",
+                        "client",
+                        "state",
+                        "since",
+                        "endsAt",
+                        "graceUntil",
+                        "renews",
+                        "endedBy",
+                        "inbox",
+                        "periods",
+                        "usage",
+                        "credit",
+                        "caps",
+                        "notices",
+                        "next"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "seat"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No cap named, or one at 0.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the holder's signature, or the signed time is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No client holds that seat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A cap that is not lower than the one in force (`not_lower`), or that signature was already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/seats/{agentId}/renewal/cancel": {
       "post": {
         "summary": "Take back a paid renewal whose month has not started; its fee is refunded in full. Nothing renews by itself. Sign hashJson({ action: \"renewal.cancel\" }).",

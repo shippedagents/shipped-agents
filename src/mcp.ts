@@ -430,6 +430,17 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
   );
 
   tool(
+    "seat_lower_caps",
+    {
+      title: "Lower a seat's caps",
+      description: "Lower caps for the rest of the month, in USDG, any of the three: model and spend for this seat, allSeats for every seat this wallet holds, until it signs another cap across them. A cap here only goes lower, to more than 0; a top-up raises one, and a renewal carries the caps its terms name.",
+      inputSchema: z.object({ agentId, model: z.string().optional(), spend: z.string().optional(), allSeats: z.string().optional() }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    ({ agentId, ...caps }: { agentId: string; model?: string; spend?: string; allSeats?: string }) => client.seat.lowerCaps(agentId, caps),
+  );
+
+  tool(
     "seat_notes",
     { title: "Read a seat's notes", description: "The notes a seat keeps: without name, the list; with name, that note as Markdown.", inputSchema: z.object({ agentId, name: z.string().optional() }), annotations: { readOnlyHint: true, openWorldHint: false } },
     async ({ agentId, name }: { agentId: string; name?: string }) => (name ? { markdown: await client.seat.notes.read(agentId, name) } : client.seat.notes.list(agentId)),

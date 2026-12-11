@@ -912,6 +912,35 @@ it("seat schedules: none at first, one added with its next run and deleted, and 
   await context.close();
 });
 
+it("seat billing: a cap is lowered for the rest of the month on one signature, never raised, and the seat is held to it at once", async () => {
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  const { seatId } = await openSeat(world, page);
+  const left = await world.balance(client.account.address);
+  await seatTab(page, "Usage and billing");
+  await page.getByRole("heading", { name: "Lower a cap" }).waitFor({ timeout: 20_000 });
+  await page.getByText("This month runs under 50 USDG of model use and 50 USDG of spending before top-ups.", { exact: false }).waitFor();
+  const model = page.getByLabel("Lower model use to", { exact: true });
+  const button = page.getByRole("button", { name: "Sign and lower" });
+  assert.equal(await button.isDisabled(), true, "nothing typed, nothing to sign");
+  await model.fill("60");
+  await page.getByText("The cap is 50 USDG. A cap here only goes lower; a top-up raises it.").waitFor();
+  assert.equal(await button.isDisabled(), true);
+  await model.fill("0");
+  await page.getByText("Write an amount above 0, such as 20 or 12.5.").waitFor();
+  await model.fill("20");
+  await page.getByLabel("Lower your seats together to", { exact: true }).fill("30");
+  await button.click();
+  await page.getByText("The caps are lowered. New messages and purchases are held to them now, for the rest of this month.").waitFor({ timeout: 20_000 });
+  const h = world.store.seats.live(seatId)!;
+  assert.deepEqual(world.usage.monthCaps(world.holdings.covering(h, Math.floor(Date.now() / 1000))!), { model: 20_000_000n, spend: 50_000_000n });
+  assert.equal(world.usage.walletCap(client.account.address), 30_000_000n);
+  await page.locator(".seat-head").getByText("0 USDG of 20 USDG").waitFor({ timeout: 20_000 });
+  assert.equal(await world.balance(client.account.address), left, "lowering pays nothing");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("seat usage and billing: the statement from the first bill on and a paid top-up; top-ups out of range, an early renewal and a cancel with nothing paid ahead are refused and change nothing", async () => {
   const client = await world.wallet({ usdgUnits: 10_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });

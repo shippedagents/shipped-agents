@@ -651,7 +651,7 @@ async function bundleOf(dir: string) {
 async function seat(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
   const [action, ...rest] = argv;
-  const { values, positionals } = parse(rest, { file: { type: "string" }, limit: { type: "string" }, before: { type: "string" }, out: { type: "string" }, export: { type: "boolean" } });
+  const { values, positionals } = parse(rest, { file: { type: "string" }, limit: { type: "string" }, before: { type: "string" }, out: { type: "string" }, export: { type: "boolean" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" } });
   if (!action || action === "--help" || action === "-h") return help(io, "seat", action ? EXIT.ok : EXIT.usage);
   if (values.help) return help(io, "seat");
   const [agentId, ...more] = positionals;
@@ -722,6 +722,12 @@ async function seat(argv: string[], ctx: Context): Promise<number> {
         else io.out(`Stored ${name} for ${skill} on seat ${agentId}. The value is not shown again.`);
       } else if (sub === "delete" && skill && name) show(await client.seat.secrets.delete(agentId, skill, name));
       else throw new Usage("seat secrets <agentId> list | set <skill> <NAME> | delete <skill> <NAME>");
+      return EXIT.ok;
+    }
+    case "lower-caps": {
+      const caps = { model: values["model-cap"], spend: values["spend-cap"], allSeats: values["all-seats-cap"] };
+      if (Object.values(caps).every((v) => v === undefined)) throw new Usage("seat lower-caps <agentId> needs --model-cap, --spend-cap or --all-seats-cap, in USDG.");
+      show(await client.seat.lowerCaps(agentId, Object.fromEntries(Object.entries(caps).filter(([, v]) => v !== undefined))));
       return EXIT.ok;
     }
     case "cancel-renewal":
@@ -1093,6 +1099,9 @@ Example:
                                         The list is public and needs no wallet.
   secrets <agentId> list|set <skill> <NAME>|delete <skill> <NAME>
                                         A secret's value is typed at a hidden prompt or piped in, never a flag.
+  lower-caps <agentId>                  Lower caps for the rest of the month, in USDG: --model-cap and --spend-cap
+                                        for this seat, --all-seats-cap for every seat your wallet holds. A cap only
+                                        goes lower here; a top-up raises one.
   cancel-renewal <agentId>              Take back a paid renewal before its month starts.
   delete-data <agentId>                 Wipe what the seat holds now: notes, memory, mail and mail contacts,
                                         skills, secrets, schedules, and the text and results of its messages.

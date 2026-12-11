@@ -327,6 +327,19 @@ Hints: readOnly.
 | --- | --- | --- | --- |
 | `agentId` | string | yes | The agent's number, such as 12. A seat's id is its agent's id. |
 
+### `seat_lower_caps`
+
+**Lower a seat's caps.** Lower caps for the rest of the month, in USDG, any of the three: model and spend for this seat, allSeats for every seat this wallet holds, until it signs another cap across them. A cap here only goes lower, to more than 0; a top-up raises one, and a renewal carries the caps its terms name.
+
+Hints: idempotent.
+
+| Parameter | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `agentId` | string | yes | The agent's number, such as 12. A seat's id is its agent's id. |
+| `model` | string | no |  |
+| `spend` | string | no |  |
+| `allSeats` | string | no |  |
+
 ### `seat_notes`
 
 **Read a seat's notes.** The notes a seat keeps: without name, the list; with name, that note as Markdown.

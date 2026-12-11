@@ -113,6 +113,12 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
       paid_at integer, applied text not null default '0', closed integer not null default 0, settled integer not null default 0
     );
     create index if not exists seat_topups_holding on seat_topups(holding_id, state);
+    create table if not exists seat_caps_lowered (
+      id integer primary key autoincrement, client text not null, month text, kind text not null, value text not null,
+      at integer not null
+    );
+    create index if not exists seat_caps_lowered_month on seat_caps_lowered(month, kind);
+    create index if not exists seat_caps_lowered_client on seat_caps_lowered(client, kind);
   `);
   const all = <T>(sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args) as T[];
   const one = <T>(sql: string, ...args: (string | number)[]) => db.prepare(sql).get(...args) as T | undefined;
@@ -196,10 +202,22 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     return row ? (termsOf(row).caps ?? null) : null;
   }
 
-  /** A month's caps before top-ups: its terms', held to the desk's caps now. */
+  /** The lowest the client lowered a month's cap of `kind` to, by signed actions in it; null when it lowered none. */
+  const loweredIn = (month: string, kind: "model" | "spend") => {
+    const row = one<{ v: string | null }>("select cast(min(cast(value as integer)) as text) as v from seat_caps_lowered where month = ? and kind = ?", month, kind);
+    return row?.v ? BigInt(row.v) : null;
+  };
+
+  /** A month's caps before top-ups: its terms', held to the desk's caps now and to any the client lowered in it. */
   function base(period: PeriodRow) {
     const own = termsCaps(period);
-    return { model: own ? lower(BigInt(own.model), settings.modelCap) : settings.modelCap, spend: own ? lower(BigInt(own.spend), settings.spendCap) : settings.spendCap };
+    const cap = (kind: "model" | "spend") => {
+      const desk = kind === "model" ? settings.modelCap : settings.spendCap;
+      const signed = own ? lower(BigInt(own[kind]), desk) : desk;
+      const lowered = loweredIn(period.task_id, kind);
+      return lowered === null ? signed : lower(signed, lowered);
+    };
+    return { model: cap("model"), spend: cap("spend") };
   }
 
   /** What the top-ups paid during a month added to each of its caps. */
@@ -216,27 +234,37 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     return most;
   }
 
-  /** Each wallet's cap across its seats as last read, with the latest seat month it was read through. */
+  /** Each wallet's cap across its seats as last read, with the latest seat month and lowering it was read through. */
   const walletCaps = new Map<string, { through: string; cap: bigint | null }>();
   /**
-   * The cap a wallet set across its seats: the one in the latest seat month it paid for whose terms carry one, kept
-   * until it signs another, whichever seat carried it and whatever state that seat is in now. Null when it set none.
+   * The cap a wallet set across its seats: the one in the latest seat month it paid for whose terms carry one, or the
+   * one it lowered it to since, kept until it signs another, whichever seat carried it and whatever state that seat is
+   * in now. Null when it set none.
    */
   function walletCap(client: string): bigint | null {
     const wallet = client.toLowerCase();
     // Seat months are only ever added and their terms never change, so an answer holds until the wallet's next month.
     const last = db.prepare("select p.rowid as n, p.task_id from seat_periods p join seat_holdings h on h.id = p.holding_id where h.client = ? order by p.rowid desc limit 1").get(wallet) as { n: number; task_id: string } | undefined;
-    const through = last ? `${last.n}:${last.task_id}` : "";
+    const lowered = one<{ id: number; value: string; at: number }>("select id, value, at from seat_caps_lowered where client = ? and kind = 'allSeats' order by id desc limit 1", wallet);
+    const through = `${last ? `${last.n}:${last.task_id}` : ""}/${lowered?.id ?? ""}`;
     const kept = walletCaps.get(wallet);
     if (kept && kept.through === through) return kept.cap;
     const rows = db.prepare("select p.task_id from seat_periods p join seat_holdings h on h.id = p.holding_id where h.client = ? order by p.created_at desc, p.rowid desc").all(wallet) as { task_id: string }[];
-    let cap: bigint | null = null;
+    let signed: { cap: bigint; issued: number } | null = null;
     for (const { task_id } of rows) {
-      const own = termsCaps({ task_id } as PeriodRow)?.allSeats;
-      if (!own) continue;
-      cap = BigInt(own);
+      const task = store.tasks.get(task_id);
+      const quote = task ? store.quotes.get(task.quote_id) : undefined;
+      const terms = quote ? termsOf(quote) : null;
+      if (!terms?.caps?.allSeats) continue;
+      signed = { cap: BigInt(terms.caps.allSeats), issued: terms.issuedAt };
       break;
     }
+    // A cap signed in a quote issued after a lowering replaces it: the client signed it knowing. A lowering made once
+    // that quote was out, whether before or after the client signed and the desk recorded it, holds against it, and the
+    // lower of the two applies: a lowering never ends up raising the cap.
+    const since = one<{ v: string | null }>("select cast(min(cast(value as integer)) as text) as v from seat_caps_lowered where client = ? and kind = 'allSeats' and at >= ?", wallet, signed?.issued ?? 0)?.v;
+    const lowest = since ? BigInt(since) : null;
+    const cap = signed === null ? lowest : lowest === null ? signed.cap : lower(signed.cap, lowest);
     walletCaps.set(wallet, { through, cap });
     return cap;
   }
@@ -358,7 +386,9 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
    * nothing, to wrap up. The grant bounds what the run may pay and, with what it pays, its model use.
    *
    * `spend` is what the run may still pay from now, read at each payment: the seat's own spending room as the run
-   * started less what it has paid since, and what is left of its grant, whichever is less.
+   * started less what it has paid since, the month's room now, and what is left of its grant held to the wallet's room
+   * across its seats now, whichever is least. `stop`, read at each turn, asks the run to deliver once that grant is used
+   * or the month's model cap, as it is now, is reached.
    */
   function begin(holding: HoldingRow, period: PeriodRow, taskId: string, { started = false }: { started?: boolean } = {}): SeatStart {
     const at = now();
@@ -366,25 +396,57 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
       const state = caps(holding, period, at);
       if (state.reached) return { refused: `${state.refusal} The message did not run, and nothing was charged for it.` };
     }
-    // The seat's own room as the run starts, less what the run pays from then on. Read again from the month's meter, it
-    // would miss every payment made once the month has ended, which falls outside the month.
+    // The seat's own room as the run starts, less what the run pays from then on: read from the month's meter alone, it
+    // would miss every payment made once the month has ended, which falls outside the month. Read from the meter too,
+    // so a cap the client lowers while the run goes on holds it at once.
     const room = seatSpendRoom(holding, period, at);
     const paidAt = paidOf(taskId);
     const own = () => {
       const since = paidOf(taskId) - paidAt;
-      return room > since ? room - since : 0n;
+      return lower(room > since ? room - since : 0n, seatSpendRoom(holding, period));
     };
-    if (walletCap(holding.client) === null) return { spend: own, stop: () => null, release: () => {} };
+    // The month's model cap, read at each turn, so a cap the client lowers mid-run stops the run there too.
+    const modelStop = () => {
+      const cap = base(period).model + raisedIn(holding, period).model;
+      const used = charge(meter(holding.agent_id, period.start_at, Math.min(now() + 1, period.end_at)).cost.model);
+      return used >= cap ? `This seat reached its model usage allowance for the month: ${usdg(used)} of ${usdg(cap)}. Deliver what you have now; the client can top up or send the rest next month.` : null;
+    };
+    const across_ = "This message used the room its seat had across your seats. Send the rest as a new message once your other seats' runs finish, or top up.";
+    if (walletCap(holding.client) === null) {
+      // No cap across the wallet's seats as the run starts, so it holds no share; one the client sets while it runs
+      // holds it at its next payment and its next turn, to the room left under it.
+      const room = () => {
+        const wallet = across(holding.client);
+        return wallet === null ? null : wallet.cap - wallet.used - heldByOthers(holding.client, holding.agent_id);
+      };
+      return {
+        spend: () => {
+          const left = room();
+          return left === null ? own() : lower(own(), left > 0n ? atCost(left) : 0n);
+        },
+        stop: () => {
+          const left = room();
+          return left !== null && left <= 0n ? across_ : modelStop();
+        },
+        release: () => {},
+      };
+    }
     const together = across(holding.client, at)!;
     const free = together.cap - together.used - heldByOthers(holding.client, holding.agent_id);
     if (free <= 0n && together.cap > together.used) return { wait: "Other seats of this wallet hold the room left across its seats for runs under way." };
     const alone = activeOf(holding.client, at).every((s) => s.holding.id === holding.id);
     const grant = free <= 0n ? 0n : alone ? free : (free + 1n) / 2n;
     reserved.set(taskId, { client: holding.client.toLowerCase(), agentId: holding.agent_id, grant, at: chargeOf(taskId) });
-    const left = () => grant - usedSince(taskId);
+    // What is left of the grant, held to the room the wallet has across its seats now: a cap across seats the client
+    // lowers while the run goes on holds the run at its next payment and its next turn.
+    const left = () => {
+      const share = grant - usedSince(taskId);
+      const wallet = across(holding.client);
+      return wallet === null ? share : lower(share, wallet.cap - wallet.used - heldByOthers(holding.client, holding.agent_id));
+    };
     return {
       spend: () => lower(own(), left() > 0n ? atCost(left()) : 0n),
-      stop: () => (left() <= 0n ? "This message used the room its seat had across your seats. Send the rest as a new message once your other seats' runs finish, or top up." : null),
+      stop: () => (left() <= 0n ? across_ : modelStop()),
       release: () => void reserved.delete(taskId),
     };
   }
@@ -460,6 +522,42 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     }
   }
 
+  /**
+   * The client lowers caps mid-month, with its own signature: a seat's model or spending cap for the month it is in,
+   * or its wallet's cap across seats until it signs another. Each only ever goes down, to an amount above zero: a cap
+   * is raised by a top-up, or by the terms of a renewal. A seat's lowered caps hold for the rest of its month; a
+   * renewal carries the caps the client signed. Nothing is changed unless every cap asked for is lower.
+   */
+  function lowerCaps(holding: HoldingRow, period: PeriodRow, request: Partial<Record<"model" | "spend" | "allSeats", bigint>>): (at?: number) => void {
+    const kinds = (["model", "spend", "allSeats"] as const).filter((k) => request[k] !== undefined);
+    if (!kinds.length) throw new DeskError(400, "bad_caps", "Name a cap to lower: model, spend or allSeats.");
+    const refuse = () => {
+      const month = base(period);
+      const wallet = walletCap(holding.client);
+      for (const kind of kinds) {
+        const value = request[kind]!;
+        if (kind === "allSeats") {
+          if (value <= 0n) throw new DeskError(400, "bad_caps", "A cap across your seats is more than 0 USDG.");
+          if (wallet !== null && value >= wallet) throw new DeskError(409, "not_lower", `Your seats together are capped at ${usdg(wallet)}, and a cap here only goes lower. Raise it with a top-up on one of your seats, or in the terms of your next seat or renewal. Nothing was changed.`);
+          continue;
+        }
+        const what = kind === "model" ? "model use" : "spending";
+        if (value <= 0n) throw new DeskError(400, "bad_caps", `A cap on ${what} is more than 0 USDG.`);
+        if (value >= month[kind]) throw new DeskError(409, "not_lower", `This seat's ${what} is capped at ${usdg(month[kind])} this month before top-ups, and a cap here only goes lower. Raise it with a top-up. Nothing was changed.`);
+      }
+    };
+    // Checked first, so a request that cannot be applied spends no signature, and again in the transaction that writes
+    // it, so two lowerings checked side by side never leave the higher one in force.
+    refuse();
+    return (at = now()) => {
+      store.tx(() => {
+        refuse();
+        for (const kind of kinds) run("insert into seat_caps_lowered (client, month, kind, value, at) values (?, ?, ?, ?, ?)", holding.client.toLowerCase(), kind === "allSeats" ? null : period.task_id, kind, request[kind]!.toString(), at);
+      });
+      log.info("seats: a client lowered caps", { seat: holding.agent_id, caps: kinds });
+    };
+  }
+
   function check(holding: HoldingRow, request: TopupRequest): bigint {
     const amount = request.model + request.spend;
     if (request.model < 0n || request.spend < 0n || amount < settings.topupMin) throw new DeskError(400, "bad_topup", `A top-up is at least ${usdg(settings.topupMin)} in all.`);
@@ -491,6 +589,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     walletCap,
     /** The caps a month runs under before top-ups: its terms', held to the desk's caps now, in USDG units. */
     monthCaps: base,
+    lowerCaps,
     begin,
     bill,
     billed,

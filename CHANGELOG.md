@@ -8,6 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Lowering caps during the month: `POST /v1/seats/{agentId}/caps`, signed by the holder, lowers a seat's model and
+  spending caps for the rest of its month and the wallet's cap across its seats until it signs another, with nothing to
+  pay. A cap there only goes lower (`409 not_lower` otherwise); new work and the purchases of a run under way are held
+  to it at once, and a renewal carries the caps signed in its terms. The client library's `seat.lowerCaps`, the CLI's
+  `seat lower-caps`, the MCP server's `seat_lower_caps` and the web app's Usage and billing tab use it.
 - Choosing an agent: `GET /v1/agents` lists the desk's agents a client can choose, each with its name, what it takes,
   whether it is free now, the skills it loads (none for a seat agent a client holds) and the work on its record (jobs
   accepted and refunded, runs delivered, seat months). A quote request may name one as `agent`: the desk quotes it when it is free for the product and refuses
