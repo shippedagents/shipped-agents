@@ -44,9 +44,9 @@ reads them while the agent works ([Who can read what](privacy.md)).
 
 Three limits apply beyond the table:
 
-- **The council reviews only where the desk says it can.** Its members have to read step one with their own keys,
-  which Shipped's council does not do yet, so a desk offers it only when `/v1/config` shows `council: true`; elsewhere
-  a quote naming it is refused with `council_unavailable`. Name a second wallet of yours instead.
+- **The council reviews only where the desk offers it.** A desk offers Shipped's council only when `/v1/config`
+  shows `council: true`, and none does yet; elsewhere a quote naming it is refused with `council_unavailable`. Name a
+  second wallet of yours instead.
 - **The council needs a large enough job.** The registry pays a reviewer at most a tenth of the price and the bond
   together, so a low price with the council as reviewer is refused with `fee_over_cap`, whose message names the least
   that works.

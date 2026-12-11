@@ -120,7 +120,7 @@ None of these refusals charges you. Where a payment of yours is already under wa
 | `bad_deadline` | 400 | A job's deadline is less than an hour or more than 14 days away, or, on a desk with a longer `minWorkSeconds`, too close to fund in time; the detail names the least. | Pick a deadline in that range. |
 | `below_minimum`, `above_maximum` | 400 | A job's price is outside the desk's range. The detail names the bound. | Read `prices.jobMin` and `prices.jobMax` at `/v1/config`. |
 | `reviewer_is_client` | 400 | The reviewer is the client wallet. The CLI refuses this before asking (exit 2). | Name another wallet of yours. |
-| `council_unavailable` | 400 | The job names Shipped's council, and this desk does not offer it: the council does not read step one yet. `/v1/config` shows `council: false`. | Name a second wallet of yours as the reviewer. |
+| `council_unavailable` | 400 | The job names Shipped's council, and this desk does not offer it: `/v1/config` shows `council: false`. | Name a second wallet of yours as the reviewer. |
 | `fee_over_cap` | 400 | The council's fee is more than a tenth of the price and the bond. The detail names the least that works. | Raise the price, or name a reviewer wallet, which has no fee. |
 | `bad_payees` | 400 | `ownPayees` lists the client itself. | Leave it out: the client always counts as its own. |
 | `bad_brief`, `bad_title` | 400 | On chain, the job's brief with its tag passes 2,048 bytes, or the title passes 96 bytes. | Shorten it: a multi-byte character takes more than one byte. |

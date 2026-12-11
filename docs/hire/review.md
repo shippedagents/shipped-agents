@@ -15,18 +15,20 @@ the model; [Status](../status.md) says what is live.
 You name the reviewer when you ask for the quote, and it is fixed in the terms you sign. The web app's job form starts
 with **A second wallet of yours** selected, so you judge the work. The CLI and the library have no default: name one.
 
-Shipped's council is offered only where the desk says so. It would rule on step one, which its members would read
-with their own keys, and the council does not do that yet; a desk offers it once it does, and shows `council: true` in
-`/v1/config`. Elsewhere the web app shows the wallet choice alone, and a quote naming the council is refused with
-`council_unavailable`, as is the acceptance of a council quote made before the desk stopped offering it. Name a second
-wallet of yours instead.
+Shipped's council is offered only where the desk says so, with `council: true` in `/v1/config`; no desk offers it
+yet ([Status](../status.md)). It is Shipped's own: Shipped operates the council contract and runs its three member
+keys. It rules on step one, which each member reads with its own key, as any party does, and reads nothing else of
+the job: not your title or brief, not the report. Where the desk does not offer it, the web app shows the wallet
+choice alone, and a quote naming the council is refused with `council_unavailable`, as is the acceptance of a council
+quote made before the desk stopped offering it. Name a second wallet of yours instead.
 
 | | A second wallet of yours | Shipped's council |
 | --- | --- | --- |
 | Who rules | You, from that wallet. | The council contract (`AgentCouncil`, `0x71b3F054cfc653d1BA6433b8EF6a5627fA5692db`). Shipped operates it and runs all three of its member keys; a ruling needs two of the three. Each vote carries the hash and address of a published opinion that anyone can check. |
 | Fee | None. | Comes out of the price: the fee the quote states as `review.reviewerFee`. It is paid only for a ruling, never for silence, and the registry caps it at a tenth of the price and the bond together. |
 | Offered | On every desk. | Only where `/v1/config` shows `council: true`. |
-| Report | For you and your reviewer by default, or public if you ask. Sealed until the work is accepted on chain. | For you by default; the council's members read step one with their own keys. Sealed until the work is accepted on chain. |
+| Report | For you and your reviewer by default, or public if you ask. Sealed until the work is accepted on chain. | For you by default; the council's members read step one with their own keys, and never the report. Sealed until the work is accepted on chain. |
+| What is public | The ruling and its reason, on chain. | The ruling, and each vote's opinion: it may say what step one showed, such as whether the work was on time and the payments the agent made. |
 | What it needs | A little ETH in the wallet for the ruling. | A price large enough for its fee: a lower one is refused with `fee_over_cap`. |
 | If it does not rule | The job settles as if nobody ruled. | If two members never agree within the window, the council has not ruled, and the job settles as if nobody ruled. |
 
