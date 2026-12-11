@@ -22,7 +22,8 @@ import { buildQuote, COUNCIL_UNAVAILABLE, messageFromJson, messageToJson, onChai
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
-import { exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
+import { bundlePartId, exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
+import { bundleRequest, bundleSeat, openBundles } from "./bundles.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { hasDelivery } from "./runs.ts";
 import { sent, workerSettings } from "./worker.ts";
@@ -136,6 +137,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     going.add(tracked);
   };
   const shellSet = shellSettings(config.env);
+  const bundles = openBundles(store.db);
   const shell = shellSet.on;
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
 
@@ -253,7 +255,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * proof of the wallet that holds the seat: the caps say what that client budgets, and the answer holds the private
    * part for whoever asked.
    */
-  function quote(input: unknown, caller: string, { holder = false }: { holder?: boolean } = {}): Quote {
+  function quote(input: unknown, caller: string, { holder = false, admitted = false }: { holder?: boolean; admitted?: boolean } = {}): Quote {
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) {
       const caps = parsed.error.issues.some((i) => i.path[0] === "caps");
@@ -267,7 +269,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (request.product === "job" && request.reviewer !== "council") refuseWallet(request.reviewer, "reviewer", "quote");
     // Invite only gates the client, after the blocked list; the reviewer is not gated, and a seat's holder renews.
     if (!renewing) invited(request.client);
-    admitQuote(request.client, caller);
+    if (!admitted) admitQuote(request.client, caller);
     store.quotes.expire();
     const pins: CatalogPin[] = [];
     if (request.product !== "run" && request.skills.length > 0) {
@@ -566,6 +568,110 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return store.tasks.get(id)!;
   }
 
+  /**
+   * A bundle of new seats for one client: an ordinary seat quote for each of `seats` free seat agents, each with its
+   * own terms and its own engagement for the client to sign, paid for with one payment of exactly their total. At most
+   * as many seats as the desk has free, and at most BUNDLE_MAX; a request is rate-limited once, as one quote.
+   */
+  function quoteBundle(input: unknown, caller: string) {
+    const parsed = bundleRequest.safeParse(input);
+    if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
+    const seat = bundleSeat(parsed.data.request);
+    if ("error" in seat) throw new DeskError(400, "bad_request", seat.error!);
+    const { seats } = parsed.data;
+    store.quotes.expire();
+    const free = store.agents.idle("seat").filter((r) => !pool.rotating?.(r.agent_id));
+    if (seats > free.length) throw new DeskError(409, "not_enough_seats", `This desk has ${free.length} ${free.length === 1 ? "seat" : "seats"} free now, so a bundle takes at most ${free.length}. Nothing was quoted. Ask for fewer, or again later.`, 300);
+    const quotes = free.slice(0, seats).map((row, n) => quote({ ...seat.request, agent: row.agent_id }, caller, { admitted: n > 0 }));
+    const total = quotes.reduce((sum, q) => sum + BigInt(q.terms.price.amount), 0n);
+    const bundle = bundles.add({ id: randomUUID(), client: seat.request.client.toLowerCase(), quotes: JSON.stringify(quotes.map((q) => q.terms.quoteId)), total: total.toString(), expires_at: Math.min(...quotes.map((q) => q.terms.validUntil)) });
+    return { bundle, quotes };
+  }
+
+  const bundleOf = (bundleId: string) => {
+    const bundle = bundles.get(bundleId);
+    if (!bundle) throw new DeskError(404, "unknown_bundle", "No bundle has that id. Ask for one first.");
+    return { bundle, quotes: bundles.quotesOf(bundle) };
+  };
+
+  /**
+   * What /v1/bundles/{id}/pay checks before any payment is asked for: one signature for each seat, each the client's
+   * own over that seat's engagement, every seat payable as a seat paid alone is, and the bundle's total exactly the sum
+   * of its quotes. Returns the tasks when the bundle was already paid, so a retry never pays twice.
+   */
+  async function bundlePayable(bundleId: string, signatures: Hex[]): Promise<TaskRow[] | null> {
+    const { bundle, quotes } = bundleOf(bundleId);
+    if (signatures.length !== quotes.length) throw new DeskError(400, "bad_request", `Send one signature for each seat's engagement, in the bundle's order: ${quotes.length}.`);
+    const priors: (TaskRow | null)[] = [];
+    for (const [n, quoteId] of quotes.entries()) priors.push(await payable(quoteId, signatures[n]!));
+    if (priors.every((t) => t !== null)) return priors as TaskRow[];
+    if (priors.some((t) => t !== null)) throw new DeskError(409, "quote_used", "A seat of this bundle was already paid for on its own. Nothing was charged. Ask for a new bundle.");
+    const sum = quotes.reduce((total, id) => total + BigInt(store.quotes.get(id)!.price), 0n);
+    if (sum !== BigInt(bundle.total)) throw new DeskError(409, "bundle_changed", `The bundle's total is ${bundle.total} USDG units and its seats come to ${sum}. Nothing was charged. Ask for a new bundle.`);
+    return null;
+  }
+
+  /**
+   * A bundle's one payment, verified and before it settles: every seat's quote and agent are taken in one transaction,
+   * or none is and the payment never settles. Each seat is its own task, paying from its own part of the payment.
+   */
+  async function holdBundle(bundleId: string, signatures: Hex[], payload: unknown): Promise<TaskRow[]> {
+    const prior = await bundlePayable(bundleId, signatures);
+    if (prior) throw new DeskError(409, "already_paying", `This bundle is already paid for. Nothing more was charged. Follow its seats at ${config.publicUrl}/v1/bundles/${bundleId}.`);
+    const { bundle, quotes } = bundleOf(bundleId);
+    const parsed = exactPayload.safeParse(payload);
+    if (!parsed.success) throw new DeskError(400, "bad_payment", "The x402 payment is not an exact EIP-3009 USDG authorization.");
+    if (BigInt(parsed.data.authorization.value) !== BigInt(bundle.total)) throw new DeskError(400, "bad_payment", `The payment is for ${parsed.data.authorization.value} USDG units, not the bundle's total of ${bundle.total}. Nothing was charged.`);
+    invited(parsed.data.authorization.from);
+    const block = await reads.getBlockNumber();
+    const rows = quotes.map((id) => store.quotes.get(id)!);
+    const ids = rows.map(() => randomUUID());
+    const payment = paymentIdOf(parsed.data.authorization);
+    store.tx(() => {
+      if (!bundles.paid(bundleId, payment)) throw new DeskError(409, "already_paying", "This bundle is already being paid for. Nothing more was charged.");
+      for (const [n, row] of rows.entries()) {
+        if (!store.quotes.accept(row.id)) throw new DeskError(409, "quote_used", "A seat of this bundle was already taken. Nothing was charged. Ask for a new bundle.");
+        if (!store.agents.swap(row.agent_id, "idle", "reserved")) throw new DeskError(409, "seat_taken", `Another client took seat ${row.agent_id} of this bundle first, so none was taken. Nothing was charged. Ask for a new bundle.`);
+        takeUp(row.client);
+        store.tasks.add({ id: ids[n]!, product: "seat", quote_id: row.id, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: bundlePartId(payment, n), signature: signatures[n]!, parent: null, brief: null, state: "paying" });
+      }
+      try {
+        till.holdBundle({ items: rows.map((row, n) => ({ taskId: ids[n]!, quoteId: row.id, amount: BigInt(row.price) })), payload: parsed.data, block });
+      } catch (error) {
+        if (/UNIQUE/.test((error as Error).message)) throw new DeskError(409, "payment_used", "That payment authorization was already used. Nothing more was charged. Pay again from your wallet.");
+        throw error;
+      }
+    });
+    return ids.map((id) => store.tasks.get(id)!);
+  }
+
+  /** The tasks of a bundle's seats, in its order; null for a seat not taken. */
+  const bundleTasks = (bundleId: string) => bundleOf(bundleId).quotes.map((id) => store.tasks.forQuote(id) ?? null);
+
+  /**
+   * A bundle's payment arrived: every seat is taken, or none is. A seat whose task has left paying, or whose agent is
+   * no longer held for it, takes every seat down with it, and each seat's part of the payment goes back to the wallet
+   * that paid through the till's refund, so the whole payment comes back. Runs inside the transaction that marked the
+   * parts settled.
+   */
+  function takeBundle(parts: PaymentRow[]) {
+    const tasks = parts.map((p) => store.tasks.get(p.task_id)!);
+    const blocked = tasks
+      .map((t) => (t.state !== "paying" ? `seat ${t.agent_id} is no longer waiting for its payment` : store.agents.get(t.agent_id)?.status !== "reserved" ? `seat ${t.agent_id}'s agent is no longer held for it` : null))
+      .find((why) => why !== null);
+    if (!blocked) {
+      for (const t of tasks) store.tasks.move(t.id, "paying", "opening");
+      return true;
+    }
+    const reason = `One seat of this bundle could not be taken when its payment arrived (${blocked}), so none was. The whole payment goes back to the wallet that paid.`;
+    for (const t of tasks) {
+      if (store.tasks.move(t.id, "paying", "failed", { error: reason })) releaseSeat(t);
+      till.decide(t.id, "refund", reason);
+    }
+    log.warn("desk: a bundle was refused at settlement", { bundle: parts[0]?.bundle, why: blocked });
+    return false;
+  }
+
   /** A first payment for a seat that did not go through frees the agent again. A renewal's leaves the holding as it is. */
   function releaseSeat(task: TaskRow) {
     if (task.product !== "seat" || task.parent || store.seats.live(task.agent_id)) return;
@@ -582,8 +688,19 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
 
   /** The payment settled into the till: the task moves on to opening its engagement, or a top-up raises the caps. */
   function settled(payload: unknown, result: { payer?: string; transaction: string }) {
-    const payment = till.get(paymentKeyOf(payload));
-    if (!payment) return;
+    const key = paymentKeyOf(payload);
+    const payment = till.get(key);
+    if (!payment) {
+      const parts = till.bundle(key);
+      if (!parts.length) return;
+      const taken = store.tx(() => {
+        const held = parts.filter((p) => till.settled(p.id, { payer: result.payer, tx: result.transaction }));
+        return held.length ? takeBundle(held.map((p) => till.get(p.id)!)) : null;
+      });
+      if (taken) for (const p of parts) kick(p.task_id);
+      else if (taken === false) for (const p of parts) void till.drive(p.id).catch((error: Error) => log.warn("till: refund not done yet", { payment: p.id, error }));
+      return;
+    }
     const topup = topupOf(payment);
     const raised = store.tx(() => {
       if (!till.settled(payment.id, { payer: result.payer, tx: result.transaction })) return false;
@@ -600,10 +717,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * released here: the payment stays pending until the chain shows it used or its authorization lapses.
    */
   function settleFailed(payload: unknown, reason: string) {
-    const payment = till.get(paymentKeyOf(payload));
-    if (!payment) return;
-    log.warn("desk: settlement not confirmed; the chain decides", { task: payment.task_id, reason });
-    store.tasks.note(payment.task_id, `Settlement not confirmed: ${scrub(reason).slice(0, 200)}`);
+    const key = paymentKeyOf(payload);
+    const payments = till.get(key) ? [till.get(key)!] : till.bundle(key);
+    for (const payment of payments) {
+      log.warn("desk: settlement not confirmed; the chain decides", { task: payment.task_id, reason });
+      store.tasks.note(payment.task_id, `Settlement not confirmed: ${scrub(reason).slice(0, 200)}`);
+    }
   }
 
   /**
@@ -611,7 +730,16 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * signed authorization can still be submitted until it lapses, so only the chain says whether money arrived.
    */
   function canceled(payload: unknown, reason: string) {
-    const payment = till.get(paymentKeyOf(payload));
+    const key = paymentKeyOf(payload);
+    const parts = till.get(key) ? [] : till.bundle(key).filter((p) => p.state === "pending");
+    if (parts.length) {
+      log.warn("desk: a bundle's payment request ended before settlement", { bundle: key, reason });
+      store.tx(() => {
+        for (const p of parts) unpaid(store.tasks.get(p.task_id)!);
+      });
+      return;
+    }
+    const payment = till.get(key);
     if (payment?.state !== "pending") return;
     log.warn("desk: the payment's request ended before settlement", { task: payment.task_id, reason });
     const topup = topupOf(payment);
@@ -931,6 +1059,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         if (topupOf(p)) usage.voided(topupOf(p)!);
         else unpaid(store.tasks.get(p.task_id)!);
       },
+      onBundle: (parts, held) => {
+        if (!held) for (const p of parts) unpaid(store.tasks.get(p.task_id)!);
+        else takeBundle(parts);
+      },
     });
     for (const task of store.tasks.inState("opening")) {
       if (task.product === "run" && !busy.has(task.id) && now() - task.created_at > OPENING_HOLD && fundedWaiting(task.agent_id) && (await holdUp(task))) continue;
@@ -1069,7 +1201,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, quote, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, quote, quoteBundle, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;
