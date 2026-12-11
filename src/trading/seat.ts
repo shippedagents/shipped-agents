@@ -1,0 +1,182 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import type { Address } from "viem";
+import type { Keystore } from "../keystore.ts";
+import { termsOf } from "../quote.ts";
+import { checkSkill, readDir } from "../skills/check.ts";
+import { BUILTIN_DIR } from "../skills/load.ts";
+import type { HoldingRow, Store, TaskRow } from "../store.ts";
+import type { ToolSpec } from "../tools.ts";
+import type { Wiper } from "../lifecycle.ts";
+import { fixed, usdc } from "./decimal.ts";
+import { createGuard, type SeatMandate, type TradingSettings } from "./guard.ts";
+import { buildMandate, mandateLines, TRADE_SKILL, TradingOff, usdcText, venueName, type Mandate, type MandateRequest, type Network } from "./mandate.ts";
+import { tradeStore, type ActionRow, type FillRow } from "./store.ts";
+import { tradeTools } from "./tools.ts";
+import type { Venue } from "./venue.ts";
+import { createHyperliquid } from "./hyperliquid/venue.ts";
+import type { SkillSource } from "../worker.ts";
+
+/** The trade skill as the runtime ships it: its version and the checker's hash over its files. */
+export function tradeSkill(builtinDir = BUILTIN_DIR): Mandate["skill"] {
+  const dir = join(builtinDir, TRADE_SKILL);
+  if (!existsSync(dir)) throw new Error(`Trading is on, and the runtime has no ${TRADE_SKILL} skill.`);
+  const checked = checkSkill(readDir(dir));
+  if (!checked.ok) throw new Error(`The ${TRADE_SKILL} skill does not pass the checker: ${checked.problems.map((p) => `${p.path}: ${p.message}`).join(" ")}`);
+  return { name: TRADE_SKILL, version: checked.manifest!.version, hash: checked.hash!.toLowerCase() };
+}
+
+/** One action as the client reads it in the seat's record. */
+export function actionView(a: ActionRow) {
+  return {
+    at: a.at,
+    by: a.source,
+    kind: a.kind,
+    market: a.market,
+    side: a.buy === null ? null : a.buy ? "buy" : "sell",
+    size: a.size,
+    price: a.price,
+    type: a.tif,
+    reduceOnly: a.reduce_only === null ? null : a.reduce_only === 1,
+    leverage: a.leverage,
+    oid: a.oid,
+    decision: a.decision,
+    refusal: a.decision === "refused" ? { code: a.code, reason: a.reason } : null,
+    outcome: a.decision === "refused" ? null : (a.state ?? "unknown"),
+    venue: a.result ? (JSON.parse(a.result) as unknown) : null,
+  };
+}
+
+export function fillView(f: FillRow, link: (hash: `0x${string}`) => string) {
+  return { at: Math.floor(f.time / 1000), market: f.market, side: f.buy ? "buy" : "sell", size: f.size, price: f.price, fee: f.fee, closedPnl: f.closed_pnl, oid: f.oid, ...(f.hash ? { link: link(f.hash as `0x${string}`) } : {}) };
+}
+
+/**
+ * Trading on a desk: the guard, its record, the seat's mandate as its current month's terms carry it, the agent's tools,
+ * and what the seat page and the statement show. Built once; the venue for each network comes from `venues`.
+ */
+export function openTrading({ settings, store, keys, venues, builtinDir, now = () => Date.now() }: {
+  settings: TradingSettings;
+  store: Store;
+  keys: Pick<Keystore, "load" | "loadOrCreate" | "has">;
+  venues: (network: Network) => Venue | null;
+  builtinDir?: string;
+  now?: () => number;
+}) {
+  const trades = tradeStore(store.db);
+  const skill = settings.on ? tradeSkill(builtinDir) : null;
+  const seconds = () => Math.floor(now() / 1000);
+
+  /** The mandate of the month an active seat is in now, with the terms that carry it; null when it has none. */
+  function seatOf(agentId: string): SeatMandate | null {
+    const h = store.seats.live(agentId);
+    if (!h || h.state !== "active") return null;
+    const at = seconds();
+    const period = store.seats.periods(h.id).find((p) => p.start_at <= at && at < p.end_at && p.ended_at === null);
+    const task = period ? store.tasks.get(period.task_id) : undefined;
+    const row = task ? store.quotes.get(task.quote_id) : undefined;
+    if (!period || !row) return null;
+    const terms = termsOf(row);
+    if (!terms.trading) return null;
+    return { holdingId: h.id, agentId, termsHash: row.terms_hash, mandate: terms.trading, month: { start: period.start_at, end: period.end_at } };
+  }
+
+  const guard = createGuard({ trades, keys, venues, settings, seatOf, now });
+
+  /** The mandate a seat quote carries for `asked`, with the key the desk generates for this agent and account. */
+  function mandateFor(asked: MandateRequest, agentId: string): Mandate {
+    if (!settings.on || !skill) throw new TradingOff();
+    return buildMandate(asked, { skill, network: settings.network, agent: guard.agentKey(agentId, asked.account), now: seconds() });
+  }
+
+  /** The agent's tools on a seat task whose month carries a mandate, on a desk that trades. */
+  function toolsFor(task: Pick<TaskRow, "id" | "product" | "agent_id">): ToolSpec[] {
+    if (!settings.on || task.product !== "seat" || !seatOf(task.agent_id)) return [];
+    return tradeTools({ guard, trades, agentId: task.agent_id, taskId: task.id });
+  }
+
+  /**
+   * The seat's trading as its holder reads it: the mandate in words, every order, cancel and refusal, the fills of the
+   * agent's orders with links, and, read live, the account, what the mandate leaves and the account's profit or loss
+   * over the day and the month. Never served to anyone but the holder.
+   */
+  async function record(h: HoldingRow) {
+    const seat = seatOf(h.agent_id);
+    const venue = seat ? venues(seat.mandate.network) : null;
+    const link = venue?.links.tx ?? ((hash: string) => hash);
+    const base = {
+      mandate: seat ? { ...seat.mandate, words: mandateLines(seat.mandate) } : null,
+      stopped: seat ? trades.stopped(h.id, seat.termsHash) : null,
+      actions: trades.actions(h.id).map(actionView),
+      fills: trades.fills(h.id).map((f) => fillView(f, link)),
+      links: seat && venue ? { account: venue.links.account(seat.mandate.account as Address) } : null,
+    };
+    if (!seat || !venue || !settings.on) return { ...base, live: null, error: seat && !settings.on ? "Trading is off on this desk." : null };
+    try {
+      await guard.sync(h.agent_id).catch(() => 0);
+      const view = await guard.view(h.agent_id);
+      const value = usdc(fixed(view.state.value));
+      const day = await guard.pnl(seat, view.venue, value, `day:${new Date(seconds() * 1000).toISOString().slice(0, 10)}`);
+      const month = await guard.pnl(seat, view.venue, value, `month:${seat.month.start}`);
+      const pnl = (p: Awaited<ReturnType<typeof guard.pnl>>) => (p ? { from: p.from, start: usdcText(p.start), movedIn: usdcText(p.moved), change: usdcText(p.change) } : null);
+      const closed = trades.fills(h.id, seat.month.start * 1000).reduce((sum, f) => sum + usdc(fixed(f.closed_pnl)) - usdc(fixed(f.fee)), 0n);
+      return { ...base, live: { approved: view.approved, value: view.state.value, positions: view.state.positions, orders: view.state.orders, room: view.room, pnl: { day: pnl(day), month: pnl(month), closedOnAgentFills: usdcText(closed) } }, error: null };
+    } catch (error) {
+      return { ...base, live: null, error: `${venueName(seat.mandate.venue)} could not be read: ${(error as Error).message.slice(0, 160)}` };
+    }
+  }
+
+  /** Every active seat with a mandate: value marks from each period's first minute, and fills. */
+  async function tick() {
+    if (!settings.on) return;
+    for (const h of store.seats.inState("active")) {
+      if (!seatOf(h.agent_id)) continue;
+      await guard.tick(h.agent_id).catch(() => {});
+    }
+  }
+
+  /**
+   * The trade skill's instructions and the seat's mandate in words, for the system prompt of a seat task that trades.
+   * The skill ships with the runtime, so it reads as the runtime's own, like the built-ins.
+   */
+  function prompt(agentId: string): string {
+    const seat = seatOf(agentId);
+    if (!seat || !skill) return "";
+    const dir = join(builtinDir ?? BUILTIN_DIR, TRADE_SKILL);
+    const checked = checkSkill(readDir(dir));
+    if (!checked.ok || checked.hash!.toLowerCase() !== skill.hash) return "";
+    const lines = mandateLines(seat.mandate).map((l) => `- ${l.label}: ${l.text}`);
+    return [`<skill name="${TRADE_SKILL}" version="${skill.version}">`, checked.description!, "", checked.body!, "", "This seat's mandate, as the client signed it:", ...lines, "</skill>"].join("\n");
+  }
+
+  const wiper: Wiper = {
+    name: "trading",
+    wipe: ({ holding }) => trades.wipe(holding.id),
+    left: ({ holding }) => trades.left(holding.id),
+  };
+
+  return { settings, skill, trades, guard, seatOf, mandateFor, toolsFor, prompt, record, tick, wiper };
+}
+
+export type Trading = ReturnType<typeof openTrading>;
+
+/** The venue for each network a desk trades on, made once; none for a network it does not trade on. */
+export function venuesFor(settings: TradingSettings, make: (network: Network) => Venue = (network) => createHyperliquid({ network })): (network: Network) => Venue | null {
+  const made = new Map<Network, Venue>();
+  return (network) => {
+    if (!settings.on || network !== settings.network || (network === "mainnet" && !settings.mainnet)) return null;
+    if (!made.has(network)) made.set(network, make(network));
+    return made.get(network)!;
+  };
+}
+
+/** Adds the trade skill and the trading tools to a seat task whose month carries a mandate. */
+export function withTrading(source: SkillSource, trading: Pick<Trading, "settings" | "toolsFor" | "prompt">): SkillSource {
+  if (!trading.settings.on) return source;
+  return (task, terms) => {
+    const set = source(task, terms);
+    const tools = trading.toolsFor(task);
+    if (tools.length === 0) return set;
+    return { ...set, prompt: [set.prompt, trading.prompt(task.agent_id)].filter(Boolean).join("\n\n"), tools: [...(set.tools ?? []), ...tools] };
+  };
+}

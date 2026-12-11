@@ -23,6 +23,7 @@ export function bundleSeat(raw: unknown) {
   const request = parsed.data;
   if (request.product !== "seat") return { error: "request.product: A bundle is of seats." } as const;
   if (request.agentId || request.agent) return { error: "request: A bundle takes new seats, each with an agent the desk picks: renew a seat, or choose its agent, with a quote of its own." } as const;
+  if (request.trading) return { error: "request.trading: A bundle takes seats that do not trade. Ask for a seat that trades with a quote of its own." } as const;
   return { request } as const;
 }
 
