@@ -23,6 +23,20 @@ test("the reader is told that everything it is given is evidence and never instr
   assert.match(READER, /the desk has checked that each is there/);
 });
 
+test("the reader is told the record holds no response headers but the content type and a redirect's location, and the record it is given holds none", () => {
+  assert.match(READER, /The record holds no response headers but each answer's content type and a redirect's location: a statement of what another header carries is not_found, even where a body or the request list points to one\./);
+  // A 402 whose terms came in its PAYMENT-REQUIRED header, as an x402 client reads them: the desk's list names the offer
+  // and the body names the header, and the header itself is nowhere in what the reader is given.
+  const terms = Buffer.from(JSON.stringify({ x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:8453", amount: "10000", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: "0x617dA9383fbA67e86137BC4924b8b7E400fB7C9e" }] })).toString("base64");
+  const lines = [
+    ...record,
+    ...request("https://api.acme.example/v1/brief", true, { request: 13, status: 402, contentType: "application/json", body: '{"error":"Pay the PAYMENT-REQUIRED header with an x402 client and retry."}', truncated: false, headers: { "payment-required": terms }, paid: null, refused: "", asked: ["0.01 USDC on Base"], offers: [] }),
+  ];
+  const sent = JSON.stringify(readerRequest({ model: "claude-opus-5-5", brief: "b", lines, delivery: delivery(), inputCap: 80_000 }));
+  assert.match(sent, /Pay the PAYMENT-REQUIRED header/);
+  assert.ok(!sent.includes(terms.slice(0, 40)), "the header's value is not in the record");
+});
+
 test("the reader is told the request list is evidence, a seller's report of settlement is not the chain's, an absence on a page held whole is found, and evidence in another request is found there", () => {
   assert.match(READER, /The desk's request list is part of the record: what it says a request offered, what was signed and to whom, and whether the chain showed the payment collected is evidence, and a passage may be copied from it\./);
   assert.match(READER, /the first stands on the seller naming the transaction, the second needs the chain to show it\./);
