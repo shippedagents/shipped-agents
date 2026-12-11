@@ -1,6 +1,10 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { submitHash, type ProductInput } from "../src/catalog.ts";
 import { rosterSchema } from "../src/shapes.ts";
+import { toBundle, type Entry } from "../src/skills/check.ts";
+import { catalogMessage } from "../src/skills/signed.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
 /** The agents a client chooses from, and a quote for the one it chose. */
@@ -27,13 +31,18 @@ test("the desk lists each agent a client can choose, with its name, what it take
   assert.deepEqual([of(seat).name, of(seat).takes, of(seat).free], [`Shipped Agent ${seat}`, ["seat"], true]);
   assert.deepEqual(of(seat).record, { since: of(seat).record.since, jobsAccepted: 0, jobsRefunded: 0, runsDelivered: 0, seatMonths: 0 });
 
+  await listProduct("acme-prices");
   const client = await d.client(20_000_000n);
-  const q = await d.quote({ product: "seat", client: client.address, brief, agent: seat });
+  const q = await d.quote({ product: "seat", client: client.address, brief, agent: seat, skills: ["acme-prices"] });
   const res = await d.payer(client)(`${DESK}/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, q) }) });
   const { task } = (await res.json()) as { task: { id: string } };
   await until(() => d.store.tasks.get(task.id)!.state === "working", "the seat to start");
   const held = (await roster()).find((a) => a.agentId === seat)!;
   assert.deepEqual([held.free, held.record.seatMonths], [false, 1], "a held seat agent is not free, and its month is on its record");
+  const record = (await (await d.request(`/v1/agents/${seat}/skills`)).json()) as { current: { name: string }[] };
+  assert.ok(record.current.some((k) => k.name === "acme-prices"), "the client picked a skill for its seat");
+  assert.deepEqual(held.skills, [], "and the list of agents shows none of what the client chose");
+  assert.doesNotMatch(await (await d.request("/v1/agents")).text(), /acme-prices/);
 
   // A job's ending is the chain's to say; the record counts what the desk recorded.
   for (const [product, state] of [["job", "paid"], ["job", "paid"], ["job", "refunded"], ["run", "delivered"], ["run", "failed"]] as const) {
@@ -71,3 +80,17 @@ test("a quote goes to the agent the client chose when it is free, and is refused
   const renewal = await refusal({ product: "seat", client: client.address, brief, agentId: first, agent: first });
   assert.deepEqual([renewal.status, renewal.error, renewal.detail], [400, "bad_request", "A renewal keeps its seat's agent. Leave agent out."]);
 });
+
+async function listProduct(id: string) {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });
+  const bundle = toBundle([
+    file("SKILL.md", `---\nname: ${id}\ndescription: Works with ${id} for the client's partner desk.\n---\n\n# ${id}\n\nCall the API at ${id}.example.com.\n`),
+    file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts: [`${id}.example.com`], spend: [], payees: [], secrets: [], publisher: owner.address })),
+  ]);
+  const product: ProductInput = { id, name: id, description: `${id} sells daily figures agents can read while they work.`, site: `https://${id}.example.com`, owner: owner.address, payees: [] };
+  const at = Math.floor(Date.now() / 1000);
+  const queued = await d.catalog.submit({ product, bundle, at, signature: await owner.signMessage({ message: catalogMessage(product.id, d.config.publicUrl, at, submitHash(product, bundle)) }) });
+  const approve = `/v1/ops/catalog/submissions/${queued.id}/approve`;
+  assert.equal((await d.request(approve, { method: "POST", headers: await d.opsHeaders("POST", approve) })).status, 200);
+}

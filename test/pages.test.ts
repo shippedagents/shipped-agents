@@ -303,6 +303,13 @@ test("the index opens on this desk's own agents: each one's name, what it takes,
   assert.ok(page.includes(`Shipped Agent ${ids.tdx} A monthly seat Free now shop , pay 0 seat months`), "a seat agent, its skills and its months");
   assert.match(page, /0 jobs accepted, 0 jobs refunded, 0 runs delivered/);
   assert.ok(page.includes("This list as JSON"));
+  store.agents.setStatus(ids.tdx, "active");
+  try {
+    const held = text(await build().agentsIndex());
+    assert.ok(held.includes(`Shipped Agent ${ids.tdx} A monthly seat Held by a client Not shown while a client holds it 0 seat months`), "a held seat agent's skills are its client's choice, and are not shown");
+  } finally {
+    store.agents.setStatus(ids.tdx, "idle");
+  }
 });
 
 test("a product page shows earned first, commissioned apart, and the listing", () => {

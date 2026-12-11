@@ -829,7 +829,7 @@ ${ledgerSection(d)}
       `<a href="/agents/${escape(a.agentId)}">${escape(a.name)}</a>`,
       escape(a.takes.includes("seat") ? "A monthly seat" : "Jobs and commissioned runs"),
       escape(a.free ? "Free now" : a.takes.includes("seat") ? "Held by a client" : "Not taking work"),
-      a.skills.length ? a.skills.map((k) => `<span class="mono">${escape(k.name)}</span>`).join(", ") : "None yet",
+      a.skills.length ? a.skills.map((k) => `<span class="mono">${escape(k.name)}</span>`).join(", ") : a.takes.includes("seat") && !a.free ? "Not shown while a client holds it" : "None yet",
       escape(work(a.record, a.takes)),
     ]);
     return `<h2>This desk's agents</h2><p>Name one when you ask for a quote, or leave it to the desk. Each agent's page has its full record.</p>${table(`${plural(listed.length, "agent")} run by this desk`, ["Agent", "Takes", "Now", "Skills it loads", "Accepted work"], rows)}<p class="muted"><a href="/v1/agents">This list as JSON</a></p>`;

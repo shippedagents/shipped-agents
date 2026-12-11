@@ -9,7 +9,8 @@ export const agentName = (agentId: string) => `Shipped Agent ${agentId}`;
 
 /**
  * An agent of this desk as a client choosing one sees it: its name, what it takes, whether it is free for that now,
- * the skills it loads, and the work its record shows. Everything here is public on the agent's record already.
+ * the skills it loads, and the work its record shows. Everything here is public on the agent's record already, but
+ * for a held seat agent's skills, which are left out: they are its client's choice.
  */
 export interface RosterEntry {
   agentId: string;
@@ -17,7 +18,7 @@ export interface RosterEntry {
   takes: readonly ("job" | "run" | "seat")[];
   /** A seat agent no client holds or is paying for, or the pool agent while it takes work. */
   free: boolean;
-  /** What it loads now: a seat agent held by a client loads that client's picks too, its own uploads named by hash. */
+  /** What it loads now; none for a seat agent a client holds, whose skills are that client's choice and not shown here. */
   skills: { name: string; source: string; version: string }[];
   record: {
     /** When the desk made the agent, in unix seconds. */
@@ -36,6 +37,9 @@ export interface RosterEntry {
 /** Whether an agent can take `product` now. */
 export const freeFor = (row: Pick<AgentRow, "kind" | "status">, product: "job" | "run" | "seat") => (TAKES[row.kind] as readonly string[]).includes(product) && (row.kind === "seat" ? row.status === "idle" : row.status !== "retired");
 
+/** A seat agent a client holds or is paying for: what it loads is that client's, so the roster shows none of it. */
+export const held = (row: Pick<AgentRow, "kind" | "status">) => row.kind === "seat" && row.status !== "idle";
+
 /** Every agent of the desk but those retired, by id. */
 export function roster({ store, skills }: { store: Store; skills: (agentId: string) => SkillRecord }): RosterEntry[] {
   const count = (sql: string, agentId: string) => (store.db.prepare(sql).get(agentId) as { n: number }).n;
@@ -47,7 +51,7 @@ export function roster({ store, skills }: { store: Store; skills: (agentId: stri
       name: agentName(row.agent_id),
       takes: TAKES[row.kind],
       free: freeFor(row, TAKES[row.kind][0]),
-      skills: skills(row.agent_id).current.map((s) => ({ name: s.name, source: s.source, version: s.version })),
+      skills: held(row) ? [] : skills(row.agent_id).current.map((s) => ({ name: s.name, source: s.source, version: s.version })),
       record: {
         since: row.created_at,
         jobsAccepted: count("select count(*) as n from tasks where agent_id = ? and product = 'job' and state = 'paid'", row.agent_id),

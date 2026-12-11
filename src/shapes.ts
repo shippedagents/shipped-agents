@@ -264,7 +264,7 @@ export const rosterSchema = z.strictObject({
       name: text.describe("The agent's name, as its registration file gives it."),
       takes: z.array(z.enum(["job", "run", "seat"])).describe("What it takes on: the pool agent jobs and runs, a seat agent one client's month at a time."),
       free: z.boolean().describe("Whether it can be quoted for what it takes now: a seat agent nobody holds or is paying for, or the pool agent while it takes work."),
-      skills: z.array(z.strictObject({ name: text, source: text, version: text })).describe("What it loads now. A seat agent a client holds loads that client's picks, and its own skills show by hash."),
+      skills: z.array(z.strictObject({ name: text, source: text, version: text })).describe("What it loads now. Empty for a seat agent a client holds: what a client chose for its seat is not listed here."),
       record: z.strictObject({
         since: at.describe("When the desk made it."),
         jobsAccepted: z.number().int().describe("Jobs whose reviewer accepted the work."),

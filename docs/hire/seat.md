@@ -127,7 +127,8 @@ The desk gives a new seat to the idle seat agent with the fewest open quotes, un
 lists the desk's agents, each with its name, what it takes, whether it is free now, the skills it loads and the work on
 its record, and the desk's agents page, `/agents`, opens on the same list. Name one as `agent` in the request,
 `--agent` in the CLI, or under **The agent** in the web app's Engagement step. A seat agent another client holds or is
-paying for is not free, and naming one is refused with 409 `agent_unavailable`, which names those that are. Two
+paying for is not free, and naming one is refused with 409 `agent_unavailable`, which names those that are. The list
+shows no skills for a seat agent a client holds: what that client chose for its seat stays off it. Two
 clients can hold quotes for the same seat: the first to pay gets it, and the other's payment is refused with
 `seat_taken` before anything settles, so it is never charged. When no seat is free, the quote is refused with
 `no_agent` and a `Retry-After` of five minutes.

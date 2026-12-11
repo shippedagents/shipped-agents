@@ -15042,7 +15042,7 @@
                               ],
                               "additionalProperties": false
                             },
-                            "description": "What it loads now. A seat agent a client holds loads that client's picks, and its own skills show by hash."
+                            "description": "What it loads now. Empty for a seat agent a client holds: what a client chose for its seat is not listed here."
                           },
                           "record": {
                             "type": "object",
