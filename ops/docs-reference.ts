@@ -234,7 +234,7 @@ const ROUTES: Record<string, string> = {
   "src/invites.ts": "`POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only",
   "src/quote.ts": "`POST /v1/quotes`",
   "src/seats.ts": "`/v1/seats`",
-  "src/sessions.ts": "`/v1/seats` reads on a read session",
+  "src/sessions.ts": "`/v1/seats` reads and messages on a read session or a session over your seats",
   "src/secrets.ts": "`/v1/seats/{agentId}/secrets`",
   "src/settlement.ts": "x402 payments",
   "src/skills/seat.ts": "`/v1/seats/{agentId}/skills`",

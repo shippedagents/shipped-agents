@@ -9,6 +9,7 @@ Every route is relative to `https://desk.shippedagents.com`. The production desk
 ## Signatures and payments
 
 - **wallet** (`X-Wallet-Signature`): personal_sign by the client or reviewer over "Shipped Agents\nRead task {id}\nDesk {publicUrl}\nAt {unix seconds}", with X-Wallet and X-Wallet-At. publicUrl is the desk's, from /v1/config.
+- **session** (`X-Client-Session`): A session over every seat a wallet holds, from POST /v1/sessions: one signature for 1 to 8 hours.
 - **seat** (`X-Wallet-Signature`): personal_sign by the wallet that holds the seat over "Shipped Agents\nRead seat {agentId}\nDesk {publicUrl}\nAt {unix seconds}", with X-Wallet and X-Wallet-At, or as wallet, at and signature in the query. Good for five minutes. Actions on a seat are signed in the body instead: personal_sign over "Shipped Agents seat {agentId}\nDesk {publicUrl}\n{at}\n{content hash}", each signature used once.
 - **operator** (`X-Wallet-Signature`): personal_sign by a wallet in SA_OPERATORS over six lines: "Shipped Agents operator", the desk, the method and path, the time, a nonce and the body's SHA-256, as the authentication reference gives them. Each signature works once, within a minute.
 - **x402** (`PAYMENT-SIGNATURE`): An x402 v2 exact payment in USDG.
@@ -524,6 +525,82 @@ Answers:
 
 ## Seats
 
+### `POST /v1/sessions`
+
+Open a session over every seat your wallet holds: one signature over the lines "Shipped Agents", "Read and send messages to the seats of <wallet> for <hours> hours" ("1 hour" for one), "Messages it sends may pay nothing" or "Messages it sends may pay at most <spend> USDG in all", "Desk <publicUrl>", "At <unix seconds>" and "Nonce <nonce>", signed within five minutes. For 1 to 8 hours, or until it is ended, X-Client-Session lists your seats, reads each one's lists as a read session does, and sends messages to them, which pay no more than spend in all, across its seats and within each seat's own allowance, and add no mail contact. A seat that changes hands drops out of it. It never tops up, renews, schedules, adds contacts, skills or secrets, opens a note or deletes anything; messages it sent that have not started when it ends never run.
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `wallet` | address | yes |  |
+| `hours` | integer | yes |  |
+| `spend` | string | no | What the messages the session sends may pay in all, across its seats, in USDG. 0, the default, lets them pay nothing. Default "0". |
+| `at` | integer | yes |  |
+| `nonce` | string | yes | Matches `^[A-Za-z0-9_-]{16,64}$`. |
+| `signature` | string | yes | Matches `^0x[0-9a-fA-F]{130,}$`. |
+
+Answers:
+
+- `201` The session. At most 10 are open for one wallet; opening another ends the oldest. Fields: `token`, `expiresAt`, `wallet`, `hours`, `spend`.
+- `400` A field needs changing; detail names it.
+- `401` Not the wallet's signature over the session's lines, or the signed time is more than five minutes off.
+- `404` The wallet holds no seat on this desk.
+- `409` That signature was already used.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
+
+### `POST /v1/sessions/end`
+
+End the session sent in X-Client-Session. Anyone holding the token may end it. Messages it sent that have not started fail and never run.
+
+Answers:
+
+- `200` Whether a session was ended, and how many of its messages were stopped before they started. Fields: `ended`, `stopped`.
+- `400` No X-Client-Session header.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/sessions/end-all`
+
+End every session on your seats, wherever it was opened: each session over all of them and each read session on one of them. One signature over "Shipped Agents", "End every session on the seats of <wallet>, over all of them and on each", "Desk <publicUrl>" and "At <unix seconds>". Messages those sessions sent that have not started never run.
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `wallet` | address | yes |  |
+| `at` | integer | yes |  |
+| `signature` | string | yes | Matches `^0x[0-9a-fA-F]{130,}$`. |
+
+Answers:
+
+- `200` How many sessions over the seats and read sessions on them were ended, and how many messages were stopped before they started. Fields: `ended`, `readSessions`, `stopped`.
+- `400` A field needs changing; detail names it.
+- `401` Not the wallet's signature, or the signed time is more than five minutes off.
+- `409` That signature was already used.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
+
+### `GET /v1/seats`
+
+Every seat the session's wallet holds, active or in grace: each one's month, what it used against its allowances, and its three latest messages.
+
+Signed: **session**.
+
+Answers:
+
+- `200` Your seats. Fields: `wallet`, `expiresAt`, `seats`.
+- `401` Open a session with POST /v1/sessions and send it in X-Client-Session. One that expired (session_expired), was ended (session_ended) or that this desk never opened (session_unknown) lists nothing.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
 ### `POST /v1/seats/{agentId}/sessions`
 
 Open a read session on your seat: one signature over the lines "Shipped Agents", "Read seat <agentId> for 8 hours", "Desk <publicUrl>", "At <unix seconds>" and "Nonce <nonce>". For 8 hours, or until it is ended or the seat changes hands, X-Seat-Session reads the seat, its messages and results, contacts, schedules, usage and notes by name. It never acts, never reads a note's text or the notebook export, and never shows a secret.
@@ -607,6 +684,7 @@ Signed: **seat**.
 | --- | --- | --- | --- |
 | `agentId` | path | string | yes |
 | `X-Seat-Session` | header | string | no |
+| `X-Client-Session` | header | string | no |
 | `X-Wallet` | header | string | no |
 | `X-Wallet-At` | header | string | no |
 
@@ -614,8 +692,8 @@ Answers:
 
 - `200` The seat. Fields: `agentId`, `client`, `state`, `since`, `endsAt`, `graceUntil`, `renews`, `endedBy`, `inbox`, `periods`, `usage`, `credit`, `caps`, `notices`, `next`.
 - `400` The read proof is malformed.
-- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
-- `403` That wallet does not hold the seat.
+- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
+- `403` That wallet, or the session's, does not hold the seat.
 - `404` No client holds that seat.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -623,19 +701,29 @@ Answers:
 
 ### `POST /v1/seats/{agentId}/messages`
 
-Instruct a seat you hold. Sign the seat message over sha256 of the text.
+Instruct a seat you hold. Sign the seat message over sha256 of the text, or send { text } with an optional key of your own on a session over your seats in X-Client-Session: the same key on the same seat is the same message, and at most 5 a session sent wait to start on one seat.
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
 | `agentId` | path | string | yes |
+| `X-Client-Session` | header | string | no |
 
 Body:
+
+One of:
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `text` | string | yes | 1 to 10,000 characters. |
 | `at` | integer | yes |  |
 | `signature` | string | yes | Matches `^0x[0-9a-fA-F]{130,}$`. |
+
+One of:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `text` | string | yes | 1 to 10,000 characters. |
+| `key` | string | no | Matches `^[A-Za-z0-9_-]{8,64}$`. |
 
 Answers:
 
@@ -646,7 +734,7 @@ Answers:
 - `409` That message was already sent (taskId names its task), or the month's allowance is used: top up to continue. Fields: `error`, `detail`, `taskId`.
 - `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
-- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `429` Five messages sessions sent already wait to start on this seat (too_many_queued), or this address made too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
 
@@ -665,6 +753,7 @@ Signed: **seat**.
 | `at` | query | string | no |
 | `signature` | query | string | no |
 | `X-Seat-Session` | header | string | no |
+| `X-Client-Session` | header | string | no |
 | `X-Wallet` | header | string | no |
 | `X-Wallet-At` | header | string | no |
 
@@ -672,8 +761,8 @@ Answers:
 
 - `200` One page. Fields: `messages`, `next`.
 - `400` The read proof is malformed.
-- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
-- `403` That wallet does not hold the seat.
+- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
+- `403` That wallet, or the session's, does not hold the seat.
 - `404` No client holds that seat.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -690,6 +779,7 @@ Signed: **seat**.
 | `agentId` | path | string | yes |
 | `taskId` | path | uuid | yes |
 | `X-Seat-Session` | header | string | no |
+| `X-Client-Session` | header | string | no |
 | `X-Wallet` | header | string | no |
 | `X-Wallet-At` | header | string | no |
 
@@ -697,8 +787,8 @@ Answers:
 
 - `200` The message. Fields: `id`, `state`, `source`, `text`, `createdAt`, `updatedAt`, `error`, `notice`, `result`, `report`.
 - `400` The read proof is malformed.
-- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
-- `403` That wallet does not hold the seat.
+- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
+- `403` That wallet, or the session's, does not hold the seat.
 - `404` No client holds that seat.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -714,6 +804,7 @@ Signed: **seat**.
 | --- | --- | --- | --- |
 | `agentId` | path | string | yes |
 | `X-Seat-Session` | header | string | no |
+| `X-Client-Session` | header | string | no |
 | `X-Wallet` | header | string | no |
 | `X-Wallet-At` | header | string | no |
 
@@ -721,8 +812,8 @@ Answers:
 
 - `200` The contacts. Fields: `contacts`.
 - `400` The read proof is malformed.
-- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
-- `403` That wallet does not hold the seat.
+- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
+- `403` That wallet, or the session's, does not hold the seat.
 - `404` No client holds that seat.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -767,6 +858,7 @@ Signed: **seat**.
 | --- | --- | --- | --- |
 | `agentId` | path | string | yes |
 | `X-Seat-Session` | header | string | no |
+| `X-Client-Session` | header | string | no |
 | `X-Wallet` | header | string | no |
 | `X-Wallet-At` | header | string | no |
 
@@ -774,8 +866,8 @@ Answers:
 
 - `200` Schedules and their limits. Fields: `schedules`, `limits`.
 - `400` The read proof is malformed.
-- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
-- `403` That wallet does not hold the seat.
+- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
+- `403` That wallet, or the session's, does not hold the seat.
 - `404` No client holds that seat.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -852,6 +944,7 @@ Signed: **seat**.
 | --- | --- | --- | --- |
 | `agentId` | path | string | yes |
 | `X-Seat-Session` | header | string | no |
+| `X-Client-Session` | header | string | no |
 | `X-Wallet` | header | string | no |
 | `X-Wallet-At` | header | string | no |
 
@@ -859,8 +952,8 @@ Answers:
 
 - `200` The statement. The same as a page at /seats/{agentId}/usage. Fields: `agentId`, `client`, `asOf`, `markupBps`, `months`, `bills`, `unbilled`, `credit`, `allSeats`, `topups`, `notices`.
 - `400` The read proof is malformed.
-- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
-- `403` That wallet does not hold the seat.
+- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
+- `403` That wallet, or the session's, does not hold the seat.
 - `404` No client holds that seat.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -987,6 +1080,7 @@ Signed: **seat**.
 | --- | --- | --- | --- |
 | `agentId` | path | string | yes |
 | `X-Seat-Session` | header | string | no |
+| `X-Client-Session` | header | string | no |
 | `X-Wallet` | header | string | no |
 | `X-Wallet-At` | header | string | no |
 
@@ -994,8 +1088,8 @@ Answers:
 
 - `200` The notes. Fields: `notes`, `notebook`.
 - `400` The read proof is malformed.
-- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
-- `403` That wallet does not hold the seat.
+- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
+- `403` That wallet, or the session's, does not hold the seat.
 - `404` No client holds that seat.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -1088,6 +1182,7 @@ Signed: **seat**.
 | --- | --- | --- | --- |
 | `agentId` | path | string | yes |
 | `X-Seat-Session` | header | string | no |
+| `X-Client-Session` | header | string | no |
 | `X-Wallet` | header | string | no |
 | `X-Wallet-At` | header | string | no |
 
@@ -1095,8 +1190,8 @@ Answers:
 
 - `200` One entry per skill. Fields: `skills`.
 - `400` The read proof is malformed.
-- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
-- `403` That wallet does not hold the seat.
+- `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
+- `403` That wallet, or the session's, does not hold the seat.
 - `404` No client holds that seat.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

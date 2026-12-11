@@ -2,8 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { getAddress, keccak256, stringToBytes, type Address, type PublicClient } from "viem";
 import { z } from "zod";
-import { hashJson } from "@shippedcalls/sdk";
-import { holderOf, verifier } from "./access.ts";
+import { hashJson, usdgToUnits } from "@shippedcalls/sdk";
+import { holderOf, READ_WINDOW, verifier } from "./access.ts";
 import type { Config } from "./config.ts";
 import { wakeBrief, type Mail, type Wake } from "./email.ts";
 import { DeskError } from "./errors.ts";
@@ -11,15 +11,31 @@ import type { Holdings, Wiper } from "./lifecycle.ts";
 import { silent, type Logger } from "./log.ts";
 import type { Notebook } from "./notes.ts";
 import { plural } from "./plural.ts";
+import { usdgText } from "./client/checks.ts";
 import { seatBill } from "./quote.ts";
-import type { Holding } from "./runs.ts";
+import { runBegun, type Holding } from "./runs.ts";
 import { HttpError, signatures, signedKey } from "./skills/signed.ts";
-import { SESSION_HEADER, SESSION_HOURS, seatSessions } from "./sessions.ts";
-import { seatMessage, sessionMessage } from "./signing.ts";
+import { CLIENT_SESSION_HEADER, clientSessions, seatSessions, SESSION_HEADER, SESSION_HOURS, SESSION_KEY, sessionHash, sessionOf } from "./sessions.ts";
+import { clientSessionMessage, endClientSessionsMessage, seatMessage, sessionMessage } from "./signing.ts";
 import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
-import type { SeatUsage } from "./usage.ts";
+import { DOLLAR_DECIMALS } from "./policy.ts";
+import type { SeatStart, SeatUsage } from "./usage.ts";
+import type { SeatStart as RunStart } from "./worker.ts";
 
 const FRESH = 600;
+export { SESSION_KEY, sessionOf };
+
+/** A seat gate's answer as the worker takes it: a grant counts in dollars at 18 decimals there, not USDG units. */
+export const forWorker = (start: SeatStart): RunStart => ("spend" in start ? { left: () => start.spend() * 10n ** BigInt(DOLLAR_DECIMALS - 6), why: () => start.why?.() ?? null, stop: start.stop, release: start.release } : start);
+/**
+ * Messages sent on sessions that may wait to start on one seat: enough for a batch a person sends in one sitting, and
+ * all a stolen token could line up on a seat before its holder ends the session, which stops every one of them.
+ */
+export const SESSION_QUEUE = 5;
+/** Why a message a session sent did not run. */
+export const SESSION_STOPPED = "The session this message was sent on ended before it started, so it did not run. Nothing was charged for it. Send it again on a new session, or signed.";
+/** The latest messages of each seat a session lists. */
+const RECENT = 3;
 
 export { seatMessage };
 
@@ -32,7 +48,21 @@ const unitsField = z.string().regex(/^\d{1,18}$/, "Give an amount in USDG units,
 export const seatMessageBody = z.strictObject({ text: z.string().min(1).max(10_000, "A message is at most 10,000 characters."), at, signature });
 export const signedOnly = z.strictObject({ at, signature });
 /** Opening a read session: the signed time, a nonce of 16 to 64 letters, digits, - or _, and the signature over both. */
-export const sessionBody = z.strictObject({ at, nonce: z.string().regex(/^[A-Za-z0-9_-]{16,64}$/, "Send a nonce of 16 to 64 letters, digits, - or _."), signature });
+const nonce = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/, "Send a nonce of 16 to 64 letters, digits, - or _.");
+export const sessionBody = z.strictObject({ at, nonce, signature });
+const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "Give the wallet as 0x and 40 hex characters.");
+/** Opening a session over a wallet's seats: the wallet, the hours it asks for, the signed time, a nonce and the signature over them. */
+export const clientSessionBody = z.strictObject({
+  wallet,
+  hours: z.number().int().min(1, `A session lasts 1 to ${SESSION_HOURS} hours.`).max(SESSION_HOURS, `A session lasts 1 to ${SESSION_HOURS} hours.`),
+  spend: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, 'Give what its messages may pay in all in USDG, such as "0" or "5".').default("0").describe("What the messages the session sends may pay in all, across its seats, in USDG. 0, the default, lets them pay nothing."),
+  at,
+  nonce,
+  signature,
+});
+export const endSessionsBody = z.strictObject({ wallet, at, signature });
+/** A message sent on a session: the text, and a key of your own that makes a retried send the same message. */
+export const sessionMessageBody = z.strictObject({ text: seatMessageBody.shape.text, key: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, "Give the key as 8 to 64 letters, digits, - or _.").optional() });
 export const contactsBody = z.strictObject({
   addresses: z.array(z.string().max(254).regex(/^[^\s@<>]+@[a-z0-9.-]+\.[a-z]{2,}$/i, "Give each as an email address.")).min(1).max(50, "Add at most 50 contacts at a time."),
   at,
@@ -95,7 +125,7 @@ const cursor = {
 };
 
 /** Where an instruction came from, from the key it was stored under. */
-export const sourceOf = (task: Pick<TaskRow, "quote_id">) => (task.quote_id.startsWith("sched:") ? "schedule" : task.quote_id.startsWith("mail:") ? "mail" : "client");
+export const sourceOf = (task: Pick<TaskRow, "quote_id">) => (task.quote_id.startsWith("sched:") ? "schedule" : task.quote_id.startsWith("mail:") ? "mail" : sessionOf(task) ? "session" : "client");
 
 /** The UTC offset of `timeZone` at `at` (unix ms), in ms: local time minus UTC. */
 function offsetOf(timeZone: string, at: number) {
@@ -159,6 +189,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
   const signed = signatures(db, { verify: verifier(reads), now });
   const sessions = seatSessions(db, now);
+  const clients = clientSessions(db, now);
   const SCHEDULES = config.seats.schedules;
   /** The least gap between a schedule's times, in words. Times are whole minutes, so the setting rounds up to one. */
   const apart = () => {
@@ -244,6 +275,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   /** Each due schedule runs once; one missed by downtime is skipped, and the next one is due as usual. */
   function fire() {
     const at = now();
+    for (const hash of clients.over()) stopQueued(hash);
     for (const h of store.seats.inState("active")) {
       for (const s of schedules(h.id).filter((s) => s.next_at <= at)) {
         const plan = { days: JSON.parse(s.days) as string[], times: JSON.parse(s.times) as string[], timeZone: s.time_zone };
@@ -311,6 +343,12 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   /** The holding a read is for, on the holder's read proof, or on a read session where `session` allows one. */
   const reader = async (c: Context, agentId: string, { session = false } = {}) => {
     const h = holding(agentId);
+    const over = c.req.header(CLIENT_SESSION_HEADER);
+    if (over) {
+      if (!session) throw new DeskError(401, "signature_required", "A session reads the seat's lists. A note's text and the notebook export each take a read proof signed for them.");
+      held(clients.check(over).wallet, h);
+      return h;
+    }
     const token = c.req.header(SESSION_HEADER);
     if (token) {
       if (!session) throw new DeskError(401, "signature_required", "A read session reads the seat's lists. A note's text and the notebook export each take a read proof signed for them.");
@@ -319,6 +357,10 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     }
     await holderOf(reads, { agentId, desk: config.publicUrl, holder: getAddress(h.client as Address), headers: c.req.raw.headers, query: c.req.query(), now: now() });
     return h;
+  };
+  /** A session's wallet acts on a seat only while it holds it. */
+  const held = (wallet: string, h: HoldingRow) => {
+    if (wallet !== h.client) throw new DeskError(403, "not_the_holder", "This session's wallet does not hold this seat.");
   };
   const parse = <T>(schema: z.ZodType<T>, value: unknown, shape: string): T => {
     const parsed = schema.safeParse(value);
@@ -363,6 +405,16 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       return c.json({ ended: sessions.endAll(h) });
     });
 
+    // Every seat a session's wallet holds, active or in grace, each with its month, use and latest messages.
+    app.get("/", (c) => {
+      const over = c.req.header(CLIENT_SESSION_HEADER);
+      if (!over) throw new DeskError(401, "signature_required", `List your seats on a session: open one with POST ${config.publicUrl}/v1/sessions, then send it in X-Client-Session.`);
+      const { wallet, expiresAt } = clients.check(over);
+      const mine = store.seats.inState("active", "grace").filter((h) => h.client === wallet);
+      const seats = mine.map((h) => ({ seat: holdings.view(h, inboxOf(h)), messages: store.tasks.page({ parents: parentsOf(h), limit: RECENT }).map(messageView) }));
+      return c.json({ wallet: getAddress(wallet as Address), expiresAt, seats }, 200, { "cache-control": "private, no-store" });
+    });
+
     app.get("/:agentId", async (c) => {
       const h = await reader(c, c.req.param("agentId"), { session: true });
       return c.json(holdings.view(h, inboxOf(h)));
@@ -370,6 +422,24 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
     app.post("/:agentId/messages", async (c) => {
       const agentId = c.req.param("agentId");
+      const over = c.req.header(CLIENT_SESSION_HEADER);
+      if (over) {
+        const body = parse(sessionMessageBody, await bodyOf(c), "{ text } and an optional key, with the session in X-Client-Session");
+        const { wallet, hash } = clients.check(over);
+        // Another wallet's seat refuses the session before saying anything of its month.
+        held(wallet, holding(agentId));
+        const { holding: h, period } = current(agentId);
+        const waiting = queued(`${SESSION_KEY}%`, h).length;
+        if (waiting >= SESSION_QUEUE) throw new DeskError(429, "too_many_queued", `${SESSION_QUEUE} messages sent on sessions wait to start on this seat. Send more once one has started, or send this one signed.`, 60);
+        // A key of the client's own makes a retried send the same message; without one, each send is a message of its own.
+        // The key names the session, never "msg:": a message on a session is not a signed one, so it adds no mail contact.
+        const key = `${SESSION_KEY}${hash}:${agentId}:${body.key ?? randomUUID()}`;
+        const sent = store.tasks.forQuote(key);
+        if (sent) return c.json({ error: "replayed", detail: `A message with that key was already sent. Follow it at ${config.publicUrl}/v1/seats/${agentId}/messages/${sent.id}.`, taskId: sent.id }, 409);
+        const warnings = admit(h, period);
+        const { taskId } = enqueue(h, period, key, body.text);
+        return c.json({ taskId, status: `${config.publicUrl}/v1/seats/${agentId}/messages/${taskId}`, warnings }, 202);
+      }
       const body = parse(seatMessageBody, await bodyOf(c), "{ text, at, signature }");
       const { holding: h, period } = current(agentId);
       if (Math.abs(now() - body.at) > FRESH) throw new DeskError(401, "stale", "The signed time is more than ten minutes off. Sign again with the current time.");
@@ -524,6 +594,107 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     return app;
   }
 
+  /** A seat's messages of `pattern`'s key that wait to start: queued, with no run begun. */
+  const queued = (pattern: string, h: HoldingRow) =>
+    all<{ id: string }>(`select t.id from tasks t where t.agent_id = ? and t.state = 'working' and t.quote_id like ? and t.parent in (${parentsOf(h).map(() => "?").join(",") || "''"})`, h.agent_id, pattern, ...parentsOf(h)).filter((t) => !runBegun(db, t.id));
+
+  /** Messages a session sent that have not started when it ends or runs its hours: none of them runs. Returns how many. */
+  function stopQueued(hash: string): number {
+    let n = 0;
+    for (const t of store.tasks.inState("working").filter((t) => sessionOf(t) === hash)) {
+      if (!runBegun(db, t.id) && store.tasks.move(t.id, "working", "failed", { error: SESSION_STOPPED })) n++;
+    }
+    if (n) log.info("seats: messages a session sent were stopped before they started", { messages: n });
+    return n;
+  }
+
+  /** A token's hash, whether or not the session is still open. */
+  const clientHash = (token: string) => ({ hash: sessionHash(token) });
+
+  /**
+   * A seat message as the worker starts or resumes its run, the one gate it passes. One a session sent that has not
+   * started is refused once its session has ended or run its hours; then the seat's caps and its wallet's room across
+   * seats decide, as `usage.begin` does. What the run may still pay from now is the least of the seat's own room, what
+   * is left of its share across the wallet's seats and, for a session's message, what is left of what the session's
+   * messages may pay in all, with the words the agent is told when the session is what stops a payment. Outside a
+   * month the seat holds, it may pay nothing.
+   */
+  function gate(task: TaskRow, started: boolean): SeatStart {
+    const h = holdings.live(task.agent_id);
+    const period = h ? holdings.covering(h, now()) : null;
+    if (!h || !period) return { spend: () => 0n, stop: () => null, release: () => {} };
+    const hash = sessionOf(task);
+    if (hash && !started && !clients.live(hash)) return { refused: SESSION_STOPPED };
+    const begun = usage.begin(h, period, task.id, { started });
+    if (!("spend" in begun)) return begun;
+    const session = hash ? clients.byHash(hash) : undefined;
+    if (!session) return begun;
+    const ceiling = BigInt(session.spend);
+    // Every message the session sent, by the range of keys it sent them under (`;` follows `:`), read on the index.
+    const sent = () => all<TaskRow>("select * from tasks where quote_id >= ? and quote_id < ?", `${SESSION_KEY}${hash}:`, `${SESSION_KEY}${hash};`);
+    const left = () => {
+      const paid = sent().reduce((sum, t) => sum + usage.paidBy(t), 0n);
+      return ceiling > paid ? ceiling - paid : 0n;
+    };
+    const what = (rest: bigint) => (ceiling === 0n ? "a session that lets its messages pay nothing" : `a session that lets its messages pay at most ${usdgText(ceiling)} USDG in all, and ${usdgText(rest)} USDG of it is left`);
+    return {
+      ...begun,
+      spend: () => {
+        const own = begun.spend();
+        const rest = left();
+        return rest < own ? rest : own;
+      },
+      why: () => {
+        const rest = left();
+        return rest < begun.spend() ? `This message came through ${what(rest)}. Do not pay: report the purchase as stuck and say what it costs, so the client can send this message signed, which pays from the seat's own allowance.` : null;
+      },
+    };
+  }
+
+  /** A session over every seat one wallet holds: opened with one signature, ended by its token or by another signature. */
+  function sessionRoutes() {
+    const app = new Hono();
+    const check = async (address: Address, message: string, body: { at: number; signature: string }) => {
+      if (Math.abs(now() - body.at) > READ_WINDOW) throw new DeskError(401, "stale", "The signed time is more than five minutes off. Sign again with the current time.");
+      try {
+        await signed.check(address, message, body.at, body.signature);
+      } catch (error) {
+        if (error instanceof HttpError) throw new DeskError(error.status, error.code, error.message);
+        throw error;
+      }
+    };
+
+    app.post("/", async (c) => {
+      const body = parse(clientSessionBody, await bodyOf(c), "{ wallet, hours, at, nonce, signature }");
+      const wallet = getAddress(body.wallet);
+      const spend = usdgToUnits(body.spend, "spend");
+      await check(wallet, clientSessionMessage(wallet, config.publicUrl, body.hours, spend, body.at, body.nonce), body);
+      if (!store.seats.inState("active", "grace").some((h) => h.client === wallet.toLowerCase())) throw new DeskError(404, "no_seat", "This wallet holds no seat on this desk, so a session would read nothing.");
+      const opened = clients.open(wallet, body.hours, spend, body.at);
+      return c.json({ ...opened, wallet, hours: body.hours, spend: spend.toString() }, 201);
+    });
+
+    app.post("/end", (c) => {
+      const token = c.req.header(CLIENT_SESSION_HEADER);
+      if (!token) throw new DeskError(400, "bad_request", `Send the session to end in the ${CLIENT_SESSION_HEADER} header.`);
+      const { hash } = clientHash(token);
+      const ended = clients.end(token);
+      return c.json({ ended, stopped: ended ? stopQueued(hash) : 0 });
+    });
+
+    app.post("/end-all", async (c) => {
+      const body = parse(endSessionsBody, await bodyOf(c), "{ wallet, at, signature }");
+      const wallet = getAddress(body.wallet);
+      await check(wallet, endClientSessionsMessage(wallet, config.publicUrl, body.at), body);
+      const ended = clients.endAll(wallet);
+      const stopped = ended.reduce((n, hash) => n + stopQueued(hash), 0);
+      const reading = store.seats.inState("active", "grace").filter((h) => h.client === wallet.toLowerCase()).reduce((n, h) => n + sessions.endAll(h), 0);
+      return c.json({ ended: ended.length, readSessions: reading, stopped });
+    });
+
+    return app;
+  }
+
   /** The seat's usage by month, its bills, what is not billed yet, and its credit. */
   function statement(h: HoldingRow) {
     const at = now();
@@ -564,6 +735,8 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
   return {
     routes,
+    sessionRoutes,
+    gate,
     statement,
     reader,
     fire,

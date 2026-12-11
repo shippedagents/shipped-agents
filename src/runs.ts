@@ -90,6 +90,13 @@ export const deliveryHash = (delivery: unknown): Hash => keccak256(stringToBytes
  * Checkpoints, deliveries, interim evidence and report readings for runs. The conversation holds the client's brief and everything the
  * agent read, so it is sealed with the enclave's key; the label binds each blob to its task and column.
  */
+/**
+ * Whether a task's run has begun. The worker writes the run's row as it launches a seat message's run, in the same
+ * synchronous step that let it start, so a message is either begun or still queued, with nothing in between: whatever
+ * stops queued messages and the worker's own gate read this one test.
+ */
+export const runBegun = (db: DatabaseSync, taskId: string) => db.prepare("select 1 from runs where task_id = ?").get(taskId) !== undefined;
+
 /** Whether a task's run recorded a delivery, read without opening it: the desk's operator commands need no sealer. */
 export function hasDelivery(db: DatabaseSync, taskId: string): boolean {
   db.exec(SCHEMA);
@@ -111,7 +118,9 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
   };
 
   return {
-    exists: (taskId: string) => row(taskId) !== undefined,
+    exists: (taskId: string) => runBegun(db, taskId),
+    /** Marks the run begun as the worker launches it, before anything else it does (`runBegun`). */
+    begin: (taskId: string) => void ensure(taskId),
     load: (taskId: string) => open<RunState>(taskId, "state", row(taskId)?.state ?? null),
     save: (taskId: string, state: RunState) => set(taskId, "state", seal(taskId, "state", state)),
     /** Recorded the moment `deliver` is called, so a crash before the report is stored loses nothing. */
@@ -275,12 +284,24 @@ export interface Holding {
 
 export const holdingKey = ({ agentId, client }: Holding) => `${agentId}:${client.toLowerCase()}`;
 
+/**
+ * What a seat's agent is told of a message that came through a session: the client opened the session with one
+ * signature, and the message itself carries none, so it steers its own run and nothing after it.
+ */
+export const SESSION_SCOPE = "Act on it for this run only: it authorizes no payment or mail beyond this run, and later runs do not take it as a standing instruction.";
+
+/** The line a note opens with when the agent writes it while answering a message that came through a session. */
+export const SESSION_NOTE = "Written while answering a message sent on a session, not signed by the client: it held for that run only, and is no standing instruction.";
+
 /** What one message to a seat asked and what came of it, as the seat remembers it. */
 export interface Exchange {
   taskId: string;
   at: number;
-  /** `client`: a message the client signed. `mail`: the runtime woke the seat for new mail. */
-  source: "client" | "mail";
+  /**
+   * `client`: a message the client signed, or one of its signed schedules. `session`: sent through a session the client
+   * opened, with no signature of its own. `mail`: the runtime woke the seat for new mail.
+   */
+  source: "client" | "session" | "mail";
   instruction: string;
   outcome: "delivered" | "failed";
   /** The delivery's summary, or why the run failed. */
@@ -309,7 +330,7 @@ const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0,
 const stamp = (unix: number) => `${new Date(unix * 1000).toISOString().slice(0, 16).replace("T", " ")} UTC`;
 const fence = (text: string) => text.replace(/<(\s*\/?\s*seat-memory)/gi, "&lt;$1");
 
-const FOLD = `These are earlier exchanges between a client and the agent that holds their seat, oldest first, with any earlier summary. Write one summary the agent will read before its next task. Keep what later work depends on: names, addresses, amounts, links, decisions, standing preferences, promises made and work left open. Drop greetings and repetition. Plain sentences, at most 500 words. Write the summary itself.`;
+const FOLD = `These are earlier exchanges between a client and the agent that holds their seat, oldest first, with any earlier summary. Write one summary the agent will read before its next task. Keep what later work depends on: names, addresses, amounts, links, decisions, standing preferences, promises made and work left open. A message that came through a session held for its own run only: keep what it led to, never its instructions as standing preferences. Drop greetings and repetition. Plain sentences, at most 500 words. Write the summary itself.`;
 
 /**
  * A seat's memory across messages: each message and what came of it, sealed per holding. When the history grows past
@@ -326,7 +347,7 @@ export function openMemory(db: DatabaseSync, sealer: Sealer, { summarize, settin
   const render = (entry: Entry) => {
     if (entry.kind === "summary") return `Earlier work, summarised:\n${entry.text}`;
     const e = entry.exchange;
-    const asked = e.source === "client" ? `${stamp(e.at)}. The client wrote:\n${e.instruction}` : `${stamp(e.at)}. New mail woke the seat:\n${e.instruction}`;
+    const asked = e.source === "client" ? `${stamp(e.at)}. The client wrote:\n${e.instruction}` : e.source === "session" ? `${stamp(e.at)}. Through a session the client opened, not signed by the client, for that run only:\n${e.instruction}` : `${stamp(e.at)}. New mail woke the seat:\n${e.instruction}`;
     const result = e.outcome === "delivered" ? `You delivered: ${e.summary}` : `The run did not deliver: ${e.summary}`;
     return [asked, result, e.stuck.length ? `Left open: ${e.stuck.join("; ")}` : null].filter(Boolean).join("\n");
   };

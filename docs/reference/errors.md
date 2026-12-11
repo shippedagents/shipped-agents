@@ -162,11 +162,11 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_signature` | Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28. (and 10 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/invites/redeem`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
 | `operator_signature_required` | Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `replayed` | That signature was already used. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/hires` |
-| `session_ended` | This read session was ended. Open a new one with one signature. (and 1 more) | `/v1/seats` reads on a read session |
-| `session_expired` | Read sessions last … hours, and this one has ended. Open a new one with one signature. | `/v1/seats` reads on a read session |
-| `session_unknown` | This desk opened no read session with that token for this seat. Sign the read, or open a new session. | `/v1/seats` reads on a read session |
-| `signature_required` | Only … can read …. … (and 4 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/terms/{hash}/private`; `GET /v1/hires`; `/v1/seats` |
-| `stale` | The signed time is more than five minutes off. … (and 4 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
+| `session_ended` | This read session was ended. Open a new one with one signature. (and 2 more) | `/v1/seats` reads and messages on a read session or a session over your seats |
+| `session_expired` | Read sessions last … hours, and this one has ended. Open a new one with one signature. (and 1 more) | `/v1/seats` reads and messages on a read session or a session over your seats |
+| `session_unknown` | This desk opened no read session with that token for this seat. Sign the read, or open a new session. (and 1 more) | `/v1/seats` reads and messages on a read session or a session over your seats |
+| `signature_required` | Only … can read …. … (and 6 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/terms/{hash}/private`; `GET /v1/hires`; `/v1/seats` |
+| `stale` | The signed time is more than five minutes off. … (and 5 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
 | `stale_signature` | The signature is more than … minutes from this desk's clock. Sign again with the time now. | `POST /v1/invites/redeem` |
 | `unsigned` | The webhook is not signed. | `POST /v1/inbound/email` |
 
@@ -180,7 +180,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_invited` | Shipped Agents is in private beta. Request access at …. Nothing was recorded or charged. | `POST /v1/quotes`, `POST /v1/quotes/{quoteId}/accept`, `POST /v1/quotes/{quoteId}/pay`, while the desk is invite only |
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
 | `not_taking_work` | This wallet has … that count against it, and the desk takes no new work from a wallet with …. … The count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `not_the_holder` | Only the client who holds this seat can read it. | Signed requests: private reports, seat reads, `/v1/ops` |
+| `not_the_holder` | Only the client who holds this seat can read it. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/seats` |
 | `sealed` | Varies. | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/evidence/{n}` |
 | `wallet_refused` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 
@@ -191,7 +191,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `no_files` | This task delivered no files. | `GET /v1/tasks/{taskId}/files` |
 | `no_inbox` | No inbox is configured. | `POST /v1/inbound/email` |
 | `no_payment` | That task has no x402 payment. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `no_seat` | This wallet does not hold that seat, so it cannot renew it. (and 3 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
+| `no_seat` | This wallet does not hold that seat, so it cannot renew it. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills` |
 | `no_workrooms` | This desk runs no workrooms, so it takes no files. | `/v1/quotes/{quoteId}/inputs` on a desk that offers no workroom |
 | `not_delivered` | The report is not ready yet. Follow the task until it is delivered. (and 1 more) | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery` |
 | `not_found` | Not found. (and 22 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `/v1/tasks`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
@@ -243,7 +243,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `renewal_closing` | This month ends in a few minutes, too soon to record a renewal before it ends. Ask again once it has ended: the seat waits for you. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `renewal_not_open` | This seat runs until …. Renewal opens … days before that. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `renewal_stale` | … Nothing was charged. Ask for a new renewal quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `replayed` | This statement was already used. Sign a new one. (and 2 more) | `/v1/catalog`; `/v1/seats`; Signed seat skill, secret and catalog actions |
+| `replayed` | This statement was already used. Sign a new one. (and 3 more) | `/v1/catalog`; `/v1/seats`; Signed seat skill, secret and catalog actions |
 | `retired` | A retired agent's wallet is not rotated. (and 1 more) | `/v1/ops` |
 | `seat_closed` | This seat was ended and cannot be renewed. Ask for a new seat. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `seat_taken` | Another client took this seat first. Nothing was charged. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -288,6 +288,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | --- | --- | --- |
 | `rate_limited` | Too many requests from this address. Try again in … seconds. (and 1 more) | Any route but `/health` and `/ready` |
 | `too_many_open_quotes` | You hold … open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `too_many_queued` | … messages sent on sessions wait to start on this seat. Send more once one has started, or send this one signed. | `/v1/seats` |
 | `too_many_quotes` | This wallet took up too many quotes in a short time. Nothing was charged. Try again in … seconds. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many_topups` | This seat has three top-ups waiting for payment. Pay one, or ask again once one expires: each lasts an hour. | `/v1/seats/{agentId}/topups` |
 

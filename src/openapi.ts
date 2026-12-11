@@ -5,10 +5,10 @@ import { adviceSchema, draftRequest } from "./briefs.ts";
 import { skillStateSchema } from "./skills/staged.ts";
 import { hiresQuery, hiresSchema } from "./hires.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
-import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
+import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, taskQuery, usageQuery } from "./operator.ts";
 import { quoteRequest } from "./quote.ts";
-import { contactsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, signedOnly, topupBody } from "./seats.ts";
+import { clientSessionBody, contactsBody, endSessionsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, sessionMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
 
 /** The body of accept and pay. Like every request schema in this document, it is the one the handler parses with. */
@@ -49,11 +49,13 @@ export interface Route {
   summary: string;
   tag: "hire" | "tasks" | "seats" | "catalog" | "record" | "operations" | "operator";
   /** `seat`: the holder's read proof. Actions on a seat carry their signature in the body instead. */
-  auth?: "wallet" | "seat" | "operator" | "x402" | "webhook" | "engagement";
+  auth?: "wallet" | "seat" | "operator" | "x402" | "webhook" | "engagement" | "session";
   /** The signature covers an X-Wallet-Nonce, which the desk takes once. */
   nonce?: true;
-  /** A seat read that an open read session (X-Seat-Session) answers in place of a read proof. */
+  /** A seat read that an open read session (X-Seat-Session), or a session over the holder's seats (X-Client-Session), answers in place of a read proof. */
   session?: true;
+  /** A seat action a session over the holder's seats (X-Client-Session) takes in place of the body's signature. */
+  client?: true;
   params?: Record<string, z.ZodType>;
   query?: z.ZodObject;
   body?: z.ZodType;
@@ -67,7 +69,8 @@ const limited = { 429: problem("Too many requests. Wait for Retry-After seconds.
 const takenUp = { 429: problem("This wallet took up too many quotes in a short time, or this address made too many requests. Wait for Retry-After seconds.") };
 const unchecked = { 503: problem("A smart account's signature could not be checked against the chain now. Try again after Retry-After.") };
 const holderRead = { 400: problem("The read proof is malformed."), 401: problem("Sign the read with the wallet that holds the seat. A read session does not open this."), 403: problem("That wallet does not hold the seat."), 404: problem("No client holds that seat."), ...unchecked };
-const sessionRead = { ...holderRead, 401: problem("Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.") };
+const sessionRead = { ...holderRead, 401: problem("Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing."), 403: problem("That wallet, or the session's, does not hold the seat.") };
+const clientOpened = z.strictObject({ token: z.string().describe("Send it as X-Client-Session. The desk keeps only its hash."), expiresAt: z.number().int(), wallet: z.string(), hours: z.number().int(), spend: z.string().describe("What its messages may pay in all, in USDG units.") });
 const sessionOpened = z.strictObject({ token: z.string().describe("Send it as X-Seat-Session. The desk keeps only its hash."), expiresAt: z.number().int(), agentId: z.string(), wallet: z.string(), hours: z.number().int() });
 const holderAct = { 400: problem("A field needs changing; detail names it."), 401: problem("Not the holder's signature, or the signed time is off."), 404: problem("No client holds that seat."), 409: problem("That signature was already used."), 410: problem("The seat's month ended or the seat was ended early; detail says whether it can still be renewed."), ...unchecked };
 
@@ -203,6 +206,17 @@ export const ROUTES: Route[] = [
   { method: "get", path: "/v1/tasks/:id/envelope", summary: "The report's public envelope: its hashes and attestation without the body. A private hire's envelope, and one first served while a job's report is sealed, carries a fixed line in place of the agent's summary.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The envelope, exactly as first served. For a report delivered whole, its hash is the job's evidence; for a job delivered in two steps, step one's is." }, 404: problem("No report yet.") } },
   {
     method: "post",
+    path: "/v1/sessions",
+    summary: "Open a session over every seat your wallet holds: one signature over the lines \"Shipped Agents\", \"Read and send messages to the seats of <wallet> for <hours> hours\" (\"1 hour\" for one), \"Messages it sends may pay nothing\" or \"Messages it sends may pay at most <spend> USDG in all\", \"Desk <publicUrl>\", \"At <unix seconds>\" and \"Nonce <nonce>\", signed within five minutes. For 1 to 8 hours, or until it is ended, X-Client-Session lists your seats, reads each one's lists as a read session does, and sends messages to them, which pay no more than spend in all, across its seats and within each seat's own allowance, and add no mail contact. A seat that changes hands drops out of it. It never tops up, renews, schedules, adds contacts, skills or secrets, opens a note or deletes anything; messages it sent that have not started when it ends never run.",
+    tag: "seats",
+    body: clientSessionBody,
+    responses: { 201: { description: "The session. At most 10 are open for one wallet; opening another ends the oldest.", schema: clientOpened }, 400: problem("A field needs changing; detail names it."), 401: problem("Not the wallet's signature over the session's lines, or the signed time is more than five minutes off."), 404: problem("The wallet holds no seat on this desk."), 409: problem("That signature was already used."), ...unchecked },
+  },
+  { method: "post", path: "/v1/sessions/end", summary: "End the session sent in X-Client-Session. Anyone holding the token may end it. Messages it sent that have not started fail and never run.", tag: "seats", responses: { 200: { description: "Whether a session was ended, and how many of its messages were stopped before they started.", schema: z.strictObject({ ended: z.boolean(), stopped: z.number().int() }) }, 400: problem("No X-Client-Session header.") } },
+  { method: "post", path: "/v1/sessions/end-all", summary: "End every session on your seats, wherever it was opened: each session over all of them and each read session on one of them. One signature over \"Shipped Agents\", \"End every session on the seats of <wallet>, over all of them and on each\", \"Desk <publicUrl>\" and \"At <unix seconds>\". Messages those sessions sent that have not started never run.", tag: "seats", body: endSessionsBody, responses: { 200: { description: "How many sessions over the seats and read sessions on them were ended, and how many messages were stopped before they started.", schema: z.strictObject({ ended: z.number().int(), readSessions: z.number().int(), stopped: z.number().int() }) }, 400: problem("A field needs changing; detail names it."), 401: problem("Not the wallet's signature, or the signed time is more than five minutes off."), 409: problem("That signature was already used."), ...unchecked } },
+  { method: "get", path: "/v1/seats", summary: "Every seat the session's wallet holds, active or in grace: each one's month, what it used against its allowances, and its three latest messages.", tag: "seats", auth: "session", responses: { 200: { description: "Your seats.", schema: seatListSchema }, 401: problem("Open a session with POST /v1/sessions and send it in X-Client-Session. One that expired (session_expired), was ended (session_ended) or that this desk never opened (session_unknown) lists nothing.") } },
+  {
+    method: "post",
     path: "/v1/seats/:agentId/sessions",
     summary: "Open a read session on your seat: one signature over the lines \"Shipped Agents\", \"Read seat <agentId> for 8 hours\", \"Desk <publicUrl>\", \"At <unix seconds>\" and \"Nonce <nonce>\". For 8 hours, or until it is ended or the seat changes hands, X-Seat-Session reads the seat, its messages and results, contacts, schedules, usage and notes by name. It never acts, never reads a note's text or the notebook export, and never shows a secret.",
     tag: "seats",
@@ -216,11 +230,12 @@ export const ROUTES: Route[] = [
   {
     method: "post",
     path: "/v1/seats/:agentId/messages",
-    summary: "Instruct a seat you hold. Sign the seat message over sha256 of the text.",
+    summary: "Instruct a seat you hold. Sign the seat message over sha256 of the text, or send { text } with an optional key of your own on a session over your seats in X-Client-Session: the same key on the same seat is the same message, and at most 5 a session sent wait to start on one seat.",
     tag: "seats",
+    client: true,
     params: { agentId },
-    body: seatMessageBody,
-    responses: { 202: { description: "Queued as a task. Warnings say when an allowance is nearly used.", schema: sentSchema }, ...holderAct, 409: { description: "That message was already sent (taskId names its task), or the month's allowance is used: top up to continue.", schema: replayedSchema } },
+    body: z.union([seatMessageBody, sessionMessageBody]),
+    responses: { 202: { description: "Queued as a task. Warnings say when an allowance is nearly used.", schema: sentSchema }, ...holderAct, 409: { description: "That message was already sent (taskId names its task), or the month's allowance is used: top up to continue.", schema: replayedSchema }, 429: problem("Five messages sessions sent already wait to start on this seat (too_many_queued), or this address made too many requests. Wait for Retry-After seconds.") },
   },
   { method: "get", path: "/v1/seats/:agentId/messages", summary: "Your messages and their results, newest first.", tag: "seats", auth: "seat", session: true, params: { agentId }, query: pageQuery, responses: { 200: { description: "One page.", schema: messagesSchema }, ...sessionRead } },
   { method: "get", path: "/v1/seats/:agentId/messages/:taskId", summary: "One message and its result.", tag: "seats", auth: "seat", session: true, params: { agentId, taskId: uuid }, responses: { 200: { description: "The message.", schema: messageSchema }, ...sessionRead } },
@@ -367,6 +382,7 @@ export const openapiPath = (path: string) => path.replace(/:(\w+)/g, "{$1}");
 
 const SECURITY = {
   wallet: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by the client or reviewer over \"Shipped Agents\\nRead task {id}\\nDesk {publicUrl}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At. publicUrl is the desk's, from /v1/config." },
+  session: { type: "apiKey", in: "header", name: "X-Client-Session", description: "A session over every seat a wallet holds, from POST /v1/sessions: one signature for 1 to 8 hours." },
   seat: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by the wallet that holds the seat over \"Shipped Agents\\nRead seat {agentId}\\nDesk {publicUrl}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At, or as wallet, at and signature in the query. Good for five minutes. Actions on a seat are signed in the body instead: personal_sign over \"Shipped Agents seat {agentId}\\nDesk {publicUrl}\\n{at}\\n{content hash}\", each signature used once." },
   operator: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by a wallet in SA_OPERATORS over six lines: \"Shipped Agents operator\", the desk, the method and path, the time, a nonce and the body's SHA-256, as the authentication reference gives them. Each signature works once, within a minute." },
   x402: { type: "apiKey", in: "header", name: "PAYMENT-SIGNATURE", description: "An x402 v2 exact payment in USDG." },
@@ -406,6 +422,7 @@ export function openapi(config: Pick<Config, "publicUrl">) {
       // A query parameter is required when the route refuses a request without it.
       ...Object.entries(route.query?.shape ?? {}).map(([name, schema]) => ({ name, in: "query", required: !(schema as z.ZodType).safeParse(undefined).success, schema: schemaOf(schema as z.ZodType, "input") })),
       ...(route.session ? [{ name: "X-Seat-Session", in: "header", required: false, schema: { type: "string" } }] : []),
+      ...(route.session || route.client ? [{ name: "X-Client-Session", in: "header", required: false, schema: { type: "string" } }] : []),
       ...(route.auth === "wallet" || route.auth === "seat" || route.auth === "operator" ? ["X-Wallet", "X-Wallet-At", ...(route.auth === "operator" || route.nonce ? ["X-Wallet-Nonce"] : [])].map((name) => ({ name, in: "header", required: route.auth === "operator" || route.nonce === true, schema: { type: "string" } })) : []),
     ];
     paths[openapiPath(route.path)] = {

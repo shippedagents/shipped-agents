@@ -79,6 +79,8 @@ export const dayOfBonds = (most: bigint, perDay: bigint, set: bigint | null = nu
 export interface Allowance {
   left: bigint;
   from: number;
+  /** What the agent is told when the allowance stops a payment, where it has words of its own; otherwise null. */
+  why?: () => string | null;
 }
 
 /** What cards bought for an agent may cost, in dollars at 18 decimals: one card, one job, one rolling day. */
