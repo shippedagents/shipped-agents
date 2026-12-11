@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { Hono, type Context } from "hono";
 import { getAddress, keccak256, stringToBytes, type Address, type PublicClient } from "viem";
 import { z } from "zod";
-import { hashJson } from "@shippedcalls/sdk";
+import { hashJson, usdgToUnits } from "@shippedcalls/sdk";
 import { holderOf, READ_WINDOW, verifier } from "./access.ts";
 import type { Config } from "./config.ts";
 import { wakeBrief, type Mail, type Wake } from "./email.ts";
@@ -11,15 +11,25 @@ import type { Holdings, Wiper } from "./lifecycle.ts";
 import { silent, type Logger } from "./log.ts";
 import type { Notebook } from "./notes.ts";
 import { plural } from "./plural.ts";
+import { usdgText } from "./client/checks.ts";
 import { seatBill } from "./quote.ts";
 import type { Holding } from "./runs.ts";
 import { HttpError, signatures, signedKey } from "./skills/signed.ts";
-import { CLIENT_SESSION_HEADER, clientSessions, SESSION_HEADER, SESSION_HOURS, seatSessions } from "./sessions.ts";
+import { CLIENT_SESSION_HEADER, clientSessions, SESSION_HEADER, SESSION_HOURS, seatSessions, sessionHash } from "./sessions.ts";
 import { clientSessionMessage, endClientSessionsMessage, seatMessage, sessionMessage } from "./signing.ts";
 import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
 
 const FRESH = 600;
+/** The key every message a session sends starts with, then the session's hash: never "msg:", which a signed message's is. */
+export const SESSION_KEY = "session:";
+/**
+ * Messages sent on sessions that may wait to start on one seat: enough for a batch a person sends in one sitting, and
+ * all a stolen token could line up on a seat before its holder ends the session, which stops every one of them.
+ */
+export const SESSION_QUEUE = 5;
+/** Why a message a session sent did not run. */
+export const SESSION_STOPPED = "The session this message was sent on ended before it started, so it did not run. Nothing was charged for it. Send it again on a new session, or signed.";
 /** The latest messages of each seat a session lists. */
 const RECENT = 3;
 
@@ -38,7 +48,14 @@ const nonce = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/, "Send a nonce of 16 to 
 export const sessionBody = z.strictObject({ at, nonce, signature });
 const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "Give the wallet as 0x and 40 hex characters.");
 /** Opening a session over a wallet's seats: the wallet, the hours it asks for, the signed time, a nonce and the signature over them. */
-export const clientSessionBody = z.strictObject({ wallet, hours: z.number().int().min(1, `A session lasts 1 to ${SESSION_HOURS} hours.`).max(SESSION_HOURS, `A session lasts 1 to ${SESSION_HOURS} hours.`), at, nonce, signature });
+export const clientSessionBody = z.strictObject({
+  wallet,
+  hours: z.number().int().min(1, `A session lasts 1 to ${SESSION_HOURS} hours.`).max(SESSION_HOURS, `A session lasts 1 to ${SESSION_HOURS} hours.`),
+  spend: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, 'Give what its messages may pay in all in USDG, such as "0" or "5".').default("0").describe("What the messages the session sends may pay in all, across its seats, in USDG. 0, the default, lets them pay nothing."),
+  at,
+  nonce,
+  signature,
+});
 export const endSessionsBody = z.strictObject({ wallet, at, signature });
 /** A message sent on a session: the text, and a key of your own that makes a retried send the same message. */
 export const sessionMessageBody = z.strictObject({ text: seatMessageBody.shape.text, key: z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, "Give the key as 8 to 64 letters, digits, - or _.").optional() });
@@ -254,6 +271,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   /** Each due schedule runs once; one missed by downtime is skipped, and the next one is due as usual. */
   function fire() {
     const at = now();
+    for (const hash of clients.over()) stopQueued(hash);
     for (const h of store.seats.inState("active")) {
       for (const s of schedules(h.id).filter((s) => s.next_at <= at)) {
         const plan = { days: JSON.parse(s.days) as string[], times: JSON.parse(s.times) as string[], timeZone: s.time_zone };
@@ -403,12 +421,15 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const over = c.req.header(CLIENT_SESSION_HEADER);
       if (over) {
         const body = parse(sessionMessageBody, await bodyOf(c), "{ text } and an optional key, with the session in X-Client-Session");
-        const { wallet } = clients.check(over);
+        const { wallet, hash } = clients.check(over);
         // Another wallet's seat refuses the session before saying anything of its month.
         held(wallet, holding(agentId));
         const { holding: h, period } = current(agentId);
+        const waiting = queued(`${SESSION_KEY}%`, h).length;
+        if (waiting >= SESSION_QUEUE) throw new DeskError(429, "too_many_queued", `${SESSION_QUEUE} messages sent on sessions wait to start on this seat. Send more once one has started, or send this one signed.`, 60);
         // A key of the client's own makes a retried send the same message; without one, each send is a message of its own.
-        const key = `msg:session:${wallet}:${agentId}:${body.key ?? randomUUID()}`;
+        // The key names the session, never "msg:": a message on a session is not a signed one, so it adds no mail contact.
+        const key = `${SESSION_KEY}${hash}:${agentId}:${body.key ?? randomUUID()}`;
         const sent = store.tasks.forQuote(key);
         if (sent) return c.json({ error: "replayed", detail: `A message with that key was already sent. Follow it at ${config.publicUrl}/v1/seats/${agentId}/messages/${sent.id}.`, taskId: sent.id }, 409);
         const warnings = admit(h, period);
@@ -569,6 +590,51 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     return app;
   }
 
+  /** A seat's messages of `pattern`'s key that wait to start: queued, with no run begun. */
+  const queued = (pattern: string, h: HoldingRow) =>
+    all<{ id: string }>(
+      `select t.id from tasks t where t.agent_id = ? and t.state = 'working' and t.quote_id like ? and t.parent in (${parentsOf(h).map(() => "?").join(",") || "''"}) and not exists (select 1 from runs r where r.task_id = t.id) and not exists (select 1 from run_usage u where u.task_id = t.id)`,
+      h.agent_id,
+      pattern,
+      ...parentsOf(h),
+    );
+
+  /** Messages a session sent that have not started when it ends or runs its hours: none of them runs. Returns how many. */
+  function stopQueued(hash: string): number {
+    let n = 0;
+    for (const t of store.tasks.inState("working").filter((t) => t.quote_id.startsWith(`${SESSION_KEY}${hash}:`))) {
+      const started = db.prepare("select 1 from runs where task_id = ? union select 1 from run_usage where task_id = ?").get(t.id, t.id);
+      if (!started && store.tasks.move(t.id, "working", "failed", { error: SESSION_STOPPED })) n++;
+    }
+    if (n) log.info("seats: messages a session sent were stopped before they started", { messages: n });
+    return n;
+  }
+
+  /** A token's hash, whether or not the session is still open. */
+  const clientHash = (token: string) => ({ hash: sessionHash(token) });
+
+  /**
+   * What a seat message may pay in all, in USDG units at cost: what it paid so far and what is left of its seat's month,
+   * and for a message a session sent, no more than what is left of what the session's messages may pay, with the words
+   * the agent is told when that is what stops a payment. Outside a month the seat holds, it may pay nothing.
+   */
+  function allowance(task: TaskRow): { left: bigint; why: string | null } {
+    const h = holdings.live(task.agent_id);
+    const period = h ? holdings.covering(h, now()) : null;
+    if (!h || !period) return { left: 0n, why: null };
+    const ran = usage.paidBy(task);
+    const room = usage.spendLeft(h, period);
+    const hash = task.quote_id.startsWith(SESSION_KEY) ? task.quote_id.slice(SESSION_KEY.length).split(":")[0]! : null;
+    const session = hash ? clients.byHash(hash) : undefined;
+    if (!session) return { left: ran + room, why: null };
+    const ceiling = BigInt(session.spend);
+    const paid = store.tasks.inState("working", "delivered", "failed").filter((t) => t.quote_id.startsWith(`${SESSION_KEY}${hash}:`)).reduce((sum, t) => sum + usage.paidBy(t), 0n);
+    const left = ceiling > paid ? ceiling - paid : 0n;
+    if (left >= room) return { left: ran + room, why: null };
+    const what = ceiling === 0n ? "a session that lets its messages pay nothing" : `a session that lets its messages pay at most ${usdgText(ceiling)} USDG in all, and ${usdgText(left)} USDG of it is left`;
+    return { left: ran + left, why: `This message came through ${what}. Do not pay: report the purchase as stuck and say what it costs, so the client can send this message signed, which pays from the seat's own allowance.` };
+  }
+
   /** A session over every seat one wallet holds: opened with one signature, ended by its token or by another signature. */
   function sessionRoutes() {
     const app = new Hono();
@@ -585,23 +651,29 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     app.post("/", async (c) => {
       const body = parse(clientSessionBody, await bodyOf(c), "{ wallet, hours, at, nonce, signature }");
       const wallet = getAddress(body.wallet);
-      await check(wallet, clientSessionMessage(wallet, config.publicUrl, body.hours, body.at, body.nonce), body);
+      const spend = usdgToUnits(body.spend, "spend");
+      await check(wallet, clientSessionMessage(wallet, config.publicUrl, body.hours, spend, body.at, body.nonce), body);
       if (!store.seats.inState("active", "grace").some((h) => h.client === wallet.toLowerCase())) throw new DeskError(404, "no_seat", "This wallet holds no seat on this desk, so a session would read nothing.");
-      const opened = clients.open(wallet, body.hours, body.at);
-      return c.json({ ...opened, wallet, hours: body.hours }, 201);
+      const opened = clients.open(wallet, body.hours, spend, body.at);
+      return c.json({ ...opened, wallet, hours: body.hours, spend: spend.toString() }, 201);
     });
 
     app.post("/end", (c) => {
       const token = c.req.header(CLIENT_SESSION_HEADER);
       if (!token) throw new DeskError(400, "bad_request", `Send the session to end in the ${CLIENT_SESSION_HEADER} header.`);
-      return c.json({ ended: clients.end(token) });
+      const { hash } = clientHash(token);
+      const ended = clients.end(token);
+      return c.json({ ended, stopped: ended ? stopQueued(hash) : 0 });
     });
 
     app.post("/end-all", async (c) => {
       const body = parse(endSessionsBody, await bodyOf(c), "{ wallet, at, signature }");
       const wallet = getAddress(body.wallet);
       await check(wallet, endClientSessionsMessage(wallet, config.publicUrl, body.at), body);
-      return c.json({ ended: clients.endAll(wallet) });
+      const ended = clients.endAll(wallet);
+      const stopped = ended.reduce((n, hash) => n + stopQueued(hash), 0);
+      const reading = store.seats.inState("active", "grace").filter((h) => h.client === wallet.toLowerCase()).reduce((n, h) => n + sessions.endAll(h), 0);
+      return c.json({ ended: ended.length, readSessions: reading, stopped });
     });
 
     return app;
@@ -648,6 +720,12 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
   return {
     routes,
     sessionRoutes,
+    allowance,
+    /** Why a seat message must not start: one a session sent, whose session has ended or run its hours. */
+    hold(task: TaskRow): string | null {
+      if (!task.quote_id.startsWith(SESSION_KEY)) return null;
+      return clients.live(task.quote_id.slice(SESSION_KEY.length).split(":")[0]!) ? null : SESSION_STOPPED;
+    },
     statement,
     reader,
     fire,

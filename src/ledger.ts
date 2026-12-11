@@ -295,7 +295,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
     const room = auth.kind === "payment" ? allowanceLeft(policy, auth.agentId) : null;
     const value = room === null ? null : allowanceValue(policy, auth);
     if (room !== null && value !== null && value > room) {
-      throw new PolicyError("over_seat_allowance", `This seat has ${usd(room)} left of its spending allowance this month. Pay less, or report the purchase as stuck: a top-up by the client raises the allowance.`);
+      throw new PolicyError("over_seat_allowance", policy.allowance!.why?.() ?? `This seat has ${usd(room)} left of its spending allowance this month. Pay less, or report the purchase as stuck: a top-up by the client raises the allowance.`);
     }
   }
 

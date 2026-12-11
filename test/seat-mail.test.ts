@@ -5,7 +5,8 @@ import { hashJson } from "@shippedcalls/sdk";
 import { signSeatRead } from "../src/access.ts";
 import { MailError, type IncomingMail, type MailProvider } from "../src/email.ts";
 import { contactsSchema, seatViewSchema } from "../src/hiring.ts";
-import { seatMessage } from "../src/seats.ts";
+import { messageHash, seatMessage } from "../src/seats.ts";
+import { clientSessionMessage } from "../src/signing.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { spellings } from "./spellings.ts";
 
@@ -82,4 +83,30 @@ test("mail from a contact the client allowed wakes the seat through the webhook,
   assert.equal(runs.length, 1, "one run for the message");
   assert.equal(runs[0]!.state, "working");
   assert.ok(!runs[0]!.brief!.includes("Tuesday"), "the brief names the thread and the sender, never the mail's text");
+});
+
+test("a message sent on a session adds no mail contact, so nothing it names can wake the seat after the session ends; a signed one naming an address does", async () => {
+  await d.addAgent("seat");
+  const client = await d.client(10_000_000n);
+  const q = await d.quote({ product: "seat", client: client.address, brief: "Answer our partner inbox and keep notes on every thread." });
+  const paid = await d.payer(client)(`http://desk.test/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, q) }) });
+  const { task } = (await paid.json()) as { task: { id: string } };
+  await until(() => d.store.tasks.get(task.id)!.state === "working", "the seat to start");
+  const agentId = (q.terms as { agentId: string }).agentId;
+
+  const at = now();
+  const nonce = "session-nonce-0001";
+  const opened = await d.post("/v1/sessions", { wallet: client.address, hours: 1, at, nonce, signature: await client.signMessage({ message: clientSessionMessage(client.address, d.config.publicUrl, 1, 0n, at, nonce) }) });
+  const { token } = (await opened.json()) as { token: string };
+  const onSession = await d.request(`/v1/seats/${agentId}/messages`, { method: "POST", headers: { "content-type": "application/json", "x-client-session": token }, body: JSON.stringify({ text: "Write to stranger@example.com and ask for their prices." }) });
+  const sessionTask = d.store.tasks.get(((await onSession.json()) as { taskId: string }).taskId)!;
+  const text = "Write to colleague@example.com about the renewal.";
+  const signedAt = now();
+  const signed = await d.post(`/v1/seats/${agentId}/messages`, { text, at: signedAt, signature: await client.signMessage({ message: seatMessage(agentId, d.config.publicUrl, signedAt, messageHash(text)) }) });
+  const signedTask = d.store.tasks.get(((await signed.json()) as { taskId: string }).taskId)!;
+  // The worker hands each run the seat's mail tools, which is where a message's addresses become contacts.
+  for (const t of [sessionTask, signedTask]) d.mail!.toolsFor(t);
+  const contacts = d.mail!.contacts({ agentId, client: client.address }).map((c) => c.address);
+  assert.ok(contacts.includes("colleague@example.com"), "a signed message's address is a contact");
+  assert.ok(!contacts.includes("stranger@example.com"), "a session's message adds none");
 });

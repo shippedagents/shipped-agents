@@ -185,7 +185,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; seatAllowance?: Parameters<typeof createWorker>[0]["seatAllowance"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -206,6 +206,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     vault: extra.vault,
     cards: extra.cards,
     seatGate: extra.seatGate ?? (() => ({ left: () => 0n, stop: () => null, release: () => {} })),
+    seatAllowance: extra.seatAllowance ?? (() => ({ left: 0n, why: null })),
     gas: extra.gas,
     ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
     ...(extra.reportReadings === undefined ? {} : { reportReadings: extra.reportReadings }),
@@ -2287,8 +2288,8 @@ test("a seat's run pays only what is left of the month's allowance, and a job's 
     },
   };
   let asked = 0;
-  await workerIn(w, driver, { seatGate: () => (asked++, { left: () => 1_500_000_000_000_000_000n, stop: () => null, release: () => {} }) }).worker.tick();
-  assert.equal(asked, 1, "only the seat's run asks for an allowance");
+  await workerIn(w, driver, { seatAllowance: (task) => (asked++, assert.equal(task.product, "seat", "only a seat's run asks for an allowance"), { left: 1_500_000_000_000_000_000n, why: null }) }).worker.tick();
+  assert.ok(asked > 0, "the seat's run asks for its allowance as it pays");
   const seat = seen.get("seat")!;
   assert.deepEqual(seat.refused, { code: "over_seat_allowance", message: "This seat has $1.50 left of its spending allowance this month. Pay less, or report the purchase as stuck: a top-up by the client raises the allowance." });
   assert.deepEqual((seat.status.seat as { leftThisMonth: string }).leftThisMonth, "$1.50");

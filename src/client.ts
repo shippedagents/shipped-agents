@@ -15,7 +15,7 @@ import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
@@ -1057,15 +1057,25 @@ export function createClient(options: ClientOptions = {}) {
     const kept = overStore.get(`seats:${s.address}`);
     return kept && kept.expiresAt > now() + 60 ? kept : null;
   };
-  /** Opens a session over every seat this wallet holds, with one signature after the confirm step. */
-  async function openOver(hours: number): Promise<SeatSession> {
+  /**
+   * Opens a session over every seat this wallet holds, with one signature after the confirm step. `spend`, in USDG, is
+   * what the messages it sends may pay in all, across its seats: nothing unless it is named.
+   */
+  async function openOver(hours: number, spend: string): Promise<SeatSession> {
     if (!Number.isInteger(hours) || hours < 1 || hours > SESSION_HOURS) throw new ShippedError("bad_hours", `A session over your seats lasts 1 to ${SESSION_HOURS} hours.`);
+    const most = units(spend, "spend");
     const [s, f] = await Promise.all([wallet(), facts()]);
     const span = hours === 1 ? "1 hour" : `${hours} hours`;
-    await confirmed({ kind: "seat", pays: 0n, details: { wallet: s.address, hours }, title: `Open a session over your seats for ${span}`, lines: [`Sign to let this client read and send messages to every seat ${s.address} holds on this desk for ${span}, without signing each message. Each message still counts against its seat's allowances and your caps. The session cannot pay, renew, schedule, add contacts, skills or secrets, read a note or delete anything, and ends when you end it.`] });
+    const pays = most === 0n ? "Its messages may pay nothing: one that needs to pay says so in its answer, and you send it signed instead." : `Its messages may pay at most ${usdgText(most)} USDG in all, across your seats and within each seat's own allowance; one that needs more says so in its answer, and you send it signed instead.`;
+    await confirmed({ kind: "seat", pays: 0n, details: { wallet: s.address, hours, spend: most.toString() }, title: `Open a session over your seats for ${span}`, lines: [
+      `Sign to let this client read and send messages to every seat ${s.address} holds on this desk for ${span}, without signing each message. Anyone who takes the session's token can do the same until it ends.`,
+      pays,
+      "Each message runs as a signed one does: it counts against its seat's allowances and your caps, and its agent can read the seat's notes and put what they say in its answer.",
+      "The session cannot top up, renew, schedule, add contacts, skills or secrets, open a note or the notebook directly, or delete anything. Messages it sent that have not started when it ends never run.",
+    ] });
     const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
-    const proof = await signed((at) => clientSessionMessage(s.address, f.publicUrl, hours, at, nonce));
-    const opened = await api.post<SeatSession>("/v1/sessions", { wallet: s.address, hours, nonce, ...proof });
+    const proof = await signed((at) => clientSessionMessage(s.address, f.publicUrl, hours, most, at, nonce));
+    const opened = await api.post<SeatSession>("/v1/sessions", { wallet: s.address, hours, spend: formatUsdg(most), nonce, ...proof });
     const session = { token: opened.token, expiresAt: opened.expiresAt };
     overStore.set(`seats:${s.address}`, session);
     return session;
@@ -1084,8 +1094,11 @@ export function createClient(options: ClientOptions = {}) {
 
   /** Every seat this wallet holds, on one session: their lists read and messages sent without a signature each. */
   const seats = {
-    /** Opens a session over every seat this wallet holds, for 1 to 8 hours (8 by default), with one signature. */
-    open: (hours = SESSION_HOURS) => openOver(hours),
+    /**
+     * Opens a session over every seat this wallet holds, with one signature: for `hours`, 1 to 8 (1 by default), and
+     * letting the messages it sends pay `spend` USDG in all, nothing by default.
+     */
+    open: ({ hours = 1, spend = "0" }: { hours?: number; spend?: string } = {}) => openOver(hours, spend),
     /** The session kept over this wallet's seats, while it lasts. */
     session: keptOver,
     /** Every seat the wallet holds, active or in grace, each with its month, use and three latest messages. */
@@ -1102,20 +1115,36 @@ export function createClient(options: ClientOptions = {}) {
         throw error;
       }
     },
-    /** Ends the session this client keeps, on the desk and here. */
+    /**
+     * Ends the session this client keeps, on the desk and then here: the token is forgotten only once the desk has
+     * answered, and the request is tried three times. A desk that cannot be reached leaves the session open, and kept.
+     */
     async end() {
-      const kept = await keptOver();
-      overStore.set(`seats:${(await wallet()).address}`, null);
-      if (!kept) return { ended: false };
-      return api.post<{ ended: boolean }>("/v1/sessions/end", {}, { headers: { [CLIENT_SESSION_HEADER]: kept.token } });
+      const key = `seats:${(await wallet()).address}`;
+      const kept = overStore.get(key);
+      if (!kept) return { ended: false, stopped: 0 };
+      let last: unknown = null;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const answer = await api.post<{ ended: boolean; stopped: number }>("/v1/sessions/end", {}, { headers: { [CLIENT_SESSION_HEADER]: kept.token } });
+          overStore.set(key, null);
+          return answer;
+        } catch (error) {
+          if (error instanceof DeskRefusal && error.status < 500) throw error;
+          last = error;
+          await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
+        }
+      }
+      throw last;
     },
-    /** Ends every session open over this wallet's seats, from any browser or machine, with one signature. */
+    /** Ends every session on this wallet's seats, over all of them and on each, from any browser or machine, with one signature. */
     async endAll() {
       const [s, f] = await Promise.all([wallet(), facts()]);
-      await confirmed({ kind: "seat", pays: 0n, details: { wallet: s.address }, title: "End every session over your seats", lines: [`Sign to end every session open over the seats ${s.address} holds, wherever it was opened. It moves no money and changes nothing on the seats.`] });
+      await confirmed({ kind: "seat", pays: 0n, details: { wallet: s.address }, title: "End every session on your seats", lines: [`Sign to end every session on the seats ${s.address} holds, wherever it was opened: each session over all of them, and each read session on one of them. Messages those sessions sent that have not started never run. It moves no money and changes nothing else on the seats.`] });
       const proof = await signed((at) => endClientSessionsMessage(s.address, f.publicUrl, at));
+      const answer = await api.post<{ ended: number; readSessions: number; stopped: number }>("/v1/sessions/end-all", { wallet: s.address, ...proof });
       overStore.set(`seats:${s.address}`, null);
-      return api.post<{ ended: number }>("/v1/sessions/end-all", { wallet: s.address, ...proof });
+      return answer;
     },
   };
 

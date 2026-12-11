@@ -145,7 +145,9 @@ function Fleet() {
   const [list, setList] = useState<Listed | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
-  const [ended, setEnded] = useState(false);
+  const [ended, setEnded] = useState<string | null>(null);
+  const [hours, setHours] = useState(1);
+  const [spend, setSpend] = useState("0");
 
   const load = async () => {
     if (!session) return;
@@ -175,12 +177,15 @@ function Fleet() {
     );
   }
 
+  const spendOk = /^\d{1,12}(\.\d{1,6})?$/.test(spend.trim());
+  const spendError = spendOk ? null : "Give an amount in USDG, such as 0 or 5.";
   const openAll = async () => {
+    if (!spendOk) return;
     setBusy(true);
     setError(null);
-    setEnded(false);
+    setEnded(null);
     try {
-      await session.client.seats.open();
+      await session.client.seats.open({ hours, spend: spend.trim() });
       await load();
     } catch (e) {
       setError(e);
@@ -189,12 +194,13 @@ function Fleet() {
     }
   };
 
-  const end = async () => {
+  const end = async (every: boolean) => {
     setBusy(true);
     try {
-      await session.client.seats.end();
+      const done = every ? await session.client.seats.endAll() : await session.client.seats.end();
+      const stopped = done.stopped ? ` ${done.stopped === 1 ? "1 message it sent had not started, and will not run." : `${done.stopped} messages it sent had not started, and will not run.`}` : "";
       setList(null);
-      setEnded(true);
+      setEnded(every ? `Every session on your seats is ended, here and elsewhere.${stopped}` : `The session is ended. Nothing more is read or sent on it.${stopped}`);
     } catch (e) {
       setError(e);
     } finally {
@@ -207,12 +213,30 @@ function Fleet() {
       <section class="stack-sm" aria-labelledby="fleet-open">
         <h2 id="fleet-open">All your seats on one signature</h2>
         <p>
-          Sign once to read every seat this wallet holds and send them messages for eight hours, without a signature for each message. Each message still counts against its seat's allowances. The session cannot pay, renew, schedule, add contacts, skills or secrets, read a note or delete anything, and you can end it at any time.
+          Sign once to read every seat this wallet holds and send them messages for the hours you choose, without a signature for each message. Anyone who takes the session from this tab can do the same until it ends. Messages sent this way pay nothing unless you set an amount below; one that needs to pay says so in its answer, and you send it signed. Each message counts against its seat's allowances, and its agent can read the seat's notes and put what they say in its answer.
         </p>
-        {ended && <p role="status">The session is ended. Nothing more is read or sent on it.</p>}
+        <p class="muted">The session cannot top up, renew, schedule, add contacts, skills or secrets, open a note or delete anything. Messages it sent that have not started when it ends never run.</p>
+        <div class="row" style={{ alignItems: "flex-end" }}>
+          <Field id="fleet-hours" label="Open for">
+            <select id="fleet-hours" value={hours} onChange={(e) => setHours(Number(e.currentTarget.value))}>
+              {[1, 2, 4, 8].map((h) => (
+                <option key={h} value={h}>
+                  {h === 1 ? "1 hour" : `${h} hours`}
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field id="fleet-spend" label="Its messages may pay in all" hint="Across every seat, within each seat's own allowance. 0 lets them pay nothing." error={spendError}>
+            <div class="input-suffix">
+              <input type="text" inputMode="decimal" class="mono" {...described("fleet-spend", { hint: true, error: spendError })} value={spend} onInput={(e) => setSpend(e.currentTarget.value.replace(",", "."))} autoComplete="off" />
+              <span>USDG</span>
+            </div>
+          </Field>
+        </div>
+        {ended && <p role="status">{ended}</p>}
         {error !== null && <ProblemNotice error={error} />}
         <div class="btn-row">
-          <Button kind="solid" busy={busy} onClick={() => void openAll()}>
+          <Button kind="solid" busy={busy} disabled={!spendOk} onClick={() => void openAll()}>
             Sign and open your seats
           </Button>
         </div>
@@ -228,8 +252,11 @@ function Fleet() {
         </h2>
         <div class="btn-row">
           <span class="field-hint">Open until {dateTime(list.expiresAt)}</span>
-          <Button size="sm" busy={busy} onClick={() => void end()}>
+          <Button size="sm" busy={busy} onClick={() => void end(false)}>
             End this session
+          </Button>
+          <Button size="sm" kind="quiet" busy={busy} onClick={() => void end(true)}>
+            Sign and end every session on your seats
           </Button>
         </div>
       </div>

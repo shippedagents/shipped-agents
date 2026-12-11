@@ -68,12 +68,21 @@ How long it reads:
 ### Sessions over all your seats
 
 **Your seats** in the web app, and `seats.open` in the client library, open one session over every seat your wallet
-holds, for up to eight hours. Its token is kept as a read session's is: in the tab, in the `X-Client-Session` header
-only, as a hash on the desk, and in no log. It reads what a read session reads, on every seat the wallet holds when it
-is used, and it also sends messages. Someone who took the token could send your seats messages until it ends: each
-one runs and counts against its seat's allowances and your caps, and it cannot pay, top up, renew, schedule, add
-contacts, skills or secrets, read a note or delete anything. **End this session** ends it, and `seats.endAll` ends
-every one your wallet has open with one signature.
+holds, for 1 to 8 hours. Its token is kept as a read session's is: in the tab, in the `X-Client-Session` header only,
+as a hash on the desk, and in no log. It reads what a read session reads, on every seat the wallet holds when it is
+used, and it also sends messages. Someone who took the token could, until the session ends:
+
+- read every seat's lists, as a read session does;
+- send your seats messages, each of which runs and counts against its seat's allowances and your caps, and whose agent
+  can read the seat's notes and put what they say in its answer;
+- have those messages pay no more than the session names in all, which is nothing unless you set an amount when you
+  signed it.
+
+It cannot top up, renew, schedule, add contacts, skills or secrets, open a note directly or delete anything, and its
+messages add no mail contact. **End this session** ends it, and **Sign and end every session on your seats** or
+`seats.endAll` ends every session on your seats with one signature; messages a session sent that have not started then
+never run. A smart account's session outlives removing the signer that opened it, for the session's hours, unless it is
+ended.
 
 ## Choosing visibility
 

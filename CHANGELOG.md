@@ -29,12 +29,15 @@ All notable changes to this project are recorded here. The format follows
   `--all-seats-cap`); the MCP server's `quote` and `take_seat` take them; the web app's Wallet step sets them and Review
   and sign shows them; seat status adds `caps` and `usage.allSeats`, and the usage statement `allSeats`.
 - A session over every seat a wallet holds: `POST /v1/sessions`, one signature for 1 to 8 hours, signed within five
-  minutes. Its token, in `X-Client-Session`, lists the wallet's seats at `GET /v1/seats`, each with its month, use and
-  three latest messages; reads each one's lists as a read session does; and sends any of them messages with no
-  signature, an optional `key` making a retried send the same message. A seat the wallet does not hold answers `403
-  not_the_holder`, and every other action keeps its own signature. `POST /v1/sessions/end` and a signed
-  `/v1/sessions/end-all` end them; the desk keeps only their hashes. The client library's `seats.open`, `list`,
-  `message`, `end` and `endAll`, and the web app's Your seats page, use it.
+  minutes, naming what the messages it sends may pay in all (nothing by default). Its token, in `X-Client-Session`,
+  lists the wallet's seats at `GET /v1/seats`, each with its month, use and three latest messages; reads each one's
+  lists as a read session does; and sends any of them messages with no signature, an optional `key` making a retried
+  send the same message. Its messages pay within the session's amount, across its seats, and within each seat's own
+  allowance; they add no mail contact; at most 5 a seat wait to start; and those that have not started when the session
+  ends or runs its hours never run. A seat the wallet does not hold answers `403 not_the_holder`, and every other action
+  keeps its own signature. `POST /v1/sessions/end` and a signed `/v1/sessions/end-all`, which ends read sessions on each
+  seat too, end them; the desk keeps only their hashes. The client library's `seats.open`, `list`, `message`, `end` and
+  `endAll`, and the web app's Your seats page, use it.
 - A Release image workflow, started by hand on `main` with a release's name: it builds the desk's image twice from
   scratch with the command in Releasing the enclave, pushes it to `ghcr.io/shippedagents/shipped-agents` only when the
   two match, and prints the digest the release file pins.

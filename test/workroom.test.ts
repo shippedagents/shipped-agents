@@ -122,6 +122,7 @@ function workerIn(w: World, driver: Driver, { shell = true, launcher = fakeLaunc
     settings: { ...workerSettings({}), workers: 4 },
     net: () => guard({ resolve: publicDns, transport }),
     seatGate: () => ({ left: () => 10n ** 12n, stop: () => null, release: () => {} }),
+    seatAllowance: () => ({ left: 10n ** 12n, why: null }),
     workrooms: rooms,
     files,
     ...(clock ? { clock } : {}),

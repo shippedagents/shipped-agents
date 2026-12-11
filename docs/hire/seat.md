@@ -262,32 +262,44 @@ action, and sending it again is refused as `replayed`. To repeat one, sign it ag
 
 ## Every seat on one signature
 
-With several seats, one signature opens a session over all of them for up to eight hours: it lists every seat your
-wallet holds with its month, what it used and its latest messages, reads each one as the console does, and sends any
-of them messages without a signature each. Each message still counts against its seat's allowances. The session cannot
-pay, renew, schedule, add contacts, skills or secrets, read a note's text or delete anything; those keep their own
-signatures. A seat that passes to another client drops out of it at once.
+With several seats, one signature opens a session over all of them for 1 to 8 hours: it lists every seat your wallet
+holds with its month, what it used and its latest messages, reads each one as the console does, and sends any of them
+messages without a signature each. A seat that passes to another client drops out of it at once.
+
+- **What its messages may pay.** Nothing, unless the session you sign names an amount: what all its messages may pay
+  together, across your seats, and within each seat's own allowance and your caps. A message that needs to pay more
+  says so in its answer: send it signed, and it pays from the seat's own allowance.
+- **What else it opens.** Each message runs as a signed one does, so its agent can read the seat's notes and put what
+  they say in its answer. The session cannot top up, renew, schedule, add contacts, skills or secrets, open a note or
+  the notebook directly, or delete anything; those keep their own signatures. A message it sends adds no mail contact.
+- **How much it can queue.** At most 5 of its messages wait to start on one seat; a sixth is refused with 429
+  `too_many_queued`. When the session ends or runs its hours, its messages that have not started never run and fail
+  with that reason, at no charge.
 
 <!-- tabs -->
 
 #### Web app
 
-On **Your seats**, choose **Sign and open your seats**. Each seat shows its state, when its month ends, **Model use
-this month** and **Spending this month**, its three latest messages, and **Message seat** with **Send**. The tab keeps
-the session until it ends; **End this session** ends it at once.
+On **Your seats**, choose how long under **Open for** (an hour unless you choose longer) and what its messages may
+pay under **Its messages may pay in all** (0 unless you set an amount), then **Sign and open your seats**. Each seat
+shows its state, when its month ends, **Model use this month** and **Spending this month**, its three latest
+messages, and **Message seat** with **Send**. The tab keeps the session until it ends. **End this session** ends it,
+and **Sign and end every session on your seats** ends every session on them, wherever it was opened, read sessions on
+one seat included.
 
 #### Library
 
 ```ts
-await shipped.seats.open(8); // one signature, for 1 to 8 hours
+await shipped.seats.open({ hours: 8, spend: "0" }); // one signature
 const { seats } = await shipped.seats.list();
 await shipped.seats.message(seatId, "Summarise yesterday's partner threads in five lines.", { key: "summary-2026-12-10" });
 await shipped.seats.end();
 ```
 
-`key`, 8 to 64 letters, digits, `-` or `_`, makes a retried send the same message. `seats.endAll()` ends every session
-your wallet has open, wherever it was opened, with one signature. Create the client with `clientSessions` to keep the
-session between runs; without it, the client keeps it in memory.
+`key`, 8 to 64 letters, digits, `-` or `_`, makes a retried send the same message. `seats.end()` forgets the session
+only once the desk has ended it, and tries three times. `seats.endAll()` ends every session on your seats, wherever
+it was opened, with one signature. Create the client with `clientSessions` to keep the session between runs; without
+it, the client keeps it in memory.
 
 <!-- /tabs -->
 

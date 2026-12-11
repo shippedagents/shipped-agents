@@ -1,10 +1,15 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { getAddress, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { usdgToUnits } from "@shippedcalls/sdk";
 import { createClient } from "../src/client.ts";
+import { USDG } from "../src/chain.ts";
+import { policyOf } from "../src/policy.ts";
+import { messageHash, SESSION_KEY, SESSION_STOPPED } from "../src/seats.ts";
 import { seatListSchema, sentSchema } from "../src/shapes.ts";
-import { clientSessionMessage, endClientSessionsMessage, SESSION_HOURS } from "../src/signing.ts";
+import { clientSessionMessage, endClientSessionsMessage, seatMessage, SESSION_HOURS } from "../src/signing.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
 /** Sessions over every seat a wallet holds: one signature, the seats' lists and messages, bound to the wallet. */
@@ -30,14 +35,18 @@ async function seat(client?: PrivateKeyAccount) {
 }
 
 const nonce = () => randomUUID().replace(/-/g, "");
-const open = async (account: PrivateKeyAccount, { hours = SESSION_HOURS, at = now(), desk = DESK } = {}) => {
+const open = async (account: PrivateKeyAccount, { hours = SESSION_HOURS, at = now(), desk = DESK, spend = "0" } = {}) => {
   const n = nonce();
-  const res = await d.post("/v1/sessions", { wallet: account.address, hours, at, nonce: n, signature: await account.signMessage({ message: clientSessionMessage(account.address, desk, hours, at, n) }) });
-  return { status: res.status, body: (await res.json()) as { token: string; expiresAt: number; wallet: string; hours: number; error?: string; detail?: string } };
+  const res = await d.post("/v1/sessions", { wallet: account.address, hours, spend, at, nonce: n, signature: await account.signMessage({ message: clientSessionMessage(account.address, desk, hours, usdgToUnits(spend, "spend"), at, n) }) });
+  return { status: res.status, body: (await res.json()) as { token: string; expiresAt: number; wallet: string; hours: number; spend: string; error?: string; detail?: string } };
 };
 const call = async (path: string, token: string, init: { method?: string; body?: unknown } = {}) => {
   const res = await d.request(path, { method: init.method ?? "GET", headers: { "content-type": "application/json", "x-client-session": token }, ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }) });
   return { status: res.status, body: (await res.json().catch(() => null)) as Record<string, unknown> | null };
+};
+const act = async (account: PrivateKeyAccount, agentId: string, text: string) => {
+  const at = now();
+  return { at, signature: await account.signMessage({ message: seatMessage(agentId, d.config.publicUrl, at, messageHash(text)) }) };
 };
 const LISTS = (agentId: string) => ["", "/messages", "/contacts", "/schedules", "/usage", "/notes"].map((p) => `/v1/seats/${agentId}${p}`);
 
@@ -113,7 +122,9 @@ test("opening a session takes the wallet's own signature over its lines, within 
   assert.deepEqual([one.status, one.body.expiresAt - now() <= 3600], [201, true]);
   const at = now();
   const n = nonce();
-  const signature = await client.signMessage({ message: clientSessionMessage(client.address, DESK, 8, at, n) });
+  const signature = await client.signMessage({ message: clientSessionMessage(client.address, DESK, 8, 0n, at, n) });
+  const claimed = await d.post("/v1/sessions", { wallet: client.address, hours: 8, spend: "5", at, nonce: n, signature });
+  assert.equal(claimed.status, 401, "a spending ceiling other than the one signed for is refused");
   assert.equal((await d.post("/v1/sessions", { wallet: client.address, hours: 8, at, nonce: n, signature })).status, 201);
   assert.equal((await d.post("/v1/sessions", { wallet: client.address, hours: 8, at, nonce: n, signature })).status, 409, "replayed");
   const empty = await open(stranger);
@@ -126,7 +137,7 @@ test("a session ends when the client ends it, when every session of the wallet i
   const { client, agentId } = await seat();
   const other = await seat();
   const a = (await open(client)).body.token;
-  assert.deepEqual(await (await d.request("/v1/sessions/end", { method: "POST", headers: { "x-client-session": a } })).json(), { ended: true });
+  assert.deepEqual(await (await d.request("/v1/sessions/end", { method: "POST", headers: { "x-client-session": a } })).json(), { ended: true, stopped: 0 });
   assert.deepEqual((await call("/v1/seats", a)).body?.error, "session_ended");
   assert.equal((await d.request("/v1/sessions/end", { method: "POST" })).status, 400);
 
@@ -135,7 +146,7 @@ test("a session ends when the client ends it, when every session of the wallet i
   const theirs = (await open(other.client)).body.token;
   const at = now();
   const all = await d.post("/v1/sessions/end-all", { wallet: client.address, at, signature: await client.signMessage({ message: endClientSessionsMessage(client.address, DESK, at) }) });
-  assert.deepEqual(await all.json(), { ended: 2 });
+  assert.deepEqual(await all.json(), { ended: 2, readSessions: 0, stopped: 0 });
   for (const t of [b, c]) assert.deepEqual((await call("/v1/seats", t)).body?.error, "session_ended");
   assert.equal((await call("/v1/seats", theirs)).status, 200, "another wallet's sessions stay open");
 
@@ -174,8 +185,8 @@ test("the library opens a session over the wallet's seats after its confirm step
   const steps: string[] = [];
   const shipped = createClient({ desk: DESK, chainId: 31337, wallet: client, fetch: d.fetcher(), confirm: (step) => (steps.push(step.title), true), limit: "10" });
   await assert.rejects(shipped.seats.list(), (e: unknown) => (e as { code?: string }).code === "no_session");
-  await assert.rejects(shipped.seats.open(9), (e: unknown) => (e as { code?: string }).code === "bad_hours");
-  const session = await shipped.seats.open(4);
+  await assert.rejects(shipped.seats.open({ hours: 9 }), (e: unknown) => (e as { code?: string }).code === "bad_hours");
+  const session = await shipped.seats.open({ hours: 4 });
   assert.deepEqual(steps, ["Open a session over your seats for 4 hours"]);
   assert.ok(session.expiresAt - now() <= 4 * 3600 && session.expiresAt - now() > 4 * 3600 - 60);
   const signedBefore = d.lines.length;
@@ -185,10 +196,63 @@ test("the library opens a session over the wallet's seats after its confirm step
   assert.deepEqual(seats.map((s) => s.seat.agentId).sort(), [agentId, second.agentId].sort());
   assert.equal(seats.find((s) => s.seat.agentId === second.agentId)!.messages[0]!.id, sent.taskId);
   assert.ok(d.lines.length > signedBefore);
-  assert.deepEqual(await shipped.seats.end(), { ended: true });
+  assert.deepEqual(await shipped.seats.end(), { ended: true, stopped: 1 }, "the message it sent had not started, so it never runs");
   assert.equal(await shipped.seats.session(), null);
-  await shipped.seats.open(1);
+  await shipped.seats.open();
   steps.length = 0;
-  assert.deepEqual(await shipped.seats.endAll(), { ended: 1 });
-  assert.deepEqual(steps, ["End every session over your seats"]);
+  assert.deepEqual(await shipped.seats.endAll(), { ended: 1, readSessions: 0, stopped: 0 });
+  assert.deepEqual(steps, ["End every session on your seats"]);
 });
+
+test("a session's messages pay nothing unless the signed session names what they may pay in all, across its seats and within each seat's own allowance", async () => {
+  const { client, agentId } = await seat();
+  const second = await seat(client);
+  const sendOn = async (token: string, seat: string, text: string) => String((await call(`/v1/seats/${seat}/messages`, token, { method: "POST", body: { text } })).body!.taskId);
+  const task = (id: string) => d.store.tasks.get(id)!;
+
+  const none = (await open(client)).body;
+  assert.equal(none.spend, "0");
+  const first = await sendOn(none.token, agentId, "Buy last week's closes and keep them in a note.");
+  const nothing = d.seats.allowance(task(first));
+  assert.equal(nothing.left, 0n, "by default a session's messages pay nothing");
+  assert.match(nothing.why!, /^This message came through a session that lets its messages pay nothing\. Do not pay: report the purchase as stuck and say what it costs, so the client can send this message signed/);
+
+  const some = (await open(client, { spend: "1.5" })).body;
+  const a = await sendOn(some.token, agentId, "Buy last week's closes for TSLA.");
+  const b = await sendOn(some.token, second.agentId, "Buy last week's closes for AAPL.");
+  assert.deepEqual([d.seats.allowance(task(a)).left, d.seats.allowance(task(b)).left], [1_500_000n, 1_500_000n]);
+  const paid = d.books(agentId).authorize(policyOf(d.config.caps), d.store.agents.get(agentId)!.wallet as Address, { kind: "payment", agentId, scope: `task:${a}`, client: client.address, mark: "earned", product: null, skill: null, purpose: "Closes", chainId: 31337, asset: USDG, amount: 1_000_000n, to: getAddress("0x8ba1f109551bD432803012645Ac136ddd64DBA72") });
+  d.books(agentId).settle(paid.seq, `0x${"ab".repeat(32)}`);
+  assert.equal(d.seats.allowance(task(a)).left, 1_500_000n, "what a run may pay in all counts what it paid");
+  const other = d.seats.allowance(task(b));
+  assert.equal(other.left, 500_000n, "the ceiling is the session's, across all its messages and seats");
+  assert.match(other.why!, /pay at most 1\.5 USDG in all, and 0\.5 USDG of it is left/);
+  const signed = sentSchema.parse(await (await d.post(`/v1/seats/${second.agentId}/messages`, { text: "Buy last week's closes for MSFT.", ...(await act(client, second.agentId, "Buy last week's closes for MSFT.")) })).json()).taskId;
+  assert.deepEqual(d.seats.allowance(task(signed)), { left: d.config.seats.spendCap, why: null }, "a signed message pays from the seat's own allowance");
+});
+
+test("a seat holds at most five messages a session sent that have not started, and every one of them is stopped when the session ends or runs its hours", async () => {
+  const { client, agentId } = await seat();
+  const second = await seat(client);
+  const { token } = (await open(client, { hours: 1 })).body;
+  const sends: number[] = [];
+  for (let i = 0; i < 20; i++) for (const s of [agentId, second.agentId]) sends.push((await call(`/v1/seats/${s}/messages`, token, { method: "POST", body: { text: `Check the partner inbox, pass ${i}.` } })).status);
+  assert.equal(sends.length, 40);
+  assert.deepEqual([sends.filter((n) => n === 202).length, sends.filter((n) => n === 429).length], [10, 30], "five a seat wait to start; the rest are refused");
+  const queued = () => d.store.tasks.inState("working").filter((t) => t.quote_id.startsWith(`${SESSION_KEY}`) && t.client.toLowerCase() === client.address.toLowerCase());
+  assert.equal(queued().length, 10);
+  const ended = (await (await d.request("/v1/sessions/end", { method: "POST", headers: { "x-client-session": token } })).json()) as { ended: boolean; stopped: number };
+  assert.deepEqual(ended, { ended: true, stopped: 10 });
+  assert.equal(queued().length, 0, "none of them runs");
+  const stopped = d.store.tasks.page({ parents: d.store.seats.periods(d.store.seats.live(agentId)!.id).map((p) => p.task_id), limit: 10 });
+  assert.ok(stopped.every((t) => t.state === "failed" && t.error === SESSION_STOPPED));
+
+  const later = (await open(client, { hours: 1 })).body.token;
+  const waiting = String((await call(`/v1/seats/${agentId}/messages`, later, { method: "POST", body: { text: "Summarise the partner inbox." } })).body!.taskId);
+  assert.equal(d.seats.hold(d.store.tasks.get(waiting)!), null);
+  await d.travel(3600);
+  assert.equal(d.seats.hold(d.store.tasks.get(waiting)!), SESSION_STOPPED, "a worker about to start it finds its session over");
+  d.seats.fire();
+  assert.deepEqual([d.store.tasks.get(waiting)!.state, d.store.tasks.get(waiting)!.error], ["failed", SESSION_STOPPED], "the seats' loop stops what a session that ran its hours left queued");
+});
+

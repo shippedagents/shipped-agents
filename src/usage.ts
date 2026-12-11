@@ -155,6 +155,9 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     return { model: micro(runs.usageFor(task.id).costNanos), spend };
   }
 
+  /** What one task paid so far, at cost in USDG units: the dollar stablecoins its agent paid for it, failed ones aside. */
+  const paidBy = (task: TaskRow) => meterTask(task).spend;
+
   const topups = (holdingId: string) => all<TopupRow>("select * from seat_topups where holding_id = ? order by created_at, id", holdingId);
   const paidIn = (holdingId: string, from: number, to: number) => topups(holdingId).filter((t) => t.state === "paid" && t.paid_at! >= from && t.paid_at! < to);
   const credit = (holdingId: string) => topups(holdingId).filter((t) => t.state === "paid" && t.closed === 0).reduce((sum, t) => sum + BigInt(t.amount) - BigInt(t.applied), 0n);
@@ -462,6 +465,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   return {
     meter,
     charge,
+    paidBy,
     caps,
     across,
     walletCap,

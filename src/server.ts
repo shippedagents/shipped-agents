@@ -38,7 +38,7 @@ import { createTill, type Submit, type Till } from "./settlement.ts";
 import { seatSkills as openSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { createScreen, screenApi, screenSettings } from "./screen.ts";
 import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
-import { openStore, type Store } from "./store.ts";
+import { openStore, type Store, type TaskRow } from "./store.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SeatGate, type SkillSource, type Worker } from "./worker.ts";
 import { workroomFiles } from "./workroom/files.ts";
@@ -275,8 +275,13 @@ export async function boot(config: Config, options: BootOptions) {
     if ("refused" in begun || "wait" in begun) return begun;
     return { left: () => begun.spend() * 10n ** BigInt(DOLLAR_DECIMALS - 6), stop: begun.stop, release: begun.release };
   };
+  /** What a seat message's run may pay in all, in dollars at 18 decimals (src/seats.ts): nothing outside a month the seat holds. */
+  const seatAllowance = (task: TaskRow) => {
+    const allowed = seats ? seats.allowance(task) : { left: 0n, why: null };
+    return { left: allowed.left * 10n ** BigInt(DOLLAR_DECIMALS - 6), why: allowed.why };
+  };
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
-  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config)) });
+  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, seatAllowance, seatHold: (task) => seats?.hold(task) ?? null, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config)) });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });

@@ -633,6 +633,9 @@ it("Your seats: one signature lists every seat the wallet holds with its month, 
   await page.locator("main").getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(page);
   const signs = () => client.calls.filter((c) => c === "personal_sign").length;
+  assert.equal(await page.getByLabel("Open for").inputValue(), "1", "a session opens for an hour unless the client chooses longer");
+  assert.equal(await page.getByLabel("Its messages may pay in all").inputValue(), "0", "and its messages pay nothing unless the client sets an amount");
+  await page.getByLabel("Open for").selectOption("8");
   await page.getByRole("button", { name: "Sign and open your seats" }).click();
   await page.getByRole("heading", { name: `2 seats held by ${client.account.address}` }).waitFor({ timeout: 20_000 });
   assert.equal(signs(), 1, "one signature opened them");

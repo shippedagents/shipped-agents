@@ -527,7 +527,7 @@ Answers:
 
 ### `POST /v1/sessions`
 
-Open a session over every seat your wallet holds: one signature over the lines "Shipped Agents", "Read and send messages to the seats of <wallet> for <hours> hours" ("1 hour" for one), "Desk <publicUrl>", "At <unix seconds>" and "Nonce <nonce>", signed within five minutes. For 1 to 8 hours, or until it is ended, X-Client-Session lists your seats, reads each one's lists as a read session does, and sends messages to them. A seat that changes hands drops out of it. It never pays, renews, schedules, adds contacts, skills or secrets, reads a note's text or deletes anything.
+Open a session over every seat your wallet holds: one signature over the lines "Shipped Agents", "Read and send messages to the seats of <wallet> for <hours> hours" ("1 hour" for one), "Messages it sends may pay nothing" or "Messages it sends may pay at most <spend> USDG in all", "Desk <publicUrl>", "At <unix seconds>" and "Nonce <nonce>", signed within five minutes. For 1 to 8 hours, or until it is ended, X-Client-Session lists your seats, reads each one's lists as a read session does, and sends messages to them, which pay no more than spend in all, across its seats and within each seat's own allowance, and add no mail contact. A seat that changes hands drops out of it. It never tops up, renews, schedules, adds contacts, skills or secrets, opens a note or deletes anything; messages it sent that have not started when it ends never run.
 
 Body:
 
@@ -535,13 +535,14 @@ Body:
 | --- | --- | --- | --- |
 | `wallet` | address | yes |  |
 | `hours` | integer | yes |  |
+| `spend` | string | no | What the messages the session sends may pay in all, across its seats, in USDG. 0, the default, lets them pay nothing. Default "0". |
 | `at` | integer | yes |  |
 | `nonce` | string | yes | Matches `^[A-Za-z0-9_-]{16,64}$`. |
 | `signature` | string | yes | Matches `^0x[0-9a-fA-F]{130,}$`. |
 
 Answers:
 
-- `201` The session. At most 10 are open for one wallet; opening another ends the oldest. Fields: `token`, `expiresAt`, `wallet`, `hours`.
+- `201` The session. At most 10 are open for one wallet; opening another ends the oldest. Fields: `token`, `expiresAt`, `wallet`, `hours`, `spend`.
 - `400` A field needs changing; detail names it.
 - `401` Not the wallet's signature over the session's lines, or the signed time is more than five minutes off.
 - `404` The wallet holds no seat on this desk.
@@ -553,11 +554,11 @@ Answers:
 
 ### `POST /v1/sessions/end`
 
-End the session sent in X-Client-Session. Anyone holding the token may end it.
+End the session sent in X-Client-Session. Anyone holding the token may end it. Messages it sent that have not started fail and never run.
 
 Answers:
 
-- `200` Whether a session was ended. Fields: `ended`.
+- `200` Whether a session was ended, and how many of its messages were stopped before they started. Fields: `ended`, `stopped`.
 - `400` No X-Client-Session header.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -565,7 +566,7 @@ Answers:
 
 ### `POST /v1/sessions/end-all`
 
-End every session open over your seats, wherever it was opened: one signature over "Shipped Agents", "End the sessions over the seats of <wallet>", "Desk <publicUrl>" and "At <unix seconds>".
+End every session on your seats, wherever it was opened: each session over all of them and each read session on one of them. One signature over "Shipped Agents", "End every session on the seats of <wallet>, over all of them and on each", "Desk <publicUrl>" and "At <unix seconds>". Messages those sessions sent that have not started never run.
 
 Body:
 
@@ -577,7 +578,7 @@ Body:
 
 Answers:
 
-- `200` How many were ended. Fields: `ended`.
+- `200` How many sessions over the seats and read sessions on them were ended, and how many messages were stopped before they started. Fields: `ended`, `readSessions`, `stopped`.
 - `400` A field needs changing; detail names it.
 - `401` Not the wallet's signature, or the signed time is more than five minutes off.
 - `409` That signature was already used.
@@ -700,7 +701,7 @@ Answers:
 
 ### `POST /v1/seats/{agentId}/messages`
 
-Instruct a seat you hold. Sign the seat message over sha256 of the text, or send { text } with an optional key of your own on a session over your seats in X-Client-Session: the same key on the same seat is the same message.
+Instruct a seat you hold. Sign the seat message over sha256 of the text, or send { text } with an optional key of your own on a session over your seats in X-Client-Session: the same key on the same seat is the same message, and at most 5 a session sent wait to start on one seat.
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
@@ -733,7 +734,7 @@ Answers:
 - `409` That message was already sent (taskId names its task), or the month's allowance is used: top up to continue. Fields: `error`, `detail`, `taskId`.
 - `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
-- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `429` Five messages sessions sent already wait to start on this seat (too_many_queued), or this address made too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
 

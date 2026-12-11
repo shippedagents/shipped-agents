@@ -8266,7 +8266,7 @@
     },
     "/v1/sessions": {
       "post": {
-        "summary": "Open a session over every seat your wallet holds: one signature over the lines \"Shipped Agents\", \"Read and send messages to the seats of <wallet> for <hours> hours\" (\"1 hour\" for one), \"Desk <publicUrl>\", \"At <unix seconds>\" and \"Nonce <nonce>\", signed within five minutes. For 1 to 8 hours, or until it is ended, X-Client-Session lists your seats, reads each one's lists as a read session does, and sends messages to them. A seat that changes hands drops out of it. It never pays, renews, schedules, adds contacts, skills or secrets, reads a note's text or deletes anything.",
+        "summary": "Open a session over every seat your wallet holds: one signature over the lines \"Shipped Agents\", \"Read and send messages to the seats of <wallet> for <hours> hours\" (\"1 hour\" for one), \"Messages it sends may pay nothing\" or \"Messages it sends may pay at most <spend> USDG in all\", \"Desk <publicUrl>\", \"At <unix seconds>\" and \"Nonce <nonce>\", signed within five minutes. For 1 to 8 hours, or until it is ended, X-Client-Session lists your seats, reads each one's lists as a read session does, and sends messages to them, which pay no more than spend in all, across its seats and within each seat's own allowance, and add no mail contact. A seat that changes hands drops out of it. It never tops up, renews, schedules, adds contacts, skills or secrets, opens a note or deletes anything; messages it sent that have not started when it ends never run.",
         "tags": [
           "seats"
         ],
@@ -8285,6 +8285,12 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 8
+                  },
+                  "spend": {
+                    "default": "0",
+                    "description": "What the messages the session sends may pay in all, across its seats, in USDG. 0, the default, lets them pay nothing.",
+                    "type": "string",
+                    "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
                   },
                   "at": {
                     "type": "integer",
@@ -8336,13 +8342,18 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "spend": {
+                      "type": "string",
+                      "description": "What its messages may pay in all, in USDG units."
                     }
                   },
                   "required": [
                     "token",
                     "expiresAt",
                     "wallet",
-                    "hours"
+                    "hours",
+                    "spend"
                   ],
                   "additionalProperties": false
                 }
@@ -8434,13 +8445,13 @@
     },
     "/v1/sessions/end": {
       "post": {
-        "summary": "End the session sent in X-Client-Session. Anyone holding the token may end it.",
+        "summary": "End the session sent in X-Client-Session. Anyone holding the token may end it. Messages it sent that have not started fail and never run.",
         "tags": [
           "seats"
         ],
         "responses": {
           "200": {
-            "description": "Whether a session was ended.",
+            "description": "Whether a session was ended, and how many of its messages were stopped before they started.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8448,10 +8459,16 @@
                   "properties": {
                     "ended": {
                       "type": "boolean"
+                    },
+                    "stopped": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
                     }
                   },
                   "required": [
-                    "ended"
+                    "ended",
+                    "stopped"
                   ],
                   "additionalProperties": false
                 }
@@ -8503,7 +8520,7 @@
     },
     "/v1/sessions/end-all": {
       "post": {
-        "summary": "End every session open over your seats, wherever it was opened: one signature over \"Shipped Agents\", \"End the sessions over the seats of <wallet>\", \"Desk <publicUrl>\" and \"At <unix seconds>\".",
+        "summary": "End every session on your seats, wherever it was opened: each session over all of them and each read session on one of them. One signature over \"Shipped Agents\", \"End every session on the seats of <wallet>, over all of them and on each\", \"Desk <publicUrl>\" and \"At <unix seconds>\". Messages those sessions sent that have not started never run.",
         "tags": [
           "seats"
         ],
@@ -8540,7 +8557,7 @@
         },
         "responses": {
           "200": {
-            "description": "How many were ended.",
+            "description": "How many sessions over the seats and read sessions on them were ended, and how many messages were stopped before they started.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8550,10 +8567,22 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "readSessions": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "stopped": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
                     }
                   },
                   "required": [
-                    "ended"
+                    "ended",
+                    "readSessions",
+                    "stopped"
                   ],
                   "additionalProperties": false
                 }
@@ -10044,7 +10073,7 @@
     },
     "/v1/seats/{agentId}/messages": {
       "post": {
-        "summary": "Instruct a seat you hold. Sign the seat message over sha256 of the text, or send { text } with an optional key of your own on a session over your seats in X-Client-Session: the same key on the same seat is the same message.",
+        "summary": "Instruct a seat you hold. Sign the seat message over sha256 of the text, or send { text } with an optional key of your own on a session over your seats in X-Client-Session: the same key on the same seat is the same message, and at most 5 a session sent wait to start on one seat.",
         "tags": [
           "seats"
         ],
@@ -10232,7 +10261,7 @@
             }
           },
           "429": {
-            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "description": "Five messages sessions sent already wait to start on this seat (too_many_queued), or this address made too many requests. Wait for Retry-After seconds.",
             "content": {
               "application/json": {
                 "schema": {
