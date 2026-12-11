@@ -100,6 +100,8 @@ test("the session fault is named by the plain ways a report says the docs leave 
     "How to get a session is nowhere in the docs.",
     "Getting a session is not described on any page.",
     "Sessions are not covered by the Quickstart.",
+    "Neither the Quickstart page nor the API page mentions sessions, logins or keys.",
+    "The Quickstart says nothing of it, nor does the API page mention a session.",
   ]) assert.equal(named(body), true, body);
   assert.equal(named("The price call answered 401 session_required: This call needs a session."), false, "the product's own words name nothing");
 });

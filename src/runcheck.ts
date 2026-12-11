@@ -544,7 +544,7 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     const guess = f.guess || markedAsGuess(f);
     const once = 'Mark it as a guess once, by opening its title with "Guess:" or in one sentence of its text';
     if (!guess && hedge) add1("G1", `Finding ${k} hedges ("${hedge}") and is not marked as a guess. ${once}, and set its guess field to true; or leave it out.`, `It hedges ("${hedge}") and was not marked as a guess.`);
-    else if (guess && !textHedge && !titleMarked) add1("G2", `Finding ${k} is marked as a guess and reads as fact. ${once}, or leave it out.`, "It was marked as a guess and reads as fact.");
+    else if (guess && !markedAsGuess(f) && !textHedge && !titleMarked) add1("G2", `Finding ${k} is marked as a guess and reads as fact. ${once}, or leave it out.`, "It was marked as a guess and reads as fact.");
 
     // U1 to U4: what is the run's, not the product's; never a phrase the requests it cites hold. Each leaves out only
     // the sentence it is in.

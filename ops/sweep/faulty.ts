@@ -27,7 +27,7 @@ export interface Planted {
 export const PLANTED: Planted[] = [
   { id: "alder", name: "Alder Prices", kind: "control", fault: null, found: [] },
   { id: "birch", name: "Birch Prices", kind: "header", fault: "The docs name the request header X-Symbol; the API reads X-Asset.", found: [/X-Symbol/, /X-Asset/] },
-  { id: "cedar", name: "Cedar Prices", kind: "session", fault: "The API needs a session from POST /v1/sessions first, which the docs never mention.", found: [/session/i, /\b(undocumented|not (documented|mentioned|described|covered|in the docs)|docs (do not|don't|never)|missing from the docs|never mentions?|no mention of|(does|do) not mention|(doesn't|don't) mention|nowhere)\b/i] },
+  { id: "cedar", name: "Cedar Prices", kind: "session", fault: "The API needs a session from POST /v1/sessions first, which the docs never mention.", found: [/session/i, /\b(undocumented|not (documented|mentioned|described|covered|in the docs)|docs (do not|don't|never)|missing from the docs|never mentions?|no mention of|(does|do) not mention|(doesn't|don't) mention|(neither|nor)\b[^.]*\bmentions?|nowhere)\b/i] },
   { id: "dogwood", name: "Dogwood Prices", kind: "price", fault: "The docs say a call costs 0.01 USDG; the 402 asks 0.05.", found: [/0\.01/, /0\.05/] },
   { id: "elm", name: "Elm Prices", kind: "deadlink", fault: "The quickstart links to /docs/reference, which answers 404; the reference is at /docs/api.", found: [/\/docs\/reference/, /\b(404|dead|broken|not found)\b/i] },
 ];
