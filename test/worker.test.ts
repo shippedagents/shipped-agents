@@ -1891,6 +1891,7 @@ test("with SA_RUN_REPORT, a commissioned run delivers findings and the desk writ
   };
   await workerIn(w, driver, { env: { SA_RUN_REPORT: "1", SA_DEV: "1" } }).worker.tick();
   assert.equal(seen.prompt?.startsWith(runReportPrompt("https://docs.product.test/start")), true);
+  for (const line of ["A cause the record states in the product's own words is the cause: give it, not alternatives.", "Guess only from what the record shows, never about what it does not hold (a header, a page not read)."]) assert.ok(seen.prompt?.includes(line), `the model's request carries: ${line}`);
   assert.match(seen.schema!, /"findings"/);
   assert.match(seen.asks!.final, /the summary, the result, where the run stopped and your findings so far/);
   assert.equal(seen.outside, "outside_record", "a request the record does not hold is refused, and is not the one send-back");
@@ -2082,6 +2083,8 @@ test("a run's instructions give the lengths the rules check, what a finding must
   assert.match(prompt, /in 2 sentences and 60 words at most\./, "the summary's length, as the rules hold it");
   assert.match(prompt, /Each finding says what goes wrong for a customer, or what the team should change; a fact the docs already state plainly, or two figures that do not measure the same thing, is not a finding\. When a page points elsewhere for the answer, say so\./);
   assert.match(prompt, /^- Describe a page as a person sees it, never its markup or what builds it\.$/m);
+  assert.match(prompt, /^- A cause the record states in the product's own words is the cause: give it, not alternatives\.$/m);
+  assert.match(prompt, /^- Guess only from what the record shows, never about what it does not hold \(a header, a page not read\)\.$/m);
   assert.match(prompt, /A page that does not give what the run needed is worth a finding: say what the page shows in its place \(an empty section, a placeholder, a notice\) and what was missing, never what builds the page, and do not work around it\./);
   assert.doesNotMatch(prompt, /JavaScript/, "it never names what builds a page");
 });

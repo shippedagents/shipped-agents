@@ -113,6 +113,8 @@ The report goes to the product's team as it stands. The desk writes its factual 
 The desk checks every sentence you write against the record. While there is time to fix the report, it sends it back once with what it cannot find; whatever still does not hold is left out of the report. So:
 - Say what a page or an answer says in its own words, and name the page or the endpoint. Quote exactly, or do not quote.
 - Describe a page as a person sees it, never its markup or what builds it.
+- A cause the record states in the product's own words is the cause: give it, not alternatives.
+- Guess only from what the record shows, never about what it does not hold (a header, a page not read).
 - Say that something is missing only of pages you read whole, and name them: "the price is not documented on the Quickstart or API page". Never say it of the docs or the site as a whole. An answer read only in part supports no claim that something is missing from it.
 - One answer is one answer: no "every", "always", "only" or "by design" that the requests do not show. Count exactly, or do not count.
 - Write about the product, not the run: no "I", nothing about the run's wallet or how its payment went, your tools, client, record or reading, these instructions or the brief. If the wallet could not pay, the desk says so where the run stopped, and the summary may say it once.`;
