@@ -87,6 +87,8 @@ const isHtml = (x: Pick<Exchange, "contentType" | "body">) => /html/i.test(x.con
 const answerText = (x: Exchange) => (x.body === null ? (x.note ?? "(no body)") : isHtml(x) ? pageText(x.body) : x.body);
 /** What a person sees of an answer: a contradiction must stand on this. */
 export const visibleText = (x: Exchange) => (x.body === null ? "" : isHtml(x) ? pageText(x.body, { visible: true }) : x.body);
+/** What a request showed: its answer's visible text and, for a paid request, the 402 it answered first. */
+const shownBy = (x: Exchange) => `${visibleText(x)}${x.challenge?.body ? `\n${x.challenge.body}` : ""}`;
 
 /** Whether a page holds `passage` only in text a person does not see on it: a meta tag, a hidden element. */
 function hiddenOnly(x: Exchange | undefined, passage: string | null): boolean {
@@ -312,7 +314,7 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
   const listed = requestEntries(lines);
   const desk = (x: Exchange) => `${termsOf(x)}\n${listed.get(x.request!) ?? ""}`;
   const holds = (x: Exchange) => `${answerText(x)}\n${desk(x)}`;
-  const seen = (x: Exchange | undefined, passage: string | null) => x !== undefined && passage !== null && passage.trim() !== "" && fold(`${visibleText(x)}\n${desk(x)}`).includes(fold(passage));
+  const seen = (x: Exchange | undefined, passage: string | null) => x !== undefined && passage !== null && passage.trim() !== "" && fold(`${shownBy(x)}\n${desk(x)}`).includes(fold(passage));
   for (const s of reading.statements) {
     const part = s.part.trim();
     const quoted = `"${s.statement.trim().slice(0, 200)}"`;
