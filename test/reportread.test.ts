@@ -2,11 +2,11 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Step } from "../src/lines.ts";
 import type { MessagesApi } from "../src/model.ts";
-import { ANSWER_CHARS, fenceFor, pageText, problemsOf, read, READER, readerRequest, recordText, tokensOf, Unfinished, type Reading } from "../src/reportread.ts";
+import { ANSWER_CHARS, fenceFor, offersText, pageText, problemsOf, read, READER, readerRequest, recordText, tokensOf, Unfinished, type Reading } from "../src/reportread.ts";
 import type { RunDelivery } from "../src/runpart.ts";
 import { withhold } from "../src/runcheck.ts";
 import type { Finding } from "../src/runreport.ts";
-import { record, request, TOKEN } from "./runreport.fixture.ts";
+import { offer, record, request, TOKEN } from "./runreport.fixture.ts";
 
 const finding = (over: Partial<Finding> = {}): Finding => ({ title: "The Overview page names the base URL", text: "The Overview page gives the base URL https://api.acme.example.", requests: [1], support: [], detour: false, guess: false, ...over });
 const delivery = (over: Partial<RunDelivery> = {}, summary = "The block endpoint answered once paid."): { summary: string; run: RunDelivery } => ({ summary, run: { result: { reached: "partly", requests: [5] }, stops: [{ request: 6 }], findings: [finding()], ...over } });
@@ -247,4 +247,18 @@ test("when a sentence goes, a title that rested on it takes the finding with it"
   assert.deepEqual([gone.run.findings, gone.run.withheld?.map((w) => w.why), gone.leftOut], [[], ["A reading found nothing that shows it. Its title rested on what was left out."], { sentences: 0, from: 0, whole: 1 }]);
   const stays = withhold(run, [{ rule: "RN", part: "finding 1", finding: 1, text: "…", why: "A reading found nothing that shows it.", sentence: { in: "text", at: 1 }, keep: false }], record);
   assert.deepEqual([stays.run.findings.map((f) => f.text), stays.leftOut], [["A retry must keep its payment signature in `PAYMENT-SIGNATURE`."], { sentences: 1, from: 1, whole: 0 }]);
+});
+
+test("the reading gets each 402's x402 offers with their count, and holds every count, every absence and every \"only\" to the record", () => {
+  const speech = request("https://api.acme.example/v1/speech", true, {
+    request: 1, status: 402, contentType: "application/json", truncated: false, refused: null, asked: ["0.018 USDC on Base", "0.018 USDC on Base"],
+    body: '{"detail":"x402: USDC on Base. MPP: tempo/charge on Tempo and evm/charge on Base."}',
+    offers: [offer({ amount: "0.018 USDC", units: "18000" }), offer({ amount: "0.018 USDC", units: "18000", scheme: "upto" })],
+  });
+  assert.equal(offersText(speech), "The x402 offers the desk read from each 402 (an answer's own text may name ways to pay by other protocols, which this list does not hold):\nRequest 1: 2 x402 offers: 0.018 USDC on Base by the exact scheme; 0.018 USDC on Base by the upto scheme.");
+  assert.equal(offersText(record.filter((l) => !("output" in l) || !(l as { output?: { offers?: unknown[] } }).output?.offers?.length)), null, "no 402, no list");
+  const sent = readerRequest({ model: "claude-opus-5-5", brief: "b", lines: speech, delivery: delivery(), inputCap: 80_000 });
+  assert.match(sent.messages[0]!.content[2]!.text, /The desk's request list:[^]*Request 1: 2 x402 offers:[^]*\n\nThe parts to check:/);
+  assert.match(READER, /Every count, and every "only", "one other", "every", "each", "all", "no" and "none", is held to the record exactly: a count of a 402's offers to the desk's list of the x402 offers that request made and to the answer's own text/);
+  assert.match(READER, /A statement that something is missing, unclear or not said, or that a customer cannot tell or know it, is first looked for in the text of every answer in the record, the API's own answers and its 402s too, not only the pages it names: when any answer says it, the statement is contradicted/);
 });

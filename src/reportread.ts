@@ -26,8 +26,8 @@ The desk's request list is part of the record: what it says a request offered, w
 A finding may carry passages copied word for word from its requests; the desk has checked that each is there. Such a passage stands unless the same request shows the opposite in text a person sees. A statement that applies what a page says of one thing to another thing the same page gives its own terms for is contradicted by those terms.
 
 1. List every statement of fact in the parts you are given: the summary, the result, each stop and each finding. A statement of fact is anything the team could check: what a page or an answer says or does not say, a name, a number, a count, a price, a status, a field, a time, a comparison, a cause. Look for each in the requests its part names (the summary may rest on any request); when what shows it is in another request, answer found with that request. Give one verdict:
-- found: give the request and a passage copied exactly from its answer, or from the request list, that shows the statement. A statement that something is absent is found when the record holds the page, or every page it speaks of, whole and the thing is not there: give the request of that page (of several, one, and the others in why) and no passage. That something is not documented is found when the record holds the docs index and every page it lists whole;
-- contradicted: a request shows otherwise in text a person sees; give the request and the passage;
+- found: give the request and a passage copied exactly from its answer, or from the request list, that shows the statement. A statement that something is absent is found when the record holds the page, or every page it speaks of, whole and the thing is not there: give the request of that page (of several, one, and the others in why) and no passage. A statement that something is missing, unclear or not said, or that a customer cannot tell or know it, is first looked for in the text of every answer in the record, the API's own answers and its 402s too, not only the pages it names: when any answer says it, the statement is contradicted, with that request and passage. That something is not documented is found when the record holds the docs index and every page it lists whole;
+- contradicted: a request shows otherwise in text a person sees; give the request and the passage. Every count, and every "only", "one other", "every", "each", "all", "no" and "none", is held to the record exactly: a count of a 402's offers to the desk's list of the x402 offers that request made and to the answer's own text, which may name other ways to pay that the list does not hold. A count or such a word the record shows otherwise is contradicted;
 - not_found: nothing in those requests shows it;
 - wider: it reaches past what was read: something said to be missing from a page the record does not hold, holds in part or cuts for this check, a rule drawn from one answer, an "every", "only" or "never" the requests do not show, or a count that is not exact;
 - guess_as_fact: an inference or a guess stated as fact;
@@ -177,13 +177,30 @@ function partsText(delivery: { summary: string; run: RunDelivery }, mask: (t: st
  * the whole of it within `inputCap` tokens as `tokensOf` counts them. The record takes what the rest leaves; the list,
  * then the brief, then the parts are cut when they alone would not fit.
  */
+/**
+ * The x402 offers the desk read from each 402 the record holds, by request, with their count: what a count of a 402's
+ * offers in the report is checked against. The desk reads x402 offers only; an answer's own text may name other ways
+ * to pay, which the reading finds in the record.
+ */
+export function offersText(lines: Lines): string | null {
+  const with402 = exchangesOf(lines).filter((x) => x.request !== null && (x.offers.length > 0 || x.asked.length > 0));
+  if (!with402.length) return null;
+  const one = (o: Exchange["offers"][number]) => `${o.amount ?? `${o.units} in the smallest unit of ${o.asset}`} on ${o.chain ?? o.network} by the ${o.scheme} scheme`;
+  const entry = (x: Exchange) => {
+    const named = x.offers.length ? x.offers.map(one) : x.asked;
+    return `Request ${x.request}: ${named.length} x402 offer${named.length === 1 ? "" : "s"}: ${named.join("; ")}.`;
+  };
+  return `The x402 offers the desk read from each 402 (an answer's own text may name ways to pay by other protocols, which this list does not hold):\n${with402.map(entry).join("\n")}`;
+}
+
 export function readerRequest({ model, brief, lines, delivery, inputCap, only }: { model: string; brief: string; lines: Lines; delivery: { summary: string; run: RunDelivery }; inputCap: number; only?: readonly number[] }) {
   const mask = maskerFor(lines);
   // The parts keep a fixed allowance, so the record's own share, and so its bytes, are the same for a rewritten report.
   const free = inputCap - tokensOf(READER) - tokensOf(JSON.stringify(FORMAT)) - 200;
   const parts = cutTo(partsText(delivery, mask, only), Math.floor(free * 0.25) * 2);
   const briefText = cutTo(`The client's brief:\n${mask(brief)}`, Math.floor(free * 0.05) * 2);
-  const list = cutTo(`The desk's request list:\n${requestList(lines, delivery.run.result)}`, Math.floor(free * 0.2) * 2);
+  const offers = offersText(lines);
+  const list = cutTo(`The desk's request list:\n${requestList(lines, delivery.run.result)}${offers ? `\n\n${offers}` : ""}`, Math.floor(free * 0.2) * 2);
   const room = free - Math.floor(free * 0.25) - tokensOf(briefText) - tokensOf(list);
   const record = `The record:\n${recordText(lines, Math.max(0, room) * 2)}`;
   return {
