@@ -326,6 +326,77 @@ Answers:
 - `502` The x402 payment service failed; error says how.
 - `503` Payments are off, the desk is paused and takes no new work (paused), the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read.
 
+### `POST /v1/bundles`
+
+A bundle of new seats for one client: { seats, request }, with seats from 2 to 20 and request a seat quote request (no agentId, no agent). The desk quotes one ordinary seat for each of that many free seat agents, each with its own terms and its own typedData to sign, and their total is the one payment for all of them.
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `seats` | integer | yes |  |
+| `request` | object | yes |  |
+
+Answers:
+
+- `201` The bundle: its total, when its first quote expires, and every seat's quote in the order its signature is sent. Fields: `bundleId`, `total`, `expiresAt`, `quotes`.
+- `400` A field needs changing; detail names it.
+- `403` This wallet gets no new quotes.
+- `409` The desk has fewer seats free than asked (not_enough_seats); detail says how many.
+- `413` The body is over the size this route reads.
+- `429` Too many requests. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is paused and takes no new work.
+
+### `GET /v1/bundles/{id}`
+
+A bundle and each seat's task once taken.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `id` | path | uuid | yes |
+
+Answers:
+
+- `200` The bundle. Fields: `bundleId`, `client`, `total`, `expiresAt`, `paid`, `seats`.
+- `404` No bundle has that id.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/bundles/{id}/pay`
+
+Pay a bundle over x402, with one signature for each seat's engagement, in the bundle's order, each the client's own over that seat's typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.
+
+Signed: **x402**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `id` | path | uuid | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `signatures` | string[] | yes | The client's EIP-712 signature over each seat's typedData, in the order of the bundle's quotes. At most 20. |
+
+Answers:
+
+- `200` This bundle was already paid: the same tasks, nothing charged. Fields: `tasks`.
+- `202` Paid. Each seat's engagement opens once the payment settles. Fields: `tasks`.
+- `400` Not one signature for each seat, a payment that is not exactly the total, or a bad body.
+- `401` A signature is not the client's over its own seat's engagement.
+- `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error.
+- `403` This wallet gets no new work.
+- `404` No bundle has that id.
+- `409` A seat was taken by another client or paid on its own, or the bundle's total is not its seats' (bundle_changed): nothing was charged.
+- `410` A quote of the bundle expired.
+- `413` The body is over the size this route reads.
+- `429` This wallet took up too many quotes in a short time, or this address made too many requests. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `502` The x402 payment service failed; error says how.
+- `503` Payments are off, or the desk is paused and takes no new work.
+
 ### `PUT /v1/quotes/{id}/inputs/{name}`
 
 Upload one of the files a workroom quote's private terms list, by the name they give it, before you accept or pay, with the signature you made over the quote. The desk checks the signature before it reads any of the body, reads no more than the size the terms name, checks the size and sha256 as it reads, and keeps the file sealed until the hire's work is over; a quote that lapses unaccepted loses its files. A file has a minute, and a second a MiB, to arrive. A file already stored answers at once. A wallet holds at most 256 MiB of files across its quotes not yet accepted.
