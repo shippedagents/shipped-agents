@@ -242,7 +242,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       return agent;
     }
     if (request.product === "seat") {
-      const rows = store.agents.idle("seat").filter((row) => !pool.rotating?.(row.agent_id)).map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length })).sort((a, b) => a.open - b.open);
+      const rows = store.agents.idle("seat").filter((row) => freeFor(row, "seat") && !pool.rotating?.(row.agent_id)).map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length })).sort((a, b) => a.open - b.open);
       const agent = rows[0] ? pool.get(rows[0].row.agent_id) : null;
       if (!agent) throw new DeskError(503, "no_agent", "No seat is free right now. Ask again in a few minutes.", 300);
       return agent;
@@ -589,7 +589,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // The agents with the fewest open quotes on them, as a seat quoted alone gets.
     const free = store.agents
       .idle("seat")
-      .filter((r) => !pool.rotating?.(r.agent_id))
+      .filter((r) => freeFor(r, "seat") && !pool.rotating?.(r.agent_id))
       .map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length }))
       .sort((a, b) => a.open - b.open)
       .map((r) => r.row);
