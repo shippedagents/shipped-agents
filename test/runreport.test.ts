@@ -502,6 +502,13 @@ test("the desk's summary, when the agent's is left out, gives the result first, 
   for (const said of [fallbackSummary(record, part({ result: { reached: "no", requests: [] }, stops: [unpaid] }))]) assert.doesNotMatch(said, /below|see /i, "never a pointer to another section");
 });
 
+test("a call at no charge refused because the seller answered one with 402 earlier says so, in the stop and in the desk's summary", () => {
+  const refused = [...request("https://api.acme.example/v1/try", true, { request: 1, status: 402, contentType: "application/json", body: "{}", truncated: false, paid: null, refused: "", asked: ["0 USDC on Base"], offers: [offer({ amount: "0 USDC", units: "0" })], declined: { kind: "terms", amount: "0 USDC", chain: "Base", freeRefused: true } })];
+  const stopped = { ...part({ result: { reached: "no", requests: [] }, findings: [], stops: [{ request: 1, finding: null, why: "terms" }] }), ...V2 };
+  assert.match(stopOf(renderRun(refused, [], stopped).body, 1), /This run did not take the call at no charge: the seller had answered one with 402 earlier in the run, so it signed no other\.$/);
+  assert.equal(fallbackSummary(refused, stopped), "The run reached the paid call and did not pay it: `GET /v1/try` answered 402 asking 0 USDC on Base, and the seller had answered a call at no charge with 402 earlier in the run, so the run signed no other.");
+});
+
 test("a call at no charge the run took is said as one: in the summary, and beside the 402's other offers", () => {
   const free = [
     ...request("https://api.acme.example/v1/try", true, {

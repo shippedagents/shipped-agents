@@ -100,6 +100,28 @@ test("a funded wallet takes a call at no charge before a paid offer; once the ho
   assert.equal((output(second) as { status: number }).status, 200, JSON.stringify(second.output));
 });
 
+test("one host's 402 to a call at no charge leaves another host's calls at no charge alone", async () => {
+  const shop = mockSeller([offer({ amount: "0" })], undefined, (seen, request) => {
+    if (new URL(request.url).host === "api.acme.test") return new Response(JSON.stringify({ error: "trial_used" }), { status: 402, headers: { "content-type": "application/json" } });
+    settleOnChain(4663, `0x${"ab".repeat(32)}`, seen);
+    return new Response(JSON.stringify({ rows: 3 }), { status: 200, headers: { "content-type": "application/json", "PAYMENT-RESPONSE": encodePaymentResponseHeader({ success: true, transaction: `0x${"ab".repeat(32)}`, network: "eip155:4663", payer: "0x0" } as never) } });
+  });
+  const { call } = context({ skills: [{ ...dataSkill, hosts: ["api.acme.test", "api.other.test"] }] }, { seller: shop });
+  assert.equal((output(await call("http_request", { url: "https://api.acme.test/rows", purpose: "The free trial", skill: "acme-data" })) as { status: number }).status, 402);
+  const other = await call("http_request", { url: "https://api.other.test/rows", purpose: "Another host's free trial", skill: "acme-data" });
+  assert.equal((output(other) as { status: number }).status, 200, JSON.stringify(other.output));
+  assert.deepEqual(shop.seen.map((s) => s.authorization.value), ["0", "0"]);
+});
+
+test("a call at no charge refused for its host's earlier 402 says why, when it was the only offer", async () => {
+  const shop = mockSeller([offer({ amount: "0" })], undefined, () => new Response(JSON.stringify({ error: "trial_used" }), { status: 402, headers: { "content-type": "application/json" } }));
+  const { call } = context({}, { seller: shop });
+  await call("http_request", { url: "https://api.acme.test/rows", purpose: "The free trial", skill: "acme-data" });
+  const again = output(await call("http_request", { url: "https://api.acme.test/rows", purpose: "Again", skill: "acme-data" })) as { status: number; declined: { kind: string; freeRefused?: boolean } };
+  assert.equal(shop.seen.length, 1, "no second zero signed");
+  assert.deepEqual([again.status, again.declined.kind, again.declined.freeRefused], [402, "terms", true]);
+});
+
 test("maxPay 0 signs nothing, not even a call at no charge", async () => {
   const shop = mockSeller([offer({ amount: "0" })]);
   const { call, book } = context({}, { seller: shop });

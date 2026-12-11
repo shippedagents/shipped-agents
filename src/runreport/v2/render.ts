@@ -528,6 +528,7 @@ export function whySentence(why: StopWhy, x: Exchange): string | null {
     case "scheme":
       return "This run uses none of the payment schemes the 402 offered, so it did not pay.";
     case "terms":
+      if (freeRefused(x)) return "This run did not take the call at no charge: the seller had answered one with 402 earlier in the run, so it signed no other.";
       return `This run did not pay ${offer}: it could not sign its terms as given.`;
     case "call_cap":
       return over("this run pays for one call");
@@ -565,7 +566,7 @@ export function whyClause(why: StopWhy, x: Exchange): string | null {
     case "scheme":
       return "the run uses none of the payment schemes it offered";
     case "terms":
-      return "the run could not sign its terms as given";
+      return freeRefused(x) ? "the seller had answered a call at no charge with 402 earlier in the run, so the run signed no other" : "the run could not sign its terms as given";
     case "call_cap":
       return "that is more than the run pays for one call";
     case "task_cap":
@@ -585,6 +586,9 @@ export function whyClause(why: StopWhy, x: Exchange): string | null {
       return null;
   }
 }
+
+/** A call at no charge the run did not sign because the seller had answered one with 402 earlier in the run. */
+const freeRefused = (x: Exchange) => (x.declined as { freeRefused?: boolean } | null)?.freeRefused === true;
 
 /** Why the desk says the run did not pay a 402, once. */
 export function unpaidText(x: Exchange): string | null {

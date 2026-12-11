@@ -429,10 +429,10 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   const freeRefused = new Set<string>();
 
   /** Why an offer cannot be paid now, and what kind of reason that is: its shape, the chain, maxPay, the skill's limits and the caps. */
-  const declineOf = (opts: Paying, host: string | null = null) => (offer: Offer): { kind: Declined["kind"]; why: string } | null => {
+  const declineOf = (opts: Paying, host: string | null = null) => (offer: Offer): { kind: Declined["kind"]; why: string; freeRefused?: boolean } | null => {
     const shape = shapeOf(offer, pinned, { zero: true });
     if (shape) return shape;
-    if (offer.amount === "0" && host !== null && freeRefused.has(host)) return { kind: "terms", why: "it is a call at no charge, and this host answered one with 402 already" };
+    if (offer.amount === "0" && host !== null && freeRefused.has(host)) return { kind: "terms", why: "it is a call at no charge, and this host answered one with 402 already", freeRefused: true };
     const p = paymentOf(offer, opts);
     if (!readsFor(p.chainId)) return { kind: "network", why: `the runtime has no connection to ${nameOf(p.chainId)}` };
     const rule = ruleFor(policy, p.chainId, p.asset)!;
@@ -560,7 +560,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     }
     if (!judged.length || judged.some((j) => j.why === null)) return null;
     const first = DECLINED_ORDER.map((kind) => judged.find((j) => j.why!.kind === kind)).find(Boolean)!;
-    return of(first.o, first.why!.kind);
+    return { ...of(first.o, first.why!.kind), ...(first.why!.freeRefused ? { freeRefused: true } : {}) };
   }
 
   const offerAmount = (o: Offer) => {
