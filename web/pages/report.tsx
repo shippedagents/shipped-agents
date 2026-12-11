@@ -307,7 +307,7 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
       </dl>
       {d.outline ? (
         <>
-          <p class="muted">The headings and the stuck points below are the agent's own words; the desk took everything else here from the record. The outline shows the report's top-level headings, at most twelve. Deeper headings count into their section and stay sealed with the body, the summary and every request and answer until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
+          <p class="muted">The headings and the stuck points below are the agent's own words; the desk took everything else here from the record. The outline shows the report's top-level headings, at most twelve, and the stuck list its first ten points, each cut and with addresses left out. Deeper headings and the rest of each point stay sealed with the body, the summary and every request and answer until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
           <h3>Outline of the report</h3>
           {d.outline.length ? (
             <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
@@ -321,13 +321,14 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
           ) : (
             <p class="muted">The body has no text.</p>
           )}
-          {d.outline.some((s) => s.cut) && <p class="muted">A heading longer than eight words shows its first eight, then "…".</p>}
+          {d.outline.some((s) => s.cut) && <p class="muted">A long heading shows its start, then "…".</p>}
           <h3>Where the agent got stuck</h3>
-          {d.stuck?.length ? (
+          {d.stuck?.points.length ? (
             <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
-              {d.stuck.map((line, i) => (
-                <li key={i}>{shown(line)}</li>
+              {d.stuck.points.map((p, i) => (
+                <li key={i}>{`${shown(p.text)}${p.cut ? " …" : ""}`}</li>
               ))}
+              {d.stuck.more > 0 && <li class="muted">{plural(d.stuck.more, "more stuck point")}</li>}
             </ul>
           ) : (
             <p class="muted">The agent did not report getting stuck.</p>

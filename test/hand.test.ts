@@ -8,7 +8,7 @@ import { hashJson, jobMilestone, readJobTag, silenceSplit } from "@shippedcalls/
 import { decodeFunctionData, getAddress, zeroHash, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEEDS, USDG } from "../src/chain.ts";
-import { checkDelivery } from "../src/delivery.ts";
+import { checkDelivery, DELIVERY_V1 } from "../src/delivery.ts";
 import type { Line, Step } from "../src/lines.ts";
 import { sealedFor } from "../ops/hand/deliver.ts";
 import { appNumberOf, carry, connect, describe, differences, isFork, jobName, jobUrl, keyFrom, registryAbi, signerFor, type HandJob } from "../ops/hand/job.ts";
@@ -188,7 +188,7 @@ test("step one is sealed once for its job and read back after, so the hash poste
   const again = sealedFor(out, job, "other", NOW + 600);
   assert.deepEqual([first.fresh, again.fresh], [true, false]);
   assert.equal(again.stepOneHash, first.stepOneHash);
-  assert.deepEqual(checkDelivery(first.stepOne, first.sealed), []);
+  assert.deepEqual(checkDelivery(first.stepOne, first.sealed, DELIVERY_V1), []);
   const doc = JSON.parse(first.stepOne) as { jobId: string; client: Address; agentWallet: Address; agentId: string; outcome: { onTime: boolean }; counts: { requests: number; payments: number } };
   assert.deepEqual([doc.jobId, doc.client, doc.agentWallet, doc.agentId, doc.outcome.onTime, doc.counts.requests, doc.counts.payments], ["12", CLIENT, WORKER, "42", true, 1, 1]);
   rmSync(join(out, "combined.json"));

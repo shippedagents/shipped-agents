@@ -570,7 +570,8 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
       // The headings and the stuck points are the agent's words: controls that would drive the terminal are written out.
       io.out(d.outline.length ? "\nOutline of the report, as the agent headed it:" : "\nOutline of the report: the body has no text.");
       for (const s of d.outline) io.out(`  ${s.more ? `(${plural(s.more, "more section")})` : s.heading === null ? "(before the first heading)" : `${shown(s.heading)}${s.cut ? " …" : ""}`}  ${sectionSize(s)}`);
-      io.out(d.stuck?.length ? `\nWhere the agent got stuck, in its words:\n${d.stuck.map((s) => `  - ${shown(s)}`).join("\n")}` : "\nThe agent listed no place it got stuck.");
+      const stuck = d.stuck ? [...d.stuck.points.map((p) => `  - ${shown(p.text)}${p.cut ? " …" : ""}`), ...(d.stuck.more ? [`  (${plural(d.stuck.more, "more stuck point")})`] : [])] : [];
+      io.out(stuck.length ? `\nWhere the agent got stuck, in its words:\n${stuck.join("\n")}` : "\nThe agent listed no place it got stuck.");
     }
     if (d.workroom) {
       const w = d.workroom;

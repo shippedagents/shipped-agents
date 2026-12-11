@@ -24,7 +24,7 @@ import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
 import { offlineChecks } from "../src/client/report.ts";
 import { printWorkroom } from "../src/bin/cli.ts";
-import { checkDelivery, deliveryOf } from "../src/delivery.ts";
+import { checkDelivery, DELIVERY_V1, deliveryOf } from "../src/delivery.ts";
 import { envelopeOf, type Deliverable } from "../src/envelope.ts";
 import type { CheckRecord } from "../src/lines.ts";
 import { buildQuote, privateHash, QuoteError, quoteRequest, TERMS_V2, type PrivateTerms } from "../src/quote.ts";
@@ -941,10 +941,10 @@ test("step one shows a workroom job's counts and salted hashes alone, which the 
   for (const c of CHECKS) assert.ok(!text.includes(c.command), "no check command in step one");
   assert.ok(!text.includes("rows.csv") && !text.includes(sha256(ROWS)), "nor a file's name or hash");
   assert.deepEqual(Object.keys(step.workroom!).sort(), ["archive", "checks", "commands", "workrooms"]);
-  assert.deepEqual(checkDelivery(canonical(step), served), []);
+  assert.deepEqual(checkDelivery(canonical(step), served, DELIVERY_V1), []);
   const altered = JSON.parse(served) as { transcript: { type: string; results?: CheckRecord[] }[] };
   altered.transcript.find((l) => l.type === "checks")!.results![1]!.result = "passed";
-  assert.ok(checkDelivery(canonical(step), JSON.stringify(altered)).some((p) => /workroom, files and checks/.test(p)), "a report whose checks differ from step one's fails the match");
+  assert.ok(checkDelivery(canonical(step), JSON.stringify(altered), DELIVERY_V1).some((p) => /workroom, files and checks/.test(p)), "a report whose checks differ from step one's fails the match");
 
   const row = w.store.tasks.get(id)!;
   const expected = { task: { id, product: row.product, agentId: row.agent_id, client: row.client, jobId: row.job_id, engagementId: row.engagement_id } };

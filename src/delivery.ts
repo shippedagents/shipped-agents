@@ -22,19 +22,34 @@ import { plural } from "./plural.ts";
  *
  * v2, for jobs whose terms name it (`stepOne`), adds two things the agent wrote, so the reviewer sees the shape of the
  * work before ruling: the body's outline (its top-level headings, at most twelve, each cut to eight words, with each
- * section's size) and the stuck points in full. The body itself, the summary, the requests and the answers stay sealed,
- * and so does every deeper heading: a list of vendors under one heading each would be the work itself.
+ * section's size) and the stuck points (at most ten, each cut to 25 words, addresses left out). The body itself, the
+ * summary, the requests and the answers stay sealed, and so does every deeper heading: a list of vendors under one
+ * heading each would be the work itself.
+ *
+ * How v2 reads the agent's words is part of the format: the Markdown reader (`parse` in markdown.ts), the word
+ * boundaries and the cuts below. A client checks a released report by reading it again the same way, so any change to
+ * them is a new step-one format, never an edit to v2.
  */
 export const DELIVERY_V1 = "shipped-agents/delivery/v1";
 export const DELIVERY_V2 = "shipped-agents/delivery/v2";
 export type DeliveryFormat = typeof DELIVERY_V1 | typeof DELIVERY_V2;
 
-/** The most words of a heading step one shows; a longer one is cut to these, never left out. */
-export const HEADING_WORDS = 8;
-/** The most characters, so eight words joined by dashes cannot carry a sentence. */
-export const HEADING_CHARS = 80;
+/**
+ * How step one cuts a piece of the agent's text: after `words` words or `chars` characters, whichever comes first. Text
+ * in a script written without spaces (Chinese, Japanese, Thai and the like) has no words to count, and is cut after
+ * `unspaced` characters. A cut piece keeps its start; it is never left out.
+ */
+export interface Cut {
+  words: number;
+  chars: number;
+  unspaced: number;
+}
+export const HEADING_CUT: Cut = { words: 8, chars: 80, unspaced: 24 };
+export const STUCK_CUT: Cut = { words: 25, chars: 250, unspaced: 75 };
 /** The most headings the outline shows; the sections after them are counted together, with no heading. */
 export const OUTLINE_SECTIONS = 12;
+/** The most stuck points step one shows; the rest are counted. */
+export const STUCK_POINTS = 10;
 
 /** A request the agent made and what came back: its lines in the transcript. */
 type RequestLines = Line[];
@@ -97,8 +112,14 @@ export interface DeliveryDocument {
   workroom?: WorkroomStep;
   /** v2: the body's sections in order, as `outlineOf` reads them. */
   outline?: OutlineSection[];
-  /** v2: every place the agent got stuck, in its own words, as the report lists them. */
-  stuck?: string[];
+  /** v2: the first places the agent got stuck, as `stuckOf` shows them, and how many more there are. */
+  stuck?: StuckStep;
+}
+
+/** The stuck points step one shows, each cut and with its addresses left out, and how many it leaves out after them. */
+export interface StuckStep {
+  points: { text: string; cut: boolean }[];
+  more: number;
 }
 
 /**
@@ -110,7 +131,7 @@ export interface DeliveryDocument {
  */
 export interface OutlineSection {
   heading: string | null;
-  /** The heading ran past `HEADING_WORDS` words or `HEADING_CHARS` characters, and `heading` is its start. */
+  /** The heading ran past `HEADING_CUT`, and `heading` is its start. */
   cut: boolean;
   words: number;
   tables: number;
@@ -279,11 +300,57 @@ function tally(blocks: Block[], into: OutlineSection) {
   }
 }
 
-/** A heading as step one shows it: its words, cut to `HEADING_WORDS` and then to `HEADING_CHARS`. */
-function headingOf(nodes: Inline[]): { heading: string; cut: boolean } {
-  const words = plainText(nodes).split(/\s+/).filter(Boolean);
-  const kept = Array.from(words.slice(0, HEADING_WORDS).join(" "));
-  return { heading: kept.slice(0, HEADING_CHARS).join("").trimEnd(), cut: words.length > HEADING_WORDS || kept.length > HEADING_CHARS };
+const WORDS = new Intl.Segmenter("en", { granularity: "word" });
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+
+/**
+ * `raw` as step one shows it, cut by `limit`. Words are Unicode's word boundaries as `Intl.Segmenter` finds them, after
+ * every invisible format character (a zero-width space or joiner, a soft hyphen, a direction mark) is read as a space,
+ * so words glued together by one still count one by one. Runs of space become one space.
+ */
+export function cutText(raw: string, limit: Cut): { text: string; cut: boolean } {
+  const text = raw.replace(/\p{Cf}/gu, " ").replace(/\s+/gu, " ").trim();
+  const upTo = (n: number, from: string) => {
+    const chars = Array.from(from);
+    return chars.length > n ? { text: chars.slice(0, n).join("").trimEnd(), cut: true } : null;
+  };
+  if (UNSPACED.test(text)) return upTo(limit.unspaced, text) ?? { text, cut: false };
+  let count = 0;
+  let end = 0;
+  let over = false;
+  for (const s of WORDS.segment(text)) {
+    if (!s.isWordLike) continue;
+    if (count === limit.words) {
+      over = true;
+      break;
+    }
+    count++;
+    end = s.index + s.segment.length;
+  }
+  const kept = over ? text.slice(0, end) : text;
+  return upTo(limit.chars, kept) ?? { text: kept, cut: over };
+}
+
+const headingOf = (nodes: Inline[]) => {
+  const { text, cut } = cutText(plainText(nodes), HEADING_CUT);
+  return { heading: text, cut };
+};
+
+// A Markdown link shows its text; an address, with a scheme, from www. or as a host with a path, shows as "(link)".
+// An address ends before the punctuation that follows it in a sentence.
+const LINK = /!?\[([^\]\n]*)\]\([^)\n]*\)/g;
+const TAIL = String.raw`[^\s<>]*[^\s<>.,;:!?'")\]]`;
+const ADDRESS = new RegExp(String.raw`<?(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\bmailto:)${TAIL}>?|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*\/(?:${TAIL})?`, "gi");
+
+/**
+ * The stuck points as step one shows them: the first `STUCK_POINTS`, each with its addresses left out and cut by
+ * `STUCK_CUT`. A stuck list can hold the work itself (a vendor and its price a line), so only that much of it shows.
+ */
+export function stuckOf(points: readonly string[]): StuckStep {
+  return {
+    points: points.slice(0, STUCK_POINTS).map((point) => cutText(point.replace(LINK, "$1").replace(ADDRESS, "(link)"), STUCK_CUT)),
+    more: Math.max(0, points.length - STUCK_POINTS),
+  };
 }
 
 /** The body's outline, read with the parser the web app renders the body with. */
@@ -340,16 +407,18 @@ export function deliveryOf(served: string, deadline: number | null, format: Deli
     payments: d.payments.map((p) => ({ mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, tx: p.tx, status: p.status })),
     report: { hash: hashOf(served), deliverableHash: report.deliverableHash, transcriptHead: report.transcript.at(-1)!.hash, ledgerHead: d.ledgerHead, attestation: report.attestation },
     ...(d.workroom !== undefined ? { workroom: workroomStepOf(report) } : {}),
-    ...(format === DELIVERY_V2 ? { outline: outlineOf(d.body ?? ""), stuck: d.stuck } : {}),
+    ...(format === DELIVERY_V2 ? { outline: outlineOf(d.body ?? ""), stuck: stuckOf(d.stuck ?? []) } : {}),
   };
 }
 
 /**
  * Every way a released report differs from the step one its job's evidence binds: its hash, the hashes its attestation
  * covers, the outcome, the delivery time, each section's salted hash and count, the count of origins, each payment, and
- * in v2 the outline and every stuck point. An empty list means everything step one showed checks against the report.
+ * in v2 the outline and the stuck points. `format` is the one the job's terms name, never the one step one claims: a v1
+ * step one served for a v2 job would hide what the client signed for. An empty list means everything step one showed
+ * checks against the report.
  */
-export function checkDelivery(delivery: string, served: string): string[] {
+export function checkDelivery(delivery: string, served: string, format: DeliveryFormat): string[] {
   const problems: string[] = [];
   let doc: DeliveryDocument;
   let report: ReportLike;
@@ -359,8 +428,8 @@ export function checkDelivery(delivery: string, served: string): string[] {
   } catch {
     return ["Step one or the report is not JSON."];
   }
-  if (doc.format !== DELIVERY_V1 && doc.format !== DELIVERY_V2) return [`Step one is in a format this check does not know (${String(doc.format)}).`];
-  const mine = deliveryOf(served, doc.delivered?.deadline ?? null, doc.format);
+  if (doc.format !== format) return [`Step one is in ${String(doc.format)}, and the job's terms name ${format}.`];
+  const mine = deliveryOf(served, doc.delivered?.deadline ?? null, format);
   if (doc.report?.hash !== mine.report.hash) problems.push("The report does not hash to the report hash step one holds.");
   for (const k of ["deliverableHash", "transcriptHead", "ledgerHead"] as const) if (doc.report?.[k] !== mine.report[k]) problems.push(`The report's ${k} differs from step one's.`);
   if (canonical(doc.report?.attestation ?? null) !== canonical(mine.report.attestation)) problems.push("The report's attestation differs from step one's.");

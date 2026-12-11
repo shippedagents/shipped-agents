@@ -9,7 +9,7 @@ import { hashJson } from "@shippedcalls/sdk";
 import { getAddress, zeroHash, type Address, type Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDC_BASE } from "../src/chains.ts";
-import { checkDelivery } from "../src/delivery.ts";
+import { checkDelivery, DELIVERY_V1 } from "../src/delivery.ts";
 import { checkReport as checkEnvelope, envelopeOf } from "../src/envelope.ts";
 import { verifyLines, type Line, type Step } from "../src/lines.ts";
 import { accountFor, checkCombined, combine, combinedMarkdown, disagreementsOf, endpointOf, evidenceFor, promptOf, resultOf, unbacked, type Disagreement, type ModelApi, type Served, type StartRun } from "../ops/sweep/combined.ts";
@@ -280,7 +280,7 @@ test("a start cut off after a settled payment and run again keeps that attempt's
   assert.match(md, /### Start 1, the attempt that finished/);
   assert.match(md, /The starts made three payments, 0\.15 USDC in all: 3 settled, one payment of them in attempts that were run again\./);
   const { sealed, stepOne, document } = sealPanel({ id: schedule.id, starts: [run!], combined, termsHash: tx(5), parties: { client: P1, agentId: "", agentWallet: P2, jobId: null, engagementId: null, deadline: null }, deliveredAt: NOW, salt: tx(6) });
-  assert.deepEqual(checkDelivery(stepOne, sealed), []);
+  assert.deepEqual(checkDelivery(stepOne, sealed, DELIVERY_V1), []);
   assert.deepEqual(document.payments.map((p) => p.tx), [tx(7), tx(1), tx(2)], "step one lists the cut attempt's payment");
   assert.equal(document.counts.payments, 3);
   assert.match(sealed, /Start 1 of 1, attempt a, on claude-opus-5-5: cut off and run again\./);
@@ -376,7 +376,7 @@ test("step one is built from the sealed report with the desk's own deliveryOf, a
   const combined = combine({ product: schedule.product, docsUrl: schedule.docsUrl, endpoints: schedule.endpoints, results, disagreements: [DAYS], models: ["claude-opus-5-5", "claude-fable-5-2"], placed: placedOf(runs) });
   const parties = { client: P1, agentId: "42", agentWallet: P2, jobId: "7", engagementId: null, deadline: NOW + 86_400 };
   const { sealed, stepOne, stepOneHash, document } = sealPanel({ id: schedule.id, starts: runs, combined, termsHash: tx(5), parties, deliveredAt: NOW + 100, salt: tx(6) });
-  assert.deepEqual(checkDelivery(stepOne, sealed), []);
+  assert.deepEqual(checkDelivery(stepOne, sealed, DELIVERY_V1), []);
   assert.deepEqual(checkEnvelope(sealed, envelopeOf(sealed)), [], "the report's hashes, chain and attestation hold together");
   const report = JSON.parse(sealed) as { deliverable: Record<string, unknown>; transcript: Line[]; salt: string };
   assert.equal(verifyLines(report.transcript), null);
@@ -385,7 +385,7 @@ test("step one is built from the sealed report with the desk's own deliveryOf, a
   assert.deepEqual(document.counts, { requests: 10, payments: 3, stuck: 1, endpoints: 6, origins: 1 });
   assert.deepEqual(document.outcome, { onTime: true, settled: [{ chainId: 8453, asset: USDC_BASE, amount: "150000", payments: 3 }], paidCalls: { paid: 3, succeeded: 3 } });
   const tampered = sealed.replace("Two of three made", "Three of three made");
-  assert.match(checkDelivery(stepOne, tampered).join("\n"), /does not hash to the report hash/);
+  assert.match(checkDelivery(stepOne, tampered, DELIVERY_V1).join("\n"), /does not hash to the report hash/);
   const md = stepOneMarkdown(schedule.product, document, stepOneHash);
   for (const line of [/Requests recorded: 10, to 1 site\./, /Endpoints tried: 6\./, /Payments: 3/, /Paid calls that then answered with success: 3 of 3\./, /Places the agent stopped: 1\./, new RegExp(`Fingerprint of the full report \\(keccak256\\): ${document.report.hash}`), new RegExp(`Fingerprint of this step one, posted on the job: ${stepOneHash}`), /On time/]) assert.match(md, line);
 });

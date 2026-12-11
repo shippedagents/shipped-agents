@@ -25,7 +25,7 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { EDITOR } from "../src/reportedit.ts";
-import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, OUTLINE_NOTE, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
+import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, STEP_ONE_NOTE, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
 import { DELIVERY_V2 } from "../src/delivery.ts";
 import { SESSION_STOPPED } from "../src/seats.ts";
 import { deliveryHash, openRuns, openUsage, runBegun, type RunState } from "../src/runs.ts";
@@ -337,9 +337,9 @@ test("a job whose step one shows the outline is told to give headings that name 
   worker.start({ every: 20 });
   await until(() => prompts.size === 2);
   await worker.stop();
-  assert.match(OUTLINE_NOTE, /its top-level headings, the first 12 of them, .* Deeper headings are not shown\. So give each top-level section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most 8 words; a longer heading is cut\./);
-  assert.ok(prompts.get("1 job quoted under v2")!.includes(OUTLINE_NOTE), "told before the brief");
-  assert.ok(!prompts.get("2 job quoted before v2")!.includes(OUTLINE_NOTE), "a job quoted before v2 is told what it was told then");
+  assert.match(STEP_ONE_NOTE, /its top-level headings, the first 12 of them, .* Deeper headings are not shown\. It also reads your stuck list: the first 10 points, each cut to 25 words, with addresses left out\. So give each top-level section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most 8 words; a longer heading is cut\. A stuck point states what blocked you, never what you found\./);
+  assert.ok(prompts.get("1 job quoted under v2")!.includes(STEP_ONE_NOTE), "told before the brief");
+  assert.ok(!prompts.get("2 job quoted before v2")!.includes(STEP_ONE_NOTE), "a job quoted before v2 is told what it was told then");
 });
 
 test("a job's report is released when the chain shows the work accepted 20 blocks deep, and after a restart too", async () => {
