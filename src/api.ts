@@ -37,8 +37,8 @@ import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { mountStaged, type StagedSkills } from "./skills/staged.ts";
 import { HttpError, signatures } from "./skills/signed.ts";
-import { MAX_REVISIONS, openRevisions, revisable, revisableUntil, revisionBody, revisionView } from "./revisions.ts";
-import { evidenceOnJob } from "./runs.ts";
+import { DELIVERED_BEFORE, MAX_REVISIONS, openRevisions, ownAddress, revisable, revisableUntil, revisionBody, revisionView } from "./revisions.ts";
+import { firstEvidence } from "./runs.ts";
 import { formatTime } from "./client/checks.ts";
 import { LIVE } from "./store.ts";
 import { IllegalMove, type QuoteRow, type Store, type TaskRow } from "./store.ts";
@@ -162,7 +162,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const reads = chains.reads as PublicClient;
   const revisions = openRevisions(store.db);
   const margin = deadlineMargin(config.env ?? process.env);
-  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin } };
+  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin, first: (taskId) => firstEvidence(store.db, taskId) } };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
   const header = config.proxyProtocol ? null : config.clientIpHeader;
   // By context, not by request: body limits swap `c.req.raw` for a wrapper before the handler runs.
@@ -668,7 +668,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const task = taskOf(c);
     const terms = revisableTask(task);
     const body = await json(c, revisionBody);
-    if (LIVE.includes(task.state) || (task.state === "delivered" && (!task.delivery || !evidenceOnJob(store.db, task.id)))) throw new DeskError(409, "not_delivered", "Step one is not on the job yet. Send a note once it is: the agent revises work it has delivered.");
+    const first = firstEvidence(store.db, task.id);
+    if (first && !ownAddress(task.id, first.uri)) throw new DeskError(409, "not_revisable", DELIVERED_BEFORE);
+    if (LIVE.includes(task.state) || (task.state === "delivered" && (!task.delivery || !first))) throw new DeskError(409, "not_delivered", "Step one is not on the job yet. Send a note once it is: the agent revises work it has delivered.");
     if (task.state !== "delivered") throw new DeskError(409, "job_ended", `Job ${task.job_id} has been ruled on or has ended, so there is nothing to revise.`);
     const deadline = terms.deadline!;
     const until = revisableUntil(deadline, margin);

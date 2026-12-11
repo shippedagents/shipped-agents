@@ -648,7 +648,7 @@ Answers:
 - `400` A field needs changing, or the note is empty or longer than 2,000 characters.
 - `401` Not the wallet's signature over the note's lines (bad_signature), or the signed time is more than ten minutes off (stale).
 - `403` The wallet is neither the client nor the job's reviewer wallet (not_a_party).
-- `409` Step one is not on the job yet (not_delivered); the job was ruled on or ended (job_ended); the deadline has passed (past_deadline) or is too close for the agent to work (too_late); the job had its three revisions (revisions_used); the agent is on another (revision_under_way); not a job that can be revised (not_revisable); or the signature was already used (replayed).
+- `409` Step one is not on the job yet (not_delivered); the job was ruled on or ended (job_ended); the deadline has passed (past_deadline) or is too close for the agent to work (too_late); the job had its three revisions (revisions_used); the agent is on another (revision_under_way); not a job that takes notes, such as one worked in a workroom or delivered before the desk took notes (not_revisable); or the signature was already used (replayed).
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

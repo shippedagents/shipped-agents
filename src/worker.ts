@@ -1436,7 +1436,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (state !== "paid" && state !== "partly_paid" && state !== "refunded") {
         try {
           const { tx } = await sends("evidence", task, () => agent.shipped.jobs.evidence(task.job_id!, evidence.uri, evidence.hash));
-          runs.postedEvidence(task.id, tx.hash);
+          runs.postedEvidence(task.id, tx.hash, evidence.uri);
         } catch (error) {
           unposted = error as Error;
         }

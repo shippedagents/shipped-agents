@@ -7,6 +7,7 @@ import { CallsError, DEEDS } from "@shippedcalls/sdk";
 import type { Agent } from "../src/agents.ts";
 import { createClient, describeState, ShippedError } from "../src/client.ts";
 import { REVISING } from "../src/client/endings.ts";
+import { DELIVERED_BEFORE } from "../src/revisions.ts";
 import { checkDelivery } from "../src/delivery.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
 import { revisionMessage } from "../src/signing.ts";
@@ -186,6 +187,38 @@ test("a job's reviewer asks for a revision; the agent reads the note, delivers a
   assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
   assert.equal(read.verdict.checks.find((c) => c.name === "delivery")?.ok, true);
   await worker.stop();
+});
+
+test("a job delivered before the desk took notes takes none, and /delivery keeps serving the step one its evidence on chain names", async () => {
+  const buyer = await h.client(20_000_000n);
+  const reviewer = await h.client();
+  const q = await h.quote({ product: "job", client: buyer.address, title: "Market scan", brief: "Find the five largest x402 sellers on Base and list them with sources.", amount: "10", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer: reviewer.address });
+  const accepted = await h.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await h.sign(buyer, q) });
+  const taskId = ((await accepted.json()) as { task: { id: string } }).task.id;
+  await until(() => h.store.tasks.get(taskId)!.state === "awaiting_funds", "the job to open");
+  await h.deliver(taskId, { body: "# Sellers\n\nFive sellers, with sources." });
+  // Step one as the desk writes it, posted where a build before revisions posted it, and recorded as that build did.
+  const task = h.store.tasks.get(taskId)!;
+  const { hash } = h.desk.hooks.evidenceFor(task, task.report!);
+  const uri = `${h.config.publicUrl}/v1/tasks/${taskId}/delivery`;
+  const data = concat([pad(numberToHex(BigInt(task.job_id!)), { size: 32 }), encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [uri, hash as Hash])]);
+  const tx = await h.chains.writer(h.agent).sendTransaction({ account: h.agent, chain: h.chains.chain, to: DEEDS, data });
+  await h.w.reads.waitForTransactionReceipt({ hash: tx });
+  h.runs.postedEvidence(taskId, tx);
+  const stepOne = h.store.tasks.get(taskId)!.delivery!;
+
+  const refused = await send(taskId, reviewer, 1);
+  assert.deepEqual([refused.status, refused.body.error, refused.body.detail], [409, "not_revisable", DELIVERED_BEFORE]);
+  assert.equal(await send(taskId, buyer, 1).then((r) => r.body.error), "not_revisable", "from the client too");
+  assert.equal((await clientFor(reviewer).task(taskId)).revisions, null, "the task offers no notes");
+  await assert.rejects(clientFor(reviewer).revise(taskId, NOTE), (e: unknown) => e instanceof ShippedError && e.code === "not_revisable");
+
+  // The address on chain still serves the bytes its hash covers, and step one verifies against it.
+  assert.equal(await stepOneAt(taskId, "delivery", buyer), stepOne);
+  assert.equal(keccak256(stringToBytes(await stepOneAt(taskId, "delivery", buyer))), hash);
+  const checked = await clientFor(reviewer).delivery(taskId, { allowUnattested: true });
+  assert.deepEqual(checked.verdict.failures, [], JSON.stringify(checked.verdict.checks));
+  assert.equal(h.store.tasks.get(taskId)!.delivery, stepOne);
 });
 
 test("a note is refused once the agent no longer has time before the deadline, and after it; a round the job was ruled on first ends with the delivery before it in force", async () => {

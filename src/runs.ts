@@ -108,10 +108,21 @@ export function hasDelivery(db: DatabaseSync, taskId: string): boolean {
   return (db.prepare("select delivered_at from runs where task_id = ?").get(taskId) as { delivered_at: number | null } | undefined)?.delivered_at != null;
 }
 
-/** Whether a task's first delivery has its evidence on the job, read without opening the run: the API needs no sealer. */
-export function evidenceOnJob(db: DatabaseSync, taskId: string): boolean {
+/** Columns the runs table gained after it first shipped; a data folder from an older build gains them on open. */
+function columns(db: DatabaseSync) {
   db.exec(SCHEMA);
-  return Boolean((db.prepare("select evidence_tx from runs where task_id = ?").get(taskId) as { evidence_tx: string | null } | undefined)?.evidence_tx);
+  const have = new Set((db.prepare("pragma table_info(runs)").all() as { name: string }[]).map((c) => c.name));
+  for (const [name, type] of [["sealed_at", "integer"], ["workroom", "text"], ["evidence_uri", "text"]] as const) if (!have.has(name)) db.exec(`alter table runs add column ${name} ${type}`);
+}
+
+/**
+ * A task's first evidence on its job, read without opening the run: the API needs no sealer. `uri` is the address it
+ * was posted at, null for evidence a build before the desk kept it posted.
+ */
+export function firstEvidence(db: DatabaseSync, taskId: string): { tx: string; uri: string | null } | null {
+  columns(db);
+  const row = db.prepare("select evidence_tx, evidence_uri from runs where task_id = ?").get(taskId) as { evidence_tx: string | null; evidence_uri: string | null } | undefined;
+  return row?.evidence_tx ? { tx: row.evidence_tx, uri: row.evidence_uri } : null;
 }
 
 /** Where a run keeps what `deliver` was called with: the first delivery, or a revision's. */
@@ -121,10 +132,8 @@ export interface DeliverySlot {
 }
 
 export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publicUrl: string }) {
-  db.exec(SCHEMA);
   // A run that has used a workroom is sealed for good, and names the one workroom it may use.
-  const have = new Set((db.prepare("pragma table_info(runs)").all() as { name: string }[]).map((c) => c.name));
-  for (const [name, type] of [["sealed_at", "integer"], ["workroom", "text"]] as const) if (!have.has(name)) db.exec(`alter table runs add column ${name} ${type}`);
+  columns(db);
   const seal = (taskId: string, column: string, value: unknown) => sealer.seal(Buffer.from(JSON.stringify(value)), `run:${taskId}:${column}`);
   const open = <T>(taskId: string, column: string, blob: Uint8Array | null): T | null => (blob ? (JSON.parse(sealer.open(blob, `run:${taskId}:${column}`).toString("utf8")) as T) : null);
   const row = (taskId: string) => db.prepare("select * from runs where task_id = ?").get(taskId) as { state: Uint8Array | null; delivery: Uint8Array | null; delivered_at: number | null; attempts: number; evidence_tx: string | null; hooked: number; sealed_at: number | null; workroom: string | null } | undefined;
@@ -177,7 +186,11 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
       return row(taskId)!.attempts;
     },
     evidencePosted: (taskId: string) => row(taskId)?.evidence_tx ?? null,
-    postedEvidence: (taskId: string, tx: Hash) => set(taskId, "evidence_tx", tx),
+    /** The latest evidence the task posted; the first delivery's also keeps the address it was posted at. */
+    postedEvidence(taskId: string, tx: Hash, uri?: string) {
+      set(taskId, "evidence_tx", tx);
+      if (uri) set(taskId, "evidence_uri", uri);
+    },
     /** Whether the run has asked for a workroom: from then on every tool that reaches outside the desk is closed. */
     sealed: (taskId: string) => (row(taskId)?.sealed_at ?? null) !== null,
     seal: (taskId: string) => set(taskId, "sealed_at", now()),

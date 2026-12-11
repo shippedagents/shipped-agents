@@ -88,7 +88,8 @@ agent's summary is in the report with the rest, sealed with it. Read it at `/v1/
 under the report's rule: on a read proof from the client or the reviewer, or by anyone for a public job. After a
 revision the job has more than one step one: `/delivery` serves the one in force, the latest whose hash is on the job,
 and `/v1/tasks/<taskId>/deliveries/<n>` serves each delivery's exactly as its evidence was posted, from 1, so every
-evidence link on the job still serves the bytes its hash covers ([Ask for a revision](review.md#ask-for-a-revision)). Once you hold
+evidence link on the job still serves the bytes its hash covers. A job delivered before the desk took notes posted its
+evidence at `/delivery` and takes no notes, so that address keeps serving its one step one ([Ask for a revision](review.md#ask-for-a-revision)). Once you hold
 the report, the `delivery` check below recomputes every section from it, so each count step one showed is checked
 against the report you received, with the salt the report carries. A run, a seat, and a job whose terms predate the
 current format are delivered whole, with no step one.

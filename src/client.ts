@@ -1064,7 +1064,7 @@ export function createClient(options: ClientOptions = {}) {
     if (!text || noteLength(text) > NOTE_MAX) throw new ShippedError("bad_note", `Write the note in 1 to ${NOTE_MAX.toLocaleString("en")} characters.`);
     const task = await getTask(taskId);
     const r = task.revisions;
-    if (!r) throw new ShippedError("not_revisable", task.product === "job" ? `Task ${taskId}'s job cannot be revised: only a job delivered in two steps without a workroom can be.` : `Task ${taskId} is a ${task.product}. Only a job is revised.`);
+    if (!r) throw new ShippedError("not_revisable", task.product === "job" ? `Task ${taskId}'s job takes no revision notes: only a job delivered in two steps without a workroom, since the desk took notes, does.` : `Task ${taskId} is a ${task.product}. Only a job is revised.`);
     if (task.state !== "delivered" || !task.delivery) throw new ShippedError("not_delivered", `Task ${taskId} has no step one on its job to revise: ${describeState(task)}`);
     if (r.left === 0) throw new ShippedError("revisions_used", `Job ${task.jobId} has had its ${MAX_REVISIONS} revisions. Rule on step one as it stands.`);
     if (r.working) throw new ShippedError("revision_under_way", `The agent is working on revision ${r.asked}. Send another note once it delivers again or that revision ends.`);

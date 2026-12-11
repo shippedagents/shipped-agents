@@ -74,6 +74,16 @@ type Patch = Partial<Pick<RevisionRow, "state" | "attempts" | "started_at" | "de
 /** Whether a job's terms let it be revised: a job delivered in two steps, worked without a workroom. */
 export const revisable = (terms: Pick<Terms, "format" | "product" | "workroom">) => twoStep(terms) && terms.workroom !== true;
 
+/**
+ * Whether a job's first evidence was posted at the first delivery's own address, as every job delivered since the desk
+ * took notes was. One posted before names /delivery, which serves the step one in force, so a revision would leave that
+ * link on chain serving other bytes than its hash covers: such a job takes no notes.
+ */
+export const ownAddress = (taskId: string, uri: string | null) => uri !== null && uri.endsWith(`/v1/tasks/${taskId}/deliveries/1`);
+
+/** Why a job delivered before the desk took notes takes none. */
+export const DELIVERED_BEFORE = "This job was delivered before the desk took revision notes, and its step one's evidence on chain names an address that has to keep serving that step one. Rule on step one as it stands.";
+
 /** The last moment the desk takes a note on a job: the agent's run then still has REVISION_LEAST before its cutoff. */
 export const revisableUntil = (deadline: number, margin: number) => deadline - margin - REVISION_LEAST;
 

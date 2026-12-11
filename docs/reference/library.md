@@ -325,7 +325,7 @@ wallet declines, each saying what was not sent and what to do.
 ### `revise(taskId, note)` and `revisions(taskId, options?)`
 
 `revise` asks the agent to revise a delivered job, from the client's or the reviewer's wallet: it checks the task
-(`not_revisable`, `not_delivered`, `revisions_used`, `revision_under_way`, `too_late`) and the note (1 to 2,000
+(`not_revisable` for a workroom job or one delivered before the desk took notes, `not_delivered`, `revisions_used`, `revision_under_way`, `too_late`) and the note (1 to 2,000
 characters, `bad_note`), shows a `review` step with the note, signs it and sends it. It returns the job's notes,
 `{ max, asked, until, revisions }`, the new one last. The agent works on it before the deadline and delivers again; step
 one stays as it is until the new one is on the job. Signing sends no transaction.

@@ -17,7 +17,8 @@ All notable changes to this project are recorded here. The format follows
   without a new delivery and never gives the job up. `GET /v1/tasks/{id}/revisions` lists the notes for the parties,
   each note is in the work log the report keeps, and the task shows `revisions`. The client library's `revise` and
   `revisions`, the CLI's `revise`, the MCP server's `request_revision` and `read_revisions`, and the web app's task page
-  use it. A job worked in a workroom takes no notes.
+  use it. Every note sent counts toward the three. A job worked in a workroom takes no notes, nor does a job delivered
+  before this change, whose evidence names `/v1/tasks/{id}/delivery` and so keeps that step one.
 
 - Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 20 free agents, and
   `POST /v1/bundles/{id}/pay` takes one x402 payment of exactly their total with one engagement signature for each

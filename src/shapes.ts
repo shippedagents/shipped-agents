@@ -81,7 +81,7 @@ export const revisionsSummarySchema = z
     until: z.number().int().describe("The last moment the desk takes a note, in unix seconds: the job's deadline less the time the agent needs to work on it."),
     working: z.boolean().describe("The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."),
   })
-  .describe("For a job delivered in two steps without a workroom: its revision notes. Null for any other task.");
+  .describe("For a job delivered in two steps without a workroom: its revision notes. Null for any other task, and for a job delivered before the desk took notes.");
 
 /** One revision note and what came of it. */
 export const revisionSchema = z.strictObject({
