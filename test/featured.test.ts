@@ -17,7 +17,7 @@ let check: ReportCheck;
 const shop = privateKeyToAccount(generatePrivateKey()).address;
 
 before(async () => {
-  h = await hireWorld({ featuredCheck: (taskId) => check(taskId) });
+  h = await hireWorld({ featuredCheck: (taskId, signal) => check(taskId, signal) });
   reader = readerCheck({ fetch: h.fetcher(), publicUrl: h.config.publicUrl, chainId: 31337, rpc: h.w.url, registry: h.w.registry });
   check = reader;
 });
@@ -92,6 +92,7 @@ test("a public run that passes every check is served with what was asked, what c
     assert.equal(set.body.featured!.check!.why, null);
     const { status, body } = await featured();
     assert.equal(status, 200);
+    assert.equal((await h.request("/v1/featured")).headers.get("cache-control"), "public, max-age=60", "a cache keeps it a minute at most");
     const view = featuredSchema.parse(body);
     const report = JSON.parse(h.store.tasks.get(taskId)!.report!) as { deliverable: { heading: string; deliveredAt: number } };
     assert.deepEqual(view, {
@@ -205,6 +206,73 @@ test("a passing check stands for ten minutes and anything else for two; the repo
   assert.deepEqual(f.clear(), { taskId, since: 1_000_000 });
   assert.equal(f.current(), null);
   assert.equal(f.state(), null);
+});
+
+test("anything that fails after the checks pass takes the report down: the store, the report, building the answer", async () => {
+  const taskId = await deliveredRun();
+  let at = 1_000_000;
+  let fault: "report" | "store" | null = null;
+  const store = {
+    tasks: {
+      ...h.store.tasks,
+      get: (id: string) => {
+        if (fault === "store") throw new Error("disk I/O error");
+        const row = h.store.tasks.get(id);
+        return row && fault === "report" ? { ...row, report: "{" } : row;
+      },
+    },
+  };
+  const f = openFeatured({ db: new DatabaseSync(":memory:"), store, terms: (task) => h.desk.termsOf(task), publicUrl: h.config.publicUrl, log: silent, now: () => at, check: async () => passing(RUN_CHECKS) });
+  await f.set(taskId);
+  assert.equal(f.current()?.taskId, taskId);
+  for (const [what, why] of [["report", /^The checks could not finish: /], ["store", /^The checks could not finish: disk I\/O error/]] as const) {
+    fault = null;
+    at += FRESH_SECONDS;
+    await f.refresh();
+    assert.equal(f.current()?.taskId, taskId, `shown again before the ${what} fails`);
+    fault = what;
+    at += FRESH_SECONDS;
+    await f.refresh();
+    assert.equal(f.state()?.check?.shown, false, what);
+    assert.match(f.state()?.check?.why ?? "", why, what);
+    assert.equal(f.current(), null, `${what}: no earlier pass is served`);
+  }
+});
+
+test("a pass is served no longer than ten minutes and the check's own limit, however the next run goes", async () => {
+  const taskId = await deliveredRun();
+  let at = 1_000_000;
+  let hang = false;
+  const f = openFeatured({ db: new DatabaseSync(":memory:"), store: h.store, terms: (task) => h.desk.termsOf(task), publicUrl: h.config.publicUrl, log: silent, now: () => at, timeoutMs: 3_600_000, check: async (_, signal) => (hang ? new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))) : passing(RUN_CHECKS)) });
+  await f.set(taskId);
+  hang = true;
+  at += FRESH_SECONDS;
+  assert.equal(f.current()?.taskId, taskId, "the pass is served while the run it started goes on");
+  at += 3_600;
+  assert.ok(f.current(), "up to ten minutes and the limit");
+  at += 1;
+  assert.equal(f.current(), null, "and not a second longer");
+});
+
+test("a run of the checks that takes too long is cancelled, counts as not made, and the next run starts afresh", async () => {
+  const taskId = await deliveredRun();
+  const signals: AbortSignal[] = [];
+  const f = openFeatured({ db: new DatabaseSync(":memory:"), store: h.store, terms: (task) => h.desk.termsOf(task), publicUrl: h.config.publicUrl, log: silent, timeoutMs: 50, check: (_, signal) => (signals.push(signal), new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason)))) });
+  const state = await f.set(taskId);
+  assert.deepEqual([state.check?.shown, state.check?.why], [false, "The checks could not run: they took more than 0.05 seconds"]);
+  assert.equal(signals[0]?.aborted, true, "the run's requests are told to stop");
+  await f.refresh();
+  assert.equal(signals.length, 2, "a new run, not one waiting behind the last");
+  assert.equal(signals[1]?.aborted, true);
+});
+
+test("the reader's checks stop when their run is cancelled, without waiting on the desk or the chain", async () => {
+  const taskId = await deliveredRun();
+  const controller = new AbortController();
+  controller.abort(new Error("cancelled"));
+  const started = Date.now();
+  await assert.rejects(reader(taskId, controller.signal));
+  assert.ok(Date.now() - started < 10_000, `stopped after ${Date.now() - started} ms`);
 });
 
 test("ops feature, featured and unfeature say in one line whether the report is shown, and why not", async () => {

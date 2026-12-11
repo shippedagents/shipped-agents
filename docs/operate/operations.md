@@ -499,7 +499,10 @@ is served only when each check ran and passed, nothing was left unchecked, and t
 among them: `enclave`, `runtime` and `intel` (made in an enclave Intel confirms, measured as the agent's recorded
 runtime), `engagement`, and for a job `evidence`. A report from a development desk fails `enclave` and is never shown.
 A pass stands for ten minutes and anything else for two; the next request after that starts the next run, and the last
-pass is served while it runs. A ruling overturned after a pass takes the report down at the next request.
+pass is served while it runs, for twelve minutes at most from when it was made. A run that takes longer than two
+minutes is cancelled, its requests with it, and counts as not made. Anything that fails in a run, the checks or the
+desk's own reads, records the report as not shown. A ruling overturned after a pass takes the report down at the next
+request. The answer may be cached for a minute.
 
 Each command prints one line before the answer:
 `Task <taskId>, featured since <time>: SHOWN. Every one of its 12 checks passed at <time>.`, or `NOT SHOWN`, as of the

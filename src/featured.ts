@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { getAddress, isAddress, zeroAddress, type Address } from "viem";
+import { fallback, getAddress, http, isAddress, zeroAddress, type Address } from "viem";
 import { USDG } from "./chain.ts";
 import { assetOf, type Registry } from "./chains.ts";
 import { CLI } from "./cli-name.ts";
@@ -27,8 +27,8 @@ import type { Store, TaskRow } from "./store.ts";
 /** How long a run of the checks stands before a request starts the next: a pass, and anything else. */
 export const FRESH_SECONDS = 600;
 export const RETRY_SECONDS = 120;
-/** The longest one run of the checks may take before it counts as not made. */
-const CHECK_TIMEOUT_MS = 120_000;
+/** The longest one run of the checks may take before it is cancelled and counts as not made. */
+export const CHECK_TIMEOUT_MS = 120_000;
 
 /**
  * The checks a featured report must have passed by name, beyond passing every check it was given: made inside an
@@ -72,19 +72,31 @@ export interface Featured {
   refresh(): Promise<void>;
 }
 
-/** Runs every check a reader runs on a task's report, as `report` in the client library does. */
-export type ReportCheck = (taskId: string) => Promise<Verdict>;
+/** Runs every check a reader runs on a task's report, as `report` in the client library does, until `signal` aborts. */
+export type ReportCheck = (taskId: string, signal: AbortSignal) => Promise<Verdict>;
 
 /**
  * The checks `npm run cli -- report <taskId>` makes, made by the client library against what the desk serves through
  * `fetch`: the desk's own API in process, the chain through `rpc`, and Intel's collateral for the TDX quote.
  */
-export function readerCheck({ fetch, publicUrl, chainId, rpc, registry, pccsUrl }: { fetch: typeof globalThis.fetch; publicUrl: string; chainId: number; rpc?: string | readonly string[]; registry?: Address | null; pccsUrl?: string }): ReportCheck {
-  return async (taskId) => {
+export function readerCheck({ fetch, publicUrl, chainId, rpc, registry, pccsUrl }: { fetch: typeof globalThis.fetch; publicUrl: string; chainId: number; rpc: string | readonly string[]; registry?: Address | null; pccsUrl?: string }): ReportCheck {
+  return async (taskId, signal) => {
     const [{ createClient }, { nodeChecks }] = await Promise.all([import("./client.ts"), import("./client/node.ts")]);
+    const { verifyQuote } = nodeChecks({ pccsUrl });
+    // Every request the checks make stops when the run is cancelled: the desk's API, the chain and Intel's collateral.
+    const reads = (typeof rpc === "string" ? [rpc] : rpc).map((url) => http(url, { fetchOptions: { signal } }));
     // The desk is reached in process, so its address here is only a base for paths; what the client checks it against
     // is the address the desk names itself by.
-    const reader = createClient({ desk: "http://desk.internal", publicUrl, fetch, chainId, ...(rpc ? { rpc } : {}), ...(registry ? { registry } : {}), verifyQuote: nodeChecks({ pccsUrl }).verifyQuote, attempts: 2 });
+    const reader = createClient({
+      desk: "http://desk.internal",
+      publicUrl,
+      fetch: (input, init) => (signal.throwIfAborted(), fetch(input, { ...init, signal })),
+      chainId,
+      transport: reads.length === 1 ? reads[0]! : fallback(reads),
+      ...(registry ? { registry } : {}),
+      verifyQuote: (quote) => (signal.throwIfAborted(), verifyQuote!(quote)),
+      attempts: 2,
+    });
     return (await reader.report(taskId)).verdict;
   };
 }
@@ -98,6 +110,8 @@ export interface FeaturedDeps {
   check: ReportCheck;
   log: Logger;
   now?: () => number;
+  /** CHECK_TIMEOUT_MS unless a test says otherwise. */
+  timeoutMs?: number;
 }
 
 /**
@@ -118,7 +132,7 @@ export function unfit(task: TaskRow | undefined, terms: Pick<Terms, "format" | "
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function openFeatured({ db, store, terms: termsOf, publicUrl, registry, check, log, now = () => Math.floor(Date.now() / 1000) }: FeaturedDeps): Featured {
+export function openFeatured({ db, store, terms: termsOf, publicUrl, registry, check, log, now = () => Math.floor(Date.now() / 1000), timeoutMs = CHECK_TIMEOUT_MS }: FeaturedDeps): Featured {
   db.exec("create table if not exists desk_featured (id integer primary key check (id = 1), task_id text not null, since integer not null)");
   const choice = () => {
     const row = db.prepare("select task_id, since from desk_featured where id = 1").get() as { task_id: string; since: number } | undefined;
@@ -138,29 +152,40 @@ export function openFeatured({ db, store, terms: termsOf, publicUrl, registry, c
     return { task, terms, why: unfit(task, terms, publicUrl) };
   };
 
+  const notShown = (at: number, why: string): FeaturedCheck => ({ at, shown: false, passed: [], failed: [], notChecked: [], why });
+  const said = (error: unknown) => String((error as Error)?.message ?? error).split("\n")[0]!.slice(0, 200);
+
+  /** One run of the checks on the named report. Whatever fails in it, the report is recorded as not shown. */
   async function run() {
-    const chosen = choice();
-    if (!chosen) {
-      last = null;
-      return;
-    }
-    const { taskId } = chosen;
     const at = now();
-    const { task, terms, why } = look(taskId);
-    if (why || !task || !terms) return record(taskId, { at, shown: false, passed: [], failed: [], notChecked: [], why }, null);
-    let verdict: Verdict;
+    let taskId: string | null = null;
     try {
-      verdict = await within(check(taskId), CHECK_TIMEOUT_MS);
+      const chosen = choice();
+      if (!chosen) {
+        last = null;
+        return;
+      }
+      taskId = chosen.taskId;
+      const { task, terms, why } = look(taskId);
+      if (why || !task || !terms) return record(taskId, notShown(at, why ?? "No task has that id."), null);
+      let verdict: Verdict;
+      try {
+        verdict = await cancelAfter(timeoutMs, (signal) => check(taskId!, signal));
+      } catch (error) {
+        return record(taskId, notShown(at, `The checks could not run: ${said(error)}`), null);
+      }
+      const passed = verdict.checks.filter((c) => c.ok).map((c) => c.name);
+      const failed = verdict.checks.filter((c) => !c.ok).map(({ name, detail }) => ({ name, detail }));
+      const notChecked = verdict.notChecked.map(({ name, detail }) => ({ name, detail }));
+      const missing = required(task.product as "job" | "run").filter((name) => !passed.includes(name));
+      const shown = verdict.ok && failed.length === 0 && notChecked.length === 0 && missing.length === 0;
+      const reason = shown ? null : failed.length ? `Failed: ${failed.map((c) => c.name).join(", ")}.` : notChecked.length ? `Not checked: ${notChecked.map((c) => c.name).join(", ")}.` : `Never made: ${missing.join(", ")}.`;
+      record(taskId, { at, shown, passed, failed, notChecked, why: reason }, shown ? viewOf(task, terms, passed, at) : null);
     } catch (error) {
-      return record(taskId, { at, shown: false, passed: [], failed: [], notChecked: [], why: `The checks could not run: ${String((error as Error)?.message ?? error).slice(0, 200)}` }, null);
+      log.error("featured: the check failed", { taskId, error });
+      if (taskId) record(taskId, notShown(at, `The checks could not finish: ${said(error)}`), null);
+      else last = null;
     }
-    const passed = verdict.checks.filter((c) => c.ok).map((c) => c.name);
-    const failed = verdict.checks.filter((c) => !c.ok).map(({ name, detail }) => ({ name, detail }));
-    const notChecked = verdict.notChecked.map(({ name, detail }) => ({ name, detail }));
-    const missing = required(task.product as "job" | "run").filter((name) => !passed.includes(name));
-    const shown = verdict.ok && failed.length === 0 && notChecked.length === 0 && missing.length === 0;
-    const reason = shown ? null : failed.length ? `Failed: ${failed.map((c) => c.name).join(", ")}.` : notChecked.length ? `Not checked: ${notChecked.map((c) => c.name).join(", ")}.` : `Never made: ${missing.join(", ")}.`;
-    record(taskId, { at, shown, passed, failed, notChecked, why: reason }, shown ? viewOf(task, terms, passed, at) : null);
   }
 
   function record(taskId: string, result: FeaturedCheck, view: FeaturedView | null) {
@@ -203,11 +228,9 @@ export function openFeatured({ db, store, terms: termsOf, publicUrl, registry, c
   }
 
   function refresh(): Promise<void> {
-    inflight ??= run()
-      .catch((error: unknown) => log.error("featured: the check failed", { error }))
-      .finally(() => {
-        inflight = null;
-      });
+    inflight ??= run().finally(() => {
+      inflight = null;
+    });
     return inflight;
   }
 
@@ -220,16 +243,23 @@ export function openFeatured({ db, store, terms: termsOf, publicUrl, registry, c
 
   return {
     current() {
-      const chosen = choice();
-      if (!chosen) return null;
-      if (last?.taskId !== chosen.taskId) {
-        void refresh();
+      try {
+        const chosen = choice();
+        if (!chosen) return null;
+        if (last?.taskId !== chosen.taskId) {
+          void refresh();
+          return null;
+        }
+        const age = now() - last.at;
+        if (age >= (last.shown ? FRESH_SECONDS : RETRY_SECONDS)) void refresh();
+        // A pass stands while the next run may still be going, and no longer. A ruling can be overturned between two
+        // runs, so that is read from the store on every request.
+        if (!last.view || age > FRESH_SECONDS + timeoutMs / 1000 || look(chosen.taskId).why) return null;
+        return last.view;
+      } catch (error) {
+        log.error("featured: could not read the featured report", { error });
         return null;
       }
-      if (now() - last.at >= (last.shown ? FRESH_SECONDS : RETRY_SECONDS)) void refresh();
-      // A ruling can be overturned between two runs of the checks; that is read from the store on every request.
-      if (!last.view || look(chosen.taskId).why) return null;
-      return last.view;
     },
     state,
     async set(taskId) {
@@ -255,12 +285,21 @@ export function openFeatured({ db, store, terms: termsOf, publicUrl, registry, c
   };
 }
 
-function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+/** Runs `work` with a signal that aborts after `ms`, and rejects then, so a run that hangs neither holds its place nor keeps going. */
+async function cancelAfter<T>(ms: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const late = new Error(`they took more than ${ms / 1000} seconds`);
   let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`they took more than ${ms / 1000} seconds`)), ms);
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort(late);
+      reject(late);
+    }, ms);
     timer.unref();
   });
-  return Promise.race([promise, late]).finally(() => clearTimeout(timer));
+  try {
+    return await Promise.race([work(controller.signal), timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
-

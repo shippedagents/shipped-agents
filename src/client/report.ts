@@ -259,16 +259,18 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
     await settle("evidence", async () => {
       const what = delivery ? "step one" : visibility === "parties" ? "envelope" : "report";
       const expected = hashOf(delivery ?? (visibility === "parties" ? envelopeRaw : raw));
+      // From ten minutes before the delivery, for a desk clock ahead of the chain's, and only as far as the first posting
+      // of this hash: the scan takes as long for a report delivered a year ago as for one delivered today.
       const from = await blockAt(reads, BigInt(Math.max(0, d.deliveredAt - 600)));
       const head = await reads.getBlockNumber();
-      let found: { uri: string; contentHash: Hash } | null = null;
+      let posted = false;
       for (let start = from; start <= head; start += LOG_RANGE) {
         const end = start + LOG_RANGE - 1n < head ? start + LOG_RANGE - 1n : head;
         const logs = await reads.getLogs({ address: deeds, event: evidencePosted, args: { deedId: BigInt(d.jobId!), by: getAddress(d.agentWallet) }, fromBlock: start, toBlock: end });
-        for (const log of logs) found = { uri: log.args.uri!, contentHash: log.args.contentHash! };
+        if (logs.some((log) => log.args.contentHash === expected)) return { ok: true, detail: `The evidence on job ${d.jobId} is this ${what}'s hash.` };
+        posted ||= logs.length > 0;
       }
-      if (!found) return { ok: false, detail: `The agent posted no evidence on job ${d.jobId} since the delivery.` };
-      return found.contentHash === expected ? { ok: true, detail: `The evidence on job ${d.jobId} is this ${what}'s hash.` } : { ok: false, detail: `The evidence the agent posted on job ${d.jobId} is not this ${what}'s hash.` };
+      return { ok: false, detail: posted ? `The evidence the agent posted on job ${d.jobId} is not this ${what}'s hash.` : `The agent posted no evidence on job ${d.jobId} since the delivery.` };
     });
   }
 

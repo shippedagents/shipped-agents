@@ -657,7 +657,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.get("/v1/featured", (c) => {
     const view = featured?.current() ?? null;
     if (!view) return c.json({ error: "not_found", detail: "This desk features no report right now." }, 404, { "cache-control": "no-cache" });
-    return c.json(view, 200, { "cache-control": "public, max-age=300" });
+    return c.json(view, 200, { "cache-control": "public, max-age=60" });
   });
   const verify = verifier(reads);
   mountSeatSkills(app, { skills: seatSkills, db: store.db, desk: config.publicUrl, seatClient: seats.seatClient, verify, reader: seats.reader });
