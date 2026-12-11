@@ -84,7 +84,7 @@ test("a 402 that offers a call at no charge is paid with an EIP-3009 authorizati
   assert.ok(!("zero" in entry!), "the ledger records the amount, nothing more");
 });
 
-test("a funded wallet takes a call at no charge before a paid offer; once the host answers it with 402, its zeros are refused and the paid offer is taken", async () => {
+test("a job or a seat with a funded wallet takes a call at no charge before a paid offer; once the host answers it with 402, its zeros are refused and the paid offer is taken", async () => {
   const shop = mockSeller([offer({ amount: "900000" }), offer({ amount: "0" })], undefined, (seen) => {
     if (seen.authorization.value === "0") return new Response(JSON.stringify({ error: "trial_used" }), { status: 402, headers: { "content-type": "application/json" } });
     settleOnChain(4663, `0x${"ab".repeat(32)}`, seen);
@@ -120,6 +120,22 @@ test("a call at no charge refused for its host's earlier 402 says why, when it w
   const again = output(await call("http_request", { url: "https://api.acme.test/rows", purpose: "Again", skill: "acme-data" })) as { status: number; declined: { kind: string; freeRefused?: boolean } };
   assert.equal(shop.seen.length, 1, "no second zero signed");
   assert.deepEqual([again.status, again.declined.kind, again.declined.freeRefused], [402, "terms", true]);
+});
+
+test("a commissioned run pays an offer it can pay before a call at no charge, and takes the free call only when no other can be paid, saying why", async () => {
+  const funded = mockSeller([offer({ amount: "0" }), offer({ amount: "900000" })]);
+  const paid = await context({ preferPaid: true }, { seller: funded }).call("http_request", { url: "https://api.acme.test/rows", purpose: "The first paid call", skill: "acme-data" });
+  assert.equal(funded.seen[0]!.authorization.value, "900000", "the wallet can pay: the paid offer is taken");
+  assert.equal((output(paid) as { declined?: unknown }).declined, undefined);
+
+  const shop = mockSeller([offer({ amount: "0" }), offer({ amount: "900000" })]);
+  const { call, ctx } = context({ preferPaid: true }, { seller: shop });
+  const read = ctx.reads.readContract.bind(ctx.reads);
+  ctx.reads.readContract = (async (args: { functionName: string }) => (args.functionName === "balanceOf" ? 0n : read(args as never))) as never;
+  const free = output(await call("http_request", { url: "https://api.acme.test/rows", purpose: "The first paid call", skill: "acme-data" })) as { status: number; paid: { amount: string }; declined: Record<string, unknown> };
+  assert.equal(shop.seen[0]!.authorization.value, "0", "nothing else can be paid: the call at no charge is taken");
+  assert.deepEqual([free.status, free.paid.amount], [200, "0 USDG"]);
+  assert.deepEqual(free.declined, { kind: "funds", amount: "0.9 USDG", chain: "Robinhood Chain", held: "0 USDG" }, "and why the paid offer was not tried");
 });
 
 test("maxPay 0 signs nothing, not even a call at no charge", async () => {

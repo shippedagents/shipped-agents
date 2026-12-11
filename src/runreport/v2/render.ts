@@ -504,7 +504,7 @@ function entry(x: Exchange, paid: Paid | null, earlier: Map<string, number>, mas
   if (stopped) return payment ? sub([asked!, payment, `Then: ${SEE}.`]) : `${head}: ${SEE}.`;
   if (x.error === "blocked_host") return `${head} was not sent: the site's robots.txt asks general clients to stay off ${quoted(mask(pathOf(x.url)), "code")}.`;
   if (x.status === null) return `${head} got no answer: ${NO_ANSWER[x.error ?? ""] ?? "the connection failed"}.`;
-  if (x.paid) return sub([asked!, payment ?? "Not paid.", `Then answered ${answered(x, earlier, true, mask)}.`]);
+  if (x.paid) return sub([asked!, payment ?? "Not paid.", ...(passedOver(x) ? [passedOver(x)!] : []), `Then answered ${answered(x, earlier, true, mask)}.`]);
   if (x.status === 402 && (x.offers.length || x.asked.length)) {
     // Terms and a reason said once: where the run stopped, or at the first request that met them.
     const key = unpaidTerms(x);
@@ -607,6 +607,13 @@ export function whyClause(why: StopWhy, x: Exchange): string | null {
 
 /** A call at no charge the run did not sign because the seller had answered one with 402 earlier in the run. */
 const freeRefused = (x: Exchange) => (x.declined as { freeRefused?: boolean } | null)?.freeRefused === true;
+
+/** For a run that took a call at no charge, why it did not try the paid offers: said beside the payment of nothing. */
+export function passedOver(x: Exchange): string | null {
+  if (!x.paid || x.paid.units !== "0" || !x.declined) return null;
+  const why = whyClause(x.declined.kind, { ...x, paid: null });
+  return why ? `The paid offers were not tried: ${why}.` : null;
+}
 
 /** Why the desk says the run did not pay a 402, once. */
 export function unpaidText(x: Exchange): string | null {

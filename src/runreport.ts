@@ -8,7 +8,7 @@ import { exchangesOf } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import { exchangesOf as exchangesOfV1 } from "./runreport/v1/exchanges.ts";
 import { agentText, maskerOf, quoted, renderV1 } from "./runreport/v1/render.ts";
-import { offerName, otherWays, renderV2, tried, unpaidText, unpaidWhy, whyClause } from "./runreport/v2/render.ts";
+import { offerName, otherWays, passedOver, renderV2, tried, unpaidText, unpaidWhy, whyClause } from "./runreport/v2/render.ts";
 import { shown as shownV1 } from "./runreport/v1/shown.ts";
 
 /** The renderer version this module writes. What a version writes never changes: a change is a new version. */
@@ -212,7 +212,7 @@ export function fallbackSummary(record: Lines, part: Pick<RunPart, "result" | "s
   const at = stop ? numbered.get(stop.request) : [...numbered.values()].at(-1);
   if (part.result.reached === "yes") {
     const x = numbered.get(part.result.requests.at(-1) ?? -1);
-    if (x?.paid && x.paid.units === "0") return `The call succeeded at no charge: ${call(x)} offered a free call on ${quoted(x.paid.chain)}, the run took it, and it answered ${x.status}.`;
+    if (x?.paid && x.paid.units === "0") return `The call succeeded at no charge: ${call(x)} offered a free call on ${quoted(x.paid.chain)}, the run took it, and it answered ${x.status}.${passedOver(x) ? ` ${passedOver(x)}` : ""}`;
     if (x?.paid) return `The paid call succeeded: ${call(x)} asked ${quoted(x.paid.amount)} on ${quoted(x.paid.chain)}, was paid, and answered ${x.status}.`;
     if (x) return `The run did what the brief asks: ${call(x)} ${answered(x)}.`;
   }

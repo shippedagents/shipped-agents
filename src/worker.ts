@@ -1106,6 +1106,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         skills: set.active,
         // A run's docs are the client's own site; no other product names one.
         ownHosts: terms.product === "run" && terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
+        // A run's brief is a first paid call: an offer it can pay comes before a call at no charge.
+        preferPaid: terms.product === "run",
         // A note written while answering a session's message says so, as the seat's memory does of the message.
         notes: sourceOf(task) === "session" ? labelled(notebook(config.dataDir, `seat-${seat}`, enclave.sealer), SESSION_NOTE) : notebook(config.dataDir, seat ? `seat-${seat}` : `task-${task.id}`, enclave.sealer),
         jobs: agent.shipped.jobs,
