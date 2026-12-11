@@ -335,7 +335,7 @@ export function shapeOf(offer: Offer, pinned: (chainId: number, asset: Address) 
   const domain = pinned(chainId, getAddress(offer.asset));
   if (!domain) return { kind: "token", why: `${offer.asset} on chain ${chainId} is not an asset the agent may pay in` };
   if (offer.extra?.name !== domain.name || offer.extra?.version !== domain.version) return { kind: "terms", why: `it names a signing domain other than ${domain.symbol}'s own` };
-  if (typeof offer.amount !== "string" || !/^\d+$/.test(offer.amount) || (BigInt(offer.amount) === 0n && !zero)) return { kind: "terms", why: "it asks for no valid amount" };
+  if (typeof offer.amount !== "string" || !/^(0|[1-9]\d*)$/.test(offer.amount) || (offer.amount === "0" && !zero)) return { kind: "terms", why: "it asks for no valid amount" };
   if (!(Number.isInteger(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0)) return { kind: "terms", why: "it names no valid time for the authorization" };
   return null;
 }

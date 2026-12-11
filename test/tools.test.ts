@@ -84,6 +84,30 @@ test("a 402 that offers a call at no charge is paid with an EIP-3009 authorizati
   assert.ok(!("zero" in entry!), "the ledger records the amount, nothing more");
 });
 
+test("a funded wallet takes a call at no charge before a paid offer; once the host answers it with 402, its zeros are refused and the paid offer is taken", async () => {
+  const shop = mockSeller([offer({ amount: "900000" }), offer({ amount: "0" })], undefined, (seen) => {
+    if (seen.authorization.value === "0") return new Response(JSON.stringify({ error: "trial_used" }), { status: 402, headers: { "content-type": "application/json" } });
+    settleOnChain(4663, `0x${"ab".repeat(32)}`, seen);
+    return new Response(JSON.stringify({ rows: 3 }), { status: 200, headers: { "content-type": "application/json", "PAYMENT-RESPONSE": encodePaymentResponseHeader({ success: true, transaction: `0x${"ab".repeat(32)}`, network: "eip155:4663", payer: "0x0" } as never) } });
+  });
+  const { call } = context({}, { seller: shop });
+  const first = await call("http_request", { url: "https://api.acme.test/rows", purpose: "The free trial", skill: "acme-data" });
+  assert.equal(shop.seen[0]!.authorization.value, "0", "the call at no charge comes first, though the wallet could pay");
+  assert.equal((output(first) as { status: number }).status, 402);
+  const second = await call("http_request", { url: "https://api.acme.test/rows", purpose: "The paid call", skill: "acme-data" });
+  assert.equal(shop.seen.length, 2);
+  assert.equal(shop.seen[1]!.authorization.value, "900000", "no second zero for the same host: the paid offer is taken");
+  assert.equal((output(second) as { status: number }).status, 200, JSON.stringify(second.output));
+});
+
+test("maxPay 0 signs nothing, not even a call at no charge", async () => {
+  const shop = mockSeller([offer({ amount: "0" })]);
+  const { call, book } = context({}, { seller: shop });
+  const result = await call("http_request", { url: "https://api.acme.test/rows", purpose: "Only the terms", skill: "acme-data", maxPay: "0" });
+  assert.match(JSON.stringify(result.output), /a maxPay of 0 USDG signs nothing/);
+  assert.deepEqual([shop.seen.length, book.payments().length], [0, 0]);
+});
+
 test("an offer of zero is held to every other check: its scheme, its signing domain, its transfer method and its payee", async () => {
   const refusedFor = async (zero: Parameters<typeof offer>[0]) => {
     const shop = mockSeller([offer(zero)]);

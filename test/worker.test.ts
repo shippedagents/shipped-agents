@@ -1426,6 +1426,25 @@ test("a job settled at its default split returns the bond as float and books non
   assert.deepEqual(payoutOf(deed(0, 2), 1_000_000n), { credit: 0n, bondBack: 0n, revenue: 0n, reviewerFee: 0n, registryFee: 0n, bondFee: 0n });
 });
 
+test("a run with no saved conversation does not start again after it spent, and does after a call at no charge alone", async () => {
+  const started = async (amount: bigint) => {
+    const w = await world();
+    const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
+    const policy = policyOf(config.caps, [], { bond: bondRule(config) });
+    const agent = agentIn(w, "1");
+    const id = taskIn(w, "1");
+    const client = getAddress(w.store.tasks.get(id)!.client);
+    w.books(agent.id).authorize(policy, agent.account.address, { kind: "payment", agentId: "1", scope: `task:${id}`, client, mark: "earned", product: null, skill: null, purpose: "data", chainId: 4663, asset: USDG, amount, to: seller, ...(amount === 0n ? { zero: true } : {}) });
+    let called = 0;
+    await workerIn(w, { run: async () => (called++, { text: "", stop: "aborted", refusal: null }) }).worker.tick();
+    return { called, error: w.store.tasks.get(id)!.error };
+  };
+  const spent = await started(1_000_000n);
+  assert.equal(spent.called, 0);
+  assert.match(spent.error ?? "", /stopped after it had spent, and there is no saved conversation/);
+  assert.ok((await started(0n)).called > 0, "a call at no charge spent nothing: the run starts from its brief");
+});
+
 test("a restart between turns resumes the conversation, and the usage of every turn is metered", async () => {
   const w = await world();
   agentIn(w, "1");

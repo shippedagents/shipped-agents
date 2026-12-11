@@ -28,7 +28,7 @@ test("an offer of zero is signed only where the caller takes one: a run's call t
   assert.equal(shapeOf(zero, pinned, { zero: true }), null);
   assert.deepEqual(shapeOf(zero, pinned), { kind: "terms", why: "it asks for no valid amount" });
   assert.equal(shapeProblem(zero, pinned), "it asks for no valid amount", "the card purchase's check");
-  assert.equal(shapeOf({ ...zero, amount: "-0" }, pinned, { zero: true })?.why, "it asks for no valid amount");
+  for (const amount of ["-0", "00", "007", "1.0", ""]) assert.equal(shapeOf({ ...zero, amount }, pinned, { zero: true })?.why, "it asks for no valid amount", amount);
   assert.equal(shapeOf({ ...zero, scheme: "upto" }, pinned, { zero: true })?.kind, "scheme");
 });
 

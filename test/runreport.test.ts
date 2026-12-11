@@ -511,10 +511,13 @@ test("a call at no charge the run took is said as one: in the summary, and besid
     }),
   ];
   const reached = { ...part({ result: { reached: "yes", requests: [1] }, findings: [], stops: [] }), ...V2 };
-  assert.equal(fallbackSummary(free, reached), "The paid call succeeded: `GET /v1/try` offered a call at no charge on Base, the run took it, and it answered 200.");
+  assert.equal(fallbackSummary(free, reached), "The call succeeded at no charge: `GET /v1/try` offered a free call on Base, the run took it, and it answered 200.");
   const line = entryOf(renderRun(free, [], reached).body, 1);
-  assert.match(line, /Answered 402, asking 0 USDC on Base by the exact scheme\. The 402 also offered 0\.01 USDC on Base, and a call at no charge \(0 USDC on Polygon\)\./);
-  assert.doesNotMatch(line, /did not take|signs no payment/);
+  assert.match(line, /Answered 402, asking 0 USDC on Base by the exact scheme\. The 402 also offered 0\.01 USDC on Base, and a call at no charge \(0 USDC on Polygon\), which this run did not take\./);
+  assert.doesNotMatch(line, /signs no payment/);
+  // Paid in full beside a call at no charge on another network: that one is still the one not taken.
+  const paidBeside = [...request("https://api.acme.example/v1/try", true, { request: 1, status: 200, contentType: "application/json", body: "{}", truncated: false, refused: null, asked: [], paid: { amount: "0.01 USDC", chain: "Base", to: PAYEE, mark: "commissioned", status: "settled", tx: null, detail: "", scheme: "exact", asset: offer({}).asset, units: "10000", reason: null }, offers: [offer({ amount: "0.01 USDC", units: "10000" }), offer({ amount: "0 USDC", units: "0", network: "eip155:137", chain: "Polygon" })] })];
+  assert.match(entryOf(renderRun(paidBeside, [], reached).body, 1), /a call at no charge \(0 USDC on Polygon\), which this run did not take\./);
 });
 
 test("the requests held only in part are named for the client's checks", () => {

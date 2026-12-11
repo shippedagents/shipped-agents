@@ -316,6 +316,7 @@ test("a 402 the card wallet may not pay is refused and nothing is signed", async
     ["more than the face value", (units) => [baseOffer({ amount: String(Number(units) + 500_000), payTo: LASO_PAY_TO })], /asks for 10.5 for a \$10 card, and Laso Finance's price is 10/],
     ["another payee", (units) => [baseOffer({ amount: units, payTo: "0x00000000000000000000000000000000000000e7" })], /Laso Finance's payee is/],
     ["Permit2", (units) => [baseOffer({ amount: units, payTo: LASO_PAY_TO, extra: { name: "USD Coin", version: "2", assetTransferMethod: "permit2" } })], /permit2 transfer/],
+    ["a call at no charge", () => [baseOffer({ amount: "0", payTo: LASO_PAY_TO })], /asks for no valid amount/],
   ];
   for (const [name, accepts, why] of cases) {
     const laso = mockLaso({ accepts });
