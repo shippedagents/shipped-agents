@@ -352,8 +352,8 @@ export function createClient(options: ClientOptions = {}) {
    * published ones, as a renewal holds them. Terms quoted before they carried caps ran under the desk's.
    *
    * The latest month: a renewal of an active seat starts where that month ends, on the chain; one from grace starts
-   * when it is recorded, and the month it renews ended less than one seat month ago. An earlier month of the seat, whose
-   * caps may have been higher, is neither.
+   * when it is recorded, and the month it renews ended within the grace the desk publishes, after which a seat takes
+   * no renewal. An earlier month of the seat, whose caps may have been higher, is neither.
    */
   async function signedCaps(agentId: string, view: QuoteView, signer: Address, f: Facts): Promise<SeatCapsView> {
     const renews = view.terms.renews;
@@ -364,8 +364,9 @@ export function createClient(options: ClientOptions = {}) {
     });
     if (month.client.toLowerCase() !== signer.toLowerCase() || month.agentId !== BigInt(agentId)) throw new CheckFailed("caps", `The renewal quote renews engagement ${renews}, which is not this wallet's month with agent ${agentId}. Nothing was signed.`);
     const start = /^\d{1,20}$/.test(String(view.typedData.message.start)) ? BigInt(String(view.typedData.message.start)) : null;
-    const seatMonth = BigInt((view.terms.seatDays ?? 30) * 86_400);
-    const latest = start === null ? false : start === 0n ? month.end > BigInt(now()) - seatMonth : month.end === start;
+    // From grace, the window is the grace the desk publishes in /v1/config, never what the quote being judged says.
+    const grace = BigInt(f.config.seats.grace);
+    const latest = start === null ? false : start === 0n ? month.end > BigInt(now()) - grace : month.end === start;
     if (!latest) throw new CheckFailed("caps", `The renewal quote renews engagement ${renews}, which is not this seat's latest month. Nothing was signed.`);
     const document = (await api.send("GET", `/v1/terms/${month.termsHash}`)).text;
     if (keccak256(stringToBytes(document)) !== month.termsHash) throw new CheckFailed("caps", `The terms the desk serves for engagement ${renews} do not hash to the ones on the chain. Nothing was signed.`);

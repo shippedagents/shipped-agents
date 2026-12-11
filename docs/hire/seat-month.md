@@ -71,10 +71,10 @@ A renewal keeps the seat's own caps unless its request names new ones, and only 
 proof of the wallet that holds the seat: the caps say what you budget, and a quote's answer goes to whoever asked. The
 CLI, the web app and the library send the proof, and check that the renewal's caps are the ones you named or, where
 you named none, the ones you signed for the seat's latest month. They read that month's engagement on chain: a renewal
-of an active seat must start where it ends, and one from grace must renew a month that ended less than a month ago. The
-terms and private part the desk serves for it must hash to what the engagement carries. A renewal cannot raise a cap
-you did not ask to raise, whatever the seat's status says. Asked for without the proof, a renewal quote carries
-the caps its request names, or the desk's, and says so in `notices`.
+of an active seat must start where it ends, and one from grace must renew a month that ended within the grace the desk
+publishes in `/v1/config`. The terms and private part the desk serves for it must hash to what the engagement carries.
+A renewal cannot raise a cap you did not ask to raise, whatever the seat's status says. Asked for without the proof, a
+renewal quote carries the caps its request names, or the desk's, and says so in `notices`.
 
 `seat status` shows `caps`, the caps the seat's month runs under and your wallet's cap across seats, and its `usage`
 against them, with `allSeats` beside them when you set a cap across your seats. The usage statement adds `allSeats`

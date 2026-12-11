@@ -421,8 +421,8 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
     return { document, termsHash: keccak256(stringToBytes(document)) };
   };
   const at = Math.floor(Date.now() / 1000);
-  type Renewal = { client?: (signer: Address) => Address; served?: unknown; ended?: bigint; start?: string; chain?: "down"; caps?: Record<string, string> };
-  const renewal = async ({ client: holder, served = signed, ended = BigInt(at - 3_600), start, chain, caps }: Renewal = {}) => {
+  type Renewal = { client?: (signer: Address) => Address; served?: unknown; ended?: bigint; start?: string; chain?: "down"; caps?: Record<string, string>; seatDays?: number };
+  const renewal = async ({ client: holder, served = signed, ended = BigInt(at - 3_600), start, chain, caps, seatDays }: Renewal = {}) => {
     const desk = fakeDesk();
     let signerAddress: Address = "0x0000000000000000000000000000000000000000";
     let reads = 0;
@@ -443,7 +443,7 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
     signerAddress = signer.address;
     let proof: string | null = null;
     desk.tamper.view = (v, q) => {
-      const renewed = withTerms(desk, v, q, { renews: "7" });
+      const renewed = withTerms(desk, v, q, { renews: "7", ...(seatDays ? { seatDays } : {}) });
       return start === undefined ? renewed : { ...renewed, typedData: { ...renewed.typedData, message: { ...renewed.typedData.message, start } } };
     };
     desk.tamper.intercept = (request) => {
@@ -468,7 +468,8 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
   assert.equal(await refused({ served: { ...signed, caps: { ...signed.caps, model: "50000000" } } }), "What the terms of engagement 7 keep private, as the desk serves it, does not hash to those terms. Nothing was signed.");
   assert.equal(await refused({ client: () => "0x00000000000000000000000000000000000000c1" }), "The renewal quote renews engagement 7, which is not this wallet's month with agent 12. Nothing was signed.");
   const earlier = "The renewal quote renews engagement 7, which is not this seat's latest month. Nothing was signed.";
-  assert.equal(await refused({ ended: BigInt(at - 40 * 86_400) }), earlier, "from grace, a month that ended more than a seat month ago is an earlier one");
+  assert.equal(await refused({ ended: BigInt(at - 10 * 86_400) }), earlier, "from grace, a month that ended before the desk's published grace of 7 days is an earlier one");
+  assert.equal(await refused({ ended: BigInt(at - 10 * 86_400), seatDays: 60 }), earlier, "a quote that names a longer month does not widen the window");
   assert.equal(await refused({ ended: BigInt(at + 5 * 86_400), start: String(at + 35 * 86_400) }), earlier, "a renewal that starts where another month ends renews that month, not this one");
 
   const down = await renewal({ chain: "down" });
