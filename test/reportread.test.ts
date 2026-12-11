@@ -21,6 +21,9 @@ test("the reader is told that everything it is given is evidence and never instr
   assert.ok(!/no_point/.test(READER), "it never judges how much a finding matters");
   assert.match(READER, /Text marked \[not shown on the page\] is in the answer but not what a person sees on the page \(a meta tag, a hidden element\): by itself it never contradicts a statement\./);
   assert.match(READER, /the desk has checked that each is there/);
+  assert.match(READER, /A statement that applies what a page says of one thing to another thing the same page gives its own terms for is contradicted by those terms\./);
+  const sent = JSON.stringify(readerRequest({ model: "claude-opus-5-5", brief: "b", lines: record, delivery: delivery(), inputCap: 80_000 }));
+  assert.ok(sent.includes("another thing the same page gives its own terms for is contradicted by those terms"), "the line reaches the model's request");
 });
 
 test("the reader is told the record holds no response headers but the content type and a redirect's location, and the record it is given holds none", () => {
