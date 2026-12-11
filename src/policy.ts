@@ -1,6 +1,7 @@
 import { getAddress, isAddress, zeroAddress, type Address } from "viem";
 import { DEEDS, USDG } from "@shippedcalls/sdk";
 import { assetOf, chainRegistry, specOf, type Registry } from "./chains.ts";
+import type { Config } from "./config.ts";
 
 /** Native ETH is written as the zero address. */
 export const NATIVE: Address = zeroAddress;
@@ -59,6 +60,14 @@ export interface BondRule {
 
 /** The bond rule of a desk that quotes jobs up to `jobMax` and bonds `workerBondBps` of each price, as a quote does. */
 export const bondRule = ({ chainId, prices, workerBondBps, bondDay = null }: { chainId: number; prices: { jobMax: bigint }; workerBondBps: number; bondDay?: bigint | null }): BondRule => ({ chainId, asset: USDG, to: DEEDS, most: (prices.jobMax * BigInt(workerBondBps)) / 10_000n, day: bondDay });
+
+/**
+ * A desk's spending policy, built from its config as the desk builds it: the asset rules and blocked payees, the bond
+ * rule, and the dollar stablecoins its chain registry and `SA_DOLLAR_ASSETS` count, which seat allowances and the dollar
+ * total are measured in.
+ */
+export const deskPolicy = (config: Pick<Config, "caps" | "blocked" | "chainId" | "prices" | "workerBondBps" | "bondDay" | "env">, registry?: Registry): Policy =>
+  policyOf(config.caps, config.blocked ?? [], { bond: bondRule(config), ...(registry ? { registry } : {}), ...capSettings(config.env) });
 
 /** A day of bonds: as set, or else the day cap of the bond's asset or one largest bond, whichever is more. */
 export const dayOfBonds = (most: bigint, perDay: bigint, set: bigint | null = null) => set ?? (perDay > most ? perDay : most);
