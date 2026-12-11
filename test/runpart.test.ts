@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Hash } from "viem";
-import { outsideRecord, recorded, runReportOf, type LedgerPayment, type RunDelivery } from "../src/runpart.ts";
+import { markedAsGuess, outsideRecord, recorded, runReportOf, type LedgerPayment, type RunDelivery } from "../src/runpart.ts";
 import { checkRun, type RunPart } from "../src/runreport.ts";
 import { envelope, js, NAMED, OTHER, PAYEE, record, request, TOKEN, TX, USDC } from "./runreport.fixture.ts";
 
@@ -12,6 +12,15 @@ const PAID_CALL = (record.find((s) => s.type === "tool_result" && (s.output as {
 const delivery = (run: Partial<RunDelivery> = {}): { summary: string; run: RunDelivery } => ({ summary: "The block endpoint answered once paid; its session_id is sess_4f9a2c1d8e7b6a50.", run: { result: { reached: "no", requests: [] }, stops: [{ request: 6 }, { request: 12, finding: 1 }], findings: [js, envelope], ...run } });
 const build = (payments: LedgerPayment[], over: Partial<Parameters<typeof runReportOf>[0]> = {}) =>
   runReportOf({ lines: record, delivery: delivery(), payments, sentBack: false, unbacked: false, timeUp: false, amountOf: () => "1 USDC", chainOf: () => "Base", ...over });
+
+test("a finding its own words mark as a guess is recorded as one, whatever its guess field said", () => {
+  const guessed = { title: "Guess: the live ETH price may be the docs' sample value, not a real reading.", text: "The paid answer from GET /v1/price?symbol=ETH gave \"usd\":\"3141.59\". This is the same figure the API page uses in its example answer. Only the \"at\" timestamp was different. This is a guess: the endpoint may be returning a fixed sample price instead of the latest market price. If so, paying customers get data with no value. The team should check that the endpoint serves live prices.", requests: [1], support: [], detour: false, guess: false };
+  const plain = { ...guessed, title: "The paid ETH price equals the API page's sample", text: "The paid answer gave the API page's sample figure." };
+  const part = build([], { delivery: delivery({ stops: [], findings: [guessed, plain] }) });
+  assert.deepEqual(part.run.findings.map((f) => f.guess), [true, false]);
+  assert.equal(markedAsGuess({ title: 'The page says "a guess"', text: "It says `a guess` in code." }), false, "words in quotes or code are someone else's");
+  assert.equal(markedAsGuess({ title: "The price is fixed", text: "This is not a guess." }), false);
+});
 
 test("a finding given for a stop the run made for its own reason stays a finding, and the stop keeps the desk's reason", () => {
   const own = build([], { delivery: delivery({ stops: [{ request: 6, finding: 1 }], findings: [envelope] }) });

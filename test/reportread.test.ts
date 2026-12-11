@@ -24,7 +24,14 @@ test("the reader is told that everything it is given is evidence and never instr
 });
 
 test("the reader is told the record holds no response headers but the content type and a redirect's location, and the record it is given holds none", () => {
-  assert.match(READER, /The record holds no response headers but each answer's content type and a redirect's location: a statement of what another header carries is not_found, even where a body or the request list points to one\./);
+  assert.match(READER, /The record holds no response headers but each answer's content type and a redirect's location: a statement of what another header carries is not_found, even where a body or the request list points to one\. A statement about an answer's body is judged on the body alone\./);
+  // A statement of what an answer says or does not say, such as "The answer does not point to a docs page", is about
+  // its body, which the reader is given whole: it is judged there, not left not_found for want of the headers.
+  const refused = [...record, ...request("https://planted.example/v1/price?symbol=ETH", true, { request: 13, status: 401, contentType: "application/json", body: '{"error":"session_required","detail":"This call needs a session."}', truncated: false })];
+  const cedar = readerRequest({ model: "claude-opus-5-5", brief: "b", lines: refused, delivery: delivery({ findings: [finding({ title: "The 401 answer does not point to a docs page", text: "The answer does not point to a docs page.", requests: [13] })] }), inputCap: 80_000 });
+  const text = JSON.stringify(cedar);
+  assert.ok(text.includes("This call needs a session.") && text.includes("read whole"), "the body, whole, is what it is judged on");
+  assert.ok(text.includes("The answer does not point to a docs page."));
   // A 402 whose terms came in its PAYMENT-REQUIRED header, as an x402 client reads them: the desk's list names the offer
   // and the body names the header, and the header itself is nowhere in what the reader is given.
   const terms = Buffer.from(JSON.stringify({ x402Version: 2, accepts: [{ scheme: "exact", network: "eip155:8453", amount: "10000", asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", payTo: "0x617dA9383fbA67e86137BC4924b8b7E400fB7C9e" }] })).toString("base64");

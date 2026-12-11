@@ -11,7 +11,7 @@ import { assetOf, chainName, chainRegistry, domainOf, specOf } from "./chains.ts
 import type { Config } from "./config.ts";
 import { numbered, type Declined, type Offered } from "./exchanges.ts";
 import { LISTED, READING_RULES, sendBack, withhold, type Problem } from "./runcheck.ts";
-import { outsideRecord, type RunDelivery } from "./runpart.ts";
+import { outsideRecord, withGuessMark, type RunDelivery } from "./runpart.ts";
 import type { Finding, RunPart } from "./runreport.ts";
 
 /** How a report's reading went, as its run part keeps it; null when nothing was held to the record. */
@@ -996,7 +996,7 @@ function runDeliver(ctx: ToolContext, take: (delivery: Delivery, checked: Delive
     requests: z.array(request).describe("The one to six requests it rests on"),
     support: z.array(z.object({ request, text: z.string() })).describe("Up to four passages it rests on, each 300 characters at most, copied word for word from those requests"),
     detour: z.boolean().describe("True when it made the run go around something"),
-    guess: z.boolean().describe("True when the point is a guess; then it says so once, by opening its title with \"Guess:\" or in one sentence of its text, and states what the record shows as fact"),
+    guess: z.boolean().describe("True when this finding is a guess; say so once in its title or text"),
   });
   return tool({
     name: "deliver",
@@ -1027,7 +1027,8 @@ function runDeliver(ctx: ToolContext, take: (delivery: Delivery, checked: Delive
       const problems: string[] = [];
       if (extra.length) problems.push(`A run's deliver takes ${RUN_FIELDS.join(", ")} and nothing else; ${extra.map((k) => `"${k}"`).join(", ")} ${extra.length === 1 ? "is" : "are"} not among them: the desk writes the requests, the payments and where the run stopped from the record.`);
       problems.push(...overBounds({ summary, result, stops, findings }));
-      const run = { result, stops, findings };
+      // A finding its own words mark as a guess is taken as one, whatever its guess field says.
+      const run = { result, stops, findings: findings.map(withGuessMark) };
       if (held) problems.push(...outsideRecord(run, held));
       if (problems.length && !late) throw new ToolError(extra.length ? "bad_input" : "outside_record", `The report cannot be taken as it is. Fix each and call deliver again: ${problems.join(" ")}`, { problems });
       const taken: { summary: string; run: RunDelivery } = late && problems.length ? salvaged({ summary, ...run }, held, rest) : { summary, run };

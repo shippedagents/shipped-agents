@@ -90,6 +90,15 @@ test("G1 and G2: a guess said as one, and only a guess marked as one", () => {
   assert.deepEqual(one({ guess: true }), ["G2"]);
 });
 
+test("G1 and G2: a finding's own words mark it as a guess, whatever its guess field says", () => {
+  const guessRules = (f: Partial<Finding>) => one(f).filter((r) => r === "G1" || r === "G2");
+  // A delivery whose guess field is false under a "Guess:" title and a text that says it is a guess: kept.
+  assert.deepEqual(guessRules({ guess: false, title: "Guess: the live ETH price may be the docs' sample value, not a real reading.", text: "The paid answer from GET /v1/price?symbol=ETH gave \"usd\":\"3141.59\". This is the same figure the API page uses in its example answer. Only the \"at\" timestamp was different. This is a guess: the endpoint may be returning a fixed sample price instead of the latest market price. If so, paying customers get data with no value. The team should check that the endpoint serves live prices." }), []);
+  assert.deepEqual(guessRules({ guess: false, text: "This is a guess: the Overview page's base URL https://api.acme.example serves every route." }), [], "a sentence of the text that says it is a guess");
+  assert.deepEqual(guessRules({ guess: false, text: "The Overview page probably gives the base URL https://api.acme.example for every route." }), ["G1"], "a hedge and no mark in the words or the field");
+  assert.deepEqual(guessRules({ guess: false, text: "This is not a guess: the Overview page probably gives the base URL https://api.acme.example." }), ["G1"], "saying it is not a guess marks nothing");
+});
+
 test("G1 and G2: a guess marked once, in its title by opening with it or by a word that hedges, or in a sentence of its text", () => {
   const guessed = (title: string) => one({ guess: true, title, text: "This is a guess. The price the paid call returned equals the example on the Overview page, so it may never change." });
   for (const title of [
@@ -295,7 +304,7 @@ test("8: the rules and the report read a stop's time the same way", () => {
 
 test("9: a guess not marked as one is asked to be marked or left out, never to lose its hedge", () => {
   const [g] = holdToRecord(report({ findings: [finding({ text: "The Overview page probably gives the only base URL https://api.acme.example." })] }), record);
-  assert.equal(g!.text, 'Finding 1 hedges ("probably") and is not marked as a guess. Mark it as a guess once, by opening its title with "Guess:" or in one sentence of its text, or leave it out.');
+  assert.equal(g!.text, 'Finding 1 hedges ("probably") and is not marked as a guess. Mark it as a guess once, by opening its title with "Guess:" or in one sentence of its text, and set its guess field to true; or leave it out.');
 });
 
 test("a gap in the product's pages and a hedge the product itself makes are not the run's guess", () => {
