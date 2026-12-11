@@ -104,9 +104,11 @@ test("a session's message is held to the seat's allowances, and a key makes a re
   assert.equal((await call(`/v1/seats/${agentId}/messages`, token, { method: "POST", body: { text: "Check the partner inbox." } })).status, 202, "without a key, each send is its own message");
   assert.equal((await call(`/v1/seats/${agentId}/messages`, token, { method: "POST", body: { text: "x", key: "short" } })).status, 400);
 
+  const queued = String((await call(`/v1/seats/${agentId}/messages`, token, { method: "POST", body: { text: "Then summarise what you found." } })).body!.taskId);
   d.runUsage.record(String(first.body!.taskId), agentId, 1, { model: "claude-opus-5-5", input: 1000, output: 100, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos: 1_100_000_000 });
   const capped = await call(`/v1/seats/${agentId}/messages`, token, { method: "POST", body: { text: "And once more." } });
   assert.deepEqual([capped.status, capped.body?.error], [409, "usage_cap"], "the allowance holds as it does for a signed message");
+  assert.match(d.seats.hold(d.store.tasks.get(queued)!)!, /^This seat reached its model usage allowance for the month: .* The message did not run, and nothing was charged for it\.$/, "and a message queued before the cap was reached is held to it as it starts");
 });
 
 test("opening a session takes the wallet's own signature over its lines, within five minutes, once, for 1 to 8 hours, and a wallet with a seat", async () => {

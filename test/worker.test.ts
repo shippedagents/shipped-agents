@@ -185,7 +185,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; seatAllowance?: Parameters<typeof createWorker>[0]["seatAllowance"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; seatAllowance?: Parameters<typeof createWorker>[0]["seatAllowance"]; seatHold?: Parameters<typeof createWorker>[0]["seatHold"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -207,6 +207,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     cards: extra.cards,
     seatGate: extra.seatGate ?? (() => ({ left: () => 0n, stop: () => null, release: () => {} })),
     seatAllowance: extra.seatAllowance ?? (() => ({ left: 0n, why: null })),
+    ...(extra.seatHold ? { seatHold: extra.seatHold } : {}),
     gas: extra.gas,
     ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
     ...(extra.reportReadings === undefined ? {} : { reportReadings: extra.reportReadings }),
@@ -2577,4 +2578,21 @@ test("a seat message is held to its seat's caps as it starts: refused at a cap w
   assert.equal(w.store.tasks.get(waiting)!.state, "delivered");
   assert.equal(runs[0]!.limits?.stop, stop, "the run is told to wrap up once its room is used");
   assert.equal(released, 1, "the room goes back when the run ends");
+});
+
+test("a seat message held back as it starts fails with the reason, and its model never runs", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const id = seatIn(w, "7")("Draft replies to the newest partner threads.");
+  const runs: Run[] = [];
+  const driver: Driver = {
+    async run(run) {
+      runs.push(run);
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  const why = "The session this message was sent on ended before it started, so it did not run. Nothing was charged for it. Send it again on a new session, or signed.";
+  await workerIn(w, driver, { seatHold: () => why }).worker.tick();
+  assert.deepEqual([w.store.tasks.get(id)!.state, w.store.tasks.get(id)!.error, runs.length], ["failed", why, 0]);
 });

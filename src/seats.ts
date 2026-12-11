@@ -721,10 +721,16 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     routes,
     sessionRoutes,
     allowance,
-    /** Why a seat message must not start: one a session sent, whose session has ended or run its hours. */
+    /**
+     * Why a queued seat message must not start: one a session sent whose session has ended or run its hours, or any
+     * whose seat reached a cap for the month after it was sent, in that cap's own words.
+     */
     hold(task: TaskRow): string | null {
-      if (!task.quote_id.startsWith(SESSION_KEY)) return null;
-      return clients.live(task.quote_id.slice(SESSION_KEY.length).split(":")[0]!) ? null : SESSION_STOPPED;
+      if (task.quote_id.startsWith(SESSION_KEY) && !clients.live(task.quote_id.slice(SESSION_KEY.length).split(":")[0]!)) return SESSION_STOPPED;
+      const h = holdings.live(task.agent_id);
+      const period = h ? holdings.covering(h, now()) : null;
+      const caps = h && period ? usage.caps(h, period) : null;
+      return caps?.reached ? `${caps.warnings[0] ?? "This seat reached its allowance for the month."} The message did not run, and nothing was charged for it.` : null;
     },
     statement,
     reader,
