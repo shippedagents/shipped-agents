@@ -349,3 +349,15 @@ test("a desk that passes a client's signatures on to another desk gets none that
   assert.match(await detail(await h.post(`/v1/seats/${agentId}/secrets/list`, await old(`Shipped Agents seat ${agentId}\n${at}\n${contentHash.listSecrets()}`), {}, ip)), /second line, "Desk <the desk's public address>"\. If your client signs without it, update it\./);
   assert.match(await detail(await h.post("/v1/catalog/submissions", { product, bundle, ...(await old(`Shipped Agents catalog ${id}\n${at}\n${contentHash.submitProduct(product, bundle)}`)) }, {}, ip)), /If your client signs without it, update it\./);
 });
+
+test("a renewal through the library carries the caps the wallet signed for the month it renews, read from the chain and the desk", async () => {
+  const agentId = await h.addAgent("seat");
+  const buyer = await h.client(10_000_000n);
+  const client = clientFor(buyer);
+  const { task } = await client.takeSeat({ product: "seat", client: buyer.address, brief: "Answer our partner inbox and keep notes on every thread.", caps: { model: "2", spend: "1.5" }, agent: agentId }, { maxPrice: "3" });
+  await client.waitFor(task.id, { until: (t) => t.state === "working", interval: 20 });
+  const h0 = h.store.seats.live(agentId)!;
+  await h.travel(h0.ends_at - Math.floor(Date.now() / 1000) - 6 * 86_400);
+  const { hire } = await client.takeSeat({ product: "seat", client: buyer.address, brief: "Answer our partner inbox and keep notes on every thread.", agentId }, { maxPrice: "10" });
+  assert.deepEqual(hire.quote.private?.caps, { model: "2000000", spend: "1500000", allSeats: null }, "the caps it signed for the month before, checked against that month and signed again");
+});

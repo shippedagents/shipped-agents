@@ -893,6 +893,16 @@ test("a client's own caps hold its seat as the desk's do: a warning at 80% of th
 test("a cap across a wallet's seats holds every one of them: it warns, refuses new work on each, holds purchases to what is left, and a top-up on one raises it", async () => {
   const client = await d.client(20_000_000n);
   const a = await buy(client, { caps: { allSeats: "3" } });
+  assert.equal(d.usage.walletCap(client.address), 3_000_000n);
+  const parsed: string[] = [];
+  const get = d.store.quotes.get;
+  d.store.quotes.get = (id) => (parsed.push(id), get(id));
+  try {
+    assert.equal(d.usage.walletCap(client.address), 3_000_000n);
+    assert.deepEqual(parsed, [], "read again before another month, the cap parses no terms");
+  } finally {
+    d.store.quotes.get = get;
+  }
   const b = await buy(client, { caps: { allSeats: "2" } });
   const other = await buy(undefined, { caps: { allSeats: "1" } });
   assert.equal(d.usage.walletCap(client.address), 2_000_000n, "the wallet's cap is the one it signed last");

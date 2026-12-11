@@ -216,17 +216,29 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     return most;
   }
 
+  /** Each wallet's cap across its seats as last read, with the latest seat month it was read through. */
+  const walletCaps = new Map<string, { through: string; cap: bigint | null }>();
   /**
    * The cap a wallet set across its seats: the one in the latest seat month it paid for whose terms carry one, kept
    * until it signs another, whichever seat carried it and whatever state that seat is in now. Null when it set none.
    */
   function walletCap(client: string): bigint | null {
-    const rows = db.prepare("select p.task_id from seat_periods p join seat_holdings h on h.id = p.holding_id where h.client = ? order by p.created_at desc, p.rowid desc").all(client.toLowerCase()) as { task_id: string }[];
+    const wallet = client.toLowerCase();
+    // Seat months are only ever added and their terms never change, so an answer holds until the wallet's next month.
+    const last = db.prepare("select p.rowid as n, p.task_id from seat_periods p join seat_holdings h on h.id = p.holding_id where h.client = ? order by p.rowid desc limit 1").get(wallet) as { n: number; task_id: string } | undefined;
+    const through = last ? `${last.n}:${last.task_id}` : "";
+    const kept = walletCaps.get(wallet);
+    if (kept && kept.through === through) return kept.cap;
+    const rows = db.prepare("select p.task_id from seat_periods p join seat_holdings h on h.id = p.holding_id where h.client = ? order by p.created_at desc, p.rowid desc").all(wallet) as { task_id: string }[];
+    let cap: bigint | null = null;
     for (const { task_id } of rows) {
       const own = termsCaps({ task_id } as PeriodRow)?.allSeats;
-      if (own) return BigInt(own);
+      if (!own) continue;
+      cap = BigInt(own);
+      break;
     }
-    return null;
+    walletCaps.set(wallet, { through, cap });
+    return cap;
   }
 
   /** The seats a wallet holds that are active now, each with the month covering `at`. */

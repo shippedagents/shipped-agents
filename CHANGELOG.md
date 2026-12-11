@@ -195,6 +195,14 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- A seat renewal's caps are checked, before signing, against the ones the wallet signed for the seat's latest month,
+  unless the request names both caps: the client library, the CLI and the web app read that month's engagement on chain
+  (a renewal of an active seat starts where it ends; one from grace renews a month that ended within the grace the desk publishes),
+  and the terms and private part the desk serves for it must hash to what the engagement carries. The seat's status is
+  no longer what they are held to, and a chain that cannot be read stops the renewal before anything is signed.
+- The client library signs a seat read proof again, once, when the desk answers that a kept one is stale, as it can when
+  the two clocks differ, rather than sending the same proof until it ages out.
+- The desk reads a wallet's cap across its seats again only when the wallet adds a seat month.
 - A failed job's client is told where giving the job up stands, in the task's notice: on its way, sent, then the amount
   Shipped's registry credited once a block no reorganisation can change shows it, read from the job as it settled; or,
   if it has not gone through by the job's deadline, the other ways the money comes back, when, what each returns, and

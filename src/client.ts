@@ -1,5 +1,5 @@
 import { createPublicClient, fallback, getAddress, http as httpTransport, isAddress, keccak256, stringToBytes, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
-import { CallsError, createClient as createShipped, DEEDS, deedsAbi, hashJson, RPC_URLS, rpcEndpoints, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
+import { CallsError, canonical, createClient as createShipped, DEEDS, deedsAbi, hashJson, RPC_URLS, rpcEndpoints, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
 import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { toClientEvmSigner } from "@x402/evm";
@@ -326,7 +326,8 @@ export function createClient(options: ClientOptions = {}) {
   /** A renewal goes with the holder's read proof, so its quote carries the seat's own caps; nothing else needs one. */
   async function quote(request: QuoteInput, signal?: AbortSignal): Promise<QuoteView> {
     const renewal = request.product === "seat" && request.agentId !== undefined && options.wallet !== undefined;
-    return api.post<QuoteView>("/v1/quotes", request, { signal, ...(renewal ? { headers: await seatRead(request.agentId!) } : {}) });
+    if (!renewal) return api.post<QuoteView>("/v1/quotes", request, { signal });
+    return onRead(request.agentId!, (headers) => api.post<QuoteView>("/v1/quotes", request, { signal, headers }));
   }
 
   /** Fetches the terms the quote names, from this desk, and checks the quote against them and the request. */
@@ -336,10 +337,51 @@ export function createClient(options: ClientOptions = {}) {
     const document = (await api.send("GET", `/v1/terms/${view.termsHash}`)).text;
     // A hire still to sign is held to the catalog as listed now; one already signed keeps the versions it signed for.
     const catalog = !signed && view.terms.catalog?.length ? (await api.get<{ products: CatalogEntry[] }>("/v1/catalog")).products : undefined;
-    // A renewal's caps are held to the seat's own as its status gives them to its holder.
-    const current = request.product === "seat" && request.agentId !== undefined && !signed ? ((await seatGet<{ caps?: SeatCapsView | null }>(request.agentId, "")).caps ?? null) : undefined;
+    // A renewal's caps are held to the ones this wallet signed for the month it renews.
+    // A renewal that names both caps of its own is held to those alone.
+    const named = request.product === "seat" && request.caps?.model !== undefined && request.caps?.spend !== undefined;
+    const current = request.product === "seat" && request.agentId !== undefined && !signed && !named ? await signedCaps(request.agentId, view, s.address, f) : undefined;
     const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog, current });
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
+  }
+
+  /**
+   * The caps a renewal carries over, from the month it renews as this wallet signed it: that month's engagement on the
+   * chain, this wallet's with this seat's agent and the seat's latest month, names its terms by hash; the desk serves
+   * the terms and their private part, each checked against that hash, and the caps in it are held to the desk's
+   * published ones, as a renewal holds them. Terms quoted before they carried caps ran under the desk's.
+   *
+   * The latest month: a renewal of an active seat starts where that month ends, on the chain; one from grace starts
+   * when it is recorded, and the month it renews ended within the grace the desk publishes, after which a seat takes
+   * no renewal. An earlier month of the seat, whose caps may have been higher, is neither.
+   */
+  async function signedCaps(agentId: string, view: QuoteView, signer: Address, f: Facts): Promise<SeatCapsView> {
+    const renews = view.terms.renews;
+    if (!renews || !/^\d{1,20}$/.test(renews)) throw new CheckFailed("caps", "The renewal quote names no month it renews, so its caps cannot be checked against yours. Nothing was signed.");
+    const registry = readRegistry(chain(), f.registry);
+    const month = await registry.engagement(BigInt(renews)).catch((error: unknown) => {
+      throw new Unreachable("unreachable", `The chain could not be read for engagement ${renews}, the month this renewal renews, so its caps could not be checked. Nothing was signed. Try again.`, { cause: error });
+    });
+    if (month.client.toLowerCase() !== signer.toLowerCase() || month.agentId !== BigInt(agentId)) throw new CheckFailed("caps", `The renewal quote renews engagement ${renews}, which is not this wallet's month with agent ${agentId}. Nothing was signed.`);
+    const start = /^\d{1,20}$/.test(String(view.typedData.message.start)) ? BigInt(String(view.typedData.message.start)) : null;
+    // From grace, the window is the grace the desk publishes in /v1/config, never what the quote being judged says.
+    const grace = BigInt(f.config.seats.grace);
+    const latest = start === null ? false : start === 0n ? month.end > BigInt(now()) - grace : month.end === start;
+    if (!latest) throw new CheckFailed("caps", `The renewal quote renews engagement ${renews}, which is not this seat's latest month. Nothing was signed.`);
+    const document = (await api.send("GET", `/v1/terms/${month.termsHash}`)).text;
+    if (keccak256(stringToBytes(document)) !== month.termsHash) throw new CheckFailed("caps", `The terms the desk serves for engagement ${renews} do not hash to the ones on the chain. Nothing was signed.`);
+    const published = { model: BigInt(f.config.seats.modelCap), spend: BigInt(f.config.seats.spendCap) };
+    const held = (own: { model: string; spend: string } | null): SeatCapsView => {
+      const cap = (kind: "model" | "spend") => (own && BigInt(own[kind]) < published[kind] ? BigInt(own[kind]) : published[kind]).toString();
+      return { model: cap("model"), spend: cap("spend"), allSeats: null };
+    };
+    const hash = (JSON.parse(document) as { private?: unknown }).private;
+    if (typeof hash !== "string") return held(null);
+    const period = (await seatGet<{ periods: { taskId: string; engagementId: string | null }[] }>(agentId, "")).periods.find((p) => p.engagementId === renews);
+    if (!period) throw new CheckFailed("caps", `The seat lists no month for engagement ${renews}, the one the renewal quote renews. Nothing was signed.`);
+    const part = await api.get<{ caps?: { model: string; spend: string } }>(`/v1/terms/${month.termsHash}/private`, { headers: await readHeaders(period.taskId) });
+    if (keccak256(stringToBytes(canonical(part))) !== hash) throw new CheckFailed("caps", `What the terms of engagement ${renews} keep private, as the desk serves it, does not hash to those terms. Nothing was signed.`);
+    return held(part.caps ?? null);
   }
 
   const priceOf = (view: QuoteView) => BigInt(view.terms.price.amount);
@@ -1003,16 +1045,28 @@ export function createClient(options: ClientOptions = {}) {
 
   /** Read proofs this client signed, by seat and wallet: a proof reads for five minutes, so one is reused for four. */
   const readProofs = new Map<string, { at: number; headers: Record<string, string> }>();
-  async function seatRead(agentId: string): Promise<Record<string, string>> {
+  async function seatRead(agentId: string, { fresh = false }: { fresh?: boolean } = {}): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Seat ${agentId} is read by the wallet that holds it. Create the client with that wallet.`);
     const [s, f] = await Promise.all([wallet(), facts()]);
     const key = `${agent(agentId)}:${s.address}`;
     const kept = readProofs.get(key);
-    if (kept && now() - kept.at < 240) return kept.headers;
+    if (!fresh && kept && now() - kept.at < 240) return kept.headers;
     const at = now();
     const headers = { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), f.publicUrl, at)) };
     readProofs.set(key, { at, headers });
     return headers;
+  }
+  /**
+   * A request on the seat's read proof. A kept proof the desk finds stale, as it can when this machine's clock and the
+   * desk's differ, is signed again once rather than sent again until it ages out here.
+   */
+  async function onRead<T>(agentId: string, send: (headers: Record<string, string>) => Promise<T>): Promise<T> {
+    try {
+      return await send(await seatRead(agentId));
+    } catch (error) {
+      if (!(error instanceof DeskRefusal && error.status === 401 && error.code === "stale")) throw error;
+      return send(await seatRead(agentId, { fresh: true }));
+    }
   }
   /** The read session kept for this seat and wallet, opened with one signature when there is none or it is ending. */
   async function seatSession(agentId: string, store: SessionStore): Promise<{ key: string; session: SeatSession }> {
@@ -1032,7 +1086,7 @@ export function createClient(options: ClientOptions = {}) {
   async function seatGet<T>(agentId: string, path: string): Promise<T> {
     const url = `/v1/seats/${agent(agentId)}${path}`;
     const store = options.seatSessions;
-    if (!store || !options.wallet) return api.get<T>(url, { headers: await seatRead(agentId) });
+    if (!store || !options.wallet) return onRead(agentId, (headers) => api.get<T>(url, { headers }));
     const { key, session } = await seatSession(agentId, store);
     try {
       return await api.get<T>(url, { headers: { [SESSION_HEADER]: session.token } });
@@ -1042,7 +1096,7 @@ export function createClient(options: ClientOptions = {}) {
       return api.get<T>(url, { headers: { [SESSION_HEADER]: (await seatSession(agentId, store)).session.token } });
     }
   }
-  const seatText = async (agentId: string, path: string) => (await api.send("GET", `/v1/seats/${agent(agentId)}${path}`, { headers: await seatRead(agentId) })).text;
+  const seatText = async (agentId: string, path: string) => (await onRead(agentId, (headers) => api.send("GET", `/v1/seats/${agent(agentId)}${path}`, { headers }))).text;
   const page = (q: { before?: string; limit?: number } = {}) => {
     const params = new URLSearchParams(Object.entries(q).flatMap(([k, v]): [string, string][] => (v === undefined ? [] : [[k, String(v)]])));
     return params.size ? `?${params}` : "";
