@@ -38,13 +38,15 @@ Request 18, GET `https://docs.acme.example/private`, was not sent: the site's ro
 
 Request 19, GET `https://gone.acme.example/`, got no answer: the host name did not resolve.
 
-Request 20, GET `https://api.acme.example/20`, answered 400, application/json. **The API Reference pages show their schemas only after JavaScript runs.** The Block number page serves `openapi-skeleton` placeholders where the request and the response belong. *Request 1.*
+Request 20, GET `https://api.acme.example/20`, answered 400, application/json: `{"error":"missing_symbol"}`. **The API Reference pages show their schemas only after JavaScript runs.** The Block number page serves `openapi-skeleton` placeholders where the request and the response belong. *Request 1.*
 
-Request 21, GET `https://api.acme.example/21`, answered 200, application/json. **The answer leaves out the documented error field.** The Overview says every answer is wrapped as `{ "data", "error", "meta" }`; the paid answer has only `data`. *Requests 1 and 5.*
-
-Request 22, GET `https://api.acme.example/22`, answered 404, application/json. The same finding as at request 20 explains it.
+Request 22, GET `https://api.acme.example/22`, answered 404, application/json: `{"error":"not_found"}`. The same finding as at request 20 explains it.
 
 Request 99: the record holds no such request.
+
+## Findings
+
+1. **The answer leaves out the documented error field.** The Overview says every answer is wrapped as `{ "data", "error", "meta" }`; the paid answer has only `data`. *Requests 1 and 5.*
 
 ## Requests, in order
 
@@ -71,11 +73,10 @@ Request 99: the record holds no such request.
 21. GET `https://api.acme.example/21`.
     - Answered 402, asking 0.01 USDC on Base by the exact scheme.
     - Signed a payment of 0.01 USDC to 0x3c1A1E01e790Cd326495631B3b38Bd7068F08d6F by the exact scheme, which Base had not shown collected when the report was made. The seller named transaction 0x7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c.
-    - Then: see “Where the run stopped”.
+    - Then answered 200, application/json: `{"rows":3}`.
 22. GET `https://api.acme.example/22`: see “Where the run stopped”.
 
 <!-- stuck -->
 - The site's robots.txt closes `/private` to general clients.
 - gone.acme.example did not resolve.
 - The API Reference pages show their schemas only after JavaScript runs.
-- The answer leaves out the documented error field.
