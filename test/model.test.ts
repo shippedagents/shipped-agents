@@ -270,6 +270,18 @@ test("a hire that words its asks has the model asked to deliver in its own terms
   assert.match(systemTexts(ended.requests[1]!).join(), /used its 1 model turn\. Call deliver now with the findings so far\. Only deliver is accepted/);
 });
 
+test("a run told to stop, as a seat whose room is used is, is asked to deliver and other calls are refused", async () => {
+  let used = false;
+  const run = setup([
+    { content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" },
+    { content: [use("b", "notes_write", { name: "z", text: "y" })], stop_reason: "tool_use" },
+    { content: [text("Still working.")], stop_reason: "end_turn" },
+  ], { limits: { ...limits({ turns: 40 }), stop: () => (used ? "This message used the room its seat had across your seats." : null) }, now: () => 2_000 });
+  await run.go({ onTurn: () => void (used = true) });
+  assert.match(systemTexts(run.requests[1]!).join(), /This message used the room its seat had across your seats\..*Call deliver now/s);
+  assert.deepEqual(run.ran, ["notes_write:x"]);
+});
+
 test("out of turns with a delivery in reply: the delivery is taken", async () => {
   const run = setup([
     { content: [use("a", "notes_write", { name: "x", text: "y" })], stop_reason: "tool_use" },

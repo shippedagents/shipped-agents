@@ -200,7 +200,7 @@ test("console: due now and what the agent may spend later are two figures from t
   const later = spendLater(job(), config);
   assert.equal(later.month, null);
   assert.deepEqual(later.caps.map((c) => [c.chainId, c.perPayment, c.perTask, c.perDay]), [[4663, 4_000_000n, 15_000_000n, 40_000_000n], [8453, 5_000_000n, 20_000_000n, 50_000_000n]]);
-  assert.deepEqual(spendLater({ ...emptyBuild(), product: "seat" }, config).month, { model: 50_000_000n, spend: 40_000_000n, markupBps: 1000 });
+  assert.deepEqual(spendLater({ ...emptyBuild(), product: "seat" }, config).month, { model: 50_000_000n, spend: 40_000_000n, allSeats: null, markupBps: 1000 });
   assert.deepEqual(capsOf({ caps: [] }), []);
   assert.equal(unitsOf("1.0000001"), null);
   assert.equal(unitsOf(" 3 "), 3_000_000n);
@@ -221,6 +221,27 @@ test("console: the agent chosen goes into the request of any product, never a re
   assert.equal(restoreBuild(JSON.parse(JSON.stringify({ ...ready("seat"), agent: "26705" }))).agent, "26705");
   assert.equal(restoreBuild({ ...ready("seat"), agent: "not an id" }).agent, null);
   assert.equal(sameRequest(requestOf({ ...ready("seat"), agent: "1" } as Build, client), requestOf({ ...ready("seat"), agent: "2" } as Build, client)), false, "another agent asks for a new quote");
+});
+
+test("console: a seat's own caps are checked at the Wallet step, sent only when typed, kept with the build and shown as what the seat may use", () => {
+  const seat = (caps: Partial<Build["caps"]>): Build => ({ ...emptyBuild(), product: "seat", brief, caps: { model: "", spend: "", allSeats: "", ...caps } });
+  assert.deepEqual(problemsOf(seat({}), ctx).wallet, {}, "no caps of its own: the desk's");
+  const wrong = problemsOf(seat({ model: "50.5", spend: "ten", allSeats: "0" }), ctx).wallet;
+  assert.deepEqual(wrong, { capModel: "The desk's cap is 50 USDG. Yours can be that or lower.", capSpend: "Give an amount in USDG, such as 20 or 12.5.", capAllSeats: "Give an amount above 0, or leave it empty for no cap across your seats." });
+  assert.equal(problemsOf(seat({ spend: "40.000001" }), ctx).wallet.capSpend, "The desk's cap is 40 USDG. Yours can be that or lower.");
+  assert.equal(statusOf("wallet", seat({ model: "0" }), problemsOf(seat({ model: "0" }), ctx)), "todo", "a problem shows once the step is confirmed");
+  assert.equal(statusOf("wallet", { ...seat({ model: "0" }), confirmed: ["wallet"] }, problemsOf(seat({ model: "0" }), ctx)), "problem");
+  assert.equal(statusOf("wallet", seat({ model: "12" }), problemsOf(seat({ model: "12" }), ctx)), "info");
+  assert.equal(readyToQuote(problemsOf(seat({ model: "0" }), ctx)), false);
+  assert.equal(stepOf("capAllSeats"), "wallet");
+
+  const request = requestOf(seat({ model: " 12.5 ", allSeats: "100" }), client);
+  assert.deepEqual(request.product === "seat" && request.caps, { model: "12.5", allSeats: "100" });
+  assert.equal("caps" in requestOf(seat({}), client), false, "nothing typed, nothing sent");
+  assert.deepEqual(buildOf(request).caps, { model: "12.5", spend: "", allSeats: "100" });
+  assert.deepEqual(restoreBuild(JSON.parse(JSON.stringify(seat({ spend: "5" })))).caps, { model: "", spend: "5", allSeats: "" });
+  assert.deepEqual(restoreBuild({ product: "seat" }).caps, { model: "", spend: "", allSeats: "" }, "a build saved before caps opens with none");
+  assert.deepEqual(spendLater(seat({ model: "12.5", spend: "60", allSeats: "100" }), config).month, { model: 12_500_000n, spend: 40_000_000n, allSeats: 100_000_000n, markupBps: 1000 }, "a cap above the desk's shows the desk's");
 });
 
 test("console: one route for the console, a product or a renewal in its address, and the old forms still matched", () => {

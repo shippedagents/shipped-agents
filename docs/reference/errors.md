@@ -120,6 +120,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_backup` | Varies. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `bad_brief` | The brief is too long for Shipped's registry once the link to its terms is added. Shorten it. | `POST /v1/quotes` |
 | `bad_bundle` | The bundle is { files: [{ path, content }] } with each file's content in base64, as npm run cli -- skills pack writes it. (and 2 more) | `/v1/catalog`; `/v1/seats/{agentId}/skills`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
+| `bad_caps` | A cap on … is more than 0 USDG. (and 2 more) | `POST /v1/quotes` |
 | `bad_cursor` | That page cursor is not one this desk gave out. Start from the first page. | `/v1/seats` |
 | `bad_deadline` | The deadline is the last unix second the desk takes the statement: in the future and at most … days ahead. Sign again with a new one. (and 4 more) | `/v1/catalog`; `POST /v1/quotes` |
 | `bad_event` | The webhook body is not a Resend event. (and 1 more) | `POST /v1/inbound/email` |

@@ -83,11 +83,12 @@ With `product` "seat":
 | `uploads` | object[] | no | At most 20. Default []. |
 | `agentId` | string | no | Matches `^\d+$`. |
 | `agent` | string | no | The agent you choose, by its id, from GET /v1/agents: the desk quotes it if it is free for this product and refuses the quote with agent_unavailable otherwise. Left out, the desk picks one. Not with agentId, a renewal, which keeps its seat's agent. |
+| `caps` | object | no | Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms' private part carries the caps that apply, yours or the desk's, so your signature covers them and the public terms do not show them. A renewal keeps the seat's caps unless it names new ones. |
 | `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 
 Answers:
 
-- `201` The terms and the typed data the client wallet signs. Fields: `quoteId`, `terms`, `private`, `termsHash`, `termsURI`, `typedData`, `next`.
+- `201` The terms and the typed data the client wallet signs. Fields: `quoteId`, `terms`, `private`, `termsHash`, `termsURI`, `typedData`, `next`, `notices`.
 - `400` A field needs changing; detail names it.
 - `403` This wallet gets no new quotes.
 - `404` A renewal for a seat this wallet does not hold.
@@ -251,7 +252,7 @@ Signed: **wallet**.
 
 Answers:
 
-- `200` The private part; its keccak256, as canonical JSON, is the terms' private. Fields: `format`, `salt`, `title`, `brief`, `docsUrl`, `uploads`, `inputs`, `checks`, `evidence`.
+- `200` The private part; its keccak256, as canonical JSON, is the terms' private. Fields: `format`, `salt`, `title`, `brief`, `docsUrl`, `uploads`, `inputs`, `checks`, `evidence`, `caps`.
 - `400` The read proof is malformed.
 - `401` Sign the read request for the task.
 - `403` Only the client and the reviewer read it; before the hire is recorded, only the wallet that asked for the quote has it.
@@ -611,7 +612,7 @@ Signed: **seat**.
 
 Answers:
 
-- `200` The seat. Fields: `agentId`, `client`, `state`, `since`, `endsAt`, `graceUntil`, `renews`, `endedBy`, `inbox`, `periods`, `usage`, `credit`, `notices`, `next`.
+- `200` The seat. Fields: `agentId`, `client`, `state`, `since`, `endsAt`, `graceUntil`, `renews`, `endedBy`, `inbox`, `periods`, `usage`, `credit`, `caps`, `notices`, `next`.
 - `400` The read proof is malformed.
 - `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
 - `403` That wallet does not hold the seat.
@@ -856,7 +857,7 @@ Signed: **seat**.
 
 Answers:
 
-- `200` The statement. The same as a page at /seats/{agentId}/usage. Fields: `agentId`, `client`, `asOf`, `markupBps`, `months`, `bills`, `unbilled`, `credit`, `topups`, `notices`.
+- `200` The statement. The same as a page at /seats/{agentId}/usage. Fields: `agentId`, `client`, `asOf`, `markupBps`, `months`, `bills`, `unbilled`, `credit`, `allSeats`, `topups`, `notices`.
 - `400` The read proof is malformed.
 - `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened for this seat (session_unknown) reads nothing.
 - `403` That wallet does not hold the seat.

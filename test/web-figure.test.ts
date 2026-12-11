@@ -8,7 +8,7 @@ import { poseOf, seedOf, wholePose, type PoseInput } from "../web/figure.ts";
 const client = privateKeyToAccount(generatePrivateKey()).address;
 const reviewer = privateKeyToAccount(generatePrivateKey()).address;
 const NOW = 1_800_000_000;
-const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1000000", jobMax: "10000000", run: "2000000", seat: "3000000" }, takesWork: true, workerBondBps: 1000 };
+const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1000000", jobMax: "10000000", run: "2000000", seat: "3000000" }, takesWork: true, workerBondBps: 1000, seats: { grace: 604800, renewWindow: 604800, markupBps: 0, modelCap: "50000000", spendCap: "50000000" } };
 const brief = "Find the five largest x402 sellers on Base and list each with a source.";
 const input = (build: Build, over: Partial<PoseInput> = {}): PoseInput => ({ build, problems: problemsOf(build, { config, client, now: NOW }), verdict: null, recorded: false, paid: false, ...over });
 const pose = (b: Build, over: Partial<PoseInput> = {}) => poseOf(input(b, over));

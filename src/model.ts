@@ -24,6 +24,8 @@ export interface RunLimits {
   /** When the model is told to deliver now: two minutes before the cutoff, or earlier for a report its checks can send back. */
   finalAt?: number;
   deadline: number | null;
+  /** Asked after every turn: a reason the run must deliver now, such as a seat's allowance used up, or null. */
+  stop?: () => string | null;
 }
 
 export interface Checkpoint {
@@ -413,6 +415,8 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     function budgetNotices(at: number) {
       const l = limits!;
       if (final()) return;
+      const stop = l.stop?.();
+      if (stop) return goFinal(stop);
       if (past(state.turns, l.turns, true) || past(state.input, l.inputTokens, true) || past(state.output, l.outputTokens, true)) {
         const which = past(state.turns, l.turns, true) ? `its ${plural(l.turns, "model turn")}` : past(state.input, l.inputTokens, true) ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
         goFinal(`This task has used ${which}.`);

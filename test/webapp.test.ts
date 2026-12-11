@@ -64,7 +64,7 @@ test("index.html runs no inline code and loads only its own hashed files, each p
  * is idle, the workroom's parts do once a page shows one, the skill checker does once a page checks a skill, and the run
  * check does once a page reads a run's findings report (docs/web.md).
  */
-const FIRST_LOAD = { raw: 1_095_680, brotli: 265_216 };
+const FIRST_LOAD = { raw: 1_102_848, brotli: 267_264 };
 
 test("the first load stays within its budget, carries English alone of zod's error messages, and holds nothing of the figure or three.js", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;
@@ -284,7 +284,7 @@ test("every page and stylesheet the desk serves is drawn on black", () => {
   assert.ok(luminance(icon.match(/<rect [^>]*fill="(#[0-9a-f]{6})"/)![1]!) < 0.02, "the icon sits on a black tile");
 
   const statement = statementPage(
-    { agentId: "12", client: "0x00000000000000000000000000000000000000C1", asOf: 1_800_000_000, markupBps: 0, months: [], bills: [], unbilled: { from: 1_800_000_000, to: 1_800_000_000, charge: "0" }, credit: "0", topups: [], notices: [] },
+    { agentId: "12", client: "0x00000000000000000000000000000000000000C1", asOf: 1_800_000_000, markupBps: 0, months: [], bills: [], unbilled: { from: 1_800_000_000, to: 1_800_000_000, charge: "0" }, credit: "0", allSeats: null, topups: [], notices: [] },
     "https://desk.shippedagents.com",
   );
   for (const [name, page] of [["a record page", notFoundPage("Nothing here.")], ["the catalog", catalogPage([])], ["the usage statement", statement]] as const) {

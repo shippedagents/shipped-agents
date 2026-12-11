@@ -14,7 +14,7 @@ export * from "./shapes.ts";
 const plain = (value: unknown) => JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === "bigint" ? v.toString() : v)));
 
 /** A quote as the API answers it. `private` is the part of v2 terms only its readers get, or null. */
-export function quoteView(q: Pick<Quote, "terms" | "termsHash" | "termsURI" | "typedData"> & { private: PrivateTerms | null }, config: Config): QuoteView {
+export function quoteView(q: Pick<Quote, "terms" | "termsHash" | "termsURI" | "typedData" | "notices"> & { private: PrivateTerms | null }, config: Config): QuoteView {
   const at = `${config.publicUrl}/v1/quotes/${q.terms.quoteId}`;
   return {
     quoteId: q.terms.quoteId,
@@ -24,6 +24,7 @@ export function quoteView(q: Pick<Quote, "terms" | "termsHash" | "termsURI" | "t
     termsURI: q.termsURI,
     typedData: plain(q.typedData),
     next: q.terms.payment === "x402" ? { pay: `${at}/pay`, body: "{ signature }", payment: "x402" } : { accept: `${at}/accept`, body: "{ signature }" },
+    ...(q.notices?.length ? { notices: q.notices } : {}),
   };
 }
 

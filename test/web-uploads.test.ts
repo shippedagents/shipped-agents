@@ -50,7 +50,7 @@ test("uploads: a built-in name or a chosen catalog skill's name stops the quote,
   const twin = { ...notes, name: "price-history" };
   const found = uploadConflicts([notes, twin], ["price-history"]);
   assert.deepEqual(found.map((c) => [c.kind, c.skills]), [["blocking", ["notes"]], ["blocking", ["price-history"]]]);
-  const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1", jobMax: "2", run: "3", seat: "4" }, takesWork: true, workerBondBps: 1000 };
+  const config = { engagementRegistry: "0x01", till: "0x02", revenueWallet: "0x03", prices: { jobMin: "1", jobMax: "2", run: "3", seat: "4" }, takesWork: true, workerBondBps: 1000, seats: { grace: 604800, renewWindow: 604800, markupBps: 0, modelCap: "50000000", spendCap: "50000000" } };
   const seat = { ...emptyBuild(), product: "seat" as const, brief: "Keep a note on every new x402 seller on Base each week.", skills: ["price-history"], uploads: [twin] };
   assert.match(problemsOf(seat, { config, client, now: 0 }).skills.skills!, /price-history is also a catalog skill you chose/);
 });

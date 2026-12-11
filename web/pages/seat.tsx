@@ -26,7 +26,7 @@ export interface SeatView {
   renews: boolean;
   endedBy: string | null;
   inbox: string | null;
-  usage: { model: Cap; spend: Cap; reached: "model" | "spend" | null } | null;
+  usage: { model: Cap; spend: Cap; allSeats?: Cap | null; reached: "model" | "spend" | "allSeats" | null } | null;
   credit: string;
   notices: { at: number; text: string }[];
   next: string | null;
@@ -340,6 +340,7 @@ function SeatHead() {
         <div class="meters">
           <Meter label="Model use this month" cap={seat.usage.model} />
           <Meter label="Spending this month" cap={seat.usage.spend} />
+          {seat.usage.allSeats && <Meter label="All your seats together" cap={seat.usage.allSeats} />}
         </div>
       )}
     </header>
