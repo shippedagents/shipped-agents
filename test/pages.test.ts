@@ -295,6 +295,23 @@ test("the index lists every agent on the registry, filters by provider and pages
   assert.ok(ours.includes("3 agents run by Shipped Agents") && ours.includes("Recorded"));
 });
 
+test("the index opens on this desk's own agents: each one's name, what it takes, whether it is free, the skills it loads and its accepted work", async () => {
+  const page = text(await build().agentsIndex());
+  assert.ok(page.indexOf("This desk's agents") < page.indexOf("On the registry"), "the desk's own agents come first");
+  assert.ok(page.includes("3 agents run by this desk"), page.slice(0, 800));
+  assert.ok(page.includes(`Shipped Agent ${ids.dev} Jobs and commissioned runs Free now`), "the pool agent takes jobs and runs");
+  assert.ok(page.includes(`Shipped Agent ${ids.tdx} A monthly seat Free now shop , pay 0 seat months`), "a seat agent, its skills and its months");
+  assert.match(page, /0 jobs accepted, 0 jobs refunded, 0 runs delivered/);
+  assert.ok(page.includes("This list as JSON"));
+  store.agents.setStatus(ids.tdx, "active");
+  try {
+    const held = text(await build().agentsIndex());
+    assert.ok(held.includes(`Shipped Agent ${ids.tdx} A monthly seat Held by a client Not shown while a client holds it 0 seat months`), "a held seat agent's skills are its client's choice, and are not shown");
+  } finally {
+    store.agents.setStatus(ids.tdx, "idle");
+  }
+});
+
 test("a product page shows earned first, commissioned apart, and the listing", () => {
   const views = build();
   const page = text(views.productPage("shop")!);

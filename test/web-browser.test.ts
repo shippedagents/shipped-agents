@@ -557,6 +557,31 @@ it("a seat bought, opened and messaged, with a skill folder checked before it is
   await context.close();
 });
 
+it("an agent chosen by name, skills and record in the build sheet is the one quoted, signed for and recorded", async () => {
+  const first = await world.addAgent("seat");
+  const second = await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await fillSeat(page);
+  await openStep(page, "engagement");
+  await page.getByRole("group", { name: "The agent" }).waitFor();
+  await page.getByRole("radio", { name: /^Any free agent/ }).waitFor();
+  const choice = page.getByRole("radio", { name: new RegExp(`^Shipped Agent ${second}\\b`) });
+  await choice.waitFor({ timeout: 20_000 });
+  assert.match((await page.locator("label.choice").filter({ has: choice }).textContent()) ?? "", /0 seat months on its record/);
+  assert.equal(await page.getByRole("radio", { name: new RegExp(`^Shipped Agent ${first}\\b`) }).count(), 1, "every free seat agent is offered");
+  await choice.check();
+  assert.match((await page.locator("#step-engagement").textContent()) ?? "", new RegExp(`A monthly seat, agent ${second}`));
+  await getQuote(page);
+  assert.equal(await page.getByRole("link", { name: `Agent ${second}'s record` }).count() > 0, true);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  assert.equal(world.store.tasks.get(id)!.agent_id, second, "the seat went to the agent chosen");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("seat console states: renew while the seat can continue, take back only a paid renewal, never renew a seat ended early, delete a schedule in grace", async () => {
   await world.addAgent("seat");
   const client = await world.wallet({ usdgUnits: 10_000_000n });

@@ -25,6 +25,7 @@ import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
 import { BRIEF_WINDOW, briefsMessage, catalogMessage, deskName, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import type { RosterEntry } from "./roster.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, RunCheck, Verdict } from "./client/report.ts";
@@ -1254,6 +1255,8 @@ export function createClient(options: ClientOptions = {}) {
     return Promise.all((listed.registrations ?? []).map((r) => agentRecord(String(r.agentId))));
   }
   const agentRecord = (agentId: string) => api.get<Record<string, unknown>>(`/agents/${agent(agentId)}/data.json`);
+  /** The agents a client can choose from when quoting: what each takes, whether it is free now, its skills and record. */
+  const roster = () => api.get<{ agents: RosterEntry[] }>("/v1/agents");
 
   async function verifyAgent(agentId: string, { allowUnattested = false } = {}): Promise<AgentCheck> {
     if (!options.verifyAgent) throw new ShippedError("needs_node", "Verifying an agent needs Node: run npm run cli -- verify in a checkout of the repository, or create the client with verifyAgent from src/client/node.ts.");
@@ -1293,6 +1296,7 @@ export function createClient(options: ClientOptions = {}) {
     seat,
     catalog,
     agents,
+    roster,
     agent: agentRecord,
     verifyAgent,
   };

@@ -153,7 +153,8 @@ async function ownFork() {
     const ready = (await (await fetch(`${API}/ready`)).json()) as { checks: Record<string, { ok: boolean; detail: string }> };
     const pool = desk.booted.store.agents.list().find((a) => a.kind === "pool" && a.evidence);
     const seat = desk.booted.store.agents.idle("seat").find((a) => a.evidence);
-    const listed = pool ? (await (await fetch(`${API}/agents`)).text()).includes(`/agents/${pool.agent_id}"`) : false;
+    // On the registry's index, which the desk reads from the chain; its own agents head the page from the start.
+    const listed = pool ? ((await (await fetch(`${API}/agents.json?provider=shipped`)).json()) as { agents: { agentId: string }[] }).agents.some((a) => a.agentId === pool.agent_id) : false;
     return ready.checks.agent?.ok && pool && (seat || config.idleSeats === 0) && listed ? { pool: pool.agent_id, seat: seat?.agent_id ?? null } : null;
   };
   let ready: Awaited<ReturnType<typeof agents>> = null;
