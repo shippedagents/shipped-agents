@@ -26,6 +26,9 @@ create table if not exists interim_evidence (
 create table if not exists report_readings (
   task_id text not null, delivery text not null, reading blob, at integer not null, primary key (task_id, delivery)
 );
+create table if not exists revision_deliveries (
+  task_id text not null, n integer not null, delivery blob not null, delivered_at integer not null, primary key (task_id, n)
+);
 create table if not exists check_usage (
   task_id text not null, delivery text not null, reading integer not null, at integer not null, model text not null,
   input integer not null, output integer not null, cache_read integer not null, cache_write integer not null,
@@ -63,6 +66,8 @@ export interface RunState {
   request?: FrozenRequest;
   /** MCP servers taken out of the request for the rest of the run, and why. */
   dropped?: { server: string; reason: string }[];
+  /** The revision note the conversation last took in, so a resumed revision does not take it twice. */
+  revision?: number;
 }
 
 /**
@@ -103,11 +108,32 @@ export function hasDelivery(db: DatabaseSync, taskId: string): boolean {
   return (db.prepare("select delivered_at from runs where task_id = ?").get(taskId) as { delivered_at: number | null } | undefined)?.delivered_at != null;
 }
 
-export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publicUrl: string }) {
+/** Columns the runs table gained after it first shipped; a data folder from an older build gains them on open. */
+function columns(db: DatabaseSync) {
   db.exec(SCHEMA);
-  // A run that has used a workroom is sealed for good, and names the one workroom it may use.
   const have = new Set((db.prepare("pragma table_info(runs)").all() as { name: string }[]).map((c) => c.name));
-  for (const [name, type] of [["sealed_at", "integer"], ["workroom", "text"]] as const) if (!have.has(name)) db.exec(`alter table runs add column ${name} ${type}`);
+  for (const [name, type] of [["sealed_at", "integer"], ["workroom", "text"], ["evidence_uri", "text"]] as const) if (!have.has(name)) db.exec(`alter table runs add column ${name} ${type}`);
+}
+
+/**
+ * A task's first evidence on its job, read without opening the run: the API needs no sealer. `uri` is the address it
+ * was posted at, null for evidence a build before the desk kept it posted.
+ */
+export function firstEvidence(db: DatabaseSync, taskId: string): { tx: string; uri: string | null } | null {
+  columns(db);
+  const row = db.prepare("select evidence_tx, evidence_uri from runs where task_id = ?").get(taskId) as { evidence_tx: string | null; evidence_uri: string | null } | undefined;
+  return row?.evidence_tx ? { tx: row.evidence_tx, uri: row.evidence_uri } : null;
+}
+
+/** Where a run keeps what `deliver` was called with: the first delivery, or a revision's. */
+export interface DeliverySlot {
+  get: () => { delivery: Delivery; at: number } | null;
+  put: (delivery: Delivery) => void;
+}
+
+export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publicUrl: string }) {
+  // A run that has used a workroom is sealed for good, and names the one workroom it may use.
+  columns(db);
   const seal = (taskId: string, column: string, value: unknown) => sealer.seal(Buffer.from(JSON.stringify(value)), `run:${taskId}:${column}`);
   const open = <T>(taskId: string, column: string, blob: Uint8Array | null): T | null => (blob ? (JSON.parse(sealer.open(blob, `run:${taskId}:${column}`).toString("utf8")) as T) : null);
   const row = (taskId: string) => db.prepare("select * from runs where task_id = ?").get(taskId) as { state: Uint8Array | null; delivery: Uint8Array | null; delivered_at: number | null; attempts: number; evidence_tx: string | null; hooked: number; sealed_at: number | null; workroom: string | null } | undefined;
@@ -117,6 +143,17 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
     db.prepare(`update runs set ${column} = ?, updated_at = ? where task_id = ?`).run(value, now(), taskId);
   };
 
+  function deliver(taskId: string, delivery: Delivery, at = now()) {
+    ensure(taskId);
+    const changed = db.prepare("update runs set delivery = ?, delivered_at = ?, updated_at = ? where task_id = ? and delivery is null").run(seal(taskId, "delivery", delivery), at, now(), taskId).changes;
+    if (Number(changed) !== 1) throw new Error(`Task ${taskId} is already delivered.`);
+  }
+  function delivery(taskId: string): { delivery: Delivery; at: number } | null {
+    const r = row(taskId);
+    const delivered = open<Delivery>(taskId, "delivery", r?.delivery ?? null);
+    return delivered && r?.delivered_at ? { delivery: delivered, at: r.delivered_at } : null;
+  }
+
   return {
     exists: (taskId: string) => runBegun(db, taskId),
     /** Marks the run begun as the worker launches it, before anything else it does (`runBegun`). */
@@ -124,15 +161,23 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
     load: (taskId: string) => open<RunState>(taskId, "state", row(taskId)?.state ?? null),
     save: (taskId: string, state: RunState) => set(taskId, "state", seal(taskId, "state", state)),
     /** Recorded the moment `deliver` is called, so a crash before the report is stored loses nothing. */
-    deliver(taskId: string, delivery: Delivery, at = now()) {
-      ensure(taskId);
-      const changed = db.prepare("update runs set delivery = ?, delivered_at = ?, updated_at = ? where task_id = ? and delivery is null").run(seal(taskId, "delivery", delivery), at, now(), taskId).changes;
-      if (Number(changed) !== 1) throw new Error(`Task ${taskId} is already delivered.`);
-    },
-    delivery(taskId: string): { delivery: Delivery; at: number } | null {
-      const r = row(taskId);
-      const delivery = open<Delivery>(taskId, "delivery", r?.delivery ?? null);
-      return delivery && r?.delivered_at ? { delivery, at: r.delivered_at } : null;
+    deliver,
+    delivery,
+    /** The first delivery's slot: written once, as `deliver` and `delivery` do. */
+    slot: (taskId: string): DeliverySlot => ({ get: () => delivery(taskId), put: (d) => deliver(taskId, d) }),
+    /** Revision `n`'s slot: what the agent delivered on that note, sealed like the first delivery and written once. */
+    revision(taskId: string, n: number): DeliverySlot {
+      const label = `revision:${n}`;
+      return {
+        get() {
+          const r = db.prepare("select delivery, delivered_at from revision_deliveries where task_id = ? and n = ?").get(taskId, n) as { delivery: Uint8Array; delivered_at: number } | undefined;
+          return r ? { delivery: open<Delivery>(taskId, label, r.delivery)!, at: r.delivered_at } : null;
+        },
+        put(delivery) {
+          const changed = db.prepare("insert into revision_deliveries (task_id, n, delivery, delivered_at) values (?, ?, ?, ?) on conflict do nothing").run(taskId, n, seal(taskId, label, delivery), now()).changes;
+          if (Number(changed) !== 1) throw new Error(`Task ${taskId} is already delivered on revision ${n}.`);
+        },
+      };
     },
     attempts: (taskId: string) => row(taskId)?.attempts ?? 0,
     attempt(taskId: string) {
@@ -141,7 +186,11 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
       return row(taskId)!.attempts;
     },
     evidencePosted: (taskId: string) => row(taskId)?.evidence_tx ?? null,
-    postedEvidence: (taskId: string, tx: Hash) => set(taskId, "evidence_tx", tx),
+    /** The latest evidence the task posted; the first delivery's also keeps the address it was posted at. */
+    postedEvidence(taskId: string, tx: Hash, uri?: string) {
+      set(taskId, "evidence_tx", tx);
+      if (uri) set(taskId, "evidence_uri", uri);
+    },
     /** Whether the run has asked for a workroom: from then on every tool that reaches outside the desk is closed. */
     sealed: (taskId: string) => (row(taskId)?.sealed_at ?? null) !== null,
     seal: (taskId: string) => set(taskId, "sealed_at", now()),
@@ -209,6 +258,7 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
         db.prepare("delete from runs where task_id = ?").run(id);
         db.prepare("delete from interim_evidence where task_id = ?").run(id);
         db.prepare("delete from report_readings where task_id = ?").run(id);
+        db.prepare("delete from revision_deliveries where task_id = ?").run(id);
       }
     },
     /** How many of these tasks still have a run row, interim evidence or a stored reading. */

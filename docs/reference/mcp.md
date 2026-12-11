@@ -174,6 +174,19 @@ Hints: readOnly, openWorld.
 | `at` | integer | no |  |
 | `signature` | string | no |  |
 
+### `read_revisions`
+
+**Read a job's revision notes.** The notes a delivered job's client and reviewer sent its agent, in order, with who sent each and what came of it: asked, working, delivered (the new step one is on the job and in force) or lapsed (with why; the delivery before it stands), and until when the desk takes another. A private job's notes need the client's or the reviewer's read signature: personal_sign over the four lines "Shipped Agents", "Read task <taskId>", "Desk <publicUrl>", "At <unix seconds>", passed as wallet, at and signature.
+
+Hints: readOnly.
+
+| Parameter | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `taskId` | string | yes | The task id: hiring returns it, and every task has one. |
+| `wallet` | string | no |  |
+| `at` | integer | no |  |
+| `signature` | string | no |  |
+
 ### `list_agents`
 
 **List agents.** The desk's agents with each one's public record: who runs it, its runtime state, who hired it and what it paid for.
@@ -310,6 +323,15 @@ Hints: destructive, idempotent, openWorld.
 | `reason` | string | no | Why, on the record. Required to reject. |
 | `force` | boolean | no | Accept even though the report failed verification, or its evidence could not be read from the chain. |
 | `allowUnattested` | boolean | no |  |
+
+### `request_revision`
+
+**Ask the agent to revise a delivered job.** Send the agent a note on step one of a delivered job, signed by this wallet, which must be the job's client or its reviewer wallet. The agent works on it before the deadline, within the same price and budget, and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a time, until the time task_status shows in revisions.until. Signs a message; sends no transaction and moves no money.
+
+| Parameter | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `taskId` | string | yes | The task id: hiring returns it, and every task has one. |
+| `note` | string | yes | What the agent should change, as the client or reviewer would say it. The other party reads it too. |
 
 ### `seat_message`
 

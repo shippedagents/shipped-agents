@@ -8,7 +8,7 @@ import { formatUnits, getAddress, isAddress, zeroAddress, type Address } from "v
 import { USDG } from "../chain.ts";
 import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
-import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type ReportResult, type ShippedAgents, type Step, type TaskView } from "../client.ts";
+import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type ReportResult, type RevisionsView, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { deskCheckRows, editShown, restsOn } from "../client/deskcheck.ts";
 import { endingLine } from "../client/endings.ts";
 import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
@@ -230,7 +230,7 @@ const nextFor = (task: TaskView, { quoteId, funded = false }: Shown) => {
     case "working":
       return `The agent is on it. ${follow}`;
     case "delivered":
-      if (task.product === "job" && task.sealed) return `Read and check step one, what the reviewer rules on: ${CLI} report ${id}\nThe reviewer then runs accept or reject; an acceptance releases the report.`;
+      if (task.product === "job" && task.sealed) return `Read and check step one, what the reviewer rules on: ${CLI} report ${id}\nThe reviewer then runs accept or reject; an acceptance releases the report.${revisable(task) ? `\nBefore the deadline, the client or the reviewer can ask the agent to revise the work: ${CLI} revise ${id} "<note>"` : ""}`;
       return task.product === "job" ? `Read and verify the report: ${CLI} report ${id}\nThe reviewer then runs accept or reject.` : `Read and verify the report: ${CLI} report ${id}`;
     case "refunded":
       return task.product === "job" ? `Shipped's registry holds the refund for the client's wallet. Withdraw it from that wallet: ${CLI} withdraw` : null;
@@ -240,6 +240,16 @@ const nextFor = (task: TaskView, { quoteId, funded = false }: Shown) => {
     default:
       return null;
   }
+};
+
+/** Whether a note can be sent on the task now, as the task says: notes left, none under way, and time for the agent. */
+const revisable = (task: TaskView) => Boolean(task.revisions && task.state === "delivered" && task.revisions.left > 0 && !task.revisions.working && Math.floor(Date.now() / 1000) <= task.revisions.until);
+
+const revisionsLine = (r: NonNullable<TaskView["revisions"]>, state: string) => {
+  const asked = `${r.asked} of ${r.asked + r.left} asked`;
+  if (r.working) return `${asked}; the agent is working on one`;
+  if (state === "delivered" && r.left > 0 && Math.floor(Date.now() / 1000) <= r.until) return `${asked}; notes taken until ${time(r.until)}`;
+  return asked;
 };
 
 function printTask(io: Io, task: TaskView, shown: Shown = {}) {
@@ -258,6 +268,7 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     // The state line already says why a two-step job's report is held, at each point it can be.
     ["Report", task.sealed ? (endingLine(task) ? "Sealed" : `Sealed. ${task.sealed}`) : task.report ? `${task.report} (${task.visibility === "public" ? "public" : task.product === "job" ? "for the client and the reviewer" : "for the client"})` : null],
     ["Step one", task.delivery ?? null],
+    ["Revisions", task.revisions ? revisionsLine(task.revisions, task.state) : null],
     ["Envelope", task.envelope],
     ["Payment", task.payment ? `${usdgText(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],
     ["Updated", time(task.updatedAt)],
@@ -647,6 +658,43 @@ async function rule(decision: "accept" | "reject", argv: string[], ctx: Context)
     io.out(`${decision === "accept" ? "Accepted" : "Rejected"} job ${result.jobId}: ${result.tx}`);
     const task = await client.task(taskId);
     if (task.delivery) io.out(decision === "accept" ? `The desk releases the report to you and the client once it sees the acceptance on chain, usually within a minute. Read it with ${CLI} report ${taskId}.` : "The report stays sealed; the client keeps step one.");
+  }
+  return EXIT.ok;
+}
+
+const REVISION_STATES: Record<string, string> = { asked: "Waiting for the agent", working: "The agent is working on it", delivered: "Delivered again" };
+
+function printRevisions(io: Io, taskId: string, view: RevisionsView) {
+  const now = Math.floor(Date.now() / 1000);
+  const left = view.max - view.asked;
+  io.out(`Revisions of task ${taskId}: ${view.asked} of ${view.max} asked${left > 0 && now <= view.until ? `; notes taken until ${time(view.until)}` : ""}.`);
+  for (const r of view.revisions) {
+    const what = r.state === "lapsed" ? `Ended without a new delivery: ${r.why}` : `${REVISION_STATES[r.state]}${r.deliveredAt ? ` ${time(r.deliveredAt)}` : ""}${r.evidenceTx ? `, evidence ${r.evidenceTx}` : ""}`;
+    io.out(`\n  ${String(r.n).padEnd(3)}${r.by.padEnd(10)}${time(r.askedAt)}\n     ${shown(what)}\n     ${shown(r.note).replace(/\n/g, "\n     ")}`);
+  }
+}
+
+async function revise(argv: string[], ctx: Context): Promise<number> {
+  const { io } = ctx;
+  const { values, positionals } = parse(argv, { file: { type: "string" }, list: { type: "boolean" } });
+  const [taskId, ...words] = positionals;
+  if (values.help || !taskId) return help(io, "revise", values.help ? EXIT.ok : EXIT.usage);
+  if (values.list) {
+    if (words.length || values.file) throw new Usage("--list takes the task id alone.");
+    const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
+    const view = await client.revisions(taskId);
+    if (values.json) json(io, view);
+    else printRevisions(io, taskId, view);
+    return EXIT.ok;
+  }
+  const note = (await readText(io, words, str(values, "file"), "note")).trim();
+  const client = await clientFor(values, ctx, { needsWallet: true });
+  const view = await client.revise(taskId, note);
+  if (values.json) json(io, view);
+  else {
+    const n = view.revisions.at(-1)!.n;
+    io.out(`Asked for revision ${n} of task ${taskId}. The agent works on it before the deadline and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile.`);
+    io.out(`See what came of it: ${CLI} revise ${taskId} --list`);
   }
   return EXIT.ok;
 }
@@ -1080,6 +1128,24 @@ Example:
   ${CLI} reject 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --reason "Two of the five sellers have no source."`,
     run: (argv, ctx) => rule("reject", argv, ctx),
   },
+  revise: {
+    summary: "Ask the agent to revise a delivered job, as its client or reviewer wallet.",
+    usage: `Usage: ${CLI} revise <taskId> <note> | --file <path> | -
+       ${CLI} revise <taskId> --list
+
+Sends the agent a note on step one of a delivered job, signed by your wallet: the client's or the job's reviewer
+wallet. The agent works on it before the deadline, within the same price and budget, and delivers again. Step one stays
+as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a
+time, until shortly before its deadline: status shows until when. Signs a message; sends no transaction and moves no
+money.
+
+  --file <path>         Read the note from a file, or - for standard input. At most 2,000 characters.
+  --list                Print the job's notes and what came of each, read with your wallet when the job is private.
+
+Example:
+  ${CLI} revise 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b "Give the source for each seller's monthly volume."`,
+    run: revise,
+  },
   withdraw: {
     summary: "Withdraw a refund Shipped's registry holds for your wallet.",
     usage: `Usage: ${CLI} withdraw
@@ -1202,7 +1268,7 @@ const EXTERNAL: Record<string, { summary: string; run: (argv: string[]) => Promi
 const OVERVIEW = () => `Usage: ${CLI} <command> [options]
 
 Hire
-${["hire job", "hire run", "hire seat", "status", "list", "report", "accept", "reject", "withdraw", "invite"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
+${["hire job", "hire run", "hire seat", "status", "list", "report", "revise", "accept", "reject", "withdraw", "invite"].map((n) => `  ${n.padEnd(12)} ${COMMANDS[n]!.summary}`).join("\n")}
 
 Run a seat
   ${"seat".padEnd(12)} ${COMMANDS.seat!.summary}

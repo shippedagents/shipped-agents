@@ -203,7 +203,7 @@ const LOG_RANGE = 9_000n;
 /** The first block at or after `time`, by binary search over block timestamps. */
 async function blockAt(reads: PublicClient, time: bigint): Promise<bigint> {
   let lo = 0n;
-  let hi = await reads.getBlockNumber();
+  let hi = await reads.getBlockNumber({ cacheTime: 0 });
   while (lo < hi) {
     const mid = (lo + hi) / 2n;
     if ((await reads.getBlock({ blockNumber: mid })).timestamp < time) lo = mid + 1n;
@@ -260,7 +260,8 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
       const what = delivery ? "step one" : visibility === "parties" ? "envelope" : "report";
       const expected = hashOf(delivery ?? (visibility === "parties" ? envelopeRaw : raw));
       const from = await blockAt(reads, BigInt(Math.max(0, d.deliveredAt - 600)));
-      const head = await reads.getBlockNumber();
+      // Read fresh: the client caches the head for seconds, and a revised delivery's evidence may be in the newest block.
+      const head = await reads.getBlockNumber({ cacheTime: 0 });
       let found: { uri: string; contentHash: Hash } | null = null;
       for (let start = from; start <= head; start += LOG_RANGE) {
         const end = start + LOG_RANGE - 1n < head ? start + LOG_RANGE - 1n : head;

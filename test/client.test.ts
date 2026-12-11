@@ -878,3 +878,26 @@ test("a job delivered in two steps says at each point what is sealed and what ea
   assert.equal(describeState({ ...job, delivery: null, sealed: null, state: "delivered" }), "The report is delivered.", "a job from before v2 is delivered whole");
   assert.equal(describeState({ ...job, state: "delivered", notice: "The agent pays you back 0.04 USDG as soon as it can." }), "The report is delivered.", "a settled job waiting on a payback is told by its notice");
 });
+
+
+test("readRaw revalidates an envelope cached before a revision", async () => {
+  const desk = fakeDesk();
+  const caches: (string | undefined)[] = [];
+  let envelope = "first envelope";
+  const fetcher: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    if (new URL(request.url).pathname.endsWith("/envelope")) {
+      caches.push(init?.cache);
+      return new Response(init?.cache === "no-cache" ? envelope : "first envelope");
+    }
+    return desk.fetch(input, init);
+  };
+  const { client, signer } = setup({ fetch: fetcher }, desk);
+  const { task } = await client.hireJob(jobOf(signer.address));
+  Object.assign(desk.tasks.get(task.id)!, { state: "paid", sealed: null, visibility: "public", report: `https://desk.test/v1/tasks/${task.id}/report`, envelope: `https://desk.test/v1/tasks/${task.id}/envelope` });
+  desk.tamper.intercept = (request) => new URL(request.url).pathname.endsWith("/report") ? new Response("{}") : null;
+  assert.equal((await client.readRaw(task.id)).envelopeRaw, "first envelope");
+  envelope = "revised envelope";
+  assert.equal((await client.readRaw(task.id)).envelopeRaw, "revised envelope");
+  assert.deepEqual(caches, ["no-cache", "no-cache"]);
+});

@@ -8,6 +8,18 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Revision notes on a delivered job: before the deadline, the client or the job's reviewer wallet can send the agent a
+  note on step one, signed by that wallet, with `POST /v1/tasks/{id}/revisions`: up to 2,000 characters, three a job,
+  one at a time, taken once step one is on the job and until `revisions.until` on the task. The agent reads it in the
+  conversation it delivered from, works within the same deadline and model budget, and delivers again; the new step one
+  is posted on the job at `/v1/tasks/{id}/deliveries/{n}` and is in force once its hash is there. Until then step one
+  stays as it is and the reviewer can accept it. A note that finds no time or budget, or a job ruled on first, ends
+  without a new delivery and never gives the job up. `GET /v1/tasks/{id}/revisions` lists the notes for the parties,
+  each note is in the work log the report keeps, and the task shows `revisions`. The client library's `revise` and
+  `revisions`, the CLI's `revise`, the MCP server's `request_revision` and `read_revisions`, and the web app's task page
+  use it. Every note sent counts toward the three. A job worked in a workroom takes no notes, nor does a job whose first
+  evidence names `/v1/tasks/{id}/delivery`, as jobs delivered before notes were taken do, so that address keeps its step one.
+
 - Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 20 free agents, and
   `POST /v1/bundles/{id}/pay` takes one x402 payment of exactly their total with one engagement signature for each
   seat, each the client's own over its own seat. Every seat is taken or none is, before the payment is accepted and
@@ -212,6 +224,8 @@ All notable changes to this project are recorded here. The format follows
   default; with it on, the desk does not start unless `SA_PUBLIC_URL` is spelled as the council names the desk. A test
   holds a council member to step one on every route, over MCP and A2A, before and after the report's release, and to no
   step one of a job a wallet reviews.
+- A job's step one is posted as its evidence at `/v1/tasks/{id}/deliveries/1`, an address that keeps serving those
+  bytes after a revision puts another step one in force at `/v1/tasks/{id}/delivery`.
 - A seat renewal's caps are checked, before signing, against the ones the wallet signed for the seat's latest month,
   unless the request names both caps: the client library, the CLI and the web app read that month's engagement on chain
   (a renewal of an active seat starts where it ends; one from grace renews a month that ended within the grace the desk publishes),
@@ -376,6 +390,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- The client reads the chain's latest block afresh when it checks a job's evidence, so evidence posted in the last few
+  seconds is found rather than missed for a cached block number.
 - A card's number that a merchant sends back is removed from everything a task records or shows, for every card the
   agent holds for the client, whichever call used it: answers, redirects, errors, unpaid 402s, what the model reads,
   the work log, the delivery and the report. It is found by its digits in order, across a form's inputs and the

@@ -15,9 +15,12 @@ export interface Ending {
   /** Step one's address: present for a job delivered in two steps. */
   delivery?: string | null;
   visibility?: string;
+  /** A job's revision notes, where it takes them: `working` while the agent works on one. */
+  revisions?: { working: boolean } | null;
 }
 
 export const STEP_ONE_WAITS = "Step one is delivered and waits for the reviewer's ruling. The report is sealed until the reviewer accepts the work on chain.";
+export const REVISING = "The agent is revising the work on a note. Step one stays as delivered until the new one is on the job, and the reviewer can accept it meanwhile. The report is sealed until the reviewer accepts the work on chain.";
 export const RELEASING = "The reviewer accepted the work and the agent was paid. The desk releases the report once it sees the acceptance on chain, usually within a minute.";
 const RELEASED = "The reviewer accepted the work and the agent was paid. The report is released to the client and the reviewer.";
 const RELEASED_PUBLIC = "The reviewer accepted the work and the agent was paid. The report is released, and anyone with its address can read it.";
@@ -39,7 +42,7 @@ export const twoStep = (task: Ending) => task.product === "job" && (Boolean(task
  */
 export function endingLine(task: Ending): string | null {
   if (!twoStep(task)) return null;
-  if (task.state === "delivered") return STEP_ONE_WAITS;
+  if (task.state === "delivered") return task.revisions?.working ? REVISING : STEP_ONE_WAITS;
   if (task.state === "paid") return task.sealed ? RELEASING : task.visibility === "public" ? RELEASED_PUBLIC : RELEASED;
   if (task.state === "refunded") return ENDINGS[task.outcome ?? ""] ?? null;
   return null;

@@ -10,11 +10,11 @@ import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
 import { holderOf, partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
 import { INVITE_REFUSED } from "./invites.ts";
-import { inviteMessage, isInviteCode } from "./signing.ts";
+import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
-import { publicView, type Bucket, type Config } from "./config.ts";
+import { deadlineMargin, publicView, type Bucket, type Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
 import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
@@ -36,7 +36,11 @@ import { mountSecrets, type Vault } from "./secrets.ts";
 import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { mountStaged, type StagedSkills } from "./skills/staged.ts";
-import { HttpError } from "./skills/signed.ts";
+import { HttpError, signatures } from "./skills/signed.ts";
+import { DELIVERED_BEFORE, MAX_REVISIONS, openRevisions, ownAddress, revisable, revisableUntil, revisionBody, revisionView } from "./revisions.ts";
+import { firstEvidence } from "./runs.ts";
+import { formatTime } from "./client/checks.ts";
+import { LIVE } from "./store.ts";
 import { IllegalMove, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { roster } from "./roster.ts";
 import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
@@ -156,7 +160,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
   }
   const reads = chains.reads as PublicClient;
-  const sources: Sources = { config, store, payments: till.forTask, chainNotice };
+  const revisions = openRevisions(store.db);
+  const margin = deadlineMargin(config.env ?? process.env);
+  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin, first: (taskId) => firstEvidence(store.db, taskId) } };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
   const header = config.proxyProtocol ? null : config.clientIpHeader;
   // By context, not by request: body limits swap `c.req.raw` for a wrapper before the handler runs.
@@ -626,6 +632,72 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return forParties(c, task, task.delivery, "step one of this delivery", true);
   });
 
+  // Each delivery's step one, exactly as its evidence was posted: the first, then one for each revision delivered.
+  app.get("/v1/tasks/:id/deliveries/:n", async (c) => {
+    const task = taskOf(c);
+    const n = c.req.param("n");
+    const document = /^[1-9]$/.test(n) ? revisions.stepOne(task.id, Number(n), task.delivery) : null;
+    if (!document) throw new DeskError(404, "not_found", "This task has no delivery with that number.");
+    return forParties(c, task, document, "step one of this delivery", true);
+  });
+
+  /** A job's revision notes and what came of each, as its parties read them. */
+  const revisionsOf = (task: TaskRow) => {
+    const list = revisions.list(task.id);
+    return { max: MAX_REVISIONS, asked: list.length, until: revisableUntil(desk.termsOf(task).deadline!, margin), revisions: list.map(revisionView) };
+  };
+  const revisableTask = (task: TaskRow) => {
+    const terms = desk.termsOf(task);
+    if (task.product !== "job" || !revisable(terms) || !task.job_id) throw new DeskError(409, "not_revisable", terms.workroom ? "A job worked in a workroom is not revised: its files and acceptance checks are fixed when it is delivered. Rule on step one as it stands." : "Only a job delivered in two steps can be revised: its reviewer reads step one while the report is sealed.");
+    return terms;
+  };
+
+  app.get("/v1/tasks/:id/revisions", async (c) => {
+    const task = taskOf(c);
+    revisableTask(task);
+    return forParties(c, task, JSON.stringify(revisionsOf(task)), "this job's revision notes");
+  });
+
+  const signedOnce = signatures(store.db, { verify: verifier(reads), now });
+  /**
+   * A note from the job's client or reviewer, signed by that wallet, asking the agent to revise the work it delivered.
+   * Taken only while step one is on the job, before the time the agent needs ahead of the deadline, up to three a job
+   * and one at a time. The worker takes it up; the delivery in force stands until a new one is on the job.
+   */
+  app.post("/v1/tasks/:id/revisions", async (c) => {
+    const task = taskOf(c);
+    const terms = revisableTask(task);
+    const body = await json(c, revisionBody);
+    const first = firstEvidence(store.db, task.id);
+    if (first && !ownAddress(task.id, first.uri)) throw new DeskError(409, "not_revisable", DELIVERED_BEFORE);
+    if (LIVE.includes(task.state) || (task.state === "delivered" && (!task.delivery || !first))) throw new DeskError(409, "not_delivered", "Step one is not on the job yet. Send a note once it is: the agent revises work it has delivered.");
+    if (task.state !== "delivered") throw new DeskError(409, "job_ended", `Job ${task.job_id} has been ruled on or has ended, so there is nothing to revise.`);
+    const deadline = terms.deadline!;
+    const until = revisableUntil(deadline, margin);
+    if (now() >= deadline) throw new DeskError(409, "past_deadline", `The deadline, ${formatTime(deadline)}, has passed, and the agent works only before it. Rule on step one as it stands.`);
+    if (now() > until) throw new DeskError(409, "too_late", `The desk takes notes until ${formatTime(until)}, so the agent has time to work before the deadline, ${formatTime(deadline)}. Rule on step one as it stands.`);
+    const list = revisions.list(task.id);
+    if (list.length >= MAX_REVISIONS) throw new DeskError(409, "revisions_used", `Job ${task.job_id} has had its ${MAX_REVISIONS} revisions. Rule on step one as it stands.`);
+    const open = list.find((r) => r.state === "asked" || r.state === "working" || r.state === "posting");
+    if (open) throw new DeskError(409, "revision_under_way", `The agent is working on revision ${open.n}. Send another note once it delivers again or that revision ends.`);
+    if (!body.note.trim() || noteLength(body.note) > NOTE_MAX) throw new DeskError(400, "bad_request", `Write the note in 1 to ${NOTE_MAX.toLocaleString("en")} characters.`);
+    const wallet = getAddress(body.wallet);
+    const reviewer = terms.review?.reviewer;
+    const role = wallet === getAddress(task.client) ? "client" : reviewer && reviewer !== "council" && wallet === getAddress(reviewer) ? "reviewer" : null;
+    if (!role) throw new DeskError(403, "not_a_party", "Only the job's client and its reviewer wallet can ask for a revision.");
+    const n = list.length + 1;
+    try {
+      await signedOnce.check(wallet, revisionMessage(task.id, n, config.publicUrl, body.at, body.note), body.at, body.signature);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      if (error.code === "bad_signature") throw new DeskError(401, "bad_signature", `The signature is not ${wallet}'s over this note. Sign the lines "Shipped Agents", "Ask for revision ${n} of task ${task.id}", "Desk ${config.publicUrl}" and "At <unix seconds>", a blank line, then the note exactly as sent, with that wallet (personal_sign).`);
+      throw new DeskError(error.status, error.code, error.message);
+    }
+    if (!revisions.ask({ task_id: task.id, n, wallet, role, note: body.note, signed_at: body.at, signature: body.signature })) throw new DeskError(409, "revision_under_way", "Another note was taken for this job just now. Read the job's revisions and send again if it still needs one.");
+    log.info("desk: revision asked", { task: task.id, n, by: role });
+    return c.json(revisionsOf(task), 201, PRIVATE_HEADERS);
+  });
+
   app.get("/v1/tasks/:id/envelope", (c) => {
     const task = taskOf(c);
     if (!task.report) throw new DeskError(404, "not_delivered", "The report is not ready yet. Follow the task until it is delivered.");
@@ -637,7 +709,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       envelope = sealed ? envelopeOf(task.report, false, SEALED_SUMMARY) : envelopeOf(task.report, !privateHire(desk.termsOf(task)));
       store.tasks.update(task.id, { envelope });
     }
-    return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });
+    return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": revisable(desk.termsOf(task)) ? "no-cache" : "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });
   });
 
   app.post("/v1/seats/:agentId/topups/:id/pay", async (c) => {

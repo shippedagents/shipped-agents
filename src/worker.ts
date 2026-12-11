@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseEventLogs, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { CallsError, canonical, deedsAbi } from "@shippedcalls/sdk";
 import { CONCEDE_GAS, gasFee, JOB_GAS, type Agent, type AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
@@ -21,7 +21,9 @@ import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import { format, ruleFor, type Allowance, type Policy } from "./policy.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
-import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type Exchange, type Holding, type RunState } from "./runs.ts";
+import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type DeliverySlot, type Exchange, type Holding, type RunState } from "./runs.ts";
+import { deliveryOf } from "./delivery.ts";
+import { MAX_REVISIONS, openRevisions, type RevisionRow } from "./revisions.ts";
 import { sessionOf } from "./sessions.ts";
 import { assetOf, chainName, chainRegistry } from "./chains.ts";
 import { checksReserve, deliverBy, editLimit, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
@@ -30,7 +32,7 @@ import { editBound, editCall, editReport } from "./reportedit.ts";
 import { problemsOf, read, READING_INPUT, readerRequest, readingBound, Unfinished, type Reading } from "./reportread.ts";
 import type { ReadingNote } from "./tools.ts";
 import type { Problem } from "./runcheck.ts";
-import { priceOf, type TurnUsage } from "./prices.ts";
+import { past, priceOf, type TurnUsage } from "./prices.ts";
 import { recorded, runReportOf, type RunDelivery } from "./runpart.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
@@ -50,6 +52,26 @@ import { CHECKS_RESERVE, checksNotRun, checksSeconds, checksSetup, EVIDENCE, mib
 
 /** A reading as stored under its delivery's hash: the verdicts (none when it could not run), who read and how much. */
 type Stored = { reading: Reading | null; model: string; coverage: "full" | "part" | "none"; why: string | null };
+
+/** A revision round of a delivered job's run: where its delivery goes, what keeps it going, and why it stops. */
+interface Round {
+  /** The revision it works on: its checkpoints carry it, so a round resumed after a restart takes the note in once. */
+  n: number;
+  slot: DeliverySlot;
+  live: () => boolean;
+  signal: AbortSignal;
+  /** The note, for a run with no conversation to take it into: it closes the first prompt instead. */
+  note?: string;
+}
+
+const EVIDENCE_POSTED = parseAbiItem("event EvidencePosted(uint256 indexed deedId, address indexed by, string uri, bytes32 contentHash)");
+/** Notices that belong to one round of work: a revision starts without them. Budget notices stay, as the budget does. */
+const ROUND_NOTICES = new Set(["final", "wrap_up", "nudge"]);
+const STANDS = "The delivery before it stands, and the reviewer can still accept it.";
+const RULED_FIRST = "The job was ruled on before the agent delivered again, so the ruling is on the delivery before it.";
+const PAST_DEADLINE = "The job's deadline passed before the agent's new delivery was on the job, so the delivery before it stands.";
+const NO_BUDGET = `The agent had used its model budget for this job, so it could not work on the note. ${STANDS}`;
+const RELEASE_HELD = "The accepted delivery could not be matched to the confirmed record on chain. The report stays sealed while the desk checks it.";
 
 /** Why a report was not read: the desk does not read reports (SA_REPORT_READING is 0). */
 const NOT_READING = "this desk does not read reports";
@@ -962,9 +984,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
   }
 
-  /** Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery. */
-  async function run(task: TaskRow, agent: Agent): Promise<string> {
+  /**
+   * Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery. A revision
+   * round passes its own slot for the delivery, what keeps it going, and the note for a run that has no checkpoint.
+   */
+  async function run(task: TaskRow, agent: Agent, round?: Round): Promise<string> {
     const terms = termsOf(task);
+    const slot = round?.slot ?? runs.slot(task.id);
     const scope = `task:${task.id}`;
     const book = books(agent.id);
     const secrets = scrubberOf(task);
@@ -1150,9 +1176,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         history: tx.lines(),
         jobId: task.job_id,
         interim: runs.interim(task.id),
+        // Interim evidence would bury step one on the job, and a round that ends without a delivery leaves it in force.
+        ...(round ? { evidenceClosed: "While you work on a revision note, step one stays the job's evidence until you deliver again, so nothing else is posted on the job. Put progress in the delivery." } : {}),
         budget,
-        delivered: () => runs.delivery(task.id) !== null,
-        deliver: (delivery: Delivery) => runs.deliver(task.id, redact(delivery) as Delivery),
+        delivered: () => slot.get() !== null,
+        deliver: (delivery: Delivery) => slot.put(redact(delivery) as Delivery),
         notice: (text: string) => void store.tasks.update(task.id, { notice: text }),
         chains,
         vault,
@@ -1202,7 +1230,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         lostWhy ??= why;
         halt.abort();
       };
-      tools[at] = { ...deliver, run: async (input, call) => (runs.delivery(task.id) ? deliver.run(input, call) : (await pack(task, tx, lose), deliver.run(input, call))) };
+      tools[at] = { ...deliver, run: async (input, call) => (slot.get() ? deliver.run(input, call) : (await pack(task, tx, lose), deliver.run(input, call))) };
     }
     // Once a workroom hire's run has used its workroom, every tool that reaches outside the desk closes, a skill's
     // whatever its name. Other hires' tools are left as they are.
@@ -1212,7 +1240,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // An operator can fail the task while it runs: from then on no tool runs, and the run stops before its next turn.
     const halt = new AbortController();
     const stopped = () => {
-      if (store.tasks.get(task.id)?.state !== "working") halt.abort();
+      if (!(round ? round.live() : store.tasks.get(task.id)?.state === "working")) halt.abort();
       return halt.signal.aborted;
     };
     const guarded = tools.map((spec): ToolSpec => ({ ...spec, run: (input, call) => (stopped() ? Promise.reject(new ToolError("stopped", "This task was stopped. Stop now.")) : spec.run(input, call)) }));
@@ -1235,6 +1263,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       roomy && task.product === "job" && terms.checks?.length ? "The client wrote acceptance checks for this job. They are in /in/checks in your workroom. Once you deliver, the desk runs each on the files you left in /work/out, and the reviewer weighs the results." : null,
       `Client: ${task.client}`,
       task.product !== "seat" ? `Brief:\n${brief}` : mail ? `Runtime note:\n${brief}` : session ? `Message through the client's session:\n${brief}` : `Message from the client:\n${brief}`,
+      round?.note ?? null,
     ].filter(Boolean).join("\n\n");
     if (tx.lines().length === 0) tx.add({ type: "brief", text: prompt });
 
@@ -1250,16 +1279,16 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       research: terms.product !== "run" && !roomy,
       mcp: set.mcp?.length && !roomy ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined,
       redact,
-      checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, next) },
+      checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, round ? { ...next, revision: round.n } : next) },
       limits: gate && "stop" in gate ? { ...limits, stop: gate.stop } : limits,
-      signal: AbortSignal.any([shutdown.signal, halt.signal]),
+      signal: AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : [])]),
       onTurn: (turn, _message, used) => usage.record(task.id, agent.row.agent_id, turn, used),
       log: (line, level) => log(`task ${task.id}: ${line}`, level),
       onState: (next) => {
         state = next;
         stopped();
       },
-      delivered: () => runs.delivery(task.id) !== null,
+      delivered: () => slot.get() !== null,
       ...(findings ? { asks: RUN_ASKS } : {}),
     });
     if (lostWhy) return lostWhy;
@@ -1286,35 +1315,45 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const tx = transcriptOf(task);
     let deliverable = task.deliverable ? (JSON.parse(task.deliverable) as Deliverable) : null;
     if (!deliverable) {
-      // Nothing is being sent for this task any more, so whatever is still open can be settled from the chain first.
-      const heads = passHeads();
-      for (const open of book.payments((e) => e.scope === scope && e.kind === "payment").filter((p) => p.status === "pending" || p.status === "sent")) {
-        await resolve(chains.reads, book, open, agent.account.address, { heads }).catch((error: Error) => log(`task ${task.id}: could not resolve payment ${open.seq}: ${error.message.slice(0, 160)}`, "warn"));
-      }
+      await settleOpen(task, agent, book, scope);
       deliverable = buildDeliverable(task, agent, book, tx);
       store.tasks.update(task.id, { deliverable: canonical(deliverable) });
     }
-    const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
-    const last = tx.lines().at(-1);
-    if (!(last?.type === "deliver" && last.deliverable === deliverableHash)) tx.add({ type: "deliver", deliverable: deliverableHash });
-    const attested = keccak256(stringToBytes(canonical({ deliverableHash, transcriptHead: tx.head() })));
-    const attestation = await enclave.attest(attested);
-    // A report delivered in two steps carries the salt its step one's section hashes are salted with, so the hashes
-    // cannot be confirmed by guessing a short section before the report is released.
-    const salt = twoStep(termsOf(task)) ? { salt: toHex(randomBytes(32)) } : {};
-    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...attestation, reportData: attested }, ...salt });
+    const report = await sealReport(task, deliverable, tx);
     if (!store.tasks.move(task.id, "working", "delivered", { report, ...(task.notice?.startsWith(FINISHING) ? { notice: null } : {}) })) return;
     runs.forgetReadings(task.id);
     log(`task ${task.id}: delivered`);
     await afterDelivery(store.tasks.get(task.id)!, agent);
   }
 
-  function buildDeliverable(task: TaskRow, agent: Agent, book: Ledger, tx: Transcript): Deliverable {
+  /** Nothing is being sent for this task any more, so whatever is still open can be settled from the chain first. */
+  async function settleOpen(task: TaskRow, agent: Agent, book: Ledger, scope: string) {
+    const heads = passHeads();
+    for (const open of book.payments((e) => e.scope === scope && e.kind === "payment").filter((p) => p.status === "pending" || p.status === "sent")) {
+      await resolve(chains.reads, book, open, agent.account.address, { heads }).catch((error: Error) => log(`task ${task.id}: could not resolve payment ${open.seq}: ${error.message.slice(0, 160)}`, "warn"));
+    }
+  }
+
+  /**
+   * The report on a deliverable: the transcript closed with its deliver line, written once, and attested with it. A
+   * report delivered in two steps carries the salt its step one's section hashes are salted with, so the hashes cannot
+   * be confirmed by guessing a short section before the report is released.
+   */
+  async function sealReport(task: TaskRow, deliverable: Deliverable, tx: Transcript): Promise<string> {
+    const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
+    const last = tx.lines().at(-1);
+    if (!(last?.type === "deliver" && last.deliverable === deliverableHash)) tx.add({ type: "deliver", deliverable: deliverableHash });
+    const attested = keccak256(stringToBytes(canonical({ deliverableHash, transcriptHead: tx.head() })));
+    const attestation = await enclave.attest(attested);
+    const salt = twoStep(termsOf(task)) ? { salt: toHex(randomBytes(32)) } : {};
+    return canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...attestation, reportData: attested }, ...salt });
+  }
+
+  function buildDeliverable(task: TaskRow, agent: Agent, book: Ledger, tx: Transcript, done = runs.delivery(task.id)!): Deliverable {
     const terms = termsOf(task);
-    const done = runs.delivery(task.id)!;
     const entries = book.payments((e) => e.scope === `task:${task.id}` && e.kind === "payment");
     const payments = entries.map((p) => ({ mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, purpose: p.purpose, tx: p.tx, status: p.status }));
-    const report = done.delivery.run ? runReport(task, done.delivery as Delivery & { run: RunDelivery }, entries, book, tx) : null;
+    const report = done.delivery.run ? runReport(task, done.delivery as Delivery & { run: RunDelivery }, entries, book, tx, done.at) : null;
     return {
       format: "shipped-agents/deliverable/v1",
       heading: terms.product === "run" ? `Commissioned by ${task.client} on ${day(done.at)}.` : `${terms.title} for ${task.client}, delivered on ${day(done.at)}.`,
@@ -1342,7 +1381,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * A run's report delivered as findings: the run part from the record and the ledger as they stand now (the chain was
    * read again before this), and the body and stuck list rendered from them.
    */
-  function runReport(task: TaskRow, delivery: Delivery & { run: RunDelivery }, entries: ReturnType<Ledger["payments"]>, book: Ledger, tx: Transcript) {
+  function runReport(task: TaskRow, delivery: Delivery & { run: RunDelivery }, entries: ReturnType<Ledger["payments"]>, book: Ledger, tx: Transcript, delivered: number) {
     const lines = tx.lines();
     const delivers = lines.filter((l) => l.type === "tool_result" && l.name === "deliver");
     const taken = delivers.findLast((l) => l.type === "tool_result" && l.ok);
@@ -1350,7 +1389,6 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const registry = chains.registry ?? chainRegistry();
     // The run was cut by time when it delivered on or after the final call to deliver its cutoff set.
     const limits = limitsOf(task, termsOf(task), runs.load(task.id));
-    const delivered = runs.delivery(task.id)!.at;
     return runReportOf({
       lines,
       delivery,
@@ -1388,7 +1426,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   /**
    * What follows a stored report: the evidence on the job, the desk's hook, and for a job the settlement. The release
    * and the settlement never wait on the evidence: a reviewer may accept a job whose evidence has not landed, and its
-   * report is released all the same. Evidence that failed is posted again on a later pass while the job is open; the
+   * first report is released all the same. A revised report must match finalized evidence. Evidence that failed is
+   * posted again on a later pass while the job is open; the
    * registry refuses evidence on a settled job.
    */
   async function afterDelivery(task: TaskRow, agent: Agent) {
@@ -1399,7 +1438,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (state !== "paid" && state !== "partly_paid" && state !== "refunded") {
         try {
           const { tx } = await sends("evidence", task, () => agent.shipped.jobs.evidence(task.job_id!, evidence.uri, evidence.hash));
-          runs.postedEvidence(task.id, tx.hash);
+          runs.postedEvidence(task.id, tx.hash, evidence.uri);
         } catch (error) {
           unposted = error as Error;
         }
@@ -1415,11 +1454,160 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (unposted && store.tasks.get(task.id)!.state === "delivered") throw unposted;
   }
 
+  const revisions = openRevisions(store.db);
+
+  /** What the agent reads of a revision note, in the conversation it delivered from. */
+  const noteFor = (rev: RevisionRow, cutoff: number) =>
+    [
+      `${rev.role === "reviewer" ? "The job's reviewer" : "The client"} read step one of your delivery and asks for a revision, ${rev.n} of at most ${MAX_REVISIONS}. The note is below.`,
+      "Work on it within the brief, then call deliver again with the whole result, not only what changed: the new delivery replaces the one before. Leave out what the note asks beyond the brief, and say so in stuck. If you cannot improve the work, deliver it again as it stands and say why in stuck.",
+      `This round is cut off at ${new Date(cutoff * 1000).toISOString()}; deliver before then.`,
+      `Note from the ${rev.role}:\n${rev.note}`,
+    ].join("\n\n");
+
+  /** Ends a revision without a new delivery: the delivery in force stays as it is, and the job is never given up. */
+  function lapse(task: TaskRow, rev: RevisionRow, why: string) {
+    revisions.set(task.id, rev.n, { state: "lapsed", why, ended_at: now() });
+    log(`task ${task.id}: revision ${rev.n} ended without a new delivery: ${why}`, "warn");
+  }
+
+  /**
+   * A revision of a delivered job: the agent takes the note into the conversation it delivered from and works on it
+   * within the job's deadline and model budget, with the round's own time from now. Its new delivery is built into a
+   * report and step one, posted on the job, and put in force once its hash is there. The reviewer can accept the
+   * delivery in force all along; a job ruled on meanwhile stops the round. Whatever stops it without a new delivery
+   * ends the revision and leaves the job as it was.
+   */
+  async function revise(task: TaskRow, agent: Agent) {
+    const rev = revisions.current(task.id);
+    if (!rev || !task.job_id) return;
+    if (rev.state === "posting") return post(task, agent, rev);
+    if (task.state !== "delivered") return lapse(task, rev, RULED_FIRST);
+    const terms = termsOf(task);
+    const slot = runs.revision(task.id, rev.n);
+    if (!slot.get()) {
+      const job = await agent.shipped.jobs.get(task.job_id);
+      if (job.state !== "in_progress") return lapse(task, rev, job.state === "in_review" || job.state === "refundable" ? PAST_DEADLINE : RULED_FIRST);
+      const saved = runs.load(task.id);
+      const limits = limitsOf(task, terms, saved);
+      if (saved && (past(saved.turns, limits.turns, true) || past(saved.input, limits.inputTokens, true) || past(saved.output, limits.outputTokens, true))) return lapse(task, rev, NO_BUDGET);
+      if (rev.state === "asked") {
+        const tx = transcriptOf(task);
+        if (!tx.lines().some((l) => l.type === "revision" && l.n === rev.n)) tx.add({ type: "revision", n: rev.n, by: rev.role, wallet: rev.wallet, note: rev.note });
+        revisions.set(task.id, rev.n, { state: "working", started_at: now() });
+      }
+      const cutoff = Math.min(now() + settings.maxSeconds, terms.deadline! - settings.margin);
+      if (saved && saved.revision !== rev.n) runs.save(task.id, takeNote(saved, rev.n, noteFor(rev, cutoff)));
+      // A ruling while the agent works stops the round at its next step, so the money and the report move on.
+      const watch = new AbortController();
+      const timer = setInterval(() => void agent.shipped.jobs.get(task.job_id!).then((j: { state: string }) => j.state !== "in_progress" && watch.abort(), () => {}), POLL_EVERY);
+      let outcome: string;
+      try {
+        outcome = await run(task, agent, { n: rev.n, slot, signal: watch.signal, live: () => !watch.signal.aborted && store.tasks.get(task.id)?.state === "delivered", ...(saved ? {} : { note: noteFor(rev, cutoff) }) });
+      } finally {
+        clearInterval(timer);
+      }
+      if (!slot.get()) {
+        const ended = watch.signal.aborted || store.tasks.get(task.id)?.state !== "delivered";
+        // The desk is stopping: the round resumes from its checkpoint on the next start.
+        if (outcome === "aborted" && !ended) return;
+        return lapse(task, rev, ended ? RULED_FIRST : `The agent did not deliver again: ${outcome} ${STANDS}`);
+      }
+    }
+    const done = slot.get()!;
+    const book = books(agent.id);
+    const tx = transcriptOf(task);
+    let deliverable = rev.deliverable ? (JSON.parse(rev.deliverable) as Deliverable) : null;
+    if (!deliverable) {
+      await settleOpen(task, agent, book, `task:${task.id}`);
+      deliverable = buildDeliverable(task, agent, book, tx, done);
+      revisions.set(task.id, rev.n, { deliverable: canonical(deliverable) });
+    }
+    const report = await sealReport(task, deliverable, tx);
+    const stepOne = canonical(deliveryOf(report, terms.deadline ?? null));
+    revisions.set(task.id, rev.n, { state: "posting", report, step_one: stepOne, delivered_at: done.at });
+    log(`task ${task.id}: delivered again on revision ${rev.n}`);
+    await post(task, agent, revisions.get(task.id, rev.n)!);
+  }
+
+  /** The conversation a delivery ended, opened again on a note: a new round, with its own time and notices. */
+  function takeNote(state: RunState, n: number, text: string): RunState {
+    const last = state.messages.at(-1);
+    const block = { type: "text" as const, text };
+    if (last?.role === "user") last.content = typeof last.content === "string" ? [{ type: "text", text: last.content }, block] : [...last.content, block];
+    else state.messages.push({ role: "user", content: text });
+    return { ...state, notices: state.notices.filter((k) => !ROUND_NOTICES.has(k)), finalTurns: 0, truncated: false, startedAt: now(), revision: n };
+  }
+
+  /**
+   * Posts a revised delivery's step one on the job at an address of its own, then puts it in force: the report, the
+   * deliverable and step one the parties read are the new ones from then on. The chain decides which delivery is in
+   * force. Evidence already there, from a try before a restart, is not posted again; a job ruled on first refuses it, and
+   * the delivery before it stands. Sends start before the deadline; a signed send stays under way until reconciled.
+   */
+  async function post(task: TaskRow, agent: Agent, rev: RevisionRow) {
+    const hash = keccak256(stringToBytes(rev.step_one!));
+    let tx = await landed(task, agent, hash, rev.delivered_at!);
+    if (!tx && rev.evidence_tx) {
+      const receipt = await chains.reads.getTransactionReceipt({ hash: rev.evidence_tx as Hash });
+      if (receipt.status === "success") {
+        tx = await landed(task, agent, hash, rev.delivered_at!);
+        if (!tx) throw new Error("The revision's receipt is mined, but its evidence could not be read yet.");
+      } else {
+        revisions.set(task.id, rev.n, { evidence_tx: null });
+      }
+    }
+    if (!tx) {
+      const job = await agent.shipped.jobs.get(task.job_id!);
+      if (job.state !== "in_progress") {
+        tx = await landed(task, agent, hash, rev.delivered_at!);
+        if (!tx) return lapse(task, rev, job.state === "in_review" || job.state === "refundable" ? PAST_DEADLINE : RULED_FIRST);
+      } else {
+        const uri = `${config.publicUrl}/v1/tasks/${task.id}/deliveries/${rev.n + 1}`;
+        const data = encodeFunctionData({ abi: deedsAbi, functionName: "postEvidence", args: [BigInt(task.job_id!), uri, hash] });
+        const onSigned = (signed: Hash) => revisions.set(task.id, rev.n, { evidence_tx: signed });
+        try {
+          const receipt = await sends("evidence", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: DEEDS, data }, onSigned), { onSigned }));
+          tx = receipt.transactionHash;
+        } catch (error) {
+          tx = await landed(task, agent, hash, rev.delivered_at!);
+          if (!tx) {
+            if (error instanceof SendError && (error.code === "rejected" || error.code === "reverted")) revisions.set(task.id, rev.n, { evidence_tx: null });
+            throw error;
+          }
+        }
+      }
+    }
+    store.tx(() => {
+      revisions.set(task.id, rev.n, { state: "delivered", evidence_tx: tx, replaced: store.tasks.get(task.id)!.delivery, ended_at: now() });
+      store.tasks.update(task.id, { report: rev.report, deliverable: rev.deliverable, delivery: rev.step_one, envelope: null });
+    });
+    runs.postedEvidence(task.id, tx);
+    log(`task ${task.id}: revision ${rev.n}'s delivery is on job ${task.job_id} and in force`);
+  }
+
+  /** The transaction that posted `hash` as the agent's evidence on the task's job since `since`, or null. */
+  async function landed(task: TaskRow, agent: Agent, hash: Hash, since: number): Promise<Hash | null> {
+    const head = await chains.reads.getBlockNumber({ cacheTime: 0 });
+    return (await evidenceSince(task, agent, since, head)).find((e) => e.hash === hash)?.tx ?? null;
+  }
+
+  async function evidenceSince(task: TaskRow, agent: Agent, since: number, head: bigint) {
+    const from = await blockAt(chains.reads, BigInt(since - CLOCK_MARGIN), head);
+    const found: { hash: Hash; uri: string; tx: Hash }[] = [];
+    for (let start = from; start <= head; start += LOG_SPAN) {
+      const end = start + LOG_SPAN - 1n < head ? start + LOG_SPAN - 1n : head;
+      const logs = await chains.reads.getLogs({ address: DEEDS, event: EVIDENCE_POSTED, args: { deedId: BigInt(task.job_id!), by: agent.account.address }, fromBlock: start, toBlock: end, strict: true });
+      found.push(...logs.map((l) => ({ hash: l.args.contentHash, uri: l.args.uri, tx: l.transactionHash })));
+    }
+    return found;
+  }
+
   /**
    * Releases a job's sealed report once its acceptance is RELEASE_DEPTH blocks below the head. Read there and not at
    * the head, so an acceptance a reorg takes back has released nothing. Until then a later pass asks again.
    */
-  async function release(task: TaskRow) {
+  async function release(task: TaskRow, agent: Agent) {
     if (task.released_at !== null || !task.job_id) return;
     const head = await chains.reads.getBlockNumber({ cacheTime: 0 });
     if (head < RELEASE_DEPTH) return;
@@ -1428,7 +1616,20 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (error instanceof BaseError && error.walk((e) => e instanceof ContractFunctionRevertedError)) return null;
       throw error;
     });
-    if (deed?.status === SETTLED && deed.remainderBps === ACCEPTED_BPS) store.tasks.update(task.id, { released_at: now() });
+    if (deed?.status !== SETTLED || deed.remainderBps !== ACCEPTED_BPS) return;
+    const notes = revisions.list(task.id);
+    if (notes.length) {
+      const delivery = (notes.findLast((r) => r.state === "delivered")?.n ?? 0) + 1;
+      const latest = (await evidenceSince(task, agent, task.created_at, head - RELEASE_DEPTH)).at(-1);
+      if (!task.delivery || latest?.hash !== keccak256(stringToBytes(task.delivery)) || latest.uri !== `${config.publicUrl}/v1/tasks/${task.id}/deliveries/${delivery}`) {
+        if (task.notice !== RELEASE_HELD) {
+          store.tasks.update(task.id, { notice: RELEASE_HELD });
+          log(`task ${task.id}: release held: finalized evidence does not name delivery ${delivery}`, "error");
+        }
+        return;
+      }
+    }
+    store.tasks.update(task.id, { released_at: now(), ...(task.notice === RELEASE_HELD ? { notice: null } : {}) });
   }
 
   /** What a seat message asked and what came of it goes into the seat's memory for its next run. */
@@ -1593,7 +1794,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // The chain shows the work accepted: a report held until then is released once the acceptance is deep enough, before
     // the money is collected and swept where it already is, so its client waits on the chain alone. Not deep yet, the
     // money goes on and a later pass releases it. A restart before this line meets the same chain on the next pass.
-    if (job.state === "paid" && task.released_at === null) await release(task).catch((error: Error) => log(`task ${task.id}: release not read: ${error.message.slice(0, 160)}`, "warn"));
+    if (job.state === "paid" && task.released_at === null) await release(task, agent).catch((error: Error) => log(`task ${task.id}: release not read: ${error.message.slice(0, 160)}`, "warn"));
     const book = books(agent.id);
     const scope = `task:${task.id}`;
     const terms = termsOf(task);
@@ -1783,21 +1984,23 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (roomyOf(task)) files?.drop(baseOf(task).quote_id);
   }
 
-  function launch(task: TaskRow, kind: "fund" | "work" | "after", fn: (task: TaskRow, agent: Agent) => Promise<unknown>): Promise<void> | null {
+  function launch(task: TaskRow, kind: "fund" | "work" | "after" | "revise", fn: (task: TaskRow, agent: Agent) => Promise<unknown>): Promise<void> | null {
     if (inflight.has(task.id)) return null;
     const agent = pool.get(task.agent_id);
     if (!agent) return null;
-    if (kind === "work") running.set(agent.row.agent_id, task.id);
+    const model = kind === "work" || kind === "revise";
+    if (model) running.set(agent.row.agent_id, task.id);
     const gate = kind === "work" ? gates.get(task.id) : undefined;
     if (gate && !("refused" in gate)) runs.begin(task.id);
     const step = (async () => {
       try {
         await fn(task, agent);
         retryAt.delete(task.id);
-        if (kind !== "work") polled.set(task.id, Date.now() + POLL_EVERY);
+        if (!model) polled.set(task.id, Date.now() + POLL_EVERY);
       } catch (error) {
         const message = (error as Error).message.slice(0, 300);
         log(`task ${task.id}: ${message}`, "warn");
+        if (kind === "revise") return revisionMissed(task, message);
         if (kind !== "work") return backoff(task, 1);
         const tries = runs.attempt(task.id);
         // A job whose agent delivered is the desk's to finish: its report and evidence are tried again until the job's
@@ -1814,13 +2017,26 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       } finally {
         inflight.delete(task.id);
         if (kind === "work") ended(task.id);
-        if (kind === "work") running.delete(agent.row.agent_id);
+        if (model) running.delete(agent.row.agent_id);
         if (kind === "work") released(task);
-        if (timer && kind === "work") void pass().catch((error: Error) => log(`worker: ${error.message.slice(0, 200)}`, "error"));
+        if (timer && model) void pass().catch((error: Error) => log(`worker: ${error.message.slice(0, 200)}`, "error"));
       }
     })();
     inflight.set(task.id, step);
     return step;
+  }
+
+  /**
+   * A revision step that threw is tried again with the run's backoff; after the run's attempts it ends, and the delivery
+   * in force stands. It never fails the task: the job was delivered.
+   */
+  function revisionMissed(task: TaskRow, message: string) {
+    const rev = revisions.current(task.id);
+    if (!rev) return;
+    const tries = rev.attempts + 1;
+    revisions.set(task.id, rev.n, { attempts: tries });
+    if (tries >= settings.attempts && rev.state !== "posting") return lapse(task, rev, `The desk could not run the revision: ${message} ${STANDS}`);
+    backoff(task, tries);
   }
 
   /** A seat message's run is over: what it was allowed goes back to its wallet's other seats. */
@@ -1865,6 +2081,20 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     await Promise.all([...turns.values()].map((t) => t.turn));
     const started: Promise<void>[] = [];
+    // A revision goes before its job's settlement step, which then waits: the round watches the job for a ruling
+    // itself. Its model run takes a worker as any run does, and waits while its agent has a job at work.
+    const atWork = new Set(store.tasks.inState("working").filter((t) => t.product === "job").map((t) => t.agent_id));
+    const revising = new Set<string>();
+    for (const rev of revisions.underWay()) {
+      const task = store.tasks.get(rev.task_id);
+      if (!task) continue;
+      revising.add(task.agent_id);
+      // Posting a delivery made, or ending a revision whose job moved on, takes no model.
+      const model = rev.state !== "posting" && task.state === "delivered";
+      if (inflight.has(task.id) || !due(task) || (model && (running.size >= settings.workers || running.has(task.agent_id) || atWork.has(task.agent_id)))) continue;
+      const step = launch(task, model ? "revise" : "after", revise);
+      if (step) started.push(step);
+    }
     for (const task of store.tasks.inState("delivered")) {
       const pending = task.job_id !== null || (runs.exists(task.id) && !runs.hooked(task.id));
       if (!pending || !pollDue(task, eager)) continue;
@@ -1886,7 +2116,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A job's bond is at stake if its run starts late, so jobs start before runs; otherwise the oldest goes first. No
     // other task starts for an agent with a bond on its way or a job at work, one waiting out a retry included.
     const working = store.tasks.inState("working").sort((a, b) => Number(b.product === "job") - Number(a.product === "job"));
-    const bonded = new Set(working.filter((t) => t.product === "job").map((t) => t.agent_id));
+    const bonded = new Set([...working.filter((t) => t.product === "job").map((t) => t.agent_id), ...revising]);
     for (const task of working) {
       if (running.size >= settings.workers) break;
       if (task.product !== "job" && (bonded.has(task.agent_id) || bonding.has(task.agent_id))) continue;

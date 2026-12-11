@@ -408,7 +408,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       const posted = await pub.getLogs({ address: DEEDS, event: parseAbiItem("event EvidencePosted(uint256 indexed deedId, address indexed by, string uri, bytes32 contentHash)"), args: { deedId: BigInt(jobId) }, fromBlock: (await pub.getBlockNumber()) - 50n, toBlock: "latest" });
       assert.equal(posted.length, 1);
       // Step one is the job's evidence: the reviewer reads it on a signature and rules on it.
-      assert.equal(posted[0]!.args.uri, `${API}/v1/tasks/${taskId}/delivery`);
+      assert.equal(posted[0]!.args.uri, `${API}/v1/tasks/${taskId}/deliveries/1`);
       assert.equal((await fetch(posted[0]!.args.uri!)).status, 401, "step one needs a party's signature");
       const stepOne = await (await fetch(posted[0]!.args.uri!, { headers: await signRead(reviewer, taskId, API) })).text();
       assert.equal(keccak256(stringToBytes(stepOne)), posted[0]!.args.contentHash, "the hash on chain is the served step one's");

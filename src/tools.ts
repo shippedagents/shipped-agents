@@ -114,6 +114,8 @@ export interface ToolContext {
   /** The task's own Shipped job, if it has one. */
   jobId?: string | null;
   interim?: Interim;
+  /** Why this run posts no interim evidence on its job: a revision round, whose job keeps step one as its evidence. */
+  evidenceClosed?: string;
   budget?: () => Budget;
   /** Whether `deliver` has been called on this task, across restarts. */
   delivered?: () => boolean;
@@ -845,6 +847,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       }),
       run: async ({ summary, url }, call) => {
         if (!ctx.jobId || !ctx.interim) throw new ToolError("no_job", "This task has no Shipped job, so there is nowhere to post evidence. Put progress in the delivery instead.");
+        if (ctx.evidenceClosed) throw new ToolError("evidence_closed", ctx.evidenceClosed);
         if (ctx.delivered?.()) throw new ToolError("delivered", "The task is delivered; its report is the evidence now.");
         const posted = ctx.interim.list();
         if (posted.length >= MAX_INTERIM) throw new ToolError("evidence_limit", `${MAX_INTERIM} pieces of interim evidence are posted already. Put further progress in the delivery.`);
