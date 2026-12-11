@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { connect, createServer, type Server } from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPublicClient, createWalletClient, http, keccak256, stringToBytes, type Abi, type Address, type Hash, type Hex, type PrivateKeyAccount, type PublicClient } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, http, keccak256, stringToBytes, type Abi, type Address, type Hash, type Hex, type PrivateKeyAccount, type PublicClient } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
@@ -80,6 +80,18 @@ function mockIdentity(): { abi: Abi; bytecode: Hex } {
   return { abi: artifact.abi, bytecode: artifact.bytecode.object };
 }
 
+/**
+ * Puts a fresh anvil's clock in step with this machine's. anvil takes its genesis time from the wall clock, then reads
+ * the clock again to set its offset from it; when a second turns between the two readings, every block after runs a
+ * second behind, and a test that moves the desk's clock and the chain's together finds the chain a second short.
+ * `evm_increaseTime` answers the whole offset, so asking it for 0 reads the lag, and the lag is added back.
+ */
+export async function inStep(url: string) {
+  const anvil = createTestClient({ mode: "anvil", transport: http(url) });
+  const offset = Number(await anvil.increaseTime({ seconds: 0 }));
+  if (offset < 0) await anvil.increaseTime({ seconds: -offset });
+}
+
 /** A fresh anvil with the Engagement Registry bound to the Foundry tests' mock Identity Registry. */
 export async function world() {
   const port = await freePort();
@@ -96,6 +108,7 @@ export async function world() {
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   }
+  await inStep(url);
 
   const account = (i: number) => privateKeyToAccount(KEYS[i]!);
   // The registrar registers agents on the mock Identity Registry. It is not the desk: a desk in a test world sends from
