@@ -346,7 +346,7 @@ An MCP tool answers these as `isError` with the text `<code>: <detail>`; no HTTP
 | Code | Example detail |
 | --- | --- |
 | `no_registry` | No Engagement Registry address: set SHIPPED_AGENTS_REGISTRY. (and 1 more) |
-| `signature_required` | Only the task's parties (the client, and a job's reviewer wallet) can read this report, so it was not fetched and none of its checks ran. Pass a party's read signature: …. |
+| `signature_required` | Only the task's parties (the client, and a job's reviewer wallet) can read this report, so it was not fetched and none of its checks ran. Pass a party's read signature: …. (and 1 more) |
 | `unknown_hire` | This session started no hire with quote …. Start a new one. |
 | `verify_failed` | Verification could not run: … |
 
