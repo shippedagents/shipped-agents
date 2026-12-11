@@ -291,7 +291,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `rate_limited` | Too many requests from this address. Try again in … seconds. (and 2 more) | Any route but `/health` and `/ready` |
-| `too_many_open_quotes` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `too_many_open_quotes` | You hold … open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many_queued` | … messages sent on sessions wait to start on this seat. Send more once one has started, or send this one signed. | `/v1/seats` |
 | `too_many_quotes` | This wallet took up too many quotes in a short time. Nothing was charged. Try again in … seconds. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many_topups` | This seat has three top-ups waiting for payment. Pay one, or ask again once one expires: each lasts an hour. | `/v1/seats/{agentId}/topups` |
