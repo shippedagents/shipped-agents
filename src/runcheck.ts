@@ -418,7 +418,7 @@ export function saidAgain(run: Pick<RunDelivery, "findings" | "stops">, lines: L
   });
 }
 /** Words that say money changed hands: true only of a payment the record shows settled. */
-const PAID_WORDS = /\b(charged|paid for|bought|purchased|cost us|spent)\b/i;
+const PAID_WORDS = /\b(charged|paid for|bought|purchased|cost us|spent)\b/gi;
 
 /** A word of the summary or a finding that says a payment was made, where the record shows none settled. */
 export interface PaidWord {
@@ -436,7 +436,21 @@ export function paidWords(delivery: { summary: string; run: Pick<RunDelivery, "f
   if (exchangesOf(lines).some((x) => x.paid && (x.paid.status === "settled" || x.paid.status === "used") && x.paid.units !== "0")) return [];
   const parts: [string, string][] = [["the summary", delivery.summary], ...delivery.run.findings.map((f, i): [string, string] => [`finding ${i + 1}`, f.text])];
   return parts.flatMap(([part, text]) => sentencesOf(text).flatMap((sentence) => {
-    const m = PAID_WORDS.exec(sentence);
+    const own = sentence.replace(/`[^`]*`|"[^"\n]*"|“[^”\n]*”/g, (quote) => " ".repeat(quote.length));
+    const claim = own.replace(/\b(?:does|do|did)\s+not\s+match\b/gi, "");
+    if (/\b(?:not|never|nothing|neither|none|without|would|could|might|may|will|if|unless|whether)\b|n['’]t\b|\bno\s+(?:payment|charge|fee|money|amount)\b/i.test(claim)) return [];
+    const m = [...own.matchAll(PAID_WORDS)].find((match) => {
+      const before = own.slice(0, match.index).split(/[;,]|\b(?:and|but)\b/i).at(-1)!;
+      const after = own.slice(match.index! + match[0].length);
+      const price = /\b(?:price|amount|fee)\s+$/i.test(before);
+      if (/^\s+(?:nothing|no\b|neither\b)/i.test(after) || /\b(?:no|without)\s+(?:price|amount|fee)\s+$/i.test(before)) return false;
+      // A comparison may deny a match while still calling an unpaid offer "the price charged".
+      if (!price && /\b(?:not|never|nothing|no|without|would|could|might|may|will|if|unless|whether)\b|n't\b/i.test(before)) return false;
+      if (/\b(?:docs?|documentation|page|catalog|website)\b[^.!?]*\b(?:says?|said|states?|stated|lists?|listed|describes?|described|explains?|explained)\b/i.test(own.slice(0, match.index))) return false;
+      if (match[1]!.toLowerCase() === "charged" && /\b(?:is|are|be|get|gets)\s+$/i.test(before)) return false;
+      if (match[1]!.toLowerCase() === "spent" && !/^\s+(?:money\b|[$€£]\s*\d|\d[\d,.]*\s*(?:USDG?|USDC|USDT|ETH|BTC|EUR|GBP|dollars?|euros?|pounds?)\b)/i.test(after)) return false;
+      return true;
+    });
     return m ? [{ part, sentence, word: m[1]! }] : [];
   }));
 }

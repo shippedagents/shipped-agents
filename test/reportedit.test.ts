@@ -136,25 +136,60 @@ test("the edit is given the sentences said again to delete; one it keeps gets on
   assert.deepEqual([fallback.summary, fallback.run.edit.kept, fallback.run.edit.tries], [shorter, true, 1], "the first edit held; the second try failing keeps it");
 });
 
-test("an edit may not cut into a clause that \"only\", \"every\", \"all\", \"no\", \"none\" or \"just\" governs, nor drop that word and keep its clause", async () => {
+test("an edit keeps quantified sentences intact or deletes them whole", async () => {
   const delivered = "No paid text-to-speech call was made: the speech endpoint answered 402 with a $0.018 USDC quote, payable only in USDC on Base or in stablecoins on Tempo. The landing page led straight to a working quote.";
   const narrowed = "No paid text-to-speech call was made: the speech endpoint answered 402 with a $0.018 USDC quote, payable only in USDC on Base. The landing page led straight to a working quote.";
-  assert.deepEqual(quantifiedCuts(delivered, narrowed), ['"only in usdc on base or in stablecoins on tempo" lost "or", "in", "stablecoins", "on", "tempo"']);
-  assert.equal(quantifiedCuts(delivered, delivered.replace("payable only in", "payable in")).length, 1, "the word alone, its clause kept");
-  assert.deepEqual(quantifiedCuts(delivered, "No paid text-to-speech call was made: the speech endpoint answered 402 with a $0.018 USDC quote. The landing page led straight to a working quote."), [], "its clause deleted whole");
+  assert.ok(quantifiedCuts(delivered, narrowed).length);
+  assert.ok(quantifiedCuts(delivered, delivered.replace("payable only in", "payable in")).length, "the word alone, its clause kept");
+  assert.ok(quantifiedCuts(delivered, "No paid text-to-speech call was made: the speech endpoint answered 402 with a $0.018 USDC quote. The landing page led straight to a working quote.").length, "punctuation alone cannot establish a clause's scope");
   assert.deepEqual(quantifiedCuts(delivered, "The landing page led straight to a working quote."), [], "its sentence deleted whole");
   assert.deepEqual(quantifiedCuts(delivered, "The landing page led straight to a working quote. No paid text-to-speech call was made: the speech endpoint answered 402 with a $0.018 USDC quote, payable only in USDC on Base or in stablecoins on Tempo."), [], "sentences moved");
-  assert.equal(quantifiedCuts("Every pick has just one network.", "Every pick has one network.").length, 1);
-  assert.equal(quantifiedCuts("All five picks are weak, none tested.", "All five picks are weak.").length, 0, "a clause of its own, deleted whole");
+  assert.ok(quantifiedCuts("Every pick has just one network.", "Every pick has one network.").length);
+  assert.ok(quantifiedCuts("All five picks are weak, none tested.", "All five picks are weak.").length, "deleting a clause still changes its quantified sentence");
   assert.doesNotMatch(EDITOR, /The one exception|does not list for that request/, "an unlisted network is no longer the edit's to take out");
-  assert.match(EDITOR, /Never delete a word between "only", "every", "all", "no", "none" or "just" and the end of its clause, nor that word itself while keeping its clause/);
+  assert.match(EDITOR, /Keep a sentence containing "only", "every", "all", "no", "none" or "just" exactly as it is, or delete the whole sentence/);
 
   const summary = delivered;
   const given = delivery({}, summary);
-  const record = [...request("https://x402.telnyx.com/v1/audio/speech", true, { request: 9, status: 402, contentType: "application/json", body: '{"detail":"x402: USDC on Base. MPP: tempo/charge on Tempo, in stablecoins."}', truncated: false })];
+  const record = [...request("https://api.acme.example/v1/audio/speech", true, { request: 9, status: 402, contentType: "application/json", body: '{"detail":"x402: USDC on Base. MPP: tempo/charge on Tempo, in stablecoins."}', truncated: false })];
   const out = await editReport({ delivery: given, lines: record, model: "claude-opus-5-5", call: edits({ summary: narrowed, findings: [{ n: 1, text: finding().text }] }).call });
   assert.deepEqual([out.summary, out.run.edit.kept], [summary, false]);
-  assert.match(out.run.edit.why!, /^The edit cut into a clause a word like "only" governs: the summary, "only in usdc on base or in stablecoins on tempo" lost/);
+  assert.match(out.run.edit.why!, /^The edit changed a sentence containing a quantifier: the summary/);
+});
+
+test("a shortened, reordered or re-scoped quantified claim is rejected before the edited report is kept", async () => {
+  const cases = [
+    ["The endpoint accepts only coins that are listed on the page and approved for payments on the named network.", "The endpoint accepts only coins."],
+    ["The endpoint accepts only USDC, USDT and DAI.", "The endpoint accepts only USDC."],
+    ["The endpoint accepts only these tokens: USDC and DAI.", "The endpoint accepts only these tokens: USDC."],
+    ["Only admins can read files.", "Admins can read only files."],
+    ["Only admins can read files.", "Not only admins can read files."],
+    ["The test endpoint accepts only USDC.", "The endpoint accepts only USDC."],
+    ["The endpoint returns no files.", "The endpoint returns files."],
+    ["No one.", "One."],
+    ["The endpoint returns files.", "The endpoint returns only files."],
+    ["Only admins can read files.", "Only admins can read files. Admins can read only files."],
+  ] as const;
+  for (const [summary, changed] of cases) {
+    const lines = request("https://api.acme.example/quote", true, { request: 1, status: 200, contentType: "text/plain", body: summary, truncated: false });
+    const given = delivery({ result: { reached: "yes", requests: [1] }, findings: [] }, summary);
+    const { call } = edits({ summary: changed, findings: [] });
+    const out = await editReport({ delivery: given, lines, model: "claude-opus-5-5", call });
+    assert.deepEqual([out.summary, out.run.edit.kept], [summary, false], `${summary} -> ${changed}`);
+    assert.match(out.run.edit.why!, /^The edit changed a sentence containing a quantifier:/);
+  }
+});
+
+test("unchanged sentences are matched once before deciding whether a quantified sentence was deleted", () => {
+  const restricted = "The legacy endpoint accepts only USDC.";
+  const current = "The current endpoint accepts USDT.";
+  const summary = `${restricted} ${current}`;
+  assert.deepEqual(quantifiedCuts(summary, current), [], "a similar sentence remains after a whole sentence is deleted");
+  assert.deepEqual(quantifiedCuts(summary, `${current} ${restricted}`), [], "sentences may change order");
+  assert.deepEqual(quantifiedCuts(`${restricted} ${restricted}`, restricted), [], "one copy is deleted");
+  assert.ok(quantifiedCuts(restricted, `${restricted} ${restricted}`).length, "one source sentence cannot justify two copies");
+  assert.ok(quantifiedCuts(summary, "The endpoint accepts USDT.").length, "a deletion alongside another rewrite is ambiguous");
+  assert.deepEqual(quantifiedCuts(summary, `${restricted} The endpoint accepts USDT.`), [], "an intact quantified sentence does not prevent editing another sentence");
 });
 
 test("the edit is given the words of a payment the record does not show, and may put the 402's own \"asked\" in their place", async () => {
