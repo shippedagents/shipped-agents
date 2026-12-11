@@ -1865,9 +1865,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     await Promise.all([...turns.values()].map((t) => t.turn));
     const started: Promise<void>[] = [];
-    for (const task of store.tasks.inState("delivered")) {
-      const pending = task.job_id !== null || (runs.exists(task.id) && !runs.hooked(task.id));
-      if (!pending || !pollDue(task, eager)) continue;
+    for (const task of runs.deliveredOpen()) {
+      if (!pollDue(task, eager)) continue;
       const step = launch(task, "after", afterDelivery);
       if (step) started.push(step);
     }
