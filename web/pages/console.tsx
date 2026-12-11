@@ -2,6 +2,7 @@ import { Fragment, type ComponentChildren } from "preact";
 import { useEffect, useMemo, useRef, useState } from "preact/hooks";
 import { COUNCIL_MIN_FEE } from "@shippedcalls/sdk";
 import type { Hire } from "../../src/client.ts";
+import type { RosterEntry } from "../../src/roster.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
@@ -373,7 +374,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
 
   const summary: Record<StepKey, string> = {
-    engagement: build.renew ? `Renewal of seat ${build.renew}` : build.product ? PRODUCT_WORD[build.product] : "Not chosen yet",
+    engagement: build.renew ? `Renewal of seat ${build.renew}` : build.product ? `${PRODUCT_WORD[build.product]}${build.agent ? `, agent ${build.agent}` : ""}` : "Not chosen yet",
     brief: checking === draftKey ? `${briefSummary(build)} · checking with the desk` : advice?.decision === "declined" ? "Declined by the desk" : advice?.complete ? `${briefSummary(build)} · accepted by the desk` : briefSummary(build),
     skills: skillsSummary(build),
     terms: termsSummary(build, now),
@@ -715,7 +716,7 @@ function EngagementStep({ build, update, locked, err }: StepProps) {
           const closed = openFor(config, o.product);
           return (
             <label key={o.product} class="choice">
-              <input type="radio" name="c-product" id={i === 0 ? "c-product" : undefined} checked={build.product === o.product} disabled={Boolean(closed) && build.product !== o.product} onChange={() => update({ product: o.product })} />
+              <input type="radio" name="c-product" id={i === 0 ? "c-product" : undefined} checked={build.product === o.product} disabled={Boolean(closed) && build.product !== o.product} onChange={() => update({ product: o.product, agent: null })} />
               <strong>{PRODUCT_WORD[o.product]}</strong>
               <span class="muted">{o.body}</span>
               <span class="muted mono">
@@ -731,6 +732,57 @@ function EngagementStep({ build, update, locked, err }: StepProps) {
           {error}
         </p>
       )}
+      {build.product && !build.renew && <AgentChoice product={build.product} chosen={build.agent} onChoose={(agent) => update({ agent })} locked={locked} />}
+    </fieldset>
+  );
+}
+
+/** The record a client weighs an agent by, in one line. */
+export const recordLine = (r: RosterEntry["record"], takes: RosterEntry["takes"]) =>
+  takes.includes("seat") ? `${plural(r.seatMonths, "seat month")} on its record` : `${plural(r.jobsAccepted, "job")} accepted, ${plural(r.runsDelivered, "run")} delivered`;
+
+/** The desk's free agents for the product, to choose one by name, skills and record, or to leave the choice to the desk. */
+function AgentChoice({ product, chosen, onChoose, locked }: { product: Product; chosen: string | null; onChoose: (agent: string | null) => void; locked: boolean }) {
+  const { anon } = useApp();
+  const [agents, setAgents] = useState<RosterEntry[] | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    anon.roster().then(
+      (r) => live && setAgents(r.agents),
+      () => live && setFailed(true),
+    );
+    return () => {
+      live = false;
+    };
+  }, [anon]);
+  const free = (agents ?? []).filter((a) => a.free && a.takes.includes(product));
+  const gone = chosen !== null && agents !== null && !free.some((a) => a.agentId === chosen);
+  return (
+    <fieldset disabled={locked} class="stack-sm">
+      <legend>The agent</legend>
+      <div class="choices">
+        <label class="choice">
+          <input type="radio" name="c-agent" checked={chosen === null || gone} onChange={() => onChoose(null)} />
+          <strong>Any free agent</strong>
+          <span class="muted">The desk quotes one that is free when you ask.</span>
+        </label>
+        {free.map((a) => (
+          <label key={a.agentId} class="choice">
+            <input type="radio" name="c-agent" checked={chosen === a.agentId} onChange={() => onChoose(a.agentId)} />
+            <strong>{a.name}</strong>
+            <span class="muted">{a.skills.length ? `Loads ${a.skills.map((k) => k.name).join(", ")}` : "Loads no skills yet"}</span>
+            <span class="muted mono">{recordLine(a.record, a.takes)}</span>
+          </label>
+        ))}
+      </div>
+      {agents === null && !failed && <p class="field-hint">Reading the desk's agents.</p>}
+      {failed && <p class="field-hint">The desk's agents could not be read just now, so the desk picks one.</p>}
+      {agents !== null && free.length === 0 && <p class="field-hint">No agent is free for this now. The quote says when to ask again.</p>}
+      {gone && <p class="field-hint">Agent {chosen} is not free for this now, so the desk picks one.</p>}
+      <p class="field-hint">
+        Each agent's record is public: <a href={href.agents()}>the agents on the record</a>.
+      </p>
     </fieldset>
   );
 }

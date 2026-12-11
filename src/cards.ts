@@ -7,6 +7,7 @@ import { caip10, IDENTITY_REGISTRY, USDG } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { MCP_PATH, MCP_VERSION } from "./mcp.ts";
 import { SEAT_DAYS } from "./quote.ts";
+import { agentName } from "./roster.ts";
 import { LAPSE_RULE, type AgentRow, type Store } from "./store.ts";
 
 const REGISTRATION_V1 = "https://eips.ethereum.org/EIPS/eip-8004#registration-v1";
@@ -47,7 +48,7 @@ export function createCards({ config, store }: { config: Config; store: Pick<Sto
     if (!row) return null;
     return {
       type: REGISTRATION_V1,
-      name: `Shipped Agent ${row.agent_id}`,
+      name: agentName(row.agent_id),
       description: describe(row),
       image: badge(row.agent_id),
       services: [

@@ -206,6 +206,23 @@ test("console: due now and what the agent may spend later are two figures from t
   assert.equal(unitsOf(" 3 "), 3_000_000n);
 });
 
+test("console: the agent chosen goes into the request of any product, never a renewal's, and is kept with the build", () => {
+  const ready = (product: "job" | "run" | "seat") => {
+    const b = emptyBuild();
+    return product === "job" ? { ...b, product, brief, job: { ...b.job, title: "Market scan", amount: "10", deadline: NOW + 2 * 86_400, reviewerWallet: reviewer } } : product === "run" ? { ...b, product, brief, run: { ...b.run, docsUrl: "https://docs.example.com" } } : { ...b, product, brief };
+  };
+  for (const product of ["job", "run", "seat"] as const) {
+    const request = requestOf({ ...ready(product), agent: "26705" } as Build, client) as { agent?: string };
+    assert.equal(request.agent, "26705", product);
+    assert.equal((requestOf(ready(product) as Build, client) as { agent?: string }).agent, undefined, `${product}: no choice, no agent`);
+  }
+  assert.equal((requestOf({ ...ready("seat"), agent: "26705", renew: "26705" } as Build, client) as { agent?: string }).agent, undefined, "a renewal keeps its seat's agent");
+  assert.equal(buildOf(requestOf({ ...ready("seat"), agent: "26705" } as Build, client)).agent, "26705");
+  assert.equal(restoreBuild(JSON.parse(JSON.stringify({ ...ready("seat"), agent: "26705" }))).agent, "26705");
+  assert.equal(restoreBuild({ ...ready("seat"), agent: "not an id" }).agent, null);
+  assert.equal(sameRequest(requestOf({ ...ready("seat"), agent: "1" } as Build, client), requestOf({ ...ready("seat"), agent: "2" } as Build, client)), false, "another agent asks for a new quote");
+});
+
 test("console: one route for the console, a product or a renewal in its address, and the old forms still matched", () => {
   assert.deepEqual(match("/hire"), { page: "console", renew: null, fragment: "" });
   assert.deepEqual(match("/hire", "?renew=12", "#product=seat"), { page: "console", renew: "12", fragment: "product=seat" });

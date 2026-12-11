@@ -143,6 +143,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   const words = wordsOf(quote);
 
   if (terms.product !== request.product) fail("product", `You asked for a ${request.product} and the quote is for a ${terms.product}. Nothing was signed.`);
+  if (request.agent !== undefined && terms.agentId !== request.agent) fail("agent", `You chose agent ${request.agent} and the quote is for agent ${terms.agentId}. Nothing was signed.`);
   const client = getAddress(request.client);
   if (!same(client, signer)) fail("client", `The quote names ${client} as the client, and the wallet signing is ${signer}. Sign with the client wallet.`);
   if (!same(terms.client, client)) fail("client", `The quote names ${terms.client} as the client, not ${client}. Nothing was signed.`);

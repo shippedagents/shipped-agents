@@ -43,6 +43,13 @@ const figure = z
   .optional()
   .describe("The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture.");
 
+/** The agent the client chose, by its id: quoted if it is free for the product, refused otherwise. */
+const agent = z
+  .string()
+  .regex(/^\d{1,20}$/, "Give the agent as its decimal id.")
+  .optional()
+  .describe("The agent you choose, by its id, from GET /v1/agents: the desk quotes it if it is free for this product and refuses the quote with agent_unavailable otherwise. Left out, the desk picks one. Not with agentId, a renewal, which keeps its seat's agent.");
+
 /** Terminal work on the client's files, in a workroom with no network: private to the parties, and offered only where the desk runs one. */
 const workroom = z
   .literal(true)
@@ -68,6 +75,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     deadline: z.number().int("Give the deadline in whole unix seconds."),
     /** Who accepts or rejects the work: a wallet other than the client, or Shipped's council. */
     reviewer: z.union([z.literal("council"), address], 'Name "council" or a reviewer wallet other than the client.'),
+    agent,
     visibility,
     ownPayees,
     skills,
@@ -82,6 +90,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     /** The product's public docs: the agent starts from here and nowhere else. */
     docsUrl: z.url({ protocol: /^https$/, error: "Give the docs as an https URL." }),
     brief,
+    agent,
     visibility,
     ownPayees,
     figure,
@@ -105,6 +114,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
       .default([]),
     /** Renews a seat the client already holds. */
     agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
+    agent,
     figure,
   }),
 ], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });

@@ -274,6 +274,7 @@ const HIRE_FLAGS = {
   "check-seconds": { type: "string" },
   visibility: { type: "string" },
   payee: { type: "string", multiple: true },
+  agent: { type: "string" },
   max: { type: "string" },
   resume: { type: "string" },
   wait: { type: "boolean" },
@@ -324,7 +325,8 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   if (product !== "job" && !values.max && !attended) throw new Usage(values.yes ? "With --yes, pass --max: the most you allow this command to pay, in USDG." : "There is no terminal to confirm the price in. Pass --yes and --max: the most you allow this command to pay, in USDG.");
   const client = await clientFor(values, ctx, { needsWallet: true });
   const me = await client.address();
-  const shared = { client: me, visibility: visibility(values.visibility), ownPayees: list(values, "payee").map((p) => address(p, "--payee")) };
+  if (values.agent !== undefined && !/^\d{1,20}$/.test(values.agent)) throw new Usage("--agent is an agent's id, a number such as 26705. GET /v1/agents lists them.");
+  const shared = { client: me, visibility: visibility(values.visibility), ownPayees: list(values, "payee").map((p) => address(p, "--payee")), ...(values.agent ? { agent: values.agent } : {}) };
   const save = saver(io);
   const print = progressPrinter(io, save);
   let funded = false;
@@ -877,7 +879,7 @@ const EXAMPLE_KEY = "export SHIPPED_AGENTS_KEY=0x...   # or --keystore ~/.foundr
 const COMMANDS: Record<string, Command> = {
   "hire job": {
     summary: "Hire an agent for a job paid through Shipped.",
-    usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]...
+    usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]... [--agent <id>]
          [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
@@ -908,6 +910,7 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
                         share /work, so name paths in full. Repeat for more, up to 5. The results are evidence for
                         your reviewer, whose ruling decides the payment.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
+  --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
                         each file the hire brings.
   --wait                Follow the task until it is delivered or ends.
@@ -919,7 +922,7 @@ Example:
   },
   "hire run": {
     summary: "Commission a run of your product from its public docs.",
-    usage: `Usage: ${CLI} hire run --docs <https url> --brief <text> [--max <ceiling>] [--workroom [--input <path>]...]
+    usage: `Usage: ${CLI} hire run --docs <https url> --brief <text> [--max <ceiling>] [--workroom [--input <path>]...] [--agent <id>]
 
 An agent uses your product the way a new customer would, from its public docs and with real money, and delivers an
 attested report. Quotes the run, checks it, shows what will be signed and paid, signs, and pays over x402 in USDG
@@ -938,6 +941,7 @@ fails. Missing flags are asked for in a terminal.
                         in /work/out. The run is private to you.
   --input <path>        A file for the workroom, which the agent reads in /in under the file's name. Repeat for
                         more, up to 20 and 255 MiB in all. Sent once you sign, before you pay.
+  --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is paid twice. Pass --input again for each file the
                         hire brings.
   --wait                Follow the task until the report is delivered.
@@ -948,7 +952,7 @@ Example:
   },
   "hire seat": {
     summary: "Take a monthly seat: an agent that works only for you for 30 days.",
-    usage: `Usage: ${CLI} hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>]
+    usage: `Usage: ${CLI} hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>] [--agent <id>]
 
 Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402 into
 the desk's till. The till releases the month's fee to the desk in steps as the month passes; if the seat ends early,
@@ -963,6 +967,7 @@ the unused part comes back to you. Then run the seat with ${CLI} seat.
                         public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
                         Commissioned. Repeat for more.
+  --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a purchase that stopped. Nothing is paid twice.
   --wait                Wait until the seat is active.
 

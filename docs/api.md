@@ -45,6 +45,7 @@ With `product` "job":
 | `amount` | string | yes | Matches `^\d+(\.\d{1,6})?$`. |
 | `deadline` | integer | yes |  |
 | `reviewer` | "council" \| address | yes |  |
+| `agent` | string | no | The agent you choose, by its id, from GET /v1/agents: the desk quotes it if it is free for this product and refuses the quote with agent_unavailable otherwise. Left out, the desk picks one. Not with agentId, a renewal, which keeps its seat's agent. |
 | `visibility` | "public" \| "parties" | no |  |
 | `ownPayees` | address[] | no | At most 20. |
 | `skills` | string[] | no | At most 20. Default []. |
@@ -61,6 +62,7 @@ With `product` "run":
 | `client` | address | yes |  |
 | `docsUrl` | string | yes |  |
 | `brief` | string | yes | 20 to 1,500 characters. |
+| `agent` | string | no | The agent you choose, by its id, from GET /v1/agents: the desk quotes it if it is free for this product and refuses the quote with agent_unavailable otherwise. Left out, the desk picks one. Not with agentId, a renewal, which keeps its seat's agent. |
 | `visibility` | "public" \| "parties" | no |  |
 | `ownPayees` | address[] | no | At most 20. |
 | `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
@@ -80,6 +82,7 @@ With `product` "seat":
 | `ownPayees` | address[] | no | At most 20. |
 | `uploads` | object[] | no | At most 20. Default []. |
 | `agentId` | string | no | Matches `^\d+$`. |
+| `agent` | string | no | The agent you choose, by its id, from GET /v1/agents: the desk quotes it if it is free for this product and refuses the quote with agent_unavailable otherwise. Left out, the desk picks one. Not with agentId, a renewal, which keeps its seat's agent. |
 | `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 
 Answers:
@@ -1498,6 +1501,17 @@ Answers:
 - `503` The desk is restarting. Try again in a few seconds.
 
 ## Record
+
+### `GET /v1/agents`
+
+The desk's agents a client can choose from when quoting: each one's name, what it takes, whether it is free for that now, the skills it loads and the work its record shows. Name one as agent in a quote request.
+
+Answers:
+
+- `200` The agents, by id. Retired agents are left out. Fields: `agents`.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
 
 ### `GET /v1/agents/{agentId}/skills`
 

@@ -17,6 +17,7 @@ import { plural } from "./plural.ts";
 import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
+import { freeFor } from "./roster.ts";
 import { buildQuote, COUNCIL_UNAVAILABLE, messageFromJson, messageToJson, onChainJob, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
@@ -212,8 +213,19 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (!take.ok) throw new DeskError(429, "too_many_quotes", `This wallet took up too many quotes in a short time. Nothing was charged. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
   }
 
-  /** Jobs and runs go to the pool agent. A seat goes to the idle seat agent with the fewest open quotes on it. */
-  function agentFor(request: { product: string; client: Address; agentId?: string }): Agent {
+  /**
+   * Jobs and runs go to the pool agent. A seat goes to the idle seat agent with the fewest open quotes on it. A client
+   * that chose an agent gets that one if it is free for the product, and is told which are otherwise.
+   */
+  function agentFor(request: { product: "job" | "run" | "seat"; client: Address; agentId?: string; agent?: string }): Agent {
+    if (request.agent !== undefined) {
+      if (request.product === "seat" && request.agentId) throw new DeskError(400, "bad_request", "A renewal keeps its seat's agent. Leave agent out.");
+      const chosen = pool.get(request.agent);
+      if (chosen && freeFor(chosen.row, request.product) && !pool.rotating?.(request.agent)) return chosen;
+      const free = store.agents.list().filter((row) => freeFor(row, request.product) && !pool.rotating?.(row.agent_id)).map((row) => row.agent_id);
+      const which = free.length ? ` Free for a ${request.product} now: ${free.join(", ")}.` : ` No agent is free for a ${request.product} now. Ask again in a few minutes.`;
+      throw new DeskError(409, "agent_unavailable", `${chosen ? `Agent ${request.agent} is not free for a ${request.product} now.` : `This desk has no agent ${request.agent}.`}${which} Nothing was signed.`, free.length ? null : 300);
+    }
     if (request.product === "seat" && request.agentId) {
       const agent = pool.get(request.agentId);
       if (!agent || agent.row.kind !== "seat") throw new DeskError(404, "no_seat", "This wallet does not hold that seat, so it cannot renew it.");
