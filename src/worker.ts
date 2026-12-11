@@ -27,7 +27,7 @@ import { assetOf, chainName, chainRegistry } from "./chains.ts";
 import { checksReserve, deliverBy, editLimit, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
 import { holdToRecord, ordered, REPORT_LIMITS } from "./runcheck.ts";
 import { editBound, editCall, editReport } from "./reportedit.ts";
-import { problemsOf, read, READING_INPUT, readerRequest, readingBound, Unfinished, type Reading } from "./reportread.ts";
+import { problemsOf, read, READING_INPUT, readerRequest, readingBound, Unfinished, type Reading, type RecordCoverage } from "./reportread.ts";
 import type { ReadingNote } from "./tools.ts";
 import type { Problem } from "./runcheck.ts";
 import { priceOf, type TurnUsage } from "./prices.ts";
@@ -49,7 +49,7 @@ import { LIMITS, LOST, NEVER_STARTED, OPEN_WHEN_SEALED, recordOf, sealing, shell
 import { CHECKS_RESERVE, checksNotRun, checksSeconds, checksSetup, EVIDENCE, mib, overCap, RECORD, REPORTED, sizeText, someNotRun, stoppedWhile } from "./workroom/wording.ts";
 
 /** A reading as stored under its delivery's hash: the verdicts (none when it could not run), who read and how much. */
-type Stored = { reading: Reading | null; model: string; coverage: "full" | "part" | "none"; why: string | null };
+type Stored = { reading: Reading | null; model: string; coverage: "full" | "part" | "none"; why: string | null; record?: RecordCoverage };
 
 /** Why a report was not read: the desk does not read reports (SA_REPORT_READING is 0). */
 const NOT_READING = "this desk does not read reports";
@@ -1034,7 +1034,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         runs.storeReading(task.id, hash, done);
       }
       if (!done.reading) return { problems: code, notes: [], reading: note("not_run", done.why, done.model) };
-      const found = problemsOf(done.reading, lines, delivery, { leaveOut: settings.reading.wider === "leave_out" });
+      const found = problemsOf(done.reading, lines, delivery, { leaveOut: settings.reading.wider === "leave_out", record: done.record });
       return { problems: ordered([...code, ...found.problems]), notes: found.notes, reading: note(found.problems.length ? "found" : "passed", done.coverage === "part" ? "only part of the report could be read" : null, done.model, done.coverage) };
     };
     /**
@@ -1065,7 +1065,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       };
       try {
         const whole = await once();
-        return { reading: whole.reading, model: whole.used.model, coverage: "full", why: null };
+        return { reading: whole.reading, model: whole.used.model, coverage: "full", why: null, record: whole.recordCoverage };
       } catch (e) {
         const why = failed(e);
         if (!(e instanceof Unfinished) || delivery.run.findings.length < 2) return { reading: null, model, coverage: "none", why };
@@ -1073,18 +1073,21 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         const all = delivery.run.findings.map((_, i) => i + 1);
         const halves = [all.slice(0, Math.ceil(all.length / 2)), all.slice(Math.ceil(all.length / 2))];
         const read2: Reading[] = [];
+        const records: RecordCoverage[] = [];
         let reader2 = model;
         for (const only of halves) {
           try {
             const out = await once(only);
             read2.push(out.reading);
+            records.push(out.recordCoverage);
             reader2 = out.used.model;
           } catch (err) {
             failed(err);
           }
         }
         if (!read2.length) return { reading: null, model, coverage: "none", why: "it could not be read whole or in halves" };
-        return { reading: { statements: read2.flatMap((r) => r.statements), parts: read2.flatMap((r) => r.parts), result: read2[0]!.result }, model: reader2, coverage: read2.length === halves.length ? "full" : "part", why: null };
+        const record = { sourceCut: [...new Set(records.flatMap((r) => r.sourceCut))], budgetCut: [...new Set(records.flatMap((r) => r.budgetCut))] };
+        return { reading: { statements: read2.flatMap((r) => r.statements), parts: read2.flatMap((r) => r.parts), result: read2[0]!.result }, model: reader2, coverage: read2.length === halves.length ? "full" : "part", why: null, record };
       }
     };
     /**
