@@ -97,6 +97,8 @@ test("G1 and G2: a finding's own words mark it as a guess, whatever its guess fi
   assert.deepEqual(guessRules({ guess: false, text: "This is a guess: the Overview page's base URL https://api.acme.example serves every route." }), [], "a sentence of the text that says it is a guess");
   assert.deepEqual(guessRules({ guess: false, text: "The Overview page probably gives the base URL https://api.acme.example for every route." }), ["G1"], "a hedge and no mark in the words or the field");
   assert.deepEqual(guessRules({ guess: false, text: "This is not a guess: the Overview page probably gives the base URL https://api.acme.example." }), ["G1"], "saying it is not a guess marks nothing");
+  // Field set, a title stating what the record shows, and one sentence of the text opening with "Guess:": marked, kept.
+  assert.deepEqual(guessRules({ guess: true, title: "The PDF route asks for payment when the required url parameter is missing", text: "The home page says bad input is turned down with HTTP 400 before any payment is checked. A GET to /api/pdf with no query string got a 402 Payment required answer instead. That same answer marks url as required. The answer does not say whether a paid call without url would be charged. Guess: a customer whose client pays every 402 automatically could pay for a call that cannot succeed. The route should check its required url parameter before it asks for payment, as the home page describes." }), [], "a sentence opening with Guess: marks it");
 });
 
 test("G1 and G2: a guess marked once, in its title by opening with it or by a word that hedges, or in a sentence of its text", () => {
