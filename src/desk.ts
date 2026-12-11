@@ -206,10 +206,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
-  function admitQuote(client: Address, caller: string, count = 1) {
+  function admitQuote(client: Address, caller: string) {
     admit(client);
-    const open = store.quotes.openCount(client, caller);
-    if (open + count > config.limits.openQuotes) throw new DeskError(429, "too_many_open_quotes", count > 1 ? `You hold ${open} open quotes for this wallet, and a bundle of ${count} seats would take ${open + count}, over the ${config.limits.openQuotes} allowed. Ask for fewer, accept one, or ask again once some expire: each lasts an hour.` : `You hold ${open} open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour.`, 600);
+    // A bundle is quoted, paid and refunded as one, so its seats' open quotes count once.
+    const bundled = bundles.open(client, caller, now());
+    const open = store.quotes.openCount(client, caller) - bundled.quotes + bundled.bundles;
+    if (open >= config.limits.openQuotes) throw new DeskError(429, "too_many_open_quotes", `You hold ${open} open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour.`, 600);
   }
 
   /** A wallet's own limit: the quotes it takes up, which its signature proves, never quotes asked for in its name. */
@@ -573,7 +575,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * own terms and its own engagement for the client to sign, paid for with one payment of exactly their total. At most
    * as many seats as the desk has free, and at most BUNDLE_MAX; a request is rate-limited once, as one quote.
    */
-  function quoteBundle(input: unknown, caller: string) {
+  /**
+   * A bundle request as it stands before anything is quoted or counted: its seat request, how many seats, and the free
+   * seat agents with the fewest open quotes first. A request that is not a bundle the desk can quote is refused here.
+   */
+  function bundleAsked(input: unknown) {
     const parsed = bundleRequest.safeParse(input);
     if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     const seat = bundleSeat(parsed.data.request);
@@ -588,8 +594,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       .sort((a, b) => a.open - b.open)
       .map((r) => r.row);
     if (seats > free.length) throw new DeskError(409, "not_enough_seats", `This desk has ${free.length} ${free.length === 1 ? "seat" : "seats"} free now, so a bundle takes at most ${free.length}. Nothing was quoted. Ask for fewer, or again later.`, 300);
-    // The open-quote limit counts the bundle as all its seats from the start, so it is refused whole or not at all.
-    admitQuote(seat.request.client, caller, seats);
+    return { request: seat.request, seats, free };
+  }
+
+  function quoteBundle(input: unknown, caller: string) {
+    const { request, seats, free } = bundleAsked(input);
+    admitQuote(request.client, caller);
+    const seat = { request };
     const quotes: Quote[] = [];
     try {
       for (const row of free.slice(0, seats)) quotes.push(quote({ ...seat.request, agent: row.agent_id }, caller, { admitted: true }));
@@ -1217,7 +1228,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, quote, quoteBundle, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, quote, quoteBundle, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

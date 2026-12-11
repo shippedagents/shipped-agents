@@ -160,9 +160,11 @@ each, and one payment for all of them.
   each seat is a seat like any other: its own month, renewal, caps and usage, and its own part of the payment in the
   desk's till, released as its month is used or refunded if it ends early. `GET /v1/bundles/{id}` shows each seat's
   task.
-- **Limits.** A bundle counts as all its seats against the open-quote limit and the per-address quote limit, and as
-  one hire against the wallet's own limit when it is paid. In the public numbers, each seat of a bundle lists its own
-  part of the payment and the bundle's whole payment, which one transfer to the till backs.
+- **Limits.** A bundle is quoted, paid and refunded as one: it counts once against the open-quote limit, and as one
+  hire against the wallet's own limit when it is paid. Against the per-address quote limit it counts once for each
+  seat, and only once the desk has checked it, so a request it refuses spends nothing. In the public numbers, each
+  seat of a bundle lists its own part of the payment, its place among the parts, and the bundle's whole payment, which
+  one transfer to the till backs.
 
 <!-- tabs -->
 

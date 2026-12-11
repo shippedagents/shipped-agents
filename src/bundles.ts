@@ -52,6 +52,13 @@ export function openBundles(db: DatabaseSync, now = () => Math.floor(Date.now() 
       db.prepare("insert into seat_bundles (id, client, quotes, total, expires_at, payment, created_at) values (?, ?, ?, ?, ?, null, ?)").run(row.id, row.client, row.quotes, row.total, row.expires_at, now());
       return get(row.id)!;
     },
+    /** A client's open quotes, as one caller asked for them, that belong to bundles, and how many bundles they make. */
+    open(client: string, caller: string, at: number) {
+      const row = db
+        .prepare("select count(*) as quotes, count(distinct b.id) as bundles from seat_bundles b join json_each(b.quotes) j join quotes q on q.id = j.value where lower(q.client) = lower(?) and q.caller = ? and q.status = 'open' and q.expires_at >= ?")
+        .get(client, caller, at) as { quotes: number; bundles: number };
+      return { quotes: Number(row.quotes), bundles: Number(row.bundles) };
+    },
     /** Removes bundles that were never paid and whose quotes ran out more than `age` seconds ago. Returns how many. */
     prune: (age: number) => Number(db.prepare("delete from seat_bundles where payment is null and expires_at < ?").run(now() - age).changes),
     /** The payment that took the bundle; false when another payment took it first. */

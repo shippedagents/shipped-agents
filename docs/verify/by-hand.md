@@ -592,8 +592,10 @@ Each payment into the till is checked the same way as a settled payment: its `tx
 asset from the payer to the till. Each listed move is a transfer of its amount from the till to its `to`, a refund
 goes back to the wallet that paid, and one transfer backs one payment or one move of one hire. The one exception is a
 seat taken in a bundle: its `payment.amount` is its own part, and `payment.bundle` lists the bundle's whole payment,
-`amount`, with every seat's part in `parts`. The parts add up to the amount, and one transfer of that amount from the
-payer to the till backs every seat of the bundle.
+`amount`, with every seat's part in `parts` and this seat's place among them in `part`. The parts add up to the
+amount; each seat claims exactly the part at its place, and no other seat claims it; every seat of the bundle is one
+client's; and one transfer of the amount from the payer to the till backs them all. A part no seat claims is one whose
+engagement was never recorded, and its money went back to the payer.
 
 ## A job's outcome on Shipped's registry
 

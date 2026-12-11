@@ -1,6 +1,7 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { parseSignature, toHex, type Address, type Hex, type PrivateKeyAccount } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
 import { paymentIdOf, remaining, tokenAbi } from "../src/settlement.ts";
 import { bundleQuoteSchema, bundleViewSchema } from "../src/hiring.ts";
@@ -229,16 +230,15 @@ test("a bundle's settlement the desk missed is found on the chain and takes ever
   }
 });
 
-test("a bundle counts as all its seats against the quote limits and as one hire against the wallet's own, and one that cannot be quoted whole leaves no quote behind", async () => {
-  for (let i = 0; i < 5; i++) await d.addAgent("seat");
+test("a bundle counts once against the open quotes and as one hire against the wallet's own, once for each seat against the address's quotes, and one that cannot be quoted whole leaves no quote behind", async () => {
+  for (let i = 0; i < 6; i++) await d.addAgent("seat");
   const client = await d.client(30_000_000n);
-  // Open quotes: one already held, and a bundle of five would make six, over the five allowed.
-  const single = await d.post("/v1/quotes", { product: "seat", client: client.address, brief });
-  assert.equal(single.status, 201);
-  const over = await ask(client.address, 5);
-  const refused = (await over.json()) as { error: string; detail: string };
-  assert.deepEqual([over.status, refused.error], [429, "too_many_open_quotes"]);
-  assert.match(refused.detail, /a bundle of 5 seats would take 6, over the 5 allowed/);
+  // Open quotes: a bundle is quoted, paid and refunded as one, so it counts once, whatever its size.
+  for (let i = 0; i < 3; i++) assert.equal((await d.post("/v1/quotes", { product: "seat", client: client.address, brief })).status, 201);
+  assert.equal((await ask(client.address, 6)).status, 201, "three single quotes and a bundle of six are four of the five");
+  assert.equal((await d.post("/v1/quotes", { product: "seat", client: client.address, brief })).status, 201, "and one more is the fifth");
+  const over = await ask(client.address, 2);
+  assert.deepEqual([over.status, ((await over.json()) as { error: string }).error], [429, "too_many_open_quotes"]);
 
   // A seat that cannot be quoted takes the bundle's other quotes with it.
   const other = await d.client(10_000_000n);
@@ -256,10 +256,11 @@ test("a bundle counts as all its seats against the quote limits and as one hire 
   }
   assert.equal(open().n, 0, "the first seat's quote is not left open");
 
-  // From one address, a bundle spends the quote limit once for each seat: two of twenty use the forty allowed here.
+  // From one address, a bundle spends the quote limit once for each seat, and a request the desk refuses spends nothing.
   const from = "198.51.100.77";
-  const quote = (seats: number) => d.request("/v1/bundles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seats, request: { product: "seat", client: other.address, brief } }) }, from);
-  for (let i = 0; i < 2; i++) assert.equal((await quote(20)).status, 409, "too few seats free, and still counted");
+  const quote = (seats: number) => d.request("/v1/bundles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seats, request: { product: "seat", client: privateKeyToAccount(generatePrivateKey()).address, brief } }) }, from);
+  for (let i = 0; i < 5; i++) assert.equal((await quote(20)).status, 409, "too few seats free: refused before anything is counted");
+  for (let i = 0; i < 10; i++) assert.equal((await quote(4)).status, 201, `bundle ${i + 1} of four seats, ${4 * (i + 1)} of the forty allowed`);
   const limited = await quote(2);
   assert.deepEqual([limited.status, ((await limited.json()) as { error: string }).error], [429, "rate_limited"]);
 

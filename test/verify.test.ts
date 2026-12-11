@@ -563,24 +563,38 @@ test("verify numbers lets one transfer back one hire only", async () => {
   assert.match(twice.checks.find((c) => c.name === "payments")!.detail, new RegExp(`hire ${second!.id} \\(.* already backs another hire`));
 });
 
-test("verify numbers lets a bundle's one payment back every seat of it, once its parts add up to it", async () => {
+test("verify numbers lets a bundle's one payment back every seat of it, each claiming its own part once, for one client", async () => {
   const original = [...hires];
   const seats = original.map((h, n) => ({ h, n })).filter(({ h }) => h.payment).slice(0, 2);
   assert.equal(seats.length, 2);
-  const parts = seats.map(({ h }) => h.payment!.amount);
-  const total = parts.reduce((sum, p) => sum + BigInt(p), 0n);
+  // Only the payments check is read here, so the two hires are made one client's seats of one bundle, whose parts are
+  // told apart: 1 unit and the rest of one transfer.
+  const client = seats[0]!.h.client;
+  const total = seats.reduce((sum, { h }) => sum + BigInt(h.payment!.amount), 0n);
+  const parts = ["1", (total - 1n).toString()];
   const tx = await usdg(w.accounts.clientA, till.address, total);
-  const as = (bundle: { id: string; amount: string; parts: string[] }) => {
+  type Claim = { amount: string; part: number };
+  const as = (claims: Claim[], listed = parts, clients = [client, client]) => {
     hires.splice(0, hires.length, ...original);
-    for (const { h, n } of seats) hires[n] = { ...h, payment: { payer: w.accounts.clientA.address, amount: h.payment!.amount, tx, bundle }, moves: [] };
+    for (const [i, { h, n }] of seats.entries()) hires[n] = { ...h, client: clients[i]!, payment: { payer: w.accounts.clientA.address, amount: claims[i]!.amount, tx, bundle: { id: "bundle-1", amount: listed.reduce((sum, p) => sum + BigInt(p), 0n).toString(), parts: listed, part: claims[i]!.part } }, moves: [] };
   };
-  as({ id: "bundle-1", amount: total.toString(), parts });
-  const one = await numbersRun();
-  assert.equal(one.checks.find((c) => c.name === "payments")!.ok, true, one.report);
-  as({ id: "bundle-1", amount: total.toString(), parts: [parts[0]!, "1"] });
-  const off = await numbersRun();
-  assert.match(off.checks.find((c) => c.name === "payments")!.detail, /bundle bundle-1's parts come to \d+, not the \d+ it was paid/);
-  hires.splice(0, hires.length, ...original);
+  const payments = async () => (await numbersRun()).checks.find((c) => c.name === "payments")!;
+  const own = parts.map((amount, part) => ({ amount, part }));
+  try {
+    as(own);
+    assert.equal((await payments()).ok, true, "each seat its own part");
+    // The probe: two seats both claiming the larger part of one transfer.
+    as([own[1]!, own[1]!]);
+    assert.match((await payments()).detail, /part 1 of bundle bundle-1 is claimed by another hire too/);
+    as([{ amount: parts[1]!, part: 0 }, own[1]!]);
+    assert.match((await payments()).detail, /claims \d+ as part 0 of bundle bundle-1, which is 1/, "nor at another part's amount");
+    as(own, parts, [client, w.accounts.clientB.address]);
+    assert.match((await payments()).detail, /is listed differently by another hire, or for another client/, "every seat one client's");
+    as([own[0]!, { amount: parts[1]!, part: 2 }]);
+    assert.match((await payments()).detail, /its part 2 is not one of bundle bundle-1's 2/, "a part the bundle does not list");
+  } finally {
+    hires.splice(0, hires.length, ...original);
+  }
 });
 
 test("verify numbers reads hires from engagement 1 on, whatever block the desk says it reads from", async () => {

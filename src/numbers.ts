@@ -42,9 +42,9 @@ export interface Hire {
   /**
    * The x402 payment into the till for a run or a seat: its settlement transaction. For a seat of a bundle, `amount` is
    * its own part, and `bundle` names the one payment for the whole bundle: its id, its amount and every seat's part, in
-   * order, which add up to it. One transfer backs all of them.
+   * order, which add up to it, and `part`, this seat's place among them. One transfer backs all of them.
    */
-  payment: { payer: Address; amount: string; tx: Hash; bundle?: { id: string; amount: string; parts: string[] } } | null;
+  payment: { payer: Address; amount: string; tx: Hash; bundle?: { id: string; amount: string; parts: string[]; part: number } } | null;
   /** What the till sent on from that payment: to the revenue wallet, or back to the payer. */
   moves: { kind: "release" | "refund"; to: Address; amount: string; tx: Hash }[];
   /** The Shipped job a job was paid through; its outcome is read from Shipped's job registry. */
@@ -263,14 +263,15 @@ interface TillView {
   forTask: (taskId: string) => { id: string; payer: string | null; amount: string; settle_tx: string | null; state: string; bundle?: string | null }[];
   moves: (paymentId: string) => { kind: "release" | "refund"; to_address: string; value: string; tx: string | null; state: string }[];
   /** A bundle's payment, one row for each seat's part, in the bundle's order. */
-  bundle?: (id: string) => { amount: string }[];
+  bundle?: (id: string) => { id: string; amount: string }[];
 }
 
 /** Every hire the desk opened, from its own store and the till: the published hires export. */
 export function storeHires({ config, store, till, index, desk }: { config: Config; store: Store; till?: TillView | null; index: Indexer; desk: Address }): () => Hire[] {
-  const bundleOf = (id: string) => {
-    const parts = (till?.bundle?.(id) ?? []).map((p) => p.amount);
-    return { id, amount: parts.reduce((sum, a) => sum + BigInt(a), 0n).toString(), parts };
+  const bundleOf = (id: string, payment: string) => {
+    const rows = till?.bundle?.(id) ?? [];
+    const parts = rows.map((p) => p.amount);
+    return { id, amount: parts.reduce((sum, a) => sum + BigInt(a), 0n).toString(), parts, part: rows.findIndex((p) => p.id === payment) };
   };
   return () => {
     const opened = new Map(index.allEngagements(desk).map((e) => [e.id.toString(), e]));
@@ -291,7 +292,7 @@ export function storeHires({ config, store, till, index, desk }: { config: Confi
         product: task.product,
         openedAt: engagement?.openedAt ?? task.created_at,
         price: { chainId: config.chainId, asset: USDG, amount: quote?.price ?? "0" },
-        payment: payment ? { payer: getAddress(payment.payer!), amount: payment.amount, tx: payment.settle_tx as Hash, ...(payment.bundle ? { bundle: bundleOf(payment.bundle) } : {}) } : null,
+        payment: payment ? { payer: getAddress(payment.payer!), amount: payment.amount, tx: payment.settle_tx as Hash, ...(payment.bundle ? { bundle: bundleOf(payment.bundle, payment.id) } : {}) } : null,
         moves: payment ? till!.moves(payment.id).filter((m) => m.state === "done" && m.tx).map((m) => ({ kind: m.kind, to: getAddress(m.to_address), amount: m.value, tx: m.tx as Hash })) : [],
         job: task.job_id ? { id: task.job_id, outcome: task.outcome } : null,
       });

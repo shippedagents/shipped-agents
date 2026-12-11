@@ -930,7 +930,7 @@ const hireSchema = z.object({
   product: z.enum(["job", "run", "seat"]),
   openedAt: z.number(),
   price: z.object({ chainId: z.number(), asset: z.string(), amount: z.string() }),
-  payment: z.object({ payer: z.string(), amount: z.string(), tx: z.string(), bundle: z.object({ id: z.string(), amount: z.string(), parts: z.array(z.string()) }).optional() }).nullable(),
+  payment: z.object({ payer: z.string(), amount: z.string(), tx: z.string(), bundle: z.object({ id: z.string(), amount: z.string(), parts: z.array(z.string()), part: z.number().int() }).optional() }).nullable(),
   moves: z.array(z.object({ kind: z.enum(["release", "refund"]), to: z.string(), amount: z.string(), tx: z.string() })),
   job: z.object({ id: z.string(), outcome: z.string().nullable() }).nullable(),
 });
@@ -1054,7 +1054,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   // The one exception is a bundle's payment: one transfer for the whole bundle backs every seat's part of it, once the
   // parts add up to it.
   const used = new Set<string>();
-  const bundles = new Map<string, { tx: string; payer: string; amount: string; parts: string }>();
+  const bundles = new Map<string, { tx: string; payer: string; client: string; amount: string; parts: string; claimed: Set<number> }>();
   for (const hire of hires) {
     if (hire.product === "job" || !hire.payment) {
       confirmed.push(hire);
@@ -1073,12 +1073,16 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
       if (bundle) {
         const sum = bundle.parts.reduce((total, part) => total + BigInt(part), 0n);
         if (sum !== BigInt(bundle.amount)) throw new Error(`its bundle ${bundle.id}'s parts come to ${sum}, not the ${bundle.amount} it was paid`);
-        if (!bundle.parts.includes(hire.payment.amount)) throw new Error(`its part, ${hire.payment.amount}, is not one of its bundle's`);
+        // Each seat claims its own part, by its place, once, at exactly that part's amount, and every seat of a bundle
+        // is one client's: two seats cannot both claim one part, nor split the payment otherwise than it was paid.
+        if (bundle.parts[bundle.part] === undefined) throw new Error(`its part ${bundle.part} is not one of bundle ${bundle.id}'s ${bundle.parts.length}`);
+        if (bundle.parts[bundle.part] !== hire.payment.amount) throw new Error(`it claims ${hire.payment.amount} as part ${bundle.part} of bundle ${bundle.id}, which is ${bundle.parts[bundle.part]}`);
         const seen = bundles.get(bundle.id);
-        const as = { tx: hire.payment.tx.toLowerCase(), payer: getAddress(hire.payment.payer), amount: bundle.amount, parts: bundle.parts.join(",") };
-        if (seen && (seen.tx !== as.tx || seen.payer !== as.payer || seen.amount !== as.amount || seen.parts !== as.parts)) throw new Error(`its bundle ${bundle.id} is listed differently by another hire`);
+        const as = { tx: hire.payment.tx.toLowerCase(), payer: getAddress(hire.payment.payer), client: getAddress(hire.client), amount: bundle.amount, parts: bundle.parts.join(",") };
+        if (seen && (seen.tx !== as.tx || seen.payer !== as.payer || seen.client !== as.client || seen.amount !== as.amount || seen.parts !== as.parts)) throw new Error(`its bundle ${bundle.id} is listed differently by another hire, or for another client`);
+        if (seen?.claimed.has(bundle.part)) throw new Error(`part ${bundle.part} of bundle ${bundle.id} is claimed by another hire too`);
         if (!seen) await take(hire.payment.tx, hire.payment.payer, till, bundle.amount, `${bundle.amount} from ${hire.payment.payer} to the till for bundle ${bundle.id}`);
-        bundles.set(bundle.id, as);
+        bundles.set(bundle.id, { ...as, claimed: new Set([...(seen?.claimed ?? []), bundle.part]) });
       } else await take(hire.payment.tx, hire.payment.payer, till, hire.payment.amount, `${hire.payment.amount} from ${hire.payment.payer} to the till`);
       for (const m of hire.moves) {
         await take(m.tx, till, m.to, m.amount, `${m.amount} from the till to ${m.to}`);
