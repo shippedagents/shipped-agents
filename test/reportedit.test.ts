@@ -90,6 +90,16 @@ test("the parts go to the model masked as the report masks them, and a kept edit
   assert.ok(!JSON.stringify(out.run.edit).includes(TOKEN));
 });
 
+test("a pronoun may give way to a noun phrase from the same part, its title included, and to nothing from outside", async () => {
+  const words = recordWords(record);
+  assert.ok(!words.has("customer") && !words.has("buyer"), "the fixture's record has neither word");
+  const payer = finding({ title: "A customer pays the first offer in full", text: "If it takes the first offer, it pays twice the documented price." });
+  const kept = await editReport({ delivery: delivery({ findings: [payer] }), lines: record, model: "claude-opus-5-5", call: edits({ summary: delivery().summary, findings: [{ n: 1, text: "If a customer takes the first offer, it pays twice the documented price." }] }).call });
+  assert.equal(kept.run.edit.kept, true, kept.run.edit.why ?? "");
+  const outside = await editReport({ delivery: delivery({ findings: [payer] }), lines: record, model: "claude-opus-5-5", call: edits({ summary: delivery().summary, findings: [{ n: 1, text: "If a buyer takes the first offer, it pays twice the documented price." }] }).call });
+  assert.match(outside.run.edit.why!, /finding 1, the word "buyer"/);
+});
+
 test("a summary the desk wrote from the record is the desk's: the edit leaves it as it is", async () => {
   const { call } = edits({ summary: "The block endpoint answered once paid.", findings: [{ n: 1, text: finding().text }] });
   const desk = delivery({ summaryFromRecord: true }, "The run reached the paid call and did not pay it.");

@@ -1,7 +1,8 @@
 // The editing pass: once the code rules and the reading have taken a run's findings report, one call to the model
 // rewrites the summary and each finding's text for how the report reads, and nothing else. It may delete and reorder
 // freely; it may replace words only to take out a claim the record does not show or a sentence about the sender, and
-// then only with words that part or the record already has. The desk keeps the edit only when it brings in no fact
+// then only with words that part or the record already has, or put a noun phrase from the same part in place of a
+// pronoun a reader cannot place. The desk keeps the edit only when it brings in no fact
 // and no word from outside, and the code rules find nothing in it they did not find before; otherwise, or when the
 // call fails, the report goes out as the run delivered it. One summary over the rules' length gets one more try. The
 // parts go to the model masked as the report masks them, so a kept edit is already masked.
@@ -33,6 +34,7 @@ Make it read plainly:
 How you may change it:
 - Delete words and sentences, and put a part's sentences in another order, as you need. Delete a whole clause, never part of one: what is left may not say anything the delivered text did not.
 - Replace words only to take out a claim the record does not show or a sentence about the sender, and then only with words that part already has or the desk's part shows. Otherwise keep each sentence's own words.
+- One more replacement: where a reader cannot place an "it", "they" or "this", or a sentence has no subject, you may put in a noun phrase copied word for word from the same part, its title or its text. "If it takes the first offer" may become "If the client takes the first offer" only when that part says "the client". Never a noun phrase the part does not have.
 - Add nothing: no fact, number, name, quote, page, endpoint, price, cause or claim that the same part does not already give. Every number, name, quoted passage and code span you keep is copied exactly from that part.
 - A part that already reads plainly comes back as it was.
 
@@ -163,7 +165,7 @@ export async function editReport({ delivery, lines, model, call }: { delivery: {
     after = { summary: own ? edited.summary : delivery.summary, findings: before.findings.map((t, i) => texts.get(i + 1) ?? t) };
     const numbers = edited.findings.map((f) => f.n).sort((a, b) => a - b).join(",");
     if (numbers !== before.findings.map((_, i) => i + 1).join(",")) return { ...delivery, run: { ...delivery.run, edit: note(after, false, `The edit gave back findings ${numbers || "none"}, not each of the report's.`, tries) } };
-    const brought = [...(own ? broughtIn(before.summary, after.summary, record).map((b) => `the summary, ${b}`) : []), ...before.findings.flatMap((t, i) => broughtIn(t, after!.findings[i]!, record).map((b) => `finding ${i + 1}, ${b}`))];
+    const brought = [...(own ? broughtIn(before.summary, after.summary, record).map((b) => `the summary, ${b}`) : []), ...before.findings.flatMap((t, i) => broughtIn(`${masked.run.findings[i]!.title}\n${t}`, after!.findings[i]!, record).map((b) => `finding ${i + 1}, ${b}`))];
     if (brought.length) return { ...delivery, run: { ...delivery.run, edit: note(after, false, `The edit brought in what neither the report nor its record has: ${brought.join("; ")}.`, tries) } };
     const run = { ...delivery.run, findings: delivery.run.findings.map((f, i) => ({ ...f, text: after!.findings[i]! })) };
     const result = { summary: after.summary, run };

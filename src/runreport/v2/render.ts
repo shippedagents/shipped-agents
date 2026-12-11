@@ -655,9 +655,19 @@ const findingText = (f: Finding, mask: Mask) => `**${sentence(agentText(f.title,
 const sameFinding = (a: Finding, b: Finding) => a.title === b.title && a.text === b.text;
 
 /**
+ * Whether a finding quotes an answer: a passage it puts in quotes or a code span, of eight code points or more, that
+ * the answer's text holds word for word.
+ */
+function quotes(f: Finding, x: Exchange): boolean {
+  if (!x.body) return false;
+  const passages = [...`${f.title}\n${f.text}`.matchAll(/"([^"\n]+)"|\u201c([^\u201d\n]+)\u201d|`([^`\n]+)`/g)].map((m) => (m[1] ?? m[2] ?? m[3])!.trim());
+  return passages.some((p) => [...p].length >= 8 && x.body!.includes(p));
+}
+
+/**
  * Where the run stopped at a request: its answer, then the finding that explains it, said once, or the desk's reason,
- * unless the desk wrote the summary, which gives that reason in its place. A finding that explains the stop gives the
- * answer in its own words, so the stop's line gives only its status and type.
+ * unless the desk wrote the summary, which gives that reason in its place. When the finding that explains the stop
+ * already quotes the answer, the stop's line gives only its status and type, so the answer is not given twice.
  */
 function stopText(stop: Stop, x: Exchange | undefined, mask: Mask, earlier: { request: number; finding: Finding }[], summarized: boolean): string {
   if (!x) return `Request ${stop.request}: the record holds no such request.`;
@@ -669,7 +679,7 @@ function stopText(stop: Stop, x: Exchange | undefined, mask: Mask, earlier: { re
         ? `${where} got no answer: ${NO_ANSWER[x.error ?? ""] ?? "the connection failed"}.`
         : x.status === 402 && !x.paid
           ? `${where} answered 402, asking ${askedText(x, null)}.${alsoSentence(x) ? ` ${alsoSentence(x)}` : ""}`
-          : `${where} answered ${answered(x, new Map(), true, mask)}.`;
+          : `${where} answered ${answered(x, new Map(), !(stop.finding && quotes(stop.finding, x)), mask)}.`;
   if (stop.finding) {
     const before = earlier.find((e) => sameFinding(e.finding, stop.finding!));
     if (before) return `${at} The same finding as at request ${before.request} explains it.`;

@@ -26,7 +26,7 @@ export function deskCheckRows({ sentBack, code, reading, summary }: RunPart["che
  */
 export function editShown(edit: NonNullable<RunPart["edit"]>): { said: string; changed: { part: string; given: string; edited: string }[] } {
   const said = edit.kept
-    ? `The desk edited the report for how it reads, with ${edit.model}, and the report shows the edit. The edit deletes and reorders the agent's words, and replaces one only to take out a claim the record does not show or words about the brief or the run itself. The desk keeps an edit only when every word it adds is already in that part or the run's record, and its code rules still pass.`
+    ? `The desk edited the report for how it reads, with ${edit.model}, and the report shows the edit. The edit deletes and reorders the agent's words. It replaces a word only to take out a claim the record does not show or words about the brief or the run itself, or to name what a pronoun stands for in words the same part already has. The desk keeps an edit only when every word it adds is already in that part or the run's record, and its code rules still pass.`
     : `The desk tried an edit for how the report reads${edit.after ? `, with ${edit.model},` : ""} and kept the report as the agent gave it. ${edit.why ?? ""}`.trim();
   const after = edit.after;
   if (!after) return { said, changed: [] };

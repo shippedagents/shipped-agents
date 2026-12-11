@@ -376,7 +376,7 @@ test("report shows a run's findings report with the desk's own check of it under
       `  ${MARKUP}`,
       "",
       "Edited for reading:",
-      "  The desk edited the report for how it reads, with claude-reader, and the report shows the edit. The edit deletes and reorders the agent's words, and replaces one only to take out a claim the record does not show or words about the brief or the run itself. The desk keeps an edit only when every word it adds is already in that part or the run's record, and its code rules still pass.",
+      "  The desk edited the report for how it reads, with claude-reader, and the report shows the edit. The edit deletes and reorders the agent's words. It replaces a word only to take out a claim the record does not show or words about the brief or the run itself, or to name what a pronoun stands for in words the same part already has. The desk keeps an edit only when every word it adds is already in that part or the run's record, and its code rules still pass.",
       "  The summary",
       "    As the agent gave it: The block endpoint answered once paid \\u{001B}[2J\\u{202E}evil",
       "    As edited: The block endpoint answered once paid.",
