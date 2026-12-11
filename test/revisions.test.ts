@@ -174,6 +174,9 @@ test("a job's reviewer asks for a revision; the agent reads the note, delivers a
   assert.equal(job.posted.length, 3);
   assert.equal(keccak256(stringToBytes(h.store.tasks.get(taskId)!.delivery!)), job.posted[2]!.hash);
   assert.equal((await review.task(taskId)).revisions!.left, 0);
+  assert.equal(await stepOneAt(taskId, "deliveries/1", buyer), first.delivery, "the first delivery keeps its address after a note that brought none");
+  assert.equal(await stepOneAt(taskId, "deliveries/4", buyer), h.store.tasks.get(taskId)!.delivery);
+  assert.equal(JSON.parse(await stepOneAt(taskId, "deliveries/3", buyer)).error, "not_found", "the note that lapsed brought no delivery");
   assert.deepEqual(await send(taskId, buyer, 4).then((r) => [r.status, r.body.error]), [409, "revisions_used"]);
   await assert.rejects(review.revise(taskId, NOTE), (e: unknown) => e instanceof ShippedError && e.code === "revisions_used");
 
