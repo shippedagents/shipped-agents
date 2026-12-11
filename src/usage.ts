@@ -13,6 +13,8 @@ import type { Till } from "./settlement.ts";
 import { termsOf, type SeatCaps } from "./quote.ts";
 import type { Bill, UsageBill } from "./shapes.ts";
 import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
+import type { z } from "zod";
+import type { tradingRecordSchema } from "./trading/shape.ts";
 
 /**
  * What a seat uses, what it costs the client, and how that is paid.
@@ -673,7 +675,43 @@ type Statement = {
   allSeats: { used: string; cap: string } | null;
   topups: { amount: string; state: string; paidAt: number | null; applied: string }[];
   notices: { at: number; text: string }[];
+  trading?: TradingRecord | null;
 };
+
+type TradingRecord = z.infer<typeof tradingRecordSchema>;
+
+const time = (unix: number) => new Date(unix * 1000).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+
+/** The seat's trading on its statement: the mandate in words, the account's change, every order and refusal, every fill. */
+function tradingSection(t: TradingRecord): string {
+  const words = t.mandate ? `<table><tbody>${t.mandate.words.map((w) => `<tr><td>${escape(w.label)}</td><td>${escape(w.text)}</td></tr>`).join("")}</tbody></table>` : "<p>This month carries no trading mandate.</p>";
+  const stopped = t.stopped ? `<p class="notice">Trading was stopped on ${escape(time(t.stopped.at))}. Since then only cancels and reduce-only orders are signed.</p>` : "";
+  const change = (label: string, p: { change: string; start: string; from: number } | null) => (p ? `<tr><td>${escape(label)}, from ${escape(time(p.from))}</td><td class="n">${escape(p.change)} USDC</td></tr>` : "");
+  const live = t.live
+    ? `<table><tbody><tr><td>Account value now</td><td class="n">${escape(t.live.value)} USDC</td></tr>${change("Change today, net of money moved in or out", t.live.pnl.day)}${change("Change this month, net of money moved in or out", t.live.pnl.month)}<tr><td>Booked on the agent's fills this month, after fees</td><td class="n">${escape(t.live.pnl.closedOnAgentFills)} USDC</td></tr></tbody></table>`
+    : t.error
+      ? `<p class="notice">${escape(t.error)}</p>`
+      : "";
+  const orders = t.actions
+    .slice()
+    .reverse()
+    .map((a) => {
+      const what = a.kind === "order" ? `${a.side} ${a.size} ${a.market} at ${a.price}${a.reduceOnly ? ", reduce-only" : ""}` : a.kind === "cancel" ? `cancel ${a.oid} on ${a.market}` : `leverage ${a.leverage}x on ${a.market}`;
+      const result = a.decision === "refused" ? `refused: ${a.refusal?.reason ?? a.refusal?.code ?? ""}` : (a.outcome ?? "");
+      return `<tr><td>${escape(time(a.at))}</td><td>${escape(a.by === "client" ? "you (stop)" : "agent")}</td><td>${escape(what)}</td><td>${escape(result)}</td></tr>`;
+    })
+    .join("");
+  const fills = t.fills
+    .slice()
+    .reverse()
+    .map((f) => `<tr><td>${escape(time(f.at))}</td><td>${escape(`${f.side} ${f.size} ${f.market} at ${f.price}`)}</td><td class="n">${escape(f.fee)}</td><td class="n">${escape(f.closedPnl)}</td><td>${f.link ? `<a href="${escape(f.link)}" rel="noopener">transaction</a>` : ""}</td></tr>`)
+    .join("");
+  return `<h2>Trading</h2>
+${stopped}${words}${live}
+${orders ? `<h2>Orders, cancels and refusals</h2><table><thead><tr><th>Time</th><th>By</th><th>Order</th><th>Result</th></tr></thead><tbody>${orders}</tbody></table>` : ""}
+${fills ? `<h2>Fills of the agent's orders</h2><table><thead><tr><th>Time</th><th>Fill</th><th>Fee</th><th>Closed</th><th></th></tr></thead><tbody>${fills}</tbody></table>` : ""}
+${t.links ? `<p class="muted">The account on the venue: <a href="${escape(t.links.account)}" rel="noopener">${escape(t.links.account)}</a>.</p>` : ""}`;
+}
 
 const LABELS: Record<string, string> = { earned: "Earned", commissioned: "Commissioned", unmarked: "Other" };
 const escape = (value: unknown) => String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
@@ -724,6 +762,7 @@ ${s.allSeats ? `<p>All your seats together this month: <strong>${escape(money(s.
 ${months}
 ${bills ? `<h2>Billed on renewals</h2><table><thead><tr><th>Usage</th><th>Charge</th><th>Credit</th><th>Paid</th></tr></thead><tbody>${bills}</tbody></table>` : ""}
 ${topups ? `<h2>Top-ups</h2><table><thead><tr><th>Paid</th><th>Amount</th><th>Used</th></tr></thead><tbody>${topups}</tbody></table>` : ""}
+${s.trading ? tradingSection(s.trading) : ""}
 <p class="muted">The same statement as data: <code>${escape(`${publicUrl}/v1/seats/${s.agentId}/usage`)}</code>.</p>
 </main></body></html>`;
 }

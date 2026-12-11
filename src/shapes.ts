@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { privateTermsSchema, termsSchema } from "./terms-shape.ts";
+import { NETWORKS, TRADE_SKILL, VENUES } from "./trading/mandate.ts";
+import { tradingRecordSchema } from "./trading/shape.ts";
 
 export { billSchema, PUBLIC_TITLES, privateFits, privateTermsSchema, termsSchema, termsV2Schema } from "./terms-shape.ts";
 
@@ -190,6 +192,7 @@ export const statementSchema = z.strictObject({
   allSeats: nullable(usageCap).describe("Every seat this wallet holds together now, each over its current month, against the cap across them its terms carry; null when none carries one."),
   topups: z.array(topupSchema),
   notices: z.array(z.strictObject({ at, text })),
+  trading: nullable(tradingRecordSchema).optional().describe("On a desk that trades: the seat's trading, when its month carries a mandate or it has traded. Absent on a desk that does not trade."),
 });
 
 export const wipeSchema = z.strictObject({ deleted: z.boolean(), parts: z.array(z.strictObject({ name: text, clean: z.boolean() })), at });
@@ -225,6 +228,13 @@ export const configSchema = z.strictObject({
   workroom: z.boolean().optional().describe("Whether this desk offers workrooms: a job or run with workroom: true, the client's files and a job's acceptance checks. A desk without them refuses such a quote."),
   workroomArchiveMax: z.number().int().optional().describe("On a desk that offers workrooms, the most one delivery's files may be, in bytes. A job's acceptance checks run after its work and before its deadline: the sum of their timeouts, a minute to open their workroom and a second a MiB of the client's files and of this, which moves the job's fund-by time that much earlier."),
   seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units }),
+  trading: z
+    .strictObject({
+      venues: z.array(z.strictObject({ name: z.enum(VENUES), network: z.enum(NETWORKS) })),
+      skill: z.strictObject({ name: z.literal(TRADE_SKILL), version: text, hash: text }),
+    })
+    .optional()
+    .describe("On a desk whose seats may trade: the venues and networks a mandate may name, and the trade skill a mandate attaches, at the version and hash the desk ships. Absent when the desk does not trade."),
   till: text.describe("The wallet x402 payments are made to. A run's payment moves to the desk when the report is delivered. A seat's fee for the month moves to the desk in steps as the month passes. If the run fails or the seat does not open, the payment goes back to the wallet that paid; if a seat ends early, the unused part of its fee does."),
 });
 

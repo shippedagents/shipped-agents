@@ -28,6 +28,8 @@ import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store
 import { hasDelivery } from "./runs.ts";
 import { sent, workerSettings } from "./worker.ts";
 import { shellSettings } from "./workroom/launcher.ts";
+import { MandateError, TradingOff, type Mandate, type MandateRequest } from "./trading/mandate.ts";
+import type { Trading } from "./trading/seat.ts";
 import type { SeatUsage } from "./usage.ts";
 
 export { DeskError };
@@ -119,9 +121,11 @@ export interface DeskDeps {
   pause?: Pick<Pause, "refuse">;
   /** Invite only (src/invites.ts): refuses a wallet not on the list while SA_INVITE_ONLY is on. */
   invited?: (wallet: string) => void;
+  /** Trading (src/trading/seat.ts): the mandate a seat quote carries. Without it, a quote with a mandate is refused. */
+  trading?: Pick<Trading, "mandateFor"> | null;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {} }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -261,7 +265,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) {
       const caps = parsed.error.issues.some((i) => i.path[0] === "caps");
-      throw new DeskError(400, caps ? "bad_caps" : "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
+      const mandate = parsed.error.issues.some((i) => i.path[0] === "trading");
+      throw new DeskError(400, caps ? "bad_caps" : mandate ? "bad_mandate" : "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     }
     const request = parsed.data;
     // The holder of a seat renews it while the desk is paused: the pause stops new work, not a month already held.
@@ -287,8 +292,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
     const own = seat ? seatFigure(agent.row.agent_id) : null;
     const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
+    const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading, agent.row.agent_id) : null;
     try {
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, ...(own ? { figure: own } : {}) });
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, trading: mandate, ...(own ? { figure: own } : {}) });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
@@ -296,6 +302,23 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       return q;
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
+      throw error;
+    }
+  }
+
+  /**
+   * The mandate a seat quote carries for what the client asked: refused on a desk that does not trade, and for an
+   * account the desk or its agents hold, since an agent only ever trades the client's own funds.
+   */
+  function mandateOf(asked: MandateRequest, agentId: string): Mandate {
+    if (!trading) throw new DeskError(400, "trading_off", "This desk does not take trading mandates. Ask without trading.");
+    const own = [provider, till.address, config.revenueWallet, config.treasury, ...store.agents.list().map((a) => a.wallet)].filter((a): a is string => typeof a === "string");
+    if (own.some((a) => a.toLowerCase() === asked.account.toLowerCase())) throw new DeskError(400, "bad_mandate", "The account is a wallet of this desk or one of its agents. An agent only trades its client's own account.");
+    try {
+      return trading.mandateFor(asked, agentId);
+    } catch (error) {
+      if (error instanceof MandateError) throw new DeskError(400, "bad_mandate", error.message);
+      if (error instanceof TradingOff) throw new DeskError(400, "trading_off", error.message);
       throw error;
     }
   }

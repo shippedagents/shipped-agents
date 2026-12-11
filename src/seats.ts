@@ -21,6 +21,8 @@ import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
 import { DOLLAR_DECIMALS } from "./policy.ts";
 import type { SeatStart, SeatUsage } from "./usage.ts";
 import type { SeatStart as RunStart } from "./worker.ts";
+import type { Trading } from "./trading/seat.ts";
+import { STOP_TRADING } from "./trading/mandate.ts";
 
 const FRESH = 600;
 export { SESSION_KEY, sessionOf };
@@ -171,11 +173,13 @@ export interface SeatsDeps {
   notebook: (agentId: string) => Notebook;
   /** The seats' mail: addresses, contacts, and the mail that wakes a seat. */
   mail?: Pick<Mail, "enabled" | "address" | "allow" | "contacts"> | null;
+  /** Seat trading (src/trading/seat.ts): the record its holder reads, and Stop trading. */
+  trading?: Pick<Trading, "record" | "guard" | "seatOf"> | null;
   log?: Logger;
   now?: () => number;
 }
 
-export function createSeats({ config, store, reads, holdings, usage, notebook, mail = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
+export function createSeats({ config, store, reads, holdings, usage, notebook, mail = null, trading = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
   const { db } = store;
   db.exec(`
     create table if not exists seat_schedules (
@@ -526,7 +530,26 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
     app.get("/:agentId/usage", async (c) => {
       const h = await reader(c, c.req.param("agentId"), { session: true });
-      return c.json(statement(h));
+      return c.json(await statementWithTrading(h));
+    });
+
+    app.get("/:agentId/trading", async (c) => {
+      const h = await reader(c, c.req.param("agentId"), { session: true });
+      if (!trading) throw new DeskError(404, "trading_off", "This desk does not take trading mandates.");
+      return c.json(await trading.record(h), 200, { "cache-control": "private, no-store" });
+    });
+
+    // Stop trading: from now on the guard signs only cancels and reduce-only orders for this month's mandate, then it
+    // cancels the agent's resting orders and closes the mandate's positions. Signed by the holder, like every action.
+    app.post("/:agentId/trading/stop", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
+      const h = holding(agentId);
+      if (!trading || !trading.seatOf(agentId)) throw new DeskError(409, "no_mandate", "This seat's month carries no trading mandate, so there is nothing to stop.");
+      await act(agentId, h, body, hashJson(STOP_TRADING));
+      log.info("seats: the holder stopped trading", { seat: agentId });
+      const result = await trading.guard.stop(agentId);
+      return c.json({ ...result, record: await trading.record(h) });
     });
 
     app.post("/:agentId/topups", async (c) => {
@@ -748,11 +771,20 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     };
   }
 
+  /** The statement, with the seat's trading as its holder reads it when the desk trades. */
+  async function statementWithTrading(h: HoldingRow) {
+    const base = statement(h);
+    if (!trading) return base;
+    const record = await trading.record(h);
+    return { ...base, trading: record.mandate || record.actions.length ? record : null };
+  }
+
   return {
     routes,
     sessionRoutes,
     gate,
     statement,
+    statementWithTrading,
     reader,
     fire,
     wiper,

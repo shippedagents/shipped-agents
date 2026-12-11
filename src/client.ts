@@ -26,6 +26,7 @@ import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
 import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 import type { RosterEntry } from "./roster.ts";
+import { mandateLines, STOP_TRADING, venueName } from "./trading/mandate.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, RunCheck, Verdict } from "./client/report.ts";
@@ -411,6 +412,10 @@ export function createClient(options: ClientOptions = {}) {
         const markup = f.config.seats.markupBps;
         const across = allSeats ? `, and ${usdgText(BigInt(allSeats))} USDG across every seat this wallet holds, in place of any cap across them you set before` : "; the cap across your seats you set last, if any, holds";
         lines.push(`The seat's model use and spending are billed on your next renewal, at cost${markup ? ` plus the desk's ${markup / 100}% handling fee` : ""}. The terms cap them at ${usdgText(BigInt(model))} USDG and ${usdgText(BigInt(spend))} USDG a month${across}. At a cap the seat takes no new work until you top it up or its next month starts.`);
+      }
+      if (words.trading) {
+        lines.push(`Trading mandate: the agent trades your own account on ${venueName(words.trading.venue)} within these limits, and the desk signs nothing outside them.`);
+        for (const line of mandateLines(words.trading)) lines.push(`${line.label}: ${line.text}`);
       }
     }
     for (const notice of view.notices ?? []) lines.push(notice);
@@ -1365,6 +1370,16 @@ export function createClient(options: ClientOptions = {}) {
       const proof = await seatAction(agentId, hashJson({ action: "caps.lower", ...asked }), { title: `Lower caps on seat ${agentId}`, lines });
       const body = Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== null));
       return api.post<{ seat: Record<string, unknown> }>(`/v1/seats/${agentId}/caps`, { ...body, ...proof });
+    },
+    /** The seat's trading: its mandate, every order, cancel and refusal, the agent's fills, and the account read now. */
+    trading: (agentId: string) => seatGet<Record<string, unknown>>(agentId, "/trading"),
+    /**
+     * Stops the seat's trading for the rest of its mandate: the desk cancels the orders the agent placed and closes the
+     * mandate's positions with reduce-only orders, then signs only cancels and reduce-only orders. Answers what it did.
+     */
+    async stopTrading(agentId: string) {
+      const proof = await seatAction(agentId, hashJson(STOP_TRADING), { title: `Stop trading on seat ${agentId}`, lines: [`Sign to stop seat ${agentId}'s trading. The desk cancels the orders the agent placed and closes the positions in the mandate's markets with reduce-only orders. From then on it signs only cancels and orders that reduce a position. To end the key's access on the venue as well, revoke it there.`] });
+      return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/trading/stop`, proof);
     },
     /** Takes back a paid renewal whose month has not started; its fee is refunded. Nothing renews by itself. */
     async cancelRenewal(agentId: string) {

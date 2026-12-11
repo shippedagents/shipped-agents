@@ -66,6 +66,8 @@ export const RULES = {
   "manifest-mcp-secret": ["problem", "An MCP server's secret is listed under secrets."],
   "manifest-mcp-tools": ["problem", "An MCP server's tools are tool names, listed once, none a built-in tool's."],
   "manifest-limits": ["problem", "limits holds requests only, a whole number from 1 to 10,000."],
+  "manifest-trade": ["problem", "trade names venues the runtime trades on and every mandate field."],
+  "manifest-trade-runtime": ["problem", "Only a skill that comes with Shipped Agents declares trade."],
   "link-escape": ["problem", "A link's percent-escapes decode."],
   "link-outside": ["warning", "Links stay inside the skill."],
   "link-missing": ["warning", "Each link points to a file in the skill."],

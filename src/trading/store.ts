@@ -1,0 +1,141 @@
+import type { DatabaseSync } from "node:sqlite";
+
+const SCHEMA = `
+create table if not exists trade_actions (
+  id integer primary key autoincrement,
+  holding_id text not null, agent_id text not null, account text not null, network text not null,
+  at integer not null, source text not null, task_id text, kind text not null,
+  market text, buy integer, size text, price text, tif text, reduce_only integer, oid integer, leverage integer,
+  opening integer not null default 0, decision text not null, reason text, code text,
+  signer text, nonce integer, state text, result text
+);
+create index if not exists trade_actions_holding on trade_actions(holding_id, at);
+create table if not exists trade_fills (
+  holding_id text not null, id text not null, market text not null, buy integer not null, size text not null,
+  price text not null, fee text not null, closed_pnl text not null, time integer not null, oid integer not null, hash text,
+  primary key (holding_id, id)
+);
+create table if not exists trade_marks (
+  holding_id text not null, period text not null, at integer not null, value text not null,
+  primary key (holding_id, period)
+);
+create table if not exists trade_stops (
+  holding_id text not null, terms_hash text not null, at integer not null, by text not null,
+  primary key (holding_id, terms_hash)
+);
+create table if not exists trade_nonces (signer text primary key, last integer not null);
+`;
+
+/** Who asked for an action: the agent through its tools, or the client through Stop trading. */
+export type Source = "agent" | "client";
+export type Decision = "refused" | "signed";
+export type ActionState = "resting" | "filled" | "done" | "error" | "unknown";
+
+export interface ActionRow {
+  id: number;
+  holding_id: string;
+  agent_id: string;
+  account: string;
+  network: string;
+  at: number;
+  source: Source;
+  task_id: string | null;
+  kind: "order" | "cancel" | "leverage";
+  market: string | null;
+  buy: number | null;
+  size: string | null;
+  price: string | null;
+  tif: string | null;
+  reduce_only: number | null;
+  oid: number | null;
+  leverage: number | null;
+  /** 1 for an order that may open or grow a position: the ones the hourly limit counts. */
+  opening: number;
+  decision: Decision;
+  reason: string | null;
+  code: string | null;
+  signer: string | null;
+  nonce: number | null;
+  /** Null between signing and the venue's answer: a restart there leaves it unknown until the account is read. */
+  state: ActionState | null;
+  result: string | null;
+}
+
+export interface FillRow {
+  holding_id: string;
+  id: string;
+  market: string;
+  buy: number;
+  size: string;
+  price: string;
+  fee: string;
+  closed_pnl: string;
+  time: number;
+  oid: number;
+  hash: string | null;
+}
+
+export type NewAction = Omit<ActionRow, "id" | "state" | "result" | "signer" | "nonce"> & { signer?: string | null; nonce?: number | null };
+
+/** The trading record: every action the guard decided, every fill of an order it signed, the value marks and stops. */
+export function tradeStore(db: DatabaseSync) {
+  db.exec(SCHEMA);
+  const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
+  const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
+  const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
+
+  return {
+    add(a: NewAction): number {
+      const r = run(
+        "insert into trade_actions (holding_id, agent_id, account, network, at, source, task_id, kind, market, buy, size, price, tif, reduce_only, oid, leverage, opening, decision, reason, code, signer, nonce) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        a.holding_id, a.agent_id, a.account, a.network, a.at, a.source, a.task_id, a.kind, a.market, a.buy, a.size, a.price, a.tif, a.reduce_only, a.oid, a.leverage, a.opening, a.decision, a.reason, a.code, a.signer ?? null, a.nonce ?? null,
+      );
+      return Number(r.lastInsertRowid);
+    },
+    settle(id: number, state: ActionState, result: unknown, oid: number | null = null) {
+      run("update trade_actions set state = ?, result = ?, oid = coalesce(?, oid) where id = ?", state, JSON.stringify(result), oid, id);
+    },
+    actions: (holdingId: string, since = 0) => all<ActionRow>("select * from trade_actions where holding_id = ? and at >= ? order by id", holdingId, since),
+    /** Opening orders signed for the holding since `since`, refused ones not counted. */
+    openings: (holdingId: string, since: number) => one<{ n: number }>("select count(*) as n from trade_actions where holding_id = ? and decision = 'signed' and opening = 1 and at >= ?", holdingId, since)!.n,
+    /** Venue order ids of the orders signed for the holding: the agent's own, as against the client's. */
+    oids: (holdingId: string) => new Set(all<{ oid: number }>("select distinct oid from trade_actions where holding_id = ? and kind = 'order' and decision = 'signed' and oid is not null", holdingId).map((r) => r.oid)),
+    unsettled: (holdingId: string) => all<ActionRow>("select * from trade_actions where holding_id = ? and decision = 'signed' and state is null order by id", holdingId),
+
+    addFill(f: FillRow): boolean {
+      return run("insert or ignore into trade_fills (holding_id, id, market, buy, size, price, fee, closed_pnl, time, oid, hash) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", f.holding_id, f.id, f.market, f.buy, f.size, f.price, f.fee, f.closed_pnl, f.time, f.oid, f.hash).changes > 0;
+    },
+    fills: (holdingId: string, fromMs = 0) => all<FillRow>("select * from trade_fills where holding_id = ? and time >= ? order by time, id", holdingId, fromMs),
+    lastFill: (holdingId: string) => one<{ t: number | null }>("select max(time) as t from trade_fills where holding_id = ?", holdingId)!.t,
+
+    /** The account's value at the first read of a period, kept: the period's losses are measured from it. */
+    mark(holdingId: string, period: string, at: number, value: bigint): bigint {
+      run("insert or ignore into trade_marks (holding_id, period, at, value) values (?, ?, ?, ?)", holdingId, period, at, value.toString());
+      return BigInt(one<{ value: string }>("select value from trade_marks where holding_id = ? and period = ?", holdingId, period)!.value);
+    },
+    markOf: (holdingId: string, period: string) => one<{ at: number; value: string }>("select at, value from trade_marks where holding_id = ? and period = ?", holdingId, period) ?? null,
+
+    stop(holdingId: string, termsHash: string, at: number, by: Source) {
+      run("insert or ignore into trade_stops (holding_id, terms_hash, at, by) values (?, ?, ?, ?)", holdingId, termsHash, at, by);
+    },
+    stopped: (holdingId: string, termsHash: string) => one<{ at: number; by: Source }>("select at, by from trade_stops where holding_id = ? and terms_hash = ?", holdingId, termsHash) ?? null,
+
+    /** A venue nonce for `signer`: the time in milliseconds, and always above the last one it signed with. */
+    nonce(signer: string, nowMs: number): number {
+      const last = one<{ last: number }>("select last from trade_nonces where signer = ?", signer)?.last ?? 0;
+      const next = Math.max(nowMs, last + 1);
+      run("insert into trade_nonces (signer, last) values (?, ?) on conflict (signer) do update set last = excluded.last", signer, next);
+      return next;
+    },
+
+    wipe(holdingId: string) {
+      for (const table of ["trade_actions", "trade_fills", "trade_marks", "trade_stops"]) run(`delete from ${table} where holding_id = ?`, holdingId);
+    },
+    left: (holdingId: string) => {
+      const n = one<{ n: number }>("select (select count(*) from trade_actions where holding_id = ?1) + (select count(*) from trade_fills where holding_id = ?1) as n", holdingId)!.n;
+      return n ? [`${n} trading records`] : [];
+    },
+  };
+}
+
+export type TradeStore = ReturnType<typeof tradeStore>;
