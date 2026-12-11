@@ -984,7 +984,7 @@ function runDeliver(ctx: ToolContext, take: (delivery: Delivery, checked: Delive
     requests: z.array(request).describe("The one to six requests it rests on"),
     support: z.array(z.object({ request, text: z.string() })).describe("Up to four passages it rests on, each 300 characters at most, copied word for word from those requests"),
     detour: z.boolean().describe("True when it made the run go around something"),
-    guess: z.boolean().describe("True when the point is a guess; then its title and its text say so"),
+    guess: z.boolean().describe("True when the point is a guess; then it says so once, by opening its title with \"Guess:\" or in one sentence of its text, and states what the record shows as fact"),
   });
   return tool({
     name: "deliver",
