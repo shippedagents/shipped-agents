@@ -78,6 +78,10 @@ export const scheduleBody = z.strictObject({
   signature,
 });
 export const topupBody = z.strictObject({ model: unitsField.default("0"), spend: unitsField.default("0"), at, signature });
+/** Caps to lower mid-month, any of the three, in USDG units: a seat's model use and spending, and the wallet's across its seats. */
+export const lowerCapsBody = z.strictObject({ model: unitsField.optional(), spend: unitsField.optional(), allSeats: unitsField.optional(), at, signature });
+/** What a signature that lowers caps covers: the three, null where one is left as it is. */
+export const lowerCapsHash = (caps: { model?: string; spend?: string; allSeats?: string }) => hashJson({ action: "caps.lower", model: caps.model ?? null, spend: caps.spend ?? null, allSeats: caps.allSeats ?? null });
 export const pageQuery = z.strictObject({ before: z.string().max(200).optional(), limit: z.coerce.number().int().min(1).max(100).optional(), wallet: z.string().optional(), at: z.string().optional(), signature: z.string().optional() });
 
 
@@ -534,6 +538,17 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       await act(agentId, h, body, hashJson({ action: "usage.topup", model: body.model, spend: body.spend }));
       const order = usage.order(h, request);
       return c.json({ topup: usage.topupView(order, config.publicUrl) }, 201);
+    });
+
+    app.post("/:agentId/caps", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(lowerCapsBody, await bodyOf(c), "{ model, spend, allSeats, at, signature }: any of the three caps, in USDG units");
+      const { holding: h, period } = current(agentId);
+      const units = (v?: string) => (v === undefined ? undefined : BigInt(v));
+      const apply = usage.lowerCaps(h, period, Object.fromEntries(Object.entries({ model: units(body.model), spend: units(body.spend), allSeats: units(body.allSeats) }).filter(([, v]) => v !== undefined)));
+      await act(agentId, h, body, lowerCapsHash(body));
+      apply();
+      return c.json({ seat: holdings.view(h, inboxOf(h)) });
     });
 
     app.post("/:agentId/renewal/cancel", async (c) => {
