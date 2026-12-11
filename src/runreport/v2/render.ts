@@ -382,12 +382,16 @@ export function otherWays(x: Exchange): number {
 
 /** The sentence after what a 402 asked: what else it offered, a call at no charge said as one. */
 function alsoSentence(x: Exchange): string | null {
-  const { upto, zeros } = offersOf(x);
+  const { taken, upto, others, zeros } = offersOf(x);
   const named = otherOffers(x).slice(upto.length);
   const zero = zeros.length ? `a call at no charge (${zeros.map((g, i) => (i === 0 ? offerName(g.offer, x) : `the same on ${networkOf(g.offer)}`)).join(", and ")}), which this run did not take` : null;
   // Each part may hold an "and" of its own, so the last is set off by a comma.
   const items = [...named, ...(zero ? [zero] : [])];
-  return items.length ? `The 402 also offered ${items.length < 2 ? items[0] : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`}.` : null;
+  if (!items.length) return null;
+  // The scheme is said for the rest only when it is the one the asked offer was named with: one scheme, shared by all.
+  const scheme = taken?.schemes.length === 1 ? taken.schemes[0] : null;
+  const same = scheme !== null && [...others, ...zeros].every((g) => g.schemes.length === 1 && g.schemes[0] === scheme);
+  return `The 402 also offered${same ? ", by the same scheme," : ""} ${items.length < 2 ? items[0] : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`}.`;
 }
 
 /**
@@ -408,6 +412,8 @@ function paymentText(s: Standing, p: { amount: string; to: string; chain: string
     if (s.state === "expired") return `A transfer of ${what} did not go through, so no money moved.`;
     return `Sent a transfer of ${what}${tx ? ` in transaction ${tx}` : ""}, not yet in a block when the report was made.`;
   }
+  // A payment of nothing moves no money: that it was signed is all there is to say of it.
+  if (/^0(?:\.0+)?(?:\s|$)/.test(p.amount)) return `Signed a payment of ${what}.`;
   const named = s.named ? quoted(s.named) : null;
   const word = named ? ` The seller named transaction ${named}.` : "";
   if (s.state === "settled" && tx) return `Paid ${what}, settled${p.outside ? "" : ` on ${chain}`} in transaction ${tx}.${seller}`;
@@ -485,7 +491,10 @@ function paymentOf(x: Exchange, paid: Paid | null): string | null {
  * A request's entry in the list. A paid request gets a line each for what the 402 asked, the payment and the answer.
  * The request a stop is at points to the stop, which alone gives its answer.
  */
-function entry(x: Exchange, paid: Paid | null, earlier: Map<string, number>, mask: Mask, stopped: boolean): string {
+/** What an unpaid 402 asked and why it went unpaid, as the report says them: two 402s are the same terms when these are. */
+const unpaidTerms = (x: Exchange) => JSON.stringify([askedText(x, null), alsoSentence(x), unpaidText(x)]);
+
+function entry(x: Exchange, paid: Paid | null, earlier: Map<string, number>, mask: Mask, stopped: boolean, terms: { stops: Map<string, number>; listed: Map<string, number> }): string {
   const head = `${x.request}. ${headOf(x, mask)}`;
   const indent = " ".repeat(`${x.request}. `.length);
   const sub = (lines: string[]) => [head + ".", ...lines.map((l) => `${indent}- ${l}`)].join("\n");
@@ -496,7 +505,16 @@ function entry(x: Exchange, paid: Paid | null, earlier: Map<string, number>, mas
   if (x.error === "blocked_host") return `${head} was not sent: the site's robots.txt asks general clients to stay off ${quoted(mask(pathOf(x.url)), "code")}.`;
   if (x.status === null) return `${head} got no answer: ${NO_ANSWER[x.error ?? ""] ?? "the connection failed"}.`;
   if (x.paid) return sub([asked!, payment ?? "Not paid.", `Then answered ${answered(x, earlier, true, mask)}.`]);
-  if (x.status === 402 && (x.offers.length || x.asked.length)) return `${head} answered 402, asking ${askedText(x, null)}.${also ? ` ${also}` : ""} ${unpaidText(x) ?? "Not paid."}`;
+  if (x.status === 402 && (x.offers.length || x.asked.length)) {
+    // Terms and a reason said once: where the run stopped, or at the first request that met them.
+    const key = unpaidTerms(x);
+    const atStop = terms.stops.get(key);
+    if (atStop !== undefined) return `${head} answered 402 with the same terms as request ${atStop}: ${SEE}.`;
+    const before = terms.listed.get(key);
+    if (before !== undefined) return `${head} answered 402 with the same terms as request ${before}, and went unpaid for the same reason.`;
+    terms.listed.set(key, x.request!);
+    return `${head} answered 402, asking ${askedText(x, null)}.${also ? ` ${also}` : ""} ${unpaidText(x) ?? "Not paid."}`;
+  }
   return `${head} answered ${answered(x, earlier, false, mask)}.`;
 }
 
@@ -644,7 +662,7 @@ function stopText(stop: Stop, x: Exchange | undefined, mask: Mask, earlier: { re
         ? `${where} got no answer: ${NO_ANSWER[x.error ?? ""] ?? "the connection failed"}.`
         : x.status === 402 && !x.paid
           ? `${where} answered 402, asking ${askedText(x, null)}.${alsoSentence(x) ? ` ${alsoSentence(x)}` : ""}`
-          : `${where} answered ${answered(x, new Map(), !stop.finding, mask)}.`;
+          : `${where} answered ${answered(x, new Map(), true, mask)}.`;
   if (stop.finding) {
     const before = earlier.find((e) => sameFinding(e.finding, stop.finding!));
     if (before) return `${at} The same finding as at request ${before.request} explains it.`;
@@ -678,22 +696,36 @@ export function renderV2(record: Lines, payments: readonly PaymentLike[], part: 
   const exchanges = all.filter((x) => x.request !== null);
   const numbered = new Map(exchanges.map((x) => [x.request!, x]));
   const paidAt = new Map(part.payments.filter((p) => p.request !== null && payments[p.payment]).map((p) => [p.request!, { payment: payments[p.payment]!, at: p }]));
-  const stopsShown = part.result.reached !== "yes" && part.stops.length > 0;
-  const stoppedAt = new Set(stopsShown ? part.stops.map((s) => s.request) : []);
+  // The run did not stop where its paid call succeeded, nor anywhere once it did what the brief asks: such a stop is not
+  // shown, and the finding that explained it is one of the findings.
+  const succeeded = (s: Stop) => {
+    const x = numbered.get(s.request);
+    return x !== undefined && x.paid !== null && x.status !== null && x.status < 300;
+  };
+  const stops = part.result.reached === "yes" ? [] : part.stops.filter((s) => !succeeded(s));
+  const stopsShown = stops.length > 0;
+  const stoppedAt = new Set(stops.map((s) => s.request));
+  const kept = part.stops.filter((s) => !stops.includes(s)).flatMap((s) => (s.finding ? [s.finding] : []));
+  const findings = [...kept.filter((f, i) => kept.findIndex((g) => sameFinding(f, g)) === i), ...part.findings];
   const parts: string[] = [];
+  const terms = { stops: new Map<string, number>(), listed: new Map<string, number>() };
   if (stopsShown) {
     const said: { request: number; finding: Finding }[] = [];
-    parts.push("## Where the run stopped", "", ...[...part.stops].sort(byRequest).flatMap((s) => [stopText(s, numbered.get(s.request), mask, said, part.check.summary === "desk"), ""]));
+    parts.push("## Where the run stopped", "", ...[...stops].sort(byRequest).flatMap((s) => [stopText(s, numbered.get(s.request), mask, said, part.check.summary === "desk"), ""]));
+    for (const s of stops) {
+      const x = numbered.get(s.request);
+      if (x && x.status === 402 && !x.paid && x.offers.length && !terms.stops.has(unpaidTerms(x))) terms.stops.set(unpaidTerms(x), s.request);
+    }
   }
-  if (part.findings.length) parts.push("## Findings", "", ...part.findings.map((f, i) => `${i + 1}. ${findingText(f, mask)}`), "");
+  if (findings.length) parts.push("## Findings", "", ...findings.map((f, i) => `${i + 1}. ${findingText(f, mask)}`), "");
   parts.push("## Requests, in order", "");
   const earlier = new Map<string, number>();
-  if (exchanges.length) parts.push(...exchanges.map((x) => entry(x, paidAt.get(x.request!) ?? null, earlier, mask, stoppedAt.has(x.request!))));
+  if (exchanges.length) parts.push(...exchanges.map((x) => entry(x, paidAt.get(x.request!) ?? null, earlier, mask, stoppedAt.has(x.request!), terms)));
   else parts.push("The run made no request to the product.");
   const outside = part.payments
     .filter((p) => p.request === null && payments[p.payment])
     .map((p) => paymentText(p.standing, { amount: p.amount, to: payments[p.payment]!.to, chain: p.chain, scheme: null, outside: true, transfer: p.kind === "transfer" }))
     .filter((t): t is string => t !== null);
   if (outside.length) parts.push("", "## Payments outside these requests", "", ...outside.map((t) => `- ${t}`));
-  return { body: parts.join("\n").trim(), stuck: stuckOf(part, numbered, mask) };
+  return { body: parts.join("\n").trim(), stuck: stuckOf({ ...part, stops, findings }, numbered, mask) };
 }

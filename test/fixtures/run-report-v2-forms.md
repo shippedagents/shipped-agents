@@ -19,7 +19,7 @@
 17. GET `https://gone.acme.example/` got no answer: the host name did not resolve.
 18. GET `https://api.acme.example/v1/garbled` got no answer: the answer could not be read.
 19. GET `https://api.acme.example/v1/lost` got no answer: the connection failed after the payment was signed.
-20. GET `https://api.acme.example/v1/quote` answered 402, asking 0.001 USDC on Base to 0x52E29e0d2Aa49bfBfC548C0A9F2196F4aa51f3ea by the exact scheme. The 402 also offered 0.002 USDC on Base, and one on Polygon in another token. Not paid.
+20. GET `https://api.acme.example/v1/quote` answered 402, asking 0.001 USDC on Base to 0x52E29e0d2Aa49bfBfC548C0A9F2196F4aa51f3ea by the exact scheme. The 402 also offered, by the same scheme, 0.002 USDC on Base, and one on Polygon in another token. Not paid.
 21. GET `https://api.acme.example/v1/quote-old` answered 402, asking 0.05 USDC on Base. Not paid.
 22. GET `https://api.acme.example/v1/settled`.
     - Answered 402, asking 0.01 USDC on Base by the exact scheme.

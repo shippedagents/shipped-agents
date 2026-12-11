@@ -6,7 +6,7 @@ Request 6, POST `https://api.acme.example/v1/quote`, answered 402, asking 0.05 U
 
 Request 7, GET `https://api.acme.example/v1/slow`, got no answer: the product did not answer in time.
 
-Request 12, GET `https://api.acme.example/v1/plain`, answered 400. **The API Reference pages show their schemas only after JavaScript runs.** The Block number page serves `openapi-skeleton` placeholders where the request and the response belong. *Request 1.*
+Request 12, GET `https://api.acme.example/v1/plain`, answered 400: `{"error":"missing_symbol"}`. **The API Reference pages show their schemas only after JavaScript runs.** The Block number page serves `openapi-skeleton` placeholders where the request and the response belong. *Request 1.*
 
 ## Findings
 
