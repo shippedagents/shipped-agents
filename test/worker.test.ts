@@ -185,7 +185,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatAllowance?: (agentId: string) => bigint; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -205,7 +205,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     net: extra.net,
     vault: extra.vault,
     cards: extra.cards,
-    seatAllowance: extra.seatAllowance ?? (() => 0n),
+    seatGate: extra.seatGate ?? (() => ({ left: () => 0n, stop: () => null, release: () => {} })),
     gas: extra.gas,
     ...(extra.checkReports === undefined ? {} : { checkReports: extra.checkReports }),
     ...(extra.reportReadings === undefined ? {} : { reportReadings: extra.reportReadings }),
@@ -2287,7 +2287,7 @@ test("a seat's run pays only what is left of the month's allowance, and a job's 
     },
   };
   let asked = 0;
-  await workerIn(w, driver, { seatAllowance: () => (asked++, 1_500_000_000_000_000_000n) }).worker.tick();
+  await workerIn(w, driver, { seatGate: () => (asked++, { left: () => 1_500_000_000_000_000_000n, stop: () => null, release: () => {} }) }).worker.tick();
   assert.equal(asked, 1, "only the seat's run asks for an allowance");
   const seat = seen.get("seat")!;
   assert.deepEqual(seat.refused, { code: "over_seat_allowance", message: "This seat has $1.50 left of its spending allowance this month. Pay less, or report the purchase as stuck: a top-up by the client raises the allowance." });
@@ -2547,4 +2547,33 @@ test("a job whose pinned catalog skill did not load does no work: the agent give
   assert.deepEqual([task.state, task.outcome], ["failed", "conceded"]);
   assert.equal(task.error, "The job's terms name the catalog skill acme at version 3, which did not load, so the agent did no work and gave the job up.");
   assert.deepEqual(conceded, [`21: ${task.error!.slice(0, 200)}`]);
+});
+
+test("a seat message is held to its seat's caps as it starts: refused at a cap with its words, held back while others hold the room, and its room given back when it ends", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7");
+  const refused = send("Draft replies to the newest partner threads.");
+  const runs: Run[] = [];
+  const driver: Driver = {
+    async run(run) {
+      runs.push(run);
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  const why = "This seat reached its model usage allowance for the month: 2 USDG of 2 USDG. New messages are refused until you top up or the next month starts on 2027-01-09. The message did not run, and nothing was charged for it.";
+  await workerIn(w, driver, { seatGate: () => ({ refused: why }) }).worker.tick();
+  assert.deepEqual([w.store.tasks.get(refused)!.state, w.store.tasks.get(refused)!.error, runs.length], ["failed", why, 0], "a queued message at a cap fails with the cap's own words, and the model never runs");
+
+  const waiting = send("Summarise yesterday's threads in five lines.");
+  await workerIn(w, driver, { seatGate: () => ({ wait: "Other seats hold the room." }) }).worker.tick();
+  assert.deepEqual([w.store.tasks.get(waiting)!.state, runs.length], ["working", 0], "a message whose room others hold waits, queued");
+
+  let released = 0;
+  const stop = () => "This message used the room its seat had across your seats.";
+  await workerIn(w, driver, { seatGate: () => ({ left: () => 0n, stop, release: () => void released++ }) }).worker.tick();
+  assert.equal(w.store.tasks.get(waiting)!.state, "delivered");
+  assert.equal(runs[0]!.limits?.stop, stop, "the run is told to wrap up once its room is used");
+  assert.equal(released, 1, "the room goes back when the run ends");
 });

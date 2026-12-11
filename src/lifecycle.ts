@@ -518,6 +518,9 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         };
       });
       const caps = current && h.state === "active" ? usage.caps(h, current, at) : null;
+      const month = current ?? store.seats.periods(h.id).at(-1) ?? null;
+      const own = month ? usage.monthCaps(month) : null;
+      const wallet = usage.walletCap(h.client);
       return {
         agentId: h.agent_id,
         client: getAddress(h.client as Address),
@@ -531,6 +534,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         periods,
         usage: caps ? { model: { used: caps.model.used.toString(), cap: caps.model.cap.toString(), percent: caps.model.percent }, spend: { used: caps.spend.used.toString(), cap: caps.spend.cap.toString(), percent: caps.spend.percent }, allSeats: caps.allSeats ? { used: caps.allSeats.used.toString(), cap: caps.allSeats.cap.toString(), percent: caps.allSeats.percent } : null, reached: caps.reached } : null,
         credit: usage.credit(h.id).toString(),
+        caps: own ? { model: own.model.toString(), spend: own.spend.toString(), allSeats: wallet === null ? null : wallet.toString() } : null,
         notices: store.seats.notices(h.id).map((n) => ({ at: n.at, text: n.text })),
         next: h.state === "grace" && closed(h) ? `This seat was ended early and cannot be renewed. Take what you need from it before ${day(h.grace_until ?? h.ends_at)}, when its data is wiped.` : h.state === "grace" ? `Renew before ${day(h.grace_until ?? h.ends_at)} to keep this seat and its data.` : h.state === "active" && h.ends_at - at <= settings.renewWindow ? `This month ends on ${day(h.ends_at)}. Ask for a renewal quote with product "seat" and agentId ${h.agent_id}.` : null,
       };

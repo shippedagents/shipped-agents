@@ -25,9 +25,11 @@ import type { HoldingRow, PeriodRow, Store, TaskRow } from "./store.ts";
  * Caps apply to each paid month: the month's charges for the model and for spend, each against its cap plus the
  * top-ups paid in that month. A month's cap is the one its terms carry, the client's own or the desk's when it was
  * quoted, held to the desk's cap now (SA_SEAT_MODEL_CAP, SA_SEAT_SPEND_CAP), whichever is lower. A client may also cap
- * every seat it holds together (`allSeats`): the charges of each of its active seats over its current month, against
- * the lowest such cap their terms carry plus the top-ups paid on them in those months. At SA_SEAT_WARN_PERCENT (80%)
- * the client is warned once; at a cap new messages and scheduled work wait.
+ * every seat it holds together (`allSeats`), a cap of the wallet's that the latest seat month it signed for sets: the
+ * charges of each of its active seats over its current month, against that cap plus the top-ups paid on them in those
+ * months. Runs of its seats at once each hold part of that room while they run (`begin`). At SA_SEAT_WARN_PERCENT (80%)
+ * the client is warned once; at a cap new messages and scheduled work wait, and a queued message is stopped as it
+ * starts.
  *
  * Billing is in arrears. Each renewal bills the charges since the last bill (`billed_through`) up to the moment it was
  * quoted, less any credit from top-ups; what is used after that point goes on the next renewal. A top-up is usage paid
@@ -67,6 +69,13 @@ export interface TopupRow {
   closed: number;
   settled: number;
 }
+
+/**
+ * How a seat message's run may go as it starts: refused at a cap, waiting for room the wallet's other running seats
+ * hold, or granted. A grant says what the run may pay in all (USDG units at cost), why it must wrap up when its room
+ * is used, and is released when the run ends.
+ */
+export type SeatStart = { refused: string } | { wait: string } | { spend: () => bigint; stop: () => string | null; release: () => void };
 
 export interface CapState {
   model: { used: bigint; cap: bigint; percent: number };
@@ -137,6 +146,15 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     return { from, to, model, spend, cost: { model: model.cost, spend: spend.reduce((sum, s) => sum + (s.cost ?? 0n), 0n) } };
   }
 
+  /** What one task's run cost and paid so far, at cost in USDG units: the model, and dollar stablecoins paid. */
+  function meterTask(task: TaskRow): { model: bigint; spend: bigint } {
+    let spend = 0n;
+    for (const p of books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "payment")) {
+      if (p.status !== "failed") spend += dollars(p.chainId, getAddress(p.asset), BigInt(p.amount)) ?? 0n;
+    }
+    return { model: micro(runs.usageFor(task.id).costNanos), spend };
+  }
+
   const topups = (holdingId: string) => all<TopupRow>("select * from seat_topups where holding_id = ? order by created_at, id", holdingId);
   const paidIn = (holdingId: string, from: number, to: number) => topups(holdingId).filter((t) => t.state === "paid" && t.paid_at! >= from && t.paid_at! < to);
   const credit = (holdingId: string) => topups(holdingId).filter((t) => t.state === "paid" && t.closed === 0).reduce((sum, t) => sum + BigInt(t.amount) - BigInt(t.applied), 0n);
@@ -185,26 +203,65 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   }
 
   /**
+   * The cap a wallet set across its seats: the one in the latest seat month it paid for whose terms carry one, kept
+   * until it signs another, whichever seat carried it and whatever state that seat is in now. Null when it set none.
+   */
+  function walletCap(client: string): bigint | null {
+    const rows = db.prepare("select p.task_id from seat_periods p join seat_holdings h on h.id = p.holding_id where h.client = ? order by p.created_at desc, p.rowid desc").all(client.toLowerCase()) as { task_id: string }[];
+    for (const { task_id } of rows) {
+      const own = termsCaps({ task_id } as PeriodRow)?.allSeats;
+      if (own) return BigInt(own);
+    }
+    return null;
+  }
+
+  /** The seats a wallet holds that are active now, each with the month covering `at`. */
+  function activeOf(client: string, at: number) {
+    const held = db.prepare("select * from seat_holdings where client = ? and state = 'active' order by opened_at").all(client.toLowerCase()) as unknown as HoldingRow[];
+    return held.flatMap((h) => {
+      const period = store.seats.periods(h.id).find((p) => p.start_at <= at && at < p.end_at && p.ended_at === null);
+      return period ? [{ holding: h, period }] : [];
+    });
+  }
+
+  /**
+   * Room a run of one of the wallet's seats holds against its cap across seats while it runs, in charge units, by
+   * task: what it was granted less what it has used so far, so two seats running at once never share the same room.
+   */
+  const reserved = new Map<string, { client: string; agentId: string; grant: bigint }>();
+  const chargeOf = (taskId: string) => {
+    const task = store.tasks.get(taskId);
+    if (!task) return 0n;
+    const used = meterTask(task);
+    return charge(used.model) + charge(used.spend);
+  };
+  /** What the wallet's other running seats still hold of their grants. */
+  function heldByOthers(client: string, agentId: string): bigint {
+    let sum = 0n;
+    for (const [taskId, r] of reserved) {
+      if (r.client !== client.toLowerCase() || r.agentId === agentId) continue;
+      const left = r.grant - chargeOf(taskId);
+      if (left > 0n) sum += left;
+    }
+    return sum;
+  }
+
+  /**
    * Every seat `client` holds together at `at`: the charges of each active seat over the month covering `at`, against
-   * the lowest cap across seats that those months' terms carry, plus every top-up paid on them in those months. Null
-   * when none of them carries such a cap.
+   * the wallet's cap across its seats plus every top-up paid on those seats in those months. Null when the wallet set
+   * no such cap.
    */
   function across(client: string, at = now()): { used: bigint; cap: bigint; percent: number } | null {
-    let ceiling: bigint | null = null;
+    const ceiling = walletCap(client);
+    if (ceiling === null) return null;
     let used = 0n;
     let raised = 0n;
-    for (const h of store.seats.inState("active")) {
-      if (h.client !== client.toLowerCase()) continue;
-      const period = store.seats.periods(h.id).find((p) => p.start_at <= at && at < p.end_at && p.ended_at === null);
-      if (!period) continue;
-      const own = termsCaps(period)?.allSeats;
-      if (own) ceiling = ceiling === null ? BigInt(own) : lower(ceiling, BigInt(own));
+    for (const { holding: h, period } of activeOf(client, at)) {
       const m = meter(h.agent_id, period.start_at, Math.min(at + 1, period.end_at));
       used += charge(m.cost.model) + charge(m.cost.spend);
       const r = raisedIn(h, period);
       raised += r.model + r.spend;
     }
-    if (ceiling === null) return null;
     const cap = ceiling + raised;
     return { used, cap, percent: percent(used, cap) };
   }
@@ -255,16 +312,58 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   /**
    * What the seat may still pay this month, in USDG units before the handling fee: the most its agent can spend before
    * the charge for it passes the month's spending allowance, top-ups included, or the client's room across its seats,
-   * whichever is less. A run is held to it as it starts.
+   * whichever is less.
    */
   function spendLeft(holding: HoldingRow, period: PeriodRow, at = now()): bigint {
-    const cap = base(period).spend + raisedIn(holding, period).spend;
-    const spent = meter(holding.agent_id, period.start_at, Math.min(at + 1, period.end_at)).cost.spend;
-    const most = atCost(cap);
-    const room = most > spent ? most - spent : 0n;
+    const room = seatSpendRoom(holding, period, at);
     const together = across(holding.client, at);
     if (!together) return room;
     return lower(room, together.cap > together.used ? atCost(together.cap - together.used) : 0n);
+  }
+
+  /** What the seat may still pay this month against its own spending allowance alone, at cost. */
+  function seatSpendRoom(holding: HoldingRow, period: PeriodRow, at = now()): bigint {
+    const cap = base(period).spend + raisedIn(holding, period).spend;
+    const spent = meter(holding.agent_id, period.start_at, Math.min(at + 1, period.end_at)).cost.spend;
+    const most = atCost(cap);
+    return most > spent ? most - spent : 0n;
+  }
+
+  /**
+   * A seat message as its run starts or resumes. A message that has not started is refused at a cap it has reached,
+   * with the cap's own words, as it would have been when it was sent. Under a cap across seats, the run is granted room
+   * it holds while it runs, so the wallet's seats running at once never spend the same room: the room left across the
+   * seats less what its other running seats hold, all of it when the wallet has no other active seat and half of it
+   * otherwise, so the seats that start next still find some. A message whose seat finds no such room left, only
+   * because others hold it, waits for them. The grant bounds what the run may pay and, with what it pays, its model use.
+   */
+  function begin(holding: HoldingRow, period: PeriodRow, taskId: string, { started = false }: { started?: boolean } = {}): SeatStart {
+    const at = now();
+    if (!started) {
+      const state = caps(holding, period, at);
+      if (state.reached) return { refused: `${state.refusal} The message did not run, and nothing was charged for it.` };
+    }
+    const own = seatSpendRoom(holding, period, at);
+    const ceiling = walletCap(holding.client);
+    if (ceiling === null) return { spend: () => own, stop: () => null, release: () => {} };
+    const together = across(holding.client, at)!;
+    const others = heldByOthers(holding.client, holding.agent_id);
+    const free = together.cap - together.used - others;
+    if (free <= 0n && !started && together.cap > together.used) return { wait: "Other seats of this wallet hold the room left across its seats for runs under way." };
+    const alone = activeOf(holding.client, at).every((s) => s.holding.id === holding.id);
+    const grant = free <= 0n ? 0n : alone ? free : free / 2n;
+    reserved.set(taskId, { client: holding.client.toLowerCase(), agentId: holding.agent_id, grant });
+    const used = () => chargeOf(taskId);
+    return {
+      // What the run may pay in all: its own allowance, or what its grant leaves beside the model use it has had.
+      spend: () => {
+        const task = store.tasks.get(taskId);
+        const model = task ? charge(meterTask(task).model) : 0n;
+        return lower(own, grant > model ? atCost(grant - model) : 0n);
+      },
+      stop: () => (used() >= grant ? "This message used the room its seat had across your seats. Send the rest as a new message once your other seats' runs finish, or top up." : null),
+      release: () => void reserved.delete(taskId),
+    };
   }
 
   /** What a renewal quoted now bills: the seat's fee and the usage since the last bill, less credit. */
@@ -365,6 +464,10 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     charge,
     caps,
     across,
+    walletCap,
+    /** The caps a month runs under before top-ups: its terms', held to the desk's caps now, in USDG units. */
+    monthCaps: base,
+    begin,
     spendLeft,
     bill,
     billed,

@@ -974,8 +974,9 @@ the unused part comes back to you. Then run the seat with ${CLI} seat.
                         billed on your next renewal, so this bounds that bill. The desk's cap without it.
   --spend-cap <usdg>    The same for what the agent spends from its wallet.
   --all-seats-cap <usdg>
-                        The most every seat this wallet holds may use together, each over its current month.
-                        A renewal keeps the seat's caps unless you pass new ones.
+                        The most every seat this wallet holds may use together, each over its current month. It is
+                        the wallet's: it replaces the one you set before. A renewal keeps the seat's caps unless you
+                        pass new ones. With --visibility public, anyone with the terms' hash reads the caps.
   --visibility <who>    parties, the default: you read the brief and the seat's reports, which the desk holds.
                         public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled

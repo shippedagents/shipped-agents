@@ -116,7 +116,7 @@ export const privateTermsSchema = z
       .strictObject({
         model: units.describe("The most the month's model use may come to, at cost plus the handling fee."),
         spend: units.describe("The most the month's spending may come to, at cost plus the handling fee."),
-        allSeats: nullable(units).describe("The most every seat the client holds on the desk may use together, each counted over its current month; null when the client set none."),
+        allSeats: nullable(units).describe("A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."),
       })
       .optional()
       .describe("A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire."),

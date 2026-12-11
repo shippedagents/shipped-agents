@@ -56,7 +56,7 @@ const caps = z
   .strictObject({
     model: capAmount.optional().describe("The most this seat's model use may come to in a month, at most the desk's seats.modelCap."),
     spend: capAmount.optional().describe("The most this seat's spending may come to in a month, at most the desk's seats.spendCap."),
-    allSeats: capAmount.optional().describe("The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month."),
+    allSeats: capAmount.optional().describe("The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month. It is the wallet's: it replaces the one it set before and holds until it sets another."),
   })
   .optional()
   .describe("Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms' private part carries the caps that apply, yours or the desk's, so your signature covers them and the public terms do not show them. A renewal keeps the seat's caps unless it names new ones.");
@@ -200,7 +200,7 @@ export interface Terms {
   validUntil: number;
 }
 
-/** A seat month's caps on usage, in USDG units. `allSeats` is null when the client set no cap across its seats. */
+/** A seat month's caps on usage, in USDG units. `allSeats` is null when this quote sets no new cap across the wallet's seats. */
 export interface SeatCaps {
   model: string;
   spend: string;
@@ -209,7 +209,8 @@ export interface SeatCaps {
 
 /**
  * The caps a seat quote's terms carry: each the client asked for, or the one the seat it renews carried, or the
- * desk's. A cap above the desk's is refused when asked for, and lowered to the desk's when carried over.
+ * desk's. A cap above the desk's is refused when asked for, and lowered to the desk's when carried over. The cap
+ * across seats is the wallet's: a quote carries one only when asked, and the one the wallet set last holds otherwise.
  */
 export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; spendCap: bigint }, carried: SeatCaps | null = null): SeatCaps {
   const ceiling = { model: desk.modelCap, spend: desk.spendCap };
@@ -224,7 +225,7 @@ export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; 
   };
   const all = of("allSeats");
   if (all === 0n) throw new QuoteError("bad_caps", "A cap across your seats is more than 0 USDG.");
-  return { model: cap("model"), spend: cap("spend"), allSeats: all !== null ? all.toString() : (carried?.allSeats ?? null) };
+  return { model: cap("model"), spend: cap("spend"), allSeats: all !== null ? all.toString() : null };
 }
 
 /** A file the client brings to a workroom: its name in /in, its size in bytes and its sha256. */
@@ -333,6 +334,8 @@ export interface Quote {
   termsURI: string;
   message: EngagementMessage;
   typedData: ReturnType<typeof engagementTypedData>;
+  /** What the client should know about this quote before signing it, such as caps a renewal could not carry. */
+  notices?: string[];
 }
 
 export class QuoteError extends Error {

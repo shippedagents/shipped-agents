@@ -1165,7 +1165,7 @@ function SeatCaps({ build, update, locked, err, markup }: StepProps & { markup: 
         <legend class="visually-hidden">Caps of your own</legend>
         {field("model", "c-cap-model", "Model use a month", `Empty: the desk's ${usdg(config.seats.modelCap)}.`, err("capModel"))}
         {field("spend", "c-cap-spend", "Spending a month", `What the agent pays from its wallet for your work. Empty: the desk's ${usdg(config.seats.spendCap)}.`, err("capSpend"))}
-        {field("allSeats", "c-cap-all", "Across all your seats", "Model use and spending of every seat this wallet holds on the desk, each over its current month. Empty: no cap across your seats.", err("capAllSeats"))}
+        {field("allSeats", "c-cap-all", "Across all your seats", "Model use and spending of every seat this wallet holds on the desk, each over its current month. It is your wallet's, so it replaces the one you set before. Empty: the one you set last, if any, holds.", err("capAllSeats"))}
       </fieldset>
       <p class="muted">At a cap the seat takes no new messages until you top it up or its next month starts. Nothing is taken from your wallet without your signature on a quote or a top-up.</p>
     </div>

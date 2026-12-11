@@ -326,7 +326,15 @@ export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unm
   return `${stopped} Nothing was delivered.`;
 }
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatAllowance, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatAllowance: (agentId: string) => bigint; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
+/**
+ * How a seat message's run may go as it starts or resumes: refused at a cap it has reached, waiting for room other
+ * runs of its wallet hold, or allowed: what it may pay in all, in dollars at 18 decimals, why it must wrap up once its
+ * room is used, and what to give back when it ends.
+ */
+export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; stop: () => string | null; release: () => void };
+export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
+
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
   const now = clock;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -387,6 +395,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   /** Steps in flight, one per task at most; agents with a model run in flight, one per agent at most. */
   const inflight = new Map<string, Promise<void>>();
   const running = new Map<string, string>();
+  /** What each seat message's run was allowed as it started, held until it ends. */
+  const gates = new Map<string, SeatStart>();
   const retryAt = new Map<string, number>();
   const explorer = chains.chain.blockExplorers?.default.url ?? null;
   /** The agent's transaction each failed job's concede last waited on, for the operator's alert. */
@@ -743,6 +753,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
 
   async function work(task: TaskRow, agent: Agent) {
+    const gate = gates.get(task.id);
+    if (gate && "refused" in gate) return fail(task, agent, gate.refused);
     if (!runs.delivery(task.id)) {
       const outcome = await run(task, agent);
       if (outcome === "aborted") return;
@@ -972,8 +984,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     let lostWhy: string | null = null;
     let state = saved;
     const seat = task.product === "seat" ? agent.row.agent_id : null;
-    // A seat's run may spend only what is left of the month's allowance; the ledger counts every payment from here on.
-    const allowance = seat ? { left: seatAllowance(seat), from: book.entries().length } : null;
+    // A seat's run may spend only what it was allowed as it started; the ledger counts every payment from here on.
+    const gate = seat ? gates.get(task.id) : undefined;
+    const allowance = seat ? { from: book.entries().length, get left() { return gate && "left" in gate ? gate.left() : 0n; } } : null;
     const set = skills(task, terms);
     // A job works only with every catalog skill its terms name, at the version they pin, so a skill that did not load
     // ends it here, as any job its agent cannot do: the agent concedes and the registry credits the client.
@@ -1189,7 +1202,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       mcp: set.mcp?.length && !roomy ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined,
       redact,
       checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, next) },
-      limits,
+      limits: gate && "stop" in gate ? { ...limits, stop: gate.stop } : limits,
       signal: AbortSignal.any([shutdown.signal, halt.signal]),
       onTurn: (turn, _message, used) => usage.record(task.id, agent.row.agent_id, turn, used),
       log: (line, level) => log(`task ${task.id}: ${line}`, level),
@@ -1749,6 +1762,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         else backoff(task, tries);
       } finally {
         inflight.delete(task.id);
+        if (kind === "work") ended(task.id);
         if (kind === "work") running.delete(agent.row.agent_id);
         if (kind === "work") released(task);
         if (timer && kind === "work") void pass().catch((error: Error) => log(`worker: ${error.message.slice(0, 200)}`, "error"));
@@ -1757,6 +1771,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     inflight.set(task.id, step);
     return step;
   }
+
+  /** A seat message's run is over: what it was allowed goes back to its wallet's other seats. */
+  const ended = (taskId: string) => {
+    const gate = gates.get(taskId);
+    if (gate && "release" in gate) gate.release();
+    gates.delete(taskId);
+  };
 
   const due = (task: TaskRow) => (retryAt.get(task.id) ?? 0) <= Date.now();
   const pollDue = (task: TaskRow, eager: boolean) => due(task) && (eager || (polled.get(task.id) ?? 0) <= Date.now());
@@ -1821,8 +1842,15 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (task.product === "seat" && task.parent === null) continue;
       if (running.has(task.agent_id) || inflight.has(task.id) || !due(task)) continue;
       if (!admitted(task)) continue;
+      // A seat message is held to its seat's caps as it starts, and waits while other runs hold the room it needs.
+      if (task.product === "seat") {
+        const gate = seatGate(task, runs.load(task.id) !== null);
+        if ("wait" in gate) continue;
+        gates.set(task.id, gate);
+      }
       const step = launch(task, "work", work);
       if (step) started.push(step);
+      else ended(task.id);
     }
     // A quote's files go when it lapses unaccepted, and an archive when its report does.
     if (files && Date.now() - lastSweep >= SWEEP_EVERY) {

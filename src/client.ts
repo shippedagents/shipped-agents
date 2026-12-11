@@ -15,7 +15,7 @@ import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement } from "./client/checks.ts";
+import { checkAuthorization, checkQuote, checkRequirement, formatTime, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
@@ -316,8 +316,10 @@ export function createClient(options: ClientOptions = {}) {
 
   const getTask = async (taskId: string, signal?: AbortSignal) => api.get<TaskView>(`/v1/tasks/${id(taskId, "task")}`, { signal });
 
+  /** A renewal goes with the holder's read proof, so its quote carries the seat's own caps; nothing else needs one. */
   async function quote(request: QuoteInput, signal?: AbortSignal): Promise<QuoteView> {
-    return api.post<QuoteView>("/v1/quotes", request, { signal });
+    const renewal = request.product === "seat" && request.agentId !== undefined && options.wallet !== undefined;
+    return api.post<QuoteView>("/v1/quotes", request, { signal, ...(renewal ? { headers: await seatRead(request.agentId!) } : {}) });
   }
 
   /** Fetches the terms the quote names, from this desk, and checks the quote against them and the request. */
@@ -327,7 +329,9 @@ export function createClient(options: ClientOptions = {}) {
     const document = (await api.send("GET", `/v1/terms/${view.termsHash}`)).text;
     // A hire still to sign is held to the catalog as listed now; one already signed keeps the versions it signed for.
     const catalog = !signed && view.terms.catalog?.length ? (await api.get<{ products: CatalogEntry[] }>("/v1/catalog")).products : undefined;
-    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog });
+    // A renewal's caps are held to the seat's own as its status gives them to its holder.
+    const current = request.product === "seat" && request.agentId !== undefined && !signed ? ((await seatGet<{ caps?: SeatCapsView | null }>(request.agentId, "")).caps ?? null) : undefined;
+    const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog, current });
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
   }
 
@@ -356,10 +360,11 @@ export function createClient(options: ClientOptions = {}) {
       if (words.caps) {
         const { model, spend, allSeats } = words.caps;
         const markup = f.config.seats.markupBps;
-        const across = allSeats ? `, and ${usdgText(BigInt(allSeats))} USDG across every seat this wallet holds` : "";
+        const across = allSeats ? `, and ${usdgText(BigInt(allSeats))} USDG across every seat this wallet holds, in place of any cap across them you set before` : "; the cap across your seats you set last, if any, holds";
         lines.push(`The seat's model use and spending are billed on your next renewal, at cost${markup ? ` plus the desk's ${markup / 100}% handling fee` : ""}. The terms cap them at ${usdgText(BigInt(model))} USDG and ${usdgText(BigInt(spend))} USDG a month${across}. At a cap the seat takes no new work until you top it up or its next month starts.`);
       }
     }
+    for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";
     lines.push(
@@ -989,11 +994,18 @@ export function createClient(options: ClientOptions = {}) {
     return signed((at) => seatMessage(agent(agentId), f.publicUrl, at, hash));
   };
 
+  /** Read proofs this client signed, by seat and wallet: a proof reads for five minutes, so one is reused for four. */
+  const readProofs = new Map<string, { at: number; headers: Record<string, string> }>();
   async function seatRead(agentId: string): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Seat ${agentId} is read by the wallet that holds it. Create the client with that wallet.`);
     const [s, f] = await Promise.all([wallet(), facts()]);
+    const key = `${agent(agentId)}:${s.address}`;
+    const kept = readProofs.get(key);
+    if (kept && now() - kept.at < 240) return kept.headers;
     const at = now();
-    return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), f.publicUrl, at)) };
+    const headers = { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), f.publicUrl, at)) };
+    readProofs.set(key, { at, headers });
+    return headers;
   }
   /** The read session kept for this seat and wallet, opened with one signature when there is none or it is ending. */
   async function seatSession(agentId: string, store: SessionStore): Promise<{ key: string; session: SeatSession }> {

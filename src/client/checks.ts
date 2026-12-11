@@ -128,7 +128,7 @@ export interface CatalogEntry {
   skill: { version: string; hash: string };
 }
 
-export function checkQuote(quote: QuoteView, { request, document, signer, facts, now, signed = false, catalog }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number; signed?: boolean; catalog?: readonly CatalogEntry[] }): EngagementMessage {
+export function checkQuote(quote: QuoteView, { request, document, signer, facts, now, signed = false, catalog, current }: { request: QuoteInput; document: string; signer: Address; facts: Facts; now: number; signed?: boolean; catalog?: readonly CatalogEntry[]; current?: SeatCapsView | null }): EngagementMessage {
   const terms = quote.terms;
   const message = quote.typedData.message;
 
@@ -209,7 +209,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
       if (bill.usage && request.agentId === undefined) fail("price", "A new seat's quote bills usage, which only a renewal carries. Nothing was signed.");
       const due = bill.usage ? units(bill.usage.due, "price", "The usage due") : 0n;
       if (units(bill.total, "price", "The seat's total") !== BigInt(published!) + due || price !== BigInt(bill.total)) fail("price", "The seat's price is not its fee plus the usage it bills. Nothing was signed.");
-      checkCaps(words.caps, request, facts, renewing);
+      checkCaps(words.caps, request, facts, renewing, current);
     }
   }
 
@@ -256,12 +256,21 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
   return engagement;
 }
 
+/** A seat's caps as its status gives them to its holder, in USDG units. */
+export interface SeatCapsView {
+  model: string;
+  spend: string;
+  allSeats: string | null;
+}
+
 /**
- * A seat's caps, as its terms carry them: never above the desk's published caps, each the one asked for, and on a new
- * seat the desk's where none was asked for. A renewal that asks for none keeps the seat's. Terms that carry no caps
- * are refused only when caps were asked for: the desk would not hold the seat to them.
+ * A seat's caps, as its terms carry them: never above the desk's published caps, and each the one asked for. Where
+ * none was asked for, a new seat's are the desk's, and a renewal's the seat's own as its status gives them (`current`),
+ * so a desk cannot lift a client's own cap on a renewal it signs. A cap across seats is the wallet's: a quote carries
+ * one only when it was asked for. Terms that carry no caps are refused only when caps were asked for: the desk would
+ * not hold the seat to them.
  */
-function checkCaps(caps: { model: string; spend: string; allSeats: string | null } | undefined, request: QuoteInput, facts: Facts, renewing: boolean) {
+function checkCaps(caps: SeatCapsView | undefined, request: QuoteInput, facts: Facts, renewing: boolean, current: SeatCapsView | null | undefined) {
   const asked = request.product === "seat" ? request.caps : undefined;
   const set = (kind: "model" | "spend" | "allSeats") => (asked?.[kind] === undefined ? null : usdgToUnits(asked[kind]!, `caps.${kind}`));
   if (caps === undefined) {
@@ -273,12 +282,13 @@ function checkCaps(caps: { model: string; spend: string; allSeats: string | null
     const what = kind === "model" ? "model use" : "spending";
     const value = units(caps[kind], "caps", `The cap on ${what}`);
     if (value > published[kind]) fail("caps", `The quote caps the seat's ${what} at ${usdgText(value)} USDG a month, above the desk's published ${usdgText(published[kind])} USDG. Nothing was signed.`);
-    const want = set(kind) ?? (renewing ? null : published[kind]);
-    if (want !== null && value !== want) fail("caps", `You asked for ${what} capped at ${usdgText(want)} USDG a month and the quote says ${usdgText(value)} USDG. Nothing was signed.`);
+    const kept = renewing && current ? units(current[kind], "caps", `The seat's cap on ${what}`) : null;
+    const want = set(kind) ?? (renewing ? kept : published[kind]);
+    if (want !== null && value !== want) fail("caps", set(kind) === null && renewing ? `Your seat's ${what} is capped at ${usdgText(want)} USDG a month, and the renewal quote says ${usdgText(value)} USDG, which you did not ask for. Nothing was signed.` : `You asked for ${what} capped at ${usdgText(want)} USDG a month and the quote says ${usdgText(value)} USDG. Nothing was signed.`);
   }
   const all = caps.allSeats === null ? null : units(caps.allSeats, "caps", "The cap across your seats");
   const want = set("allSeats");
-  if (want !== null ? all !== want : !renewing && all !== null) fail("caps", want !== null ? `You asked for a cap of ${usdgText(want)} USDG across your seats and the quote ${all === null ? "sets none" : `says ${usdgText(all)} USDG`}. Nothing was signed.` : "The quote sets a cap across your seats, which you did not ask for. Nothing was signed.");
+  if (want !== null ? all !== want : all !== null) fail("caps", want !== null ? `You asked for a cap of ${usdgText(want)} USDG across your seats and the quote ${all === null ? "sets none" : `says ${usdgText(all)} USDG`}. Nothing was signed.` : "The quote sets a cap across your seats, which you did not ask for. Nothing was signed.");
 }
 
 /** One x402 payment option, as the desk's 402 states it. */

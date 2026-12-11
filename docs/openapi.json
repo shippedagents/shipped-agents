@@ -1000,7 +1000,7 @@
                             "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
                           },
                           "allSeats": {
-                            "description": "The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month.",
+                            "description": "The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month. It is the wallet's: it replaces the one it set before and holds until it sets another.",
                             "type": "string",
                             "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
                           }
@@ -1919,7 +1919,7 @@
                                       "type": "null"
                                     }
                                   ],
-                                  "description": "The most every seat the client holds on the desk may use together, each counted over its current month; null when the client set none."
+                                  "description": "A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."
                                 }
                               },
                               "required": [
@@ -2033,6 +2033,13 @@
                           "additionalProperties": false
                         }
                       ]
+                    },
+                    "notices": {
+                      "description": "What to know before signing, such as a renewal asked for without the holder's read proof, which carries the caps the request sent or the desk's.",
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
                     }
                   },
                   "required": [
@@ -3872,7 +3879,7 @@
                                           "type": "null"
                                         }
                                       ],
-                                      "description": "The most every seat the client holds on the desk may use together, each counted over its current month; null when the client set none."
+                                      "description": "A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."
                                     }
                                   },
                                   "required": [
@@ -3986,6 +3993,13 @@
                               "additionalProperties": false
                             }
                           ]
+                        },
+                        "notices": {
+                          "description": "What to know before signing, such as a renewal asked for without the holder's read proof, which carries the caps the request sent or the desk's.",
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
                         }
                       },
                       "required": [
@@ -5391,7 +5405,7 @@
                               "type": "null"
                             }
                           ],
-                          "description": "The most every seat the client holds on the desk may use together, each counted over its current month; null when the client set none."
+                          "description": "A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."
                         }
                       },
                       "required": [
@@ -8990,6 +9004,47 @@
                       "pattern": "^\\d+$",
                       "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                     },
+                    "caps": {
+                      "anyOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "model": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "spend": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "allSeats": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ]
+                            }
+                          },
+                          "required": [
+                            "model",
+                            "spend",
+                            "allSeats"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
+                    },
                     "notices": {
                       "type": "array",
                       "items": {
@@ -9032,6 +9087,7 @@
                     "periods",
                     "usage",
                     "credit",
+                    "caps",
                     "notices",
                     "next"
                   ],
@@ -12512,6 +12568,47 @@
                           "pattern": "^\\d+$",
                           "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
                         },
+                        "caps": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "model": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "spend": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "allSeats": {
+                                  "anyOf": [
+                                    {
+                                      "type": "string",
+                                      "pattern": "^\\d+$",
+                                      "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "model",
+                                "spend",
+                                "allSeats"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
+                        },
                         "notices": {
                           "type": "array",
                           "items": {
@@ -12554,6 +12651,7 @@
                         "periods",
                         "usage",
                         "credit",
+                        "caps",
                         "notices",
                         "next"
                       ],
@@ -22700,7 +22798,7 @@
                             "type": "null"
                           }
                         ],
-                        "description": "The most every seat the client holds on the desk may use together, each counted over its current month; null when the client set none."
+                        "description": "A new cap on what every seat the client holds on the desk may use together, each counted over its current month. It replaces the one the client set before; null leaves that one as it is."
                       }
                     },
                     "required": [
@@ -22814,6 +22912,13 @@
                 "additionalProperties": false
               }
             ]
+          },
+          "notices": {
+            "description": "What to know before signing, such as a renewal asked for without the holder's read proof, which carries the caps the request sent or the desk's.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "required": [
@@ -23209,7 +23314,7 @@
                     "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
                   },
                   "allSeats": {
-                    "description": "The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month.",
+                    "description": "The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month. It is the wallet's: it replaces the one it set before and holds until it sets another.",
                     "type": "string",
                     "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
                   }
@@ -23515,6 +23620,47 @@
             "pattern": "^\\d+$",
             "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
           },
+          "caps": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "model": {
+                    "type": "string",
+                    "pattern": "^\\d+$",
+                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                  },
+                  "spend": {
+                    "type": "string",
+                    "pattern": "^\\d+$",
+                    "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                  },
+                  "allSeats": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "pattern": "^\\d+$",
+                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "model",
+                  "spend",
+                  "allSeats"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."
+          },
           "notices": {
             "type": "array",
             "items": {
@@ -23557,6 +23703,7 @@
           "periods",
           "usage",
           "credit",
+          "caps",
           "notices",
           "next"
         ],

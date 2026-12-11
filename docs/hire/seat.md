@@ -34,7 +34,7 @@ wallet needs no ETH.
 | `ownPayees` | Up to 20 addresses your own products are paid at, other than your wallet, so payments there are labelled Commissioned ([Earned and Commissioned](../products/labels.md)). |
 | `visibility` | `parties` (the default): the brief and each message's report are readable by you alone, on a signature. `public`: anyone with the link reads them. |
 | `agent` | The seat agent you choose, by its id, from `/v1/agents`. Without it the desk picks one ([Which agent you get](#which-agent-you-get-and-when-the-month-runs)). |
-| `caps` | Optional caps of your own on the month's usage, in USDG: `model` and `spend`, each more than 0 and at most the desk's `seats.modelCap` and `seats.spendCap`, and `allSeats`, across every seat your wallet holds. Usage is billed on your next renewal, so these bound that bill ([Your own caps](seat-month.md#your-own-caps)). |
+| `caps` | Optional caps of your own on the month's usage, in USDG: `model` and `spend`, each more than 0 and at most the desk's `seats.modelCap` and `seats.spendCap`, and `allSeats`, across every seat your wallet holds. Usage is billed on your next renewal, so these bound that bill. A cap that is not one is refused with `bad_caps`. A `public` seat publishes its caps with its terms ([Your own caps](seat-month.md#your-own-caps)). |
 
 The brief is part of what you sign: the terms carry its hash, and the desk holds it. Each message runs from that message, the seat's memory of your earlier
 exchanges, its notes and its skills; the brief itself is not repeated to the agent with

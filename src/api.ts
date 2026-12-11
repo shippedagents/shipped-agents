@@ -8,7 +8,7 @@ import { COUNCIL } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
-import { partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
+import { holderOf, partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
 import { INVITE_REFUSED } from "./invites.ts";
 import { inviteMessage, isInviteCode } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
@@ -408,8 +408,22 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const body = await c.req.json().catch(() => {
       throw new DeskError(400, "bad_request", "The body is not JSON.");
     });
-    return c.json(quoteView(desk.quote(body, callerOf(c)), config), 201);
+    return c.json(quoteView(desk.quote(body, callerOf(c), { holder: await renewalHolder(c, body) }), config), 201);
   });
+
+  /**
+   * Whether a seat renewal's request came with the read proof of the wallet that holds the seat, so its quote may carry
+   * the seat's own caps. A request without one gets the caps it sends or the desk's; a proof that does not hold is
+   * refused, never quietly dropped.
+   */
+  async function renewalHolder(c: Context, body: unknown): Promise<boolean> {
+    const r = body as { product?: unknown; agentId?: unknown } | null;
+    if (r?.product !== "seat" || typeof r.agentId !== "string" || !/^\d{1,20}$/.test(r.agentId) || !c.req.header("x-wallet")) return false;
+    const h = store.seats.live(r.agentId);
+    if (!h) return false;
+    await holderOf(reads, { agentId: r.agentId, desk: config.publicUrl, holder: getAddress(h.client as Address), headers: c.req.raw.headers, query: {}, now: Math.floor(Date.now() / 1000) });
+    return true;
+  }
   const invites = ops.invites;
   mountBriefs(app, { advise, limits, buckets: config.limits, callerOf, pricing: config, privateBeta: config.inviteOnly === true && invites ? { invited: (wallet) => invites.invited(wallet), requestAccessUrl: config.requestAccessUrl, desk: config.publicUrl, signedBy: (address, message, signature) => verifier(reads)({ address, message, signature }) } : null });
   mountHires(app, { store, db: store.db, reads, publicUrl: config.publicUrl });

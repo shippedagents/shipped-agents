@@ -410,7 +410,25 @@ test("a seat quote's caps are the ones asked for, the desk's otherwise, never ab
   const seen: Step[] = [];
   const { client, signer } = setup({ confirm: (step) => (seen.push(step), false) });
   await assert.rejects(client.takeSeat({ ...seatOf(signer.address), caps: { model: "12.5", allSeats: "100" } }), Declined);
-  assert.match(seen[0]!.lines.join("\n"), /The seat's model use and spending are billed on your next renewal, at cost\. The terms cap them at 12\.5 USDG and 50 USDG a month, and 100 USDG across every seat this wallet holds\. At a cap the seat takes no new work until you top it up or its next month starts\./);
+  assert.match(seen[0]!.lines.join("\n"), /The seat's model use and spending are billed on your next renewal, at cost\. The terms cap them at 12\.5 USDG and 50 USDG a month, and 100 USDG across every seat this wallet holds, in place of any cap across them you set before\. At a cap the seat takes no new work until you top it up or its next month starts\./);
+});
+
+test("a renewal goes with the holder's read proof, and its caps are the seat's own unless it asks for others: a desk that lifts one is refused before anything is signed", async () => {
+  const current = { model: "1000000", spend: "500000", allSeats: "9000000" };
+  const desk = fakeDesk();
+  const { client, signer } = setup({}, desk);
+  let proof: string | null = null;
+  desk.tamper.intercept = (request) => {
+    const url = new URL(request.url);
+    if (url.pathname === "/v1/quotes" && request.method === "POST") proof = request.headers.get("x-wallet");
+    return url.pathname === "/v1/seats/12" ? Response.json({ caps: current }) : null;
+  };
+  const error = await client.takeSeat({ ...seatOf(signer.address), agentId: "12" }, { maxPrice: "10" }).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof CheckFailed && error.check === "caps", String(error));
+  assert.equal((error as CheckFailed).message, "Your seat's model use is capped at 1 USDG a month, and the renewal quote says 50 USDG, which you did not ask for. Nothing was signed.");
+  assert.equal(proof, signer.address, "the renewal quote was asked for with the holder's read proof");
+  assert.equal(signer.signed.filter((s) => typeof s === "object" && s !== null && "domain" in s).length, 0, "no engagement was signed");
+  assert.equal(signer.signed.length, 1, "one read proof served the quote and the seat's status");
 });
 
 test("a malformed amount throws a ShippedError, like every error the client throws", async () => {

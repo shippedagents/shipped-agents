@@ -28,7 +28,7 @@ export const productWord = (p: Terms["product"]) => (p === "job" ? "Job" : p ===
  * The quote's terms in the order the wallet asks for them: the engagement's fields as its typed data lists them, then
  * the money, then the rest of the terms. The quote page, the console's review and the receipt read the same list.
  */
-export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "termsHash" | "termsURI" | "typedData">): LabelField[] {
+export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "termsHash" | "termsURI" | "typedData" | "notices">): LabelField[] {
   const { termsHash, termsURI } = quote;
   const terms = withWords(quote.terms, quote.private);
   const message = quote.typedData.message;
@@ -87,13 +87,14 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
         fields.push(
           { k: "Model use a month", v: `Up to ${usdg(terms.caps.model)}` },
           { k: "Spending a month", v: `Up to ${usdg(terms.caps.spend)}` },
-          { k: "Across your seats", v: terms.caps.allSeats ? `Up to ${usdg(terms.caps.allSeats)} together` : "No cap of your own" },
+          { k: "Across your seats", v: terms.caps.allSeats ? `Up to ${usdg(terms.caps.allSeats)} together, in place of any you set before` : "No new cap: the one you set last, if any, holds" },
           { k: "Usage", v: "Billed on your next renewal, and itemised in the seat's usage statement. These caps bound that bill: at a cap the seat takes no new work until you top it up or its next month starts.", wide: true },
         );
       }
     }
   }
   fields.push(...roomFields(terms));
+  for (const notice of quote.notices ?? []) fields.push({ k: "Note", v: notice, wide: true });
   fields.push({ k: "Agent wallet", v: <Addr value={terms.agentWallet} /> }, { k: terms.format === "shipped-agents/terms/v1" ? "Report" : "Brief and report", v: terms.visibility === "public" ? "Public, to anyone with its link" : terms.product === "job" ? "You and your reviewer" : "Only you" });
   return fields;
 }

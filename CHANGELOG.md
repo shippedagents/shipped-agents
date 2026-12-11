@@ -16,14 +16,18 @@ All notable changes to this project are recorded here. The format follows
   tools take `agent`, the web app's Engagement step offers the free agents under The agent, and the agents page opens
   on this desk's agents.
 - A seat's client can cap its month's usage: `caps` in a seat quote request, with `model` and `spend` per seat (each
-  more than 0 and at most the desk's `seats.modelCap` and `seats.spendCap`) and `allSeats` across every seat its wallet
-  holds, each counted over its current month. Every seat quote's private part now carries the caps that apply, the
-  client's or the desk's, so the signature covers them without publishing them, and a renewal keeps them unless it
-  names new ones. The desk holds a month to the lower of its terms' caps and its own, top-ups included, with the same
-  warning at 80%, refusal at the cap and purchases held to what is left; a cap across seats stops new work on all of
-  them. The client library and the CLI check the caps before signing and state them with the billing in arrears they
-  bound (`--model-cap`, `--spend-cap`, `--all-seats-cap`); the MCP server's `quote` and `take_seat` take them; the web
-  app's Wallet step sets them and Review and sign shows them; seat status and the usage statement add `allSeats`.
+  more than 0 and at most the desk's `seats.modelCap` and `seats.spendCap`) and `allSeats`, the wallet's own cap on
+  what every seat it holds may use together, each counted over its current month, which replaces the one it set before
+  and holds until it sets another. A cap that is not one is refused with `bad_caps`. Every seat quote's private part
+  carries the caps that apply, so the signature covers them; a public seat publishes them with its terms. A renewal
+  keeps the seat's own caps only when it is asked for with the holder's read proof, and otherwise carries those it
+  names or the desk's and says so in `notices`. The desk holds a month to the lower of its terms' caps and its own,
+  top-ups included, with the same warning at 80% and refusal at the cap; a message queued before a cap was reached is
+  stopped as its run starts; and under a cap across seats each run holds part of the room left while it runs, so seats
+  running at once never spend the same room. The client library and the CLI check the caps before signing, a renewal's
+  against the seat's own, and state them with the billing in arrears they bound (`--model-cap`, `--spend-cap`,
+  `--all-seats-cap`); the MCP server's `quote` and `take_seat` take them; the web app's Wallet step sets them and Review
+  and sign shows them; seat status adds `caps` and `usage.allSeats`, and the usage statement `allSeats`.
 - A Release image workflow, started by hand on `main` with a release's name: it builds the desk's image twice from
   scratch with the command in Releasing the enclave, pushes it to `ghcr.io/shippedagents/shipped-agents` only when the
   two match, and prints the digest the release file pins.

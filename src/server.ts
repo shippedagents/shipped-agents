@@ -40,7 +40,7 @@ import { createScreen, screenApi, screenSettings } from "./screen.ts";
 import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
 import { openStore, type Store } from "./store.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
-import { createWorker, workerSettings, type SkillSource, type Worker } from "./worker.ts";
+import { createWorker, workerSettings, type SeatGate, type SkillSource, type Worker } from "./worker.ts";
 import { workroomFiles } from "./workroom/files.ts";
 import { INPUT_BYTES_MAX, uploadSeconds } from "./workroom/wording.ts";
 import type { Server as HttpServer } from "node:http";
@@ -263,14 +263,20 @@ export async function boot(config: Config, options: BootOptions) {
     },
     log: (message, level = "info") => log[level](message),
   });
-  /** What a seat's run may still pay, in dollars at 18 decimals: nothing outside a month the seat holds. */
-  const seatAllowance = (agentId: string) => {
-    const h = store.seats.live(agentId);
+  /**
+   * A seat message's run as it starts: held to its seat's caps and its wallet's cap across seats (src/usage.ts), and
+   * paying in dollars at 18 decimals. Outside a month the seat holds, it may pay nothing.
+   */
+  const seatGate: SeatGate = (task, started) => {
+    const h = store.seats.live(task.agent_id);
     const period = h ? holdings.covering(h, Math.floor(Date.now() / 1000)) : null;
-    return h && period ? usage.spendLeft(h, period) * 10n ** BigInt(DOLLAR_DECIMALS - 6) : 0n;
+    if (!h || !period) return { left: () => 0n, stop: () => null, release: () => {} };
+    const begun = usage.begin(h, period, task.id, { started });
+    if ("refused" in begun || "wait" in begun) return begun;
+    return { left: () => begun.spend() * 10n ** BigInt(DOLLAR_DECIMALS - 6), stop: begun.stop, release: begun.release };
   };
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
-  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatAllowance, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config)) });
+  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withMail(options.skills?.(parts) ?? seatSkills.source(), mail), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config)) });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });
