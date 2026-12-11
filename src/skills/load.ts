@@ -11,8 +11,15 @@ import { checkSkill, readDir, SEALED, type Checked, type Entry, type Problem } f
 import { connectorsOf, type Connector } from "./connectors.ts";
 import { compose, describe as describeLimits, type SkillSpend } from "./limits.ts";
 import type { McpServer } from "./manifest.ts";
+import { TRADE_SKILL } from "../trading/mandate.ts";
 
 export const BUILTIN_DIR = fileURLToPath(new URL("../../skills/", import.meta.url));
+
+/**
+ * Skills that ship with the runtime beside the built-ins and load only on a hire whose terms attach them: the trade
+ * skill, with a seat's trading mandate. Their names are taken like the built-ins'.
+ */
+export const ATTACHED: readonly string[] = [TRADE_SKILL];
 
 const AGENT = /^\d+$/;
 /** How much of the system prompt the catalog index may take, in characters, however many products are listed. */
@@ -402,7 +409,7 @@ export function loadSkills({ dataDir, agentId, sealer, active, builtinDir = BUIL
   };
 
   const builtins: Found[] = [];
-  if (existsSync(builtinDir)) for (const name of visible(builtinDir)) if (accept(name, "built-in")) add(builtins, open(join(builtinDir, name), name, "built-in"), name);
+  if (existsSync(builtinDir)) for (const name of visible(builtinDir)) if (!ATTACHED.includes(name) && accept(name, "built-in")) add(builtins, open(join(builtinDir, name), name, "built-in"), name);
 
   const uploaded: Found[] = [];
   const root = agentId === undefined ? null : seatDir(dataDir, agentId, false);
@@ -487,6 +494,7 @@ export function installSkill(dataDir: string, agentId: string, entries: Entry[],
   if (!checked.ok) return checked;
   const name = checked.manifest!.name;
   if (existsSync(join(builtinDir, name))) return refuse(checked, { path: "shipped.json", message: `${name} is the name of a built-in skill. Choose another name.` });
+  if (checked.manifest!.trade) return refuse(checked, { path: "shipped.json", message: "Only a skill that comes with Shipped Agents declares trade: a seat's own skill cannot attach trading.", rule: "manifest-trade-runtime" });
   const clash = pathClash(entries);
   if (clash) return refuse(checked, clash);
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });

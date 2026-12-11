@@ -11,6 +11,7 @@ import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
 import type { Product, QuoteRow } from "./store.ts";
 import type { Bill, TermsBill } from "./shapes.ts";
+import { mandateRequest, type Mandate } from "./trading/mandate.ts";
 
 export const QUOTE_TTL = 3_600;
 const DAY = 86_400;
@@ -127,6 +128,8 @@ export const quoteRequest = z.discriminatedUnion("product", [
     agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
     agent,
     caps,
+    /** Attaches the trade skill: the agent trades the client's own account within this mandate. */
+    trading: mandateRequest.optional(),
     figure,
   }),
 ], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
@@ -186,6 +189,8 @@ export interface Terms {
    * before they carried caps.
    */
   caps?: SeatCaps;
+  /** A seat month's trading mandate, from the private part, which attaches the trade skill. Absent when the seat does not trade. */
+  trading?: Mandate;
   /** A seat's own skills by name and skill hash: the desk loads exactly these files when the seat is recorded. Absent when it brings none. */
   uploads?: { name: string; hash: string }[];
   /** The picture of the order as the client's build drew it: its seed and the version it is pinned to. Absent when the request named none. */
@@ -242,7 +247,7 @@ export interface Check {
 }
 
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "trading"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
@@ -263,6 +268,8 @@ export interface PrivateTerms {
   evidence?: typeof EVIDENCE;
   /** A seat's caps on its month's usage. Absent from every other hire, and from seats quoted before them. */
   caps?: SeatCaps;
+  /** A seat's trading mandate. Absent from every other hire, and from seats that do not trade. */
+  trading?: Mandate;
 }
 
 /** The hash v2 terms carry of their private part. */
@@ -279,7 +286,7 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
   if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.trading ? { trading: part.trading } : {}) };
 }
 
 /**
@@ -396,7 +403,7 @@ function pinsFor(skills: readonly string[], pins: readonly CatalogPin[]): Catalo
 /** What the desk appends to a job's brief when it opens the job, at its longest. */
 export const jobSuffix = (engagementId: string | bigint, termsURI: string) => `\n\nShipped Agents engagement ${engagementId}. Terms: ${termsURI}`;
 
-export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null }): Quote {
+export function buildQuote(request: QuoteRequest, ctx: { config: Config; provider: Address; agentId: bigint; agentWallet: Address; now: number; registry: Address; seat?: SeatTerms; pins?: CatalogPin[]; shell?: boolean; archiveMax?: number; figure?: { seed: string; version: number } | null; caps?: SeatCaps | null; trading?: Mandate | null }): Quote {
   const { config, now } = ctx;
   // A renewal carries its seat's figure, whatever the request names.
   const figure = ctx.figure !== undefined ? ctx.figure : (request.figure ?? null);
@@ -434,6 +441,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   if ((files || tests) && !workroom) throw new QuoteError("workroom_needed", `${files ? "Files" : "Acceptance checks"} go with a workroom. Ask again with workroom: true.`);
   if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
 
+  if (request.product === "seat" && request.trading && !ctx.trading) throw new QuoteError("trading_off", "This desk does not take trading mandates. Ask without trading.");
   const quoteId = randomUUID();
   const bond = (price * BigInt(config.workerBondBps)) / 10_000n;
   const uploads = request.product === "seat" ? request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) : [];
@@ -447,6 +455,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(files ? { inputs: files.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}),
     ...(tests ? { checks: tests.map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })), evidence: EVIDENCE } : {}),
     ...(request.product === "seat" ? { caps: seatCaps(request.caps, config.seats, ctx.caps ?? null) } : {}),
+    ...(ctx.trading ? { trading: ctx.trading } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,

@@ -8,6 +8,7 @@ import { privateFits, privateTermsSchema, termsV2Schema } from "../terms-shape.t
 import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";
 import { checksSeconds } from "../workroom/wording.ts";
 import { CheckFailed, QuoteExpired } from "./errors.ts";
+import { mandateDiffers, mandateRequest, type Mandate } from "../trading/mandate.ts";
 
 export type QuoteInput = z.input<typeof quoteRequest>;
 export type Product = QuoteInput["product"];
@@ -99,6 +100,8 @@ export interface Words {
   checks: { command: string; timeoutSeconds: number }[];
   /** A seat's caps on its month's usage, in USDG units; undefined for every other hire and for terms without them. */
   caps?: { model: string; spend: string; allSeats: string | null };
+  /** A seat's trading mandate, to show in words above the signature; undefined when the seat does not trade. */
+  trading?: Mandate;
 }
 
 /**
@@ -113,7 +116,7 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const parsed = privateTermsSchema.safeParse(part);
   if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}) };
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}) };
 }
 
 /**
@@ -210,6 +213,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
       const due = bill.usage ? units(bill.usage.due, "price", "The usage due") : 0n;
       if (units(bill.total, "price", "The seat's total") !== BigInt(published!) + due || price !== BigInt(bill.total)) fail("price", "The seat's price is not its fee plus the usage it bills. Nothing was signed.");
       checkCaps(words.caps, request, facts, renewing, current);
+      checkMandate(words.trading, request, facts);
     }
   }
 
@@ -289,6 +293,28 @@ function checkCaps(caps: SeatCapsView | undefined, request: QuoteInput, facts: F
   const all = caps.allSeats === null ? null : units(caps.allSeats, "caps", "The cap across your seats");
   const want = set("allSeats");
   if (want !== null ? all !== want : all !== null) fail("caps", want !== null ? `You asked for a cap of ${usdgText(want)} USDG across your seats and the quote ${all === null ? "sets none" : `says ${usdgText(all)} USDG`}. Nothing was signed.` : "The quote sets a cap across your seats, which you did not ask for. Nothing was signed.");
+}
+
+/**
+ * A seat's trading mandate, as its terms carry it: exactly the limits asked for, on a venue and network the desk
+ * publishes, with the trade skill the desk publishes, and a key of the desk's own that is not the account itself.
+ * Terms with a mandate nobody asked for are refused too: the client would sign for trading it did not want.
+ */
+function checkMandate(carried: Mandate | undefined, request: QuoteInput, facts: Facts) {
+  const asked = request.product === "seat" ? request.trading : undefined;
+  if (!asked) {
+    if (carried) fail("trading", "The quote carries a trading mandate you did not ask for. Nothing was signed.");
+    return;
+  }
+  if (!carried) fail("trading", "The quote carries no trading mandate, so the agent would not trade within the one you set. Nothing was signed.");
+  const offered = facts.config.trading ?? fail("trading", "This desk publishes no trading, so its quote cannot carry a mandate. Nothing was signed.");
+  const parsed = mandateRequest.safeParse(asked);
+  if (!parsed.success) fail("trading", "The mandate you set is not one a desk takes. Nothing was signed.");
+  const differs = mandateDiffers(carried!, parsed.data!);
+  if (differs) fail("trading", `The quote's mandate is not the one you set: ${differs}. Nothing was signed.`);
+  if (!offered.venues.some((v) => v.name === carried!.venue && v.network === carried!.network)) fail("trading", `The quote's mandate trades on ${carried!.venue} ${carried!.network}, which this desk does not publish. Nothing was signed.`);
+  if (carried!.skill.version !== offered.skill.version || carried!.skill.hash.toLowerCase() !== offered.skill.hash.toLowerCase()) fail("trading", "The quote attaches a trade skill other than the one this desk publishes. Nothing was signed; ask for a new quote.");
+  if (!isAddress(carried!.agent, { strict: false }) || same(carried!.agent, carried!.account)) fail("trading", "The quote's mandate names no key of the desk's own for the agent to sign with. Nothing was signed.");
 }
 
 /** One x402 payment option, as the desk's 402 states it. */

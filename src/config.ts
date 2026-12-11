@@ -6,6 +6,7 @@ import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { deskName } from "./signing.ts";
+import type { TradingSettings } from "./trading/guard.ts";
 
 export interface Config {
   dataDir: string;
@@ -82,6 +83,8 @@ export interface Config {
   /** Where what needs a person is also sent, as signed JSON, and the shared secret that signs it. */
   alerts: { webhook: string | null; secret: string | null };
   seats: SeatSettings;
+  /** Seat trading (src/trading): off unless SA_TRADING is 1, on the testnet unless mainnet is set twice over. */
+  trading: TradingSettings;
   /**
    * The settings this config was loaded from. Every other setting the desk reads (the worker's, the model loop's, the
    * screen's, mail, cards, nets, sends, caps and chains) is read from here, so a desk started with settings of its own,
@@ -441,8 +444,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       topupMax,
       schedules: { max: int(env, "SA_SEAT_SCHEDULES", 5), perDay: int(env, "SA_SEAT_RUNS_PER_DAY", 12, 1), gap: int(env, "SA_SEAT_SCHEDULE_GAP", 3_600, 60), late: int(env, "SA_SEAT_SCHEDULE_LATE", 1_800, 60) },
     },
+    trading: tradingOf(env),
   };
   return Object.defineProperty(config, "env", { value: env, enumerable: false });
+}
+
+/**
+ * SA_TRADING (0) turns seat trading on; SA_TRADING_NETWORK (testnet) is the venue's network. Mainnet takes
+ * SA_TRADING_MAINNET=1 as well, so no single setting can point a desk's agents at real money.
+ */
+function tradingOf(env: NodeJS.ProcessEnv): TradingSettings {
+  const on = env.SA_TRADING ?? "0";
+  if (on !== "0" && on !== "1") throw new Error("SA_TRADING is 1 (seats may take a trading mandate) or 0.");
+  const network = env.SA_TRADING_NETWORK ?? "testnet";
+  if (network !== "testnet" && network !== "mainnet") throw new Error("SA_TRADING_NETWORK is testnet or mainnet.");
+  const mainnet = env.SA_TRADING_MAINNET ?? "0";
+  if (mainnet !== "0" && mainnet !== "1") throw new Error("SA_TRADING_MAINNET is 1 or 0.");
+  if (network === "mainnet" && mainnet !== "1") throw new Error("SA_TRADING_NETWORK is mainnet and SA_TRADING_MAINNET is not 1. Mainnet trading takes both settings.");
+  return { on: on === "1", network, mainnet: mainnet === "1" };
 }
 
 /** `config` with `changes`, keeping the settings it was loaded from, which a spread leaves behind. */

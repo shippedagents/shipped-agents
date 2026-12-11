@@ -256,6 +256,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
     if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(input.id) || input.id.length > 64) add("product.id", "The product id is the skill's name: lowercase letters, digits and single hyphens.");
     if (manifest && manifest.name !== input.id) add("product.id", `The product id is ${input.id}, and the skill is named ${manifest.name}. They have to be the same.`);
     if (builtins.includes(input.id)) add("product.id", `${input.id} is the name of a built-in skill.`);
+    if (manifest?.trade) problems.push({ path: "shipped.json", message: "Only a skill that comes with Shipped Agents declares trade: a listed skill cannot attach trading.", rule: "manifest-trade-runtime" });
     const imitation = imitates(input.id, builtins) ?? imitates(input.name, builtins);
     if (imitation) add("product.name", `${imitation} Choose a name that is your product's own.`);
     if (input.name.trim().length === 0 || input.name.length > 64) add("product.name", "The product's name is 1 to 64 characters.");

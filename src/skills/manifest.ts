@@ -35,6 +35,11 @@ export const RUNTIME_TOOLS = [
   "web_search",
   "web_fetch",
   "shell",
+  "trade_markets",
+  "trade_account",
+  "trade_order",
+  "trade_cancel",
+  "trade_close_all",
 ] as const;
 
 export const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -79,7 +84,22 @@ export interface Manifest {
   secrets: string[];
   mcp: McpServer[];
   limits: { requests: number | null };
+  /** A trading skill's venues and mandate fields; null for every other skill. Only skills shipped with the runtime declare it. */
+  trade: TradeDeclaration | null;
 }
+
+/**
+ * What a trading skill trades and what a client's mandate for it holds. The runtime's guard enforces the mandate; the
+ * declaration says which venues the skill's instructions cover and that a mandate with exactly these fields attaches it.
+ */
+export interface TradeDeclaration {
+  venues: { name: string; networks: string[]; markets: string[] }[];
+  mandate: string[];
+}
+
+/** The venues, networks and market kinds a trading skill may name, and the fields every mandate has. */
+export const TRADE_VENUES: Record<string, { networks: readonly string[]; markets: readonly string[] }> = { hyperliquid: { networks: ["testnet", "mainnet"], markets: ["perp", "spot", "outcome"] } };
+export const MANDATE_FIELDS = ["markets", "maxPosition", "maxTotal", "maxLeverage", "maxLossDay", "maxLossMonth", "maxOrdersHour", "ends"] as const;
 
 /** A manifest finding with its rule, and the top-level field it is about when there is one, so its line can be found. */
 export interface ManifestFinding {
@@ -99,7 +119,7 @@ export interface ParsedManifest {
 }
 
 const FIELDS_1 = ["name", "version", "hosts", "spend", "payees", "publisher"];
-const FIELDS_2 = ["schema", ...FIELDS_1, "secrets", "mcp", "limits"];
+const FIELDS_2 = ["schema", ...FIELDS_1, "secrets", "mcp", "limits", "trade"];
 
 export function skillNameProblem(name: string, what = "name"): string | null {
   if (name.length === 0) return `${what} is empty.`;
@@ -306,12 +326,45 @@ export function parseManifest(raw: unknown): ParsedManifest {
     }
   }
 
+  const trade = raw.trade === undefined ? null : tradeOf(raw.trade, fail);
   if (spend.length > 0 && payees.length === 0) fail("manifest-payees-required", "payees", "A skill that spends has to name its payees. List every address it pays under payees.");
   if (secrets.length > 0 && hosts.length === 0) fail("manifest-secrets-need-hosts", "hosts", "The skill names secrets but no hosts. A secret is only ever sent to the skill's own hosts, so list them under hosts.");
 
   if (problems.length > 0 || name === null || version === null) return out;
-  out.manifest = { schema: SCHEMA, name, version, hosts, spend, payees, publisher, secrets, mcp, limits: { requests } };
+  out.manifest = { schema: SCHEMA, name, version, hosts, spend, payees, publisher, secrets, mcp, limits: { requests }, trade };
   return out;
+}
+
+function tradeOf(value: unknown, fail: Fail): TradeDeclaration | null {
+  const bad = (message: string) => {
+    fail("manifest-trade", "trade", message);
+    return null;
+  };
+  if (!isObject(value)) return bad(`trade is an object with venues and mandate.`);
+  const extra = Object.keys(value).filter((k) => k !== "venues" && k !== "mandate");
+  if (extra.length > 0) return bad(`trade: ${extra.join(", ")} is not a trade field. The fields are venues and mandate.`);
+  if (!Array.isArray(value.venues) || value.venues.length === 0) return bad("trade: venues lists at least one venue, such as { \"name\": \"hyperliquid\", \"networks\": [\"testnet\"], \"markets\": [\"perp\"] }.");
+  const venues: TradeDeclaration["venues"] = [];
+  for (const [i, v] of value.venues.entries()) {
+    const at = `trade: venues ${i + 1}`;
+    if (!isObject(v) || Object.keys(v).some((k) => !["name", "networks", "markets"].includes(k))) return bad(`${at} is an object with name, networks and markets.`);
+    const known = typeof v.name === "string" ? TRADE_VENUES[v.name] : undefined;
+    if (!known) return bad(`${at}: ${quote(v.name)} is not a venue this runtime trades on. The venues are ${Object.keys(TRADE_VENUES).join(", ")}.`);
+    if (venues.some((w) => w.name === v.name)) return bad(`${at}: ${String(v.name)} is listed twice.`);
+    const list = (field: "networks" | "markets") => {
+      const items = v[field];
+      if (!Array.isArray(items) || items.length === 0 || items.some((n) => typeof n !== "string" || !known[field].includes(n)) || new Set(items).size !== items.length) return null;
+      return items as string[];
+    };
+    const networks = list("networks");
+    const markets = list("markets");
+    if (!networks) return bad(`${at}: networks lists each of ${known.networks.join(", ")} the skill covers, once.`);
+    if (!markets) return bad(`${at}: markets lists each kind of ${known.markets.join(", ")} the skill covers, once.`);
+    venues.push({ name: v.name as string, networks, markets });
+  }
+  const mandate = value.mandate;
+  if (!Array.isArray(mandate) || mandate.length !== MANDATE_FIELDS.length || MANDATE_FIELDS.some((f) => !mandate.includes(f))) return bad(`trade: mandate lists the fields every mandate holds: ${MANDATE_FIELDS.join(", ")}.`);
+  return { venues, mandate: [...MANDATE_FIELDS] };
 }
 
 type Fail = (rule: Rule, key: string | null, message: string) => void;

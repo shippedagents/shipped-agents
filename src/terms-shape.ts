@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CHECK_SECONDS_MAX, CHECKS_MAX, EVIDENCE, INPUT_BYTES_MAX, INPUT_FILES_MAX } from "./workroom/wording.ts";
+import { mandateSchema } from "./trading/mandate.ts";
 
 /**
  * The terms' shapes, apart from the rest of the API's so the clients' quote check, which runs in a browser too, loads
@@ -120,16 +121,18 @@ export const privateTermsSchema = z
       })
       .optional()
       .describe("A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire."),
+    trading: mandateSchema.optional().describe("A seat month's trading mandate, with the trade skill it attaches: the agent trades the client's own account on the venue within it, and the desk signs nothing outside it. Absent from every other hire, and from seats that do not trade."),
   })
   .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private.");
 
 /**
- * Whether a private part holds only what its hire takes: a docs address for a run alone, own skills and caps for a seat alone,
+ * Whether a private part holds only what its hire takes: a docs address for a run alone, own skills, caps and a trading
+ * mandate for a seat alone,
  * files for a workroom hire alone, and acceptance checks, with what they decide, for a workroom job alone.
  */
-export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown }, workroom = false) =>
+export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; trading?: unknown }, workroom = false) =>
   (product === "run") === (part.docsUrl !== null) &&
-  (product === "seat" || (part.uploads.length === 0 && part.caps === undefined)) &&
+  (product === "seat" || (part.uploads.length === 0 && part.caps === undefined && part.trading === undefined)) &&
   (workroom || part.inputs === undefined) &&
   ((product === "job" && workroom) || part.checks === undefined) &&
   (part.checks !== undefined) === (part.evidence !== undefined);
