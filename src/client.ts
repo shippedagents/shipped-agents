@@ -338,21 +338,35 @@ export function createClient(options: ClientOptions = {}) {
     // A hire still to sign is held to the catalog as listed now; one already signed keeps the versions it signed for.
     const catalog = !signed && view.terms.catalog?.length ? (await api.get<{ products: CatalogEntry[] }>("/v1/catalog")).products : undefined;
     // A renewal's caps are held to the ones this wallet signed for the month it renews.
-    const current = request.product === "seat" && request.agentId !== undefined && !signed ? await signedCaps(request.agentId, view.terms.renews, s.address, f) : undefined;
+    // A renewal that names both caps of its own is held to those alone.
+    const named = request.product === "seat" && request.caps?.model !== undefined && request.caps?.spend !== undefined;
+    const current = request.product === "seat" && request.agentId !== undefined && !signed && !named ? await signedCaps(request.agentId, view, s.address, f) : undefined;
     const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog, current });
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
   }
 
   /**
    * The caps a renewal carries over, from the month it renews as this wallet signed it: that month's engagement on the
-   * chain, this wallet's with this seat's agent, names its terms by hash; the desk serves the terms and their private
-   * part, each checked against that hash, and the caps in it are held to the desk's published ones, as a renewal holds
-   * them. Terms quoted before they carried caps ran under the desk's.
+   * chain, this wallet's with this seat's agent and the seat's latest month, names its terms by hash; the desk serves
+   * the terms and their private part, each checked against that hash, and the caps in it are held to the desk's
+   * published ones, as a renewal holds them. Terms quoted before they carried caps ran under the desk's.
+   *
+   * The latest month: a renewal of an active seat starts where that month ends, on the chain; one from grace starts
+   * when it is recorded, and the month it renews ended less than one seat month ago. An earlier month of the seat, whose
+   * caps may have been higher, is neither.
    */
-  async function signedCaps(agentId: string, renews: string | null | undefined, signer: Address, f: Facts): Promise<SeatCapsView> {
+  async function signedCaps(agentId: string, view: QuoteView, signer: Address, f: Facts): Promise<SeatCapsView> {
+    const renews = view.terms.renews;
     if (!renews || !/^\d{1,20}$/.test(renews)) throw new CheckFailed("caps", "The renewal quote names no month it renews, so its caps cannot be checked against yours. Nothing was signed.");
-    const month = await readRegistry(chain(), f.registry).engagement(BigInt(renews));
+    const registry = readRegistry(chain(), f.registry);
+    const month = await registry.engagement(BigInt(renews)).catch((error: unknown) => {
+      throw new Unreachable("unreachable", `The chain could not be read for engagement ${renews}, the month this renewal renews, so its caps could not be checked. Nothing was signed. Try again.`, { cause: error });
+    });
     if (month.client.toLowerCase() !== signer.toLowerCase() || month.agentId !== BigInt(agentId)) throw new CheckFailed("caps", `The renewal quote renews engagement ${renews}, which is not this wallet's month with agent ${agentId}. Nothing was signed.`);
+    const start = /^\d{1,20}$/.test(String(view.typedData.message.start)) ? BigInt(String(view.typedData.message.start)) : null;
+    const seatMonth = BigInt((view.terms.seatDays ?? 30) * 86_400);
+    const latest = start === null ? false : start === 0n ? month.end > BigInt(now()) - seatMonth : month.end === start;
+    if (!latest) throw new CheckFailed("caps", `The renewal quote renews engagement ${renews}, which is not this seat's latest month. Nothing was signed.`);
     const document = (await api.send("GET", `/v1/terms/${month.termsHash}`)).text;
     if (keccak256(stringToBytes(document)) !== month.termsHash) throw new CheckFailed("caps", `The terms the desk serves for engagement ${renews} do not hash to the ones on the chain. Nothing was signed.`);
     const published = { model: BigInt(f.config.seats.modelCap), spend: BigInt(f.config.seats.spendCap) };

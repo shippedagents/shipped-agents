@@ -414,30 +414,38 @@ test("a seat quote's caps are the ones asked for, the desk's otherwise, never ab
   assert.match(seen[0]!.lines.join("\n"), /The seat's model use and spending are billed on your next renewal, at cost\. The terms cap them at 12\.5 USDG and 50 USDG a month, and 100 USDG across every seat this wallet holds, in place of any cap across them you set before\. At a cap the seat takes no new work until you top it up or its next month starts\./);
 });
 
-test("a renewal goes with the holder's read proof, and its caps are the ones the wallet signed for the month it renews, read through that month's engagement: a desk that lifts one, or serves another month's, is refused before anything is signed", async () => {
+test("a renewal goes with the holder's read proof, and its caps are the ones the wallet signed for the seat's latest month, read through that month's engagement: a desk that lifts one, serves another month's or names an earlier month is refused before anything is signed", async () => {
   const signed = { format: "shipped-agents/terms-private/v1", salt: `0x${"11".repeat(32)}`, title: "Monthly seat", brief: "Answer our partner inbox.", docsUrl: null, uploads: [], caps: { model: "1000000", spend: "500000", allSeats: null } };
   const month = (part: unknown) => {
     const document = canonical({ format: "shipped-agents/terms/v2", product: "seat", private: keccak256(stringToBytes(canonical(part))) });
     return { document, termsHash: keccak256(stringToBytes(document)) };
   };
-  const renewal = async ({ client: holder, served = signed, recorded = signed }: { client?: (signer: Address) => Address; served?: unknown; recorded?: unknown } = {}) => {
+  const at = Math.floor(Date.now() / 1000);
+  type Renewal = { client?: (signer: Address) => Address; served?: unknown; ended?: bigint; start?: string; chain?: "down"; caps?: Record<string, string> };
+  const renewal = async ({ client: holder, served = signed, ended = BigInt(at - 3_600), start, chain, caps }: Renewal = {}) => {
     const desk = fakeDesk();
     let signerAddress: Address = "0x0000000000000000000000000000000000000000";
-    const before = month(recorded);
+    let reads = 0;
+    const before = month(signed);
     const transport = custom({
       request: async ({ method, params }: { method: string; params?: unknown }) => {
         if (method === "eth_chainId") return "0x122f";
         if (method !== "eth_call") throw new Error(`no ${method} here`);
+        reads++;
+        if (chain === "down") throw new Error("connect ECONNREFUSED 127.0.0.1:8545");
         const { data } = (params as [{ data: Hex }])[0];
         const { functionName, args } = decodeFunctionData({ abi: engagementRegistryAbi, data });
         assert.deepEqual([functionName, args], ["getEngagement", [7n]], "the month the quote renews is read from the chain");
-        return encodeFunctionResult({ abi: engagementRegistryAbi, functionName: "getEngagement", result: { agentId: 12n, client: holder ? holder(signerAddress) : signerAddress, provider: REGISTRY, start: 1n, end: 2n, openedAt: 1n, termsHash: before.termsHash } as never });
+        return encodeFunctionResult({ abi: engagementRegistryAbi, functionName: "getEngagement", result: { agentId: 12n, client: holder ? holder(signerAddress) : signerAddress, provider: REGISTRY, start: ended - 30n * 86_400n, end: ended, openedAt: ended - 30n * 86_400n, termsHash: before.termsHash } as never });
       },
     });
     const { client, signer } = setup({ transport }, desk);
     signerAddress = signer.address;
     let proof: string | null = null;
-    desk.tamper.view = (v, q) => withTerms(desk, v, q, { renews: "7" });
+    desk.tamper.view = (v, q) => {
+      const renewed = withTerms(desk, v, q, { renews: "7" });
+      return start === undefined ? renewed : { ...renewed, typedData: { ...renewed.typedData, message: { ...renewed.typedData.message, start } } };
+    };
     desk.tamper.intercept = (request) => {
       const url = new URL(request.url);
       if (url.pathname === "/v1/quotes" && request.method === "POST") proof = request.headers.get("x-wallet");
@@ -446,15 +454,31 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
       if (url.pathname === `/v1/terms/${before.termsHash}/private`) return Response.json(served);
       return null;
     };
-    const error = await client.takeSeat({ ...seatOf(signer.address), agentId: "12" }, { maxPrice: "10" }).then(() => null, (e: unknown) => e);
-    assert.ok(error instanceof CheckFailed && error.check === "caps", String(error));
+    const error = await client.takeSeat({ ...seatOf(signer.address), agentId: "12", ...(caps ? { caps } : {}) }, { maxPrice: "10" }).then(() => null, (e: unknown) => e);
     assert.equal(proof, signer.address, "the renewal quote was asked for with the holder's read proof");
-    assert.equal(signer.signed.filter((s) => typeof s === "object" && s !== null && "domain" in s).length, 0, "no engagement was signed");
-    return (error as CheckFailed).message;
+    return { error, reads, engagements: signer.signed.filter((s) => typeof s === "object" && s !== null && "domain" in s).length };
   };
-  assert.equal(await renewal(), "Your seat's model use is capped at 1 USDG a month, and the renewal quote says 50 USDG, which you did not ask for. Nothing was signed.", "the seat's status says 50, and the month it signed says 1");
-  assert.equal(await renewal({ served: { ...signed, caps: { ...signed.caps, model: "50000000" } } }), "What the terms of engagement 7 keep private, as the desk serves it, does not hash to those terms. Nothing was signed.");
-  assert.equal(await renewal({ client: () => "0x00000000000000000000000000000000000000c1" }), "The renewal quote renews engagement 7, which is not this wallet's month with agent 12. Nothing was signed.");
+  const refused = async (r: Renewal = {}) => {
+    const { error, engagements } = await renewal(r);
+    assert.ok(error instanceof CheckFailed && error.check === "caps", String(error));
+    assert.equal(engagements, 0, "no engagement was signed");
+    return error.message;
+  };
+  assert.equal(await refused(), "Your seat's model use is capped at 1 USDG a month, and the renewal quote says 50 USDG, which you did not ask for. Nothing was signed.", "the seat's status says 50, and the month it signed says 1");
+  assert.equal(await refused({ served: { ...signed, caps: { ...signed.caps, model: "50000000" } } }), "What the terms of engagement 7 keep private, as the desk serves it, does not hash to those terms. Nothing was signed.");
+  assert.equal(await refused({ client: () => "0x00000000000000000000000000000000000000c1" }), "The renewal quote renews engagement 7, which is not this wallet's month with agent 12. Nothing was signed.");
+  const earlier = "The renewal quote renews engagement 7, which is not this seat's latest month. Nothing was signed.";
+  assert.equal(await refused({ ended: BigInt(at - 40 * 86_400) }), earlier, "from grace, a month that ended more than a seat month ago is an earlier one");
+  assert.equal(await refused({ ended: BigInt(at + 5 * 86_400), start: String(at + 35 * 86_400) }), earlier, "a renewal that starts where another month ends renews that month, not this one");
+
+  const down = await renewal({ chain: "down" });
+  assert.ok(down.error instanceof Unreachable, String(down.error));
+  assert.equal(down.engagements, 0);
+  assert.match(down.error.message, /^The chain could not be read for engagement 7, the month this renewal renews, so its caps could not be checked\. Nothing was signed\./);
+
+  // This desk refuses the signature over terms the test rewrote; the client signed them, with nothing read from the chain.
+  const named = await renewal({ caps: { model: "1", spend: "0.5" } });
+  assert.deepEqual([named.error instanceof CheckFailed, named.reads, named.engagements], [false, 0, 1], "a renewal that names both caps is held to them alone");
 });
 
 test("a kept read proof the desk finds stale is signed again once, not sent again until it ages out", async () => {
