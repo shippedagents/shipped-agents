@@ -2,7 +2,7 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { custom, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { CheckFailed, createClient, DeskRefusal, OverLimit, Sealed, type ClientOptions, type Step } from "../src/client.ts";
+import { CheckFailed, createClient, DeskRefusal, OverLimit, Sealed, ShippedError, type ClientOptions, type Step } from "../src/client.ts";
 import { contentHash } from "../src/client/messages.ts";
 import { checkRun } from "../src/runreport.ts";
 import { seatMessage } from "../src/signing.ts";
@@ -348,6 +348,21 @@ test("a desk that passes a client's signatures on to another desk gets none that
   assert.match(await detail(await h.post(`/v1/seats/${agentId}/messages`, { text, ...(await old(`Shipped Agents seat ${agentId}\n${at}\n${contentHash.message(text)}`)) }, {}, ip)), new RegExp(`"Desk ${h.config.publicUrl}"\\. If your client signs without it, update it\\.`));
   assert.match(await detail(await h.post(`/v1/seats/${agentId}/secrets/list`, await old(`Shipped Agents seat ${agentId}\n${at}\n${contentHash.listSecrets()}`), {}, ip)), /second line, "Desk <the desk's public address>"\. If your client signs without it, update it\./);
   assert.match(await detail(await h.post("/v1/catalog/submissions", { product, bundle, ...(await old(`Shipped Agents catalog ${id}\n${at}\n${contentHash.submitProduct(product, bundle)}`)) }, {}, ip)), /If your client signs without it, update it\./);
+});
+
+test("the library lowers a seat's caps with the holder's signature over what the desk checks, after saying what it signs", async () => {
+  const agentId = await h.addAgent("seat");
+  const buyer = await h.client(10_000_000n);
+  const steps: Step[] = [];
+  const client = clientFor(buyer, { confirm: (step) => (steps.push(step), true) });
+  const { task } = await client.takeSeat({ product: "seat", client: buyer.address, brief: "Answer our partner inbox and keep notes on every thread.", agent: agentId }, { maxPrice: "3" });
+  await client.waitFor(task.id, { until: (t) => t.state === "working", interval: 20 });
+  steps.length = 0;
+  const { seat } = await client.seat.lowerCaps(agentId, { model: "1.25", allSeats: "10" });
+  assert.deepEqual((seat as { caps: unknown }).caps, { model: "1250000", spend: h.config.seats.spendCap.toString(), allSeats: "10000000" });
+  assert.deepEqual(steps.map((s) => s.lines), [[`Sign to cap seat ${agentId}'s model use at 1.25 USDG for the rest of its month, before top-ups, and what every seat this wallet holds uses together at 10 USDG a month, until you sign another cap across them.`, "A cap here only goes lower: a top-up raises one, and a renewal carries the caps its terms name."]]);
+  await assert.rejects(client.seat.lowerCaps(agentId, { spend: "1000" }), (e: unknown) => e instanceof DeskRefusal && e.code === "not_lower");
+  await assert.rejects(client.seat.lowerCaps(agentId, {}), (e: unknown) => e instanceof ShippedError && e.code === "bad_caps" && steps.length === 2, "nothing named, nothing signed");
 });
 
 test("a renewal through the library carries the caps the wallet signed for the month it renews, read from the chain and the desk", async () => {

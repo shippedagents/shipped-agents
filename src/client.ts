@@ -1297,6 +1297,26 @@ export function createClient(options: ClientOptions = {}) {
       const answer = await x402(`/v1/seats/${agentId}/topups/${id(topup.id, "top-up")}/pay`, undefined, { amount: total, ceiling, what: "This top-up", s, f, till });
       return api.parse<{ topup: Record<string, unknown> }>(answer, "topup");
     },
+    /**
+     * Lowers caps mid-month, any of the three, in USDG: the seat's model use and spending for the rest of its month,
+     * and the wallet's cap across its seats until it signs another. A cap here only goes lower; a top-up raises one, and
+     * a renewal carries the caps its terms name. Answers the seat, with its caps as they are now.
+     */
+    async lowerCaps(agentId: string, caps: { model?: string; spend?: string; allSeats?: string }) {
+      const of = (key: "model" | "spend" | "allSeats") => (caps[key] === undefined ? null : units(caps[key]!, key).toString());
+      const asked = { model: of("model"), spend: of("spend"), allSeats: of("allSeats") };
+      if (asked.model === null && asked.spend === null && asked.allSeats === null) throw new ShippedError("bad_caps", "Name a cap to lower: model, spend or allSeats. Nothing was signed.");
+      const amount = (units: string) => `${usdgText(BigInt(units))} USDG`;
+      const seat = [asked.model !== null ? `model use at ${amount(asked.model)}` : null, asked.spend !== null ? `spending at ${amount(asked.spend)}` : null].filter((p) => p !== null).join(" and ");
+      const across = asked.allSeats !== null ? `what every seat this wallet holds uses together at ${amount(asked.allSeats)} a month, until you sign another cap across them` : null;
+      const lines = [
+        seat ? `Sign to cap seat ${agentId}'s ${seat} for the rest of its month, before top-ups${across ? `, and ${across}` : ""}.` : `Sign to cap ${across}.`,
+        "A cap here only goes lower: a top-up raises one, and a renewal carries the caps its terms name.",
+      ];
+      const proof = await seatAction(agentId, hashJson({ action: "caps.lower", ...asked }), { title: `Lower caps on seat ${agentId}`, lines });
+      const body = Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== null));
+      return api.post<{ seat: Record<string, unknown> }>(`/v1/seats/${agentId}/caps`, { ...body, ...proof });
+    },
     /** Takes back a paid renewal whose month has not started; its fee is refunded. Nothing renews by itself. */
     async cancelRenewal(agentId: string) {
       const proof = await seatAction(agentId, hashJson({ action: "renewal.cancel" }), { title: `Take back seat ${agentId}'s renewal`, lines: [`Sign to take back the renewal you paid for seat ${agentId}. Its month has not started, so its fee comes back in full and the seat ends with the month it is in.`] });
