@@ -6,9 +6,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, BetaMessageParam } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import type { Agent } from "../src/agents.ts";
-import { queued, USDG } from "../src/chain.ts";
+import { queued } from "../src/chain.ts";
 import { loopDriver, type Driver, type MessagesApi } from "../src/model.ts";
-import { bondRule, policyOf } from "../src/policy.ts";
 import { SESSION_NOTE, SESSION_SCOPE } from "../src/runs.ts";
 import { forWorker, messageHash, SESSION_STOPPED } from "../src/seats.ts";
 import { clientSessionMessage, seatMessage } from "../src/signing.ts";
@@ -102,10 +101,8 @@ async function payingAgent() {
   return id;
 }
 const agentOf = (id: string) => ({ id: BigInt(id), row: d.store.agents.get(id)!, account: accounts.get(id)!, shipped: { jobs: {} } }) as unknown as Agent;
-// USDG counts as dollars on this test chain as it does on Robinhood Chain, so seat purchases count against allowances.
-const policy = () => policyOf(d.config.caps, [], { bond: bondRule(d.config), dollars: [`31337:${USDG}`] });
 /** The desk's worker for this file's agents, each seat message through the desk's one gate. */
-const workerWith = (driver: Driver) => createWorker({ config: d.config, chains: d.chains, store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [...accounts.keys()].map(agentOf) }, books: d.books, policy: policy(), enclave: d.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: (task, started) => forWorker(d.seats.gate(task, started)) });
+const workerWith = (driver: Driver) => createWorker({ config: d.config, chains: d.chains, store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [...accounts.keys()].map(agentOf) }, books: d.books, policy: d.policy, enclave: d.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: (task, started) => forWorker(d.seats.gate(task, started)) });
 const charge = (units: bigint) => units + (units * BigInt(d.config.seats.markupBps) + 9_999n) / 10_000n;
 
 const pay = (amount: string) => ({ tool: "pay_transfer", input: { to: shop, amount, asset: "USDG", purpose: "Market data for the message" } });
