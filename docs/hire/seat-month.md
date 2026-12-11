@@ -76,6 +76,51 @@ publishes in `/v1/config`. The terms and private part the desk serves for it mus
 A renewal cannot raise a cap you did not ask to raise, whatever the seat's status says. Asked for without the proof, a
 renewal quote carries the caps its request names, or the desk's, and says so in `notices`.
 
+### Lower a cap during the month
+
+You can lower a seat's caps for the rest of its month, and your wallet's cap across its seats, with one signature and
+nothing to pay: `POST /v1/seats/{agentId}/caps` with any of `model`, `spend` and `allSeats`, in USDG units, signed over
+`hashJson({ action: "caps.lower", model, spend, allSeats })`, `null` for a cap left as it is.
+
+- A cap here only goes lower, to more than 0. One at or above the cap in force is refused with 409 `not_lower`, and
+  nothing changes, the other caps in the request included. A top-up raises a cap; so do the terms of a renewal or a new
+  seat.
+- `model` and `spend` replace the seat's caps before top-ups for the rest of the month it is in. New messages,
+  scheduled runs and mail are held to them at once, and so are the purchases of a run under way. The seat's next
+  month runs under the caps its renewal's terms carry, which are the ones you signed, not the ones you lowered.
+- `allSeats` replaces your wallet's cap across its seats, or sets one if you had none, until you sign another in the
+  terms of a seat or a renewal.
+
+The answer is the seat as it stands, with `caps` as they are now.
+
+<!-- tabs -->
+
+#### Web app
+
+On **Usage and billing**, under **Lower a cap**, type the lower amounts under **Lower model use to**, **Lower spending
+to** or **Lower your seats together to**, then **Sign and lower**. An amount at or above the cap in force says so
+before anything is signed.
+
+#### CLI
+
+```sh
+npm run cli -- seat lower-caps 26705 --model-cap 20 --all-seats-cap 120 --yes
+```
+
+#### Library
+
+```ts
+const { seat } = await shipped.seat.lowerCaps(seatId, { model: "20", allSeats: "120" });
+```
+
+A cap that is not lower throws a `DeskRefusal` with the code `not_lower`.
+
+#### MCP
+
+The `seat_lower_caps` tool takes `agentId` and any of `model`, `spend` and `allSeats`, in USDG.
+
+<!-- /tabs -->
+
 `seat status` shows `caps`, the caps the seat's month runs under and your wallet's cap across seats, and its `usage`
 against them, with `allSeats` beside them when you set a cap across your seats. The usage statement adds `allSeats`
 for all of them together.

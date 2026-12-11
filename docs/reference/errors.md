@@ -120,7 +120,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_backup` | Varies. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `bad_brief` | The brief is too long for Shipped's registry once the link to its terms is added. Shorten it. | `POST /v1/quotes` |
 | `bad_bundle` | The bundle is { files: [{ path, content }] } with each file's content in base64, as npm run cli -- skills pack writes it. (and 2 more) | `/v1/catalog`; `/v1/seats/{agentId}/skills`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
-| `bad_caps` | A cap on … is more than 0 USDG. (and 2 more) | `POST /v1/quotes` |
+| `bad_caps` | A cap on … is more than 0 USDG. (and 3 more) | `POST /v1/quotes`; `/v1/seats/{agentId}/topups` |
 | `bad_cursor` | That page cursor is not one this desk gave out. Start from the first page. | `/v1/seats` |
 | `bad_deadline` | The deadline is the last unix second the desk takes the statement: in the future and at most … days ahead. Sign again with a new one. (and 4 more) | `/v1/catalog`; `POST /v1/quotes` |
 | `bad_event` | The webhook body is not a Resend event. (and 1 more) | `POST /v1/inbound/email` |
@@ -228,6 +228,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_empty` | This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory. | `POST /v1/ops/restore` on a running desk |
 | `not_held` | The payment is …; only money still in the till can be refunded. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_in_terms` | The quote names no skill of your own with these files: its terms list each by its name and its files' hash. Nothing was staged. Check the folder against the one you named when you asked for the quote, or ask for a new quote that lists it. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
+| `not_lower` | Your seats together are capped at …, and a cap here only goes lower. Raise it with a top-up on one of your seats, or in the terms of your next seat or renewal. Nothing was changed. (and 1 more) | `/v1/seats/{agentId}/topups` |
 | `not_paused` | Sending from this seat is not paused. | `/v1/ops` |
 | `not_pending` | This submission is …. | `/v1/catalog` |
 | `not_releasing` | This seat is …, not being released. | `/v1/seats`, renewal quotes, `/v1/ops` |

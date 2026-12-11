@@ -1014,6 +1014,37 @@ Answers:
 - `502` The x402 payment service failed; error says how.
 - `503` This desk does not take x402 payments right now.
 
+### `POST /v1/seats/{agentId}/caps`
+
+Lower this seat's caps for the rest of its month, or the wallet's cap across its seats, any of the three, in USDG units. A cap here only goes lower, to more than 0; a top-up raises one. A renewal carries the caps signed in its terms. Sign hashJson({ action: "caps.lower", model, spend, allSeats }), null for a cap left as it is.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `agentId` | path | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `model` | string | no | Matches `^\d{1,18}$`. |
+| `spend` | string | no | Matches `^\d{1,18}$`. |
+| `allSeats` | string | no | Matches `^\d{1,18}$`. |
+| `at` | integer | yes |  |
+| `signature` | string | yes | Matches `^0x[0-9a-fA-F]{130,}$`. |
+
+Answers:
+
+- `200` The seat, with its caps as they are now. Fields: `seat`.
+- `400` No cap named, or one at 0.
+- `401` Not the holder's signature, or the signed time is off.
+- `404` No client holds that seat.
+- `409` A cap that is not lower than the one in force (`not_lower`), or that signature was already used.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
+
 ### `POST /v1/seats/{agentId}/renewal/cancel`
 
 Take back a paid renewal whose month has not started; its fee is refunded in full. Nothing renews by itself. Sign hashJson({ action: "renewal.cancel" }).
