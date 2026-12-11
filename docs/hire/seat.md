@@ -139,6 +139,60 @@ clients can hold quotes for the same seat: the first to pay gets it, and the oth
 A new seat's month starts when its engagement is recorded and ends 30 days after the quote's hour runs out, so the
 first month is 30 days plus whatever was left of that hour.
 
+## Several seats at once
+
+A wallet that needs more than one seat can take them in one bundle: one quote for each seat, one engagement signed for
+each, and one payment for all of them.
+
+- **The quote.** `POST /v1/bundles` with `{ seats, request }`, where `seats` is 2 to 20 and `request` is a seat quote
+  request as above, without `agentId` or `agent`. The desk quotes an ordinary seat for each of that many free agents,
+  each with its own terms and its own `typedData`, and answers with the bundle's `total`, which is exactly the sum of
+  its quotes. A desk with fewer seats free than asked answers 409 `not_enough_seats`, saying how many it has.
+- **The signatures.** Each seat's engagement is signed on its own, over its own `typedData`, and recorded on the
+  Engagement Registry as its own engagement under your signature; no signature stands for another seat. A browser
+  wallet asks once for each seat, then once for the payment.
+- **The payment.** `POST /v1/bundles/{id}/pay` with `{ signatures }`, one for each seat in the bundle's order, paid
+  over x402 for exactly the total. The desk checks every signature, every seat and the total before it asks for the
+  payment. Every seat is taken or none is: before the payment is accepted, and again when it settles. If a seat cannot
+  be taken when the payment arrives, none is, and the whole payment goes back to the wallet that paid.
+- **After it.** Once the payment has settled, each seat's engagement is recorded on its own. A seat whose engagement
+  cannot be recorded gets its own part of the payment back, as a seat paid alone would; the others go on. From then on
+  each seat is a seat like any other: its own month, renewal, caps and usage, and its own part of the payment in the
+  desk's till, released as its month is used or refunded if it ends early. `GET /v1/bundles/{id}` shows each seat's
+  task.
+- **Limits.** A bundle is quoted, paid and refunded as one: it counts once against the open-quote limit, and as one
+  hire against the wallet's own limit when it is paid. Against the per-address quote limit it counts once for each
+  seat, and only once the desk has checked it, so a request it refuses spends nothing. In the public numbers, each
+  seat of a bundle lists its own part of the payment, its place among the parts, and the bundle's whole payment, which
+  one transfer to the till backs.
+
+<!-- tabs -->
+
+#### Web app
+
+On **Your seats**, under **Take several seats at once**, choose how many and what every seat works on. The page says
+how many times your wallet will ask you to sign before you start: once for each seat, then once for the payment.
+
+#### CLI
+
+```sh
+npm run cli -- hire seat --seats 5 --brief "Answer our partner inbox and keep notes on every thread." --max 15 --yes
+```
+
+`--max` is the most all the seats together may cost.
+
+#### Library
+
+```ts
+const { bundleId, tasks } = await shipped.takeSeats({ product: "seat", client, brief, skills: [] }, 5, { maxPrice: "15" });
+```
+
+#### MCP
+
+The `take_seats` tool takes `seats`, `brief` and `maxPrice`, with `skills`, `caps` and `visibility` as `take_seat`.
+
+<!-- /tabs -->
+
 ## Read the seat
 
 Everything a seat holds is read with a signature from the wallet that holds it: the four lines `Shipped Agents`,

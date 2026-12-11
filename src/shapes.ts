@@ -285,3 +285,8 @@ export const rosterSchema = z.strictObject({
     }),
   ),
 });
+
+/** A bundle as quoted: its total and every seat's quote, in the order their signatures are sent. */
+export const bundleQuoteSchema = z.strictObject({ bundleId: text, total: units, expiresAt: at, quotes: z.array(quoteViewSchema) });
+/** A bundle as its client follows it: each seat's quote, and its task once taken. */
+export const bundleViewSchema = z.strictObject({ bundleId: text, client: text, total: units, expiresAt: at, paid: z.boolean(), seats: z.array(z.strictObject({ quoteId: text, task: z.union([taskViewSchema, z.null()]) })) });

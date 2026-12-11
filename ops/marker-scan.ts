@@ -69,6 +69,8 @@ function valuesFor(route: string, name: string, ids: Ids): string[] {
   if (name === "id") {
     if (under("/v1/tasks/", "/tasks/", "/v1/ops/tasks/")) return ids.tasks;
     if (under("/v1/quotes/", "/quotes/")) return ids.quotes;
+    // A bundle names its seats' quotes and tasks by id, with each task's view, which the task routes are searched for.
+    if (under("/v1/bundles/")) return ["00000000-0000-4000-8000-000000000000"];
     if (under("/agents/", "/v1/agents/", "/seats/", "/v1/seats/", "/v1/ops/agents/", "/v1/ops/seats/")) return ids.agents;
     if (under("/v1/catalog/", "/catalog/", "/products/", "/v1/ops/catalog/")) return ["none"];
     // The web app's page for a catalog listing, which a hire's words never reach.

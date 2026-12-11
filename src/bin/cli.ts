@@ -311,7 +311,7 @@ function checksOf(values: Values) {
 
 async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" } });
+  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" } });
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
   const prior = resumed(io, values.resume);
@@ -387,6 +387,19 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       ...(values.renew ? { agentId: values.renew } : {}),
       ...(Object.keys(caps).length ? { caps } : {}),
     };
+  }
+  if (values.seats !== undefined) {
+    const count = Number(values.seats);
+    if (request.product !== "seat" || !Number.isInteger(count) || count < 2) throw new Usage("--seats goes with hire seat: 2 or more new seats in one bundle.");
+    if (request.agentId || values.agent || prior) throw new Usage("--seats takes new seats with agents the desk picks: not with --renew, --agent or --resume.");
+    if (!values.max) throw new Usage("With --seats, pass --max: the most you allow all the seats together to cost, in USDG.");
+    const bundle = await client.takeSeats(request, count, { maxPrice: values.max, onProgress });
+    if (values.json) json(io, bundle);
+    else {
+      io.out(`\nBundle ${bundle.bundleId}: ${count} seats, ${usdgText(bundle.quotes.reduce((sum, q) => sum + BigInt(q.terms.price.amount), 0n))} USDG.`);
+      for (const task of bundle.tasks) io.out(`Seat with agent ${task.agentId}: task ${task.id}, ${describeState(task)}`);
+    }
+    return EXIT.ok;
   }
   const unsent = (request.product === "seat" ? [] : (request.inputs ?? [])).filter((f) => !files.bytes[f.name]).map((f) => f.name);
   if (unsent.length) throw new Usage(`This hire brings ${unsent.join(", ")}: pass ${unsent.length === 1 ? "it" : "each"} again with --input <path>.`);
@@ -965,7 +978,7 @@ Example:
   },
   "hire seat": {
     summary: "Take a monthly seat: an agent that works only for you for 30 days.",
-    usage: `Usage: ${CLI} hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>] [--agent <id>] [--model-cap <usdg>] [--spend-cap <usdg>] [--all-seats-cap <usdg>]
+    usage: `Usage: ${CLI} hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>] [--agent <id>] [--seats <n>] [--model-cap <usdg>] [--spend-cap <usdg>] [--all-seats-cap <usdg>]
 
 Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402 into
 the desk's till. The till releases the month's fee to the desk in steps as the month passes; if the seat ends early,
@@ -976,6 +989,8 @@ the unused part comes back to you. Then run the seat with ${CLI} seat.
                         without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
+  --seats <n>           Take n new seats in one bundle: one engagement signed for each seat, then one payment for
+                        all of them. Every seat is taken or none is. Needs --max, the most for all of them.
   --model-cap <usdg>    The most the seat's model use may come to in a month, at most the desk's own cap. Usage is
                         billed on your next renewal, so this bounds that bill. The desk's cap without it.
   --spend-cap <usdg>    The same for what the agent spends from its wallet.

@@ -5,14 +5,17 @@ import { adviceSchema, draftRequest } from "./briefs.ts";
 import { skillStateSchema } from "./skills/staged.ts";
 import { hiresQuery, hiresSchema } from "./hires.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
-import { acceptedSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
+import { acceptedSchema, bundleQuoteSchema, bundleViewSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, taskQuery, usageQuery } from "./operator.ts";
 import { quoteRequest } from "./quote.ts";
+import { BUNDLE_MAX } from "./bundles.ts";
 import { clientSessionBody, contactsBody, endSessionsBody, lowerCapsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, sessionMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
 
 /** The body of accept and pay. Like every request schema in this document, it is the one the handler parses with. */
 export const signatureBody = z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the quote's typedData.") });
+/** A bundle's signatures: one for each seat's engagement, in the bundle's order, each over that seat's own typedData. */
+export const bundleSignatures = z.strictObject({ signatures: z.array(z.string().regex(/^0x[0-9a-fA-F]{130,}$/)).min(2).max(BUNDLE_MAX).describe("The client's EIP-712 signature over each seat's typedData, in the order of the bundle's quotes.") });
 
 const uuid = z.uuid();
 const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
@@ -164,6 +167,38 @@ export const ROUTES: Route[] = [
       422: problem("The brief was declined."),
       502: { description: "The x402 payment service failed; error says how." },
       503: problem("Payments are off, the desk is paused and takes no new work (paused), the agent cannot take the work, the brief could not be reviewed now, or the chain could not be read."),
+    },
+  },
+  {
+    method: "post",
+    path: "/v1/bundles",
+    summary: `A bundle of new seats for one client: { seats, request }, with seats from 2 to ${BUNDLE_MAX} and request a seat quote request (no agentId, no agent). The desk quotes one ordinary seat for each of that many free seat agents, each with its own terms and its own typedData to sign, and their total is the one payment for all of them.`,
+    tag: "hire",
+    body: z.strictObject({ seats: z.number().int().min(2).max(BUNDLE_MAX), request: z.record(z.string(), z.unknown()) }),
+    responses: { 201: { description: "The bundle: its total, when its first quote expires, and every seat's quote in the order its signature is sent.", schema: bundleQuoteSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 409: problem("The desk has fewer seats free than asked (not_enough_seats); detail says how many."), ...limited, 503: problem("The desk is paused and takes no new work.") },
+  },
+  { method: "get", path: "/v1/bundles/:id", summary: "A bundle and each seat's task once taken.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The bundle.", schema: bundleViewSchema }, 404: problem("No bundle has that id.") } },
+  {
+    method: "post",
+    path: "/v1/bundles/:id/pay",
+    summary: "Pay a bundle over x402, with one signature for each seat's engagement, in the bundle's order, each the client's own over that seat's typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.",
+    tag: "hire",
+    auth: "x402",
+    params: { id: uuid },
+    body: bundleSignatures,
+    responses: {
+      202: { description: "Paid. Each seat's engagement opens once the payment settles.", schema: z.strictObject({ tasks: z.array(taskViewSchema) }) },
+      200: { description: "This bundle was already paid: the same tasks, nothing charged.", schema: z.strictObject({ tasks: z.array(taskViewSchema) }) },
+      400: problem("Not one signature for each seat, a payment that is not exactly the total, or a bad body."),
+      401: problem("A signature is not the client's over its own seat's engagement."),
+      402: { description: "The x402 layer's answer: { \"error\": \"Payment required\" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error." },
+      403: problem("This wallet gets no new work."),
+      404: problem("No bundle has that id."),
+      409: problem("A seat was taken by another client or paid on its own, or the bundle's total is not its seats' (bundle_changed): nothing was charged."),
+      410: problem("A quote of the bundle expired."),
+      ...takenUp,
+      502: { description: "The x402 payment service failed; error says how." },
+      503: problem("Payments are off, or the desk is paused and takes no new work."),
     },
   },
   { method: "get", path: "/v1/tasks/:id", summary: "A task's state, links and payment.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The task.", schema: taskViewSchema }, 404: problem("No task has that id.") } },

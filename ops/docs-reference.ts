@@ -276,6 +276,9 @@ const API_ROUTES: Record<string, string | null> = {
   too_large: "Routes that take a body",
   topup_expired: "`POST /v1/seats/{agentId}/topups/{topupId}/pay`",
   unknown_quote: "`/v1/quotes/{quoteId}` routes",
+  unknown_bundle: "`/v1/bundles/{bundleId}` routes",
+  not_enough_seats: "`POST /v1/bundles`",
+  bundle_changed: "`POST /v1/bundles/{bundleId}/pay`",
   unknown_topup: "`POST /v1/seats/{agentId}/topups/{topupId}/pay`",
 };
 

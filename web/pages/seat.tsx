@@ -1,4 +1,5 @@
 import { createContext, Fragment } from "preact";
+import { seatRequest } from "../hire.ts";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { ShippedAgents } from "../../src/client.ts";
 import { shown } from "../../src/hostile.ts";
@@ -93,6 +94,7 @@ export function SeatsPage() {
         <p class="lede">Every seat your wallet holds on this desk, with its month, what it used and its latest messages. One signature opens them all for up to eight hours, and messages then go without a signature each.</p>
       </header>
       <Fleet />
+      <TakeSeats />
       {seats.length ? (
         <section class="section stack-sm" aria-labelledby="seats-here">
           <h2 id="seats-here">Opened in this browser</h2>
@@ -133,6 +135,77 @@ interface Listed {
   wallet: string;
   expiresAt: number;
   seats: { seat: SeatView; messages: Message[] }[];
+}
+
+/**
+ * Several new seats in one bundle: a seat quote for each, one engagement signed for each, then one payment for all of
+ * them. The page says before anything is signed how many times the wallet will ask.
+ */
+function TakeSeats() {
+  const { session, config } = useApp();
+  const [count, setCount] = useState("2");
+  const [brief, setBrief] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<unknown>(null);
+  const [taken, setTaken] = useState<{ id: string; agentId: string }[] | null>(null);
+  const n = Number(count);
+  const okCount = Number.isInteger(n) && n >= 2 && n <= 20;
+  const okBrief = brief.trim().length >= 20 && brief.trim().length <= 1_500;
+  const total = okCount ? BigInt(config.prices.seat) * BigInt(n) : null;
+  const take = async (event: Event) => {
+    event.preventDefault();
+    if (!session || !okCount || !okBrief || total === null) return;
+    setBusy(true);
+    setProblem(null);
+    try {
+      const { tasks } = await session.client.takeSeats(seatRequest({ brief: brief.trim(), skills: [] }, session.account, null), n, { maxPrice: usdg(total).replace(/ USDG$/, "") });
+      setTaken(tasks.map((t) => ({ id: t.id, agentId: t.agentId })));
+      setBrief("");
+    } catch (e) {
+      setProblem(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <section class="section stack-sm" aria-labelledby="take-seats">
+      <h2 id="take-seats">Take several seats at once</h2>
+      <p class="muted">Each seat is its own month with its own agent and its own engagement on the record, paid together in one payment. Every seat is taken, or none is and nothing is charged.</p>
+      {taken && (
+        <Notice tone="gold" role="status">
+          <p>
+            {taken.length} seats paid:{" "}
+            {taken.map((t, i) => (
+              <Fragment key={t.id}>
+                {i ? ", " : ""}
+                <A href={href.seat(t.agentId)}>seat {t.agentId}</A>
+              </Fragment>
+            ))}
+            . Each starts once its engagement is recorded.
+          </p>
+        </Notice>
+      )}
+      {problem !== null && <ProblemNotice error={problem} />}
+      <form class="stack" onSubmit={take}>
+        <Field id="take-count" label="Seats" error={okCount || count === "" ? null : "From 2 to 20."}>
+          <input type="text" inputMode="numeric" class="mono" {...described("take-count", { error: okCount ? null : "x" })} value={count} onInput={(e) => setCount(e.currentTarget.value.trim())} />
+        </Field>
+        <Field id="take-brief" label="What every seat works on" error={brief === "" || okBrief ? null : "Write 20 to 1,500 characters."}>
+          <textarea rows={4} {...described("take-brief", { error: brief === "" || okBrief ? null : "x" })} value={brief} onInput={(e) => setBrief(e.currentTarget.value)} />
+        </Field>
+        <p class="field-hint">{okCount && total !== null ? `Your wallet asks you to sign ${n + 1} times: once for each of the ${n} seats' engagements, then once for one payment of ${usdg(total)} for all of them.` : "Your wallet asks you to sign once for each seat's engagement, then once for one payment for all of them."}</p>
+        <div>
+          {session ? (
+            <Button kind="solid" type="submit" busy={busy} disabled={!okCount || !okBrief || busy}>
+              {okCount ? `Sign ${n} engagements and pay` : "Sign and pay"}
+            </Button>
+          ) : (
+            <p class="muted">Connect your wallet above to take seats.</p>
+          )}
+        </div>
+      </form>
+    </section>
+  );
 }
 
 /** True for a refusal that means the session is gone: it ended, ran its hours, or was never opened here. */

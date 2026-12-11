@@ -455,6 +455,26 @@ test("hire seat, then message it from a keystore wallet", async () => {
   assert.match(wiped.text(), new RegExp(`Sign to wipe what seat ${seatId} holds now: its notes, memory, mail and mail contacts, skills, secrets, schedules, and the text and results of its messages\\. The seat keeps running, empty, until its month ends\\.`));
 });
 
+test("hire seat --seats takes several seats in one bundle: one engagement signed for each, one payment for all", async () => {
+  for (let i = 0; i < 2; i++) await h.addAgent("seat");
+  const key = generatePrivateKey();
+  await h.mint(privateKeyToAccount(key).address, 10_000_000n);
+  const file = join(home, "bundle.json");
+  writeFileSync(file, keystore(key, "correct horse"));
+  const brief = "Answer our partner inbox and keep notes on every thread.";
+  const usage = terminal(null, { answers: ["correct horse"] });
+  assert.equal(await usage.run(["hire", "seat", "--seats", "2", "--brief", brief, "--yes", "--keystore", file]), EXIT.usage);
+  assert.match(usage.text(), /pass --max: the most you allow/, "a bundle is never paid without a ceiling");
+  const t = terminal(null, { answers: ["correct horse"] });
+  assert.equal(await t.run(["hire", "seat", "--seats", "2", "--brief", brief, "--max", "6", "--yes", "--keystore", file]), EXIT.ok, t.text());
+  assert.match(t.text(), /Sign 2 engagements, one for each seat, each recorded on the Engagement Registry .*: your wallet asks 2 times\./);
+  assert.match(t.text(), /Then pay 6 USDG once over x402 into the desk's till 0x[0-9a-fA-F]{40}, for all of them\./);
+  assert.match(t.text(), /^Bundle [0-9a-f-]{36}: 2 seats, 6 USDG\.$/m);
+  const tasks = [...t.text().matchAll(/^Seat with agent \d+: task ([0-9a-f-]{36}),/gm)].map((m) => m[1]!);
+  assert.equal(tasks.length, 2);
+  await until(() => tasks.every((id) => h.store.tasks.get(id)!.state === "working"), "both seats to start");
+});
+
 test("catalog sign-payee and release-payee sign as the payee wallet, and the listing counts it in between", async () => {
   const owner = privateKeyToAccount(generatePrivateKey());
   const payeeKey = generatePrivateKey();

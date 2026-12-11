@@ -647,6 +647,55 @@ export function createClient(options: ClientOptions = {}) {
   /** Takes a monthly seat: check the brief, quote, check the quote, sign, and pay over x402 into the desk's till. */
   const takeSeat = (request: Extract<QuoteInput, { product: "seat" }>, opts: PayOptions = {}) => paid(request, opts);
 
+  /**
+   * Takes `count` new seats as one bundle: the desk quotes an ordinary seat for each of that many free agents, every
+   * quote is checked against the request as one seat's is, one confirm step shows them all with the total and how many
+   * signatures the wallet gives, each seat's engagement is signed over its own typedData, and the total is paid once.
+   * Every seat keeps its own engagement on the Engagement Registry; no signature stands for another seat.
+   */
+  async function takeSeats(request: Extract<QuoteInput, { product: "seat" }>, count: number, { maxPrice, onProgress }: { maxPrice?: string; onProgress?: (p: Progress) => void } = {}) {
+    if (!Number.isInteger(count) || count < 2) throw new ShippedError("bad_request", "A bundle is 2 seats or more; take one seat with takeSeat. Nothing was signed.");
+    if (request.agentId || request.agent) throw new ShippedError("bad_request", "A bundle takes new seats with agents the desk picks: renew a seat, or choose its agent, with takeSeat. Nothing was signed.");
+    const s = await wallet();
+    const bundle = await api.post<{ bundleId: string; total: string; expiresAt: number; quotes: QuoteView[] }>("/v1/bundles", { seats: count, request });
+    if (bundle.quotes.length !== count) throw new CheckFailed("terms", `The desk quoted ${bundle.quotes.length} seats, not the ${count} asked for. Nothing was signed.`);
+    const seats: { view: QuoteView; typedData: ReturnType<typeof engagementTypedData> }[] = [];
+    let f: Facts | null = null;
+    for (const view of bundle.quotes) {
+      if (seats.some((q) => q.view.terms.agentId === view.terms.agentId)) throw new CheckFailed("agent", `The bundle names agent ${view.terms.agentId} twice. Nothing was signed.`);
+      const one = await checked({ ...request, agent: view.terms.agentId }, view, s, false);
+      f = one.f;
+      seats.push({ view, typedData: one.typedData });
+    }
+    const total = seats.reduce((sum, q) => sum + priceOf(q.view), 0n);
+    if (total !== BigInt(bundle.total)) throw new CheckFailed("price", `The bundle's total is ${usdgText(BigInt(bundle.total))} USDG and its seats come to ${usdgText(total)} USDG. Nothing was signed.`);
+    onProgress?.({ step: "checked", detail: `${count} seat quotes match your request, their terms and the desk's published facts.` });
+    const till = tillOf(f!);
+    const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
+    fits(total, ceiling, "These seats");
+    const days = seats[0]!.view.terms.seatDays;
+    await confirmed({
+      kind: "hire",
+      title: `Take ${count} seats`,
+      lines: [
+        `Sign ${count} engagements, one for each seat, each recorded on the Engagement Registry ${f!.registry} on chain ${f!.chainId}: your wallet asks ${count} times.`,
+        ...seats.map((q) => `Seat with agent ${q.view.terms.agentId}: a ${days}-day seat for ${usdgText(priceOf(q.view))} USDG.`),
+        `Then pay ${usdgText(total)} USDG once over x402 into the desk's till ${till}, for all of them. If a seat cannot be taken, none is, and nothing is charged or it all comes back.`,
+      ],
+      pays: total,
+      details: { bundleId: bundle.bundleId, seats: seats.map((q) => ({ quoteId: q.view.quoteId, agentId: q.view.terms.agentId, price: q.view.terms.price, termsHash: q.view.termsHash })), payTo: till },
+    });
+    const signatures: Hex[] = [];
+    for (const [n, q] of seats.entries()) {
+      signatures.push(await s.signTypedData(q.typedData as never));
+      onProgress?.({ step: "signed", detail: `Signed seat ${n + 1} of ${count}.` });
+    }
+    const answer = await x402(`/v1/bundles/${bundle.bundleId}/pay`, { signatures }, { amount: total, ceiling, what: "These seats", s, f: f!, till, onPaying: (detail) => onProgress?.({ step: "paying", detail }), onPaid: (detail) => onProgress?.({ step: "paid", detail }) });
+    const { tasks } = api.parse<{ tasks: TaskView[] }>(answer, "pay");
+    onProgress?.({ step: "accepted", detail: `${tasks.length} seats paid: ${tasks.map((t) => t.id).join(", ")}.` });
+    return { bundleId: bundle.bundleId, quotes: bundle.quotes, tasks };
+  }
+
   async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay, files = {} }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
     const s = await wallet();
     const hire = await begin(request, resume, onProgress, signal);
@@ -1478,6 +1527,7 @@ export function createClient(options: ClientOptions = {}) {
     hireJob,
     commissionRun,
     takeSeat,
+    takeSeats,
     task: (taskId: string) => getTask(taskId),
     waitFor,
     report,

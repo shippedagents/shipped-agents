@@ -23,6 +23,10 @@ import type { Logger } from "./log.ts";
  * than was paid.
  *
  * `task_id` names the task the payment is for, or `topup:<id>` for a seat's usage top-up.
+ *
+ * A bundle of seats is paid with one authorization for their total. The till records one row for each seat, funded by
+ * that one settlement, with the authorization's payment id in `bundle`: each seat's part is then released or refunded on
+ * its own, exactly as a seat paid alone, and the parts add up to the authorization's value.
  */
 export const tokenAbi = parseAbi([
   "function balanceOf(address account) view returns (uint256)",
@@ -85,6 +89,8 @@ export interface PaymentRow {
   /** What has moved so far, to revenue and back to the payer. */
   released: string;
   refunded: string;
+  /** For one seat's part of a bundle's payment: the id of the authorization that paid the whole bundle. */
+  bundle: string | null;
   moved_tx: string | null;
   reason: string | null;
   created_at: number;
@@ -124,6 +130,9 @@ export const stateOf = (p: Pick<PaymentRow, "state" | "want">): PaymentView["sta
 
 export const paymentView = (p: PaymentRow): PaymentView => ({ id: p.id, amount: p.amount, payer: p.payer, state: stateOf(p), released: p.released, refunded: p.refunded, settledTx: p.settle_tx, movedTx: p.moved_tx });
 
+/** The id of one seat's part of a bundle's payment: the authorization's id and the seat's place in the bundle. */
+export const bundlePartId = (bundle: string, n: number) => keccak256(concat([bundle as Hex, toHex(n, { size: 32 })]));
+
 /** What is still in the till of a payment. */
 export const remaining = (p: Pick<PaymentRow, "amount" | "released" | "refunded">) => BigInt(p.amount) - BigInt(p.released) - BigInt(p.refunded);
 
@@ -148,15 +157,29 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
     create index if not exists till_moves_payment on till_moves(payment_id, state);
   `);
   const have = new Set((db.prepare("pragma table_info(till_payments)").all() as { name: string }[]).map((c) => c.name));
-  for (const [name, type] of [["want_amount", "text"], ["released", "text not null default '0'"], ["refunded", "text not null default '0'"]] as const) {
+  for (const [name, type] of [["want_amount", "text"], ["released", "text not null default '0'"], ["refunded", "text not null default '0'"], ["bundle", "text"]] as const) {
     if (!have.has(name)) db.exec(`alter table till_payments add column ${name} ${type}`);
   }
+  db.exec("create index if not exists till_payments_bundle on till_payments(bundle)");
   const now = () => Math.floor(Date.now() / 1000);
   const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
   const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
 
   const get = (id: string) => one<PaymentRow>("select * from till_payments where id = ?", id);
+  /** A client's x402 authorization, as the till takes one: to the till, and valid no longer than a payment is waited for. */
+  const checked = (payload: unknown) => {
+    const parsed = exactPayload.parse(payload);
+    const auth = parsed.authorization;
+    if (auth.to !== getAddress(till.address)) throw new DeskError(400, "bad_payment", "The payment is not addressed to the till /v1/config names. Nothing was charged. Sign a new payment to that till.");
+    if (BigInt(auth.validBefore) > BigInt(now() + PAY_WINDOW)) throw new DeskError(400, "bad_payment", `The payment authorization stays valid too long. Sign one that expires within ${PAY_TIMEOUT} seconds. Nothing was charged.`);
+    return parsed;
+  };
+  const insert = (id: string, taskId: string, quoteId: string, amount: string, parsed: z.infer<typeof exactPayload>, block: bigint, bundle: string | null) =>
+    run(
+      "insert into till_payments (id, task_id, quote_id, payer, amount, authorization, block, settle_tx, state, want, want_amount, released, refunded, moved_tx, reason, bundle, created_at, updated_at) values (?, ?, ?, null, ?, ?, ?, null, 'pending', null, null, '0', '0', null, null, ?, ?, ?)",
+      id, taskId, quoteId, amount, JSON.stringify(parsed), Number(block), bundle, now(), now(),
+    );
   const live = (id: string) => one<MoveRow>("select * from till_moves where payment_id = ? and state = 'signed'", id);
   const setPayment = (id: string, from: PaymentState, patch: Partial<Pick<PaymentRow, "state" | "payer" | "settle_tx" | "want" | "want_amount" | "released" | "refunded" | "moved_tx" | "reason">>) => {
     const keys = Object.keys(patch) as (keyof typeof patch)[];
@@ -341,17 +364,31 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
 
     /** Records a verified payment before it settles. Runs inside the request's transaction, so it never half-exists. */
     hold({ taskId, quoteId, payload, block }: { taskId: string; quoteId: string; payload: unknown; block: bigint }): PaymentRow {
-      const parsed = exactPayload.parse(payload);
-      const auth = parsed.authorization;
-      if (auth.to !== getAddress(till.address)) throw new DeskError(400, "bad_payment", "The payment is not addressed to the till /v1/config names. Nothing was charged. Sign a new payment to that till.");
-      if (BigInt(auth.validBefore) > BigInt(now() + PAY_WINDOW)) throw new DeskError(400, "bad_payment", `The payment authorization stays valid too long. Sign one that expires within ${PAY_TIMEOUT} seconds. Nothing was charged.`);
-      const id = paymentIdOf(auth);
-      run(
-        "insert into till_payments (id, task_id, quote_id, payer, amount, authorization, block, settle_tx, state, want, want_amount, released, refunded, moved_tx, reason, created_at, updated_at) values (?, ?, ?, null, ?, ?, ?, null, 'pending', null, null, '0', '0', null, null, ?, ?)",
-        id, taskId, quoteId, auth.value, JSON.stringify(parsed), Number(block), now(), now(),
-      );
+      const parsed = checked(payload);
+      const id = paymentIdOf(parsed.authorization);
+      insert(id, taskId, quoteId, parsed.authorization.value, parsed, block, null);
       return get(id)!;
     },
+
+    /**
+     * Records a verified payment for a bundle of seats before it settles: one row for each seat, its own id derived from
+     * the authorization's, for exactly that seat's price. The parts must add up to the authorization's value, or nothing
+     * is recorded. Runs inside the request's transaction.
+     */
+    holdBundle({ items, payload, block }: { items: { taskId: string; quoteId: string; amount: bigint }[]; payload: unknown; block: bigint }): PaymentRow[] {
+      const parsed = checked(payload);
+      const bundle = paymentIdOf(parsed.authorization);
+      const total = items.reduce((sum, i) => sum + i.amount, 0n);
+      if (total !== BigInt(parsed.authorization.value)) throw new DeskError(400, "bad_payment", `The payment authorizes ${parsed.authorization.value} USDG units, and the bundle's seats come to ${total}. Nothing was charged.`);
+      return items.map((item, n) => {
+        const id = bundlePartId(bundle, n);
+        insert(id, item.taskId, item.quoteId, item.amount.toString(), parsed, block, bundle);
+        return get(id)!;
+      });
+    },
+
+    /** The rows of a bundle's payment, one for each seat, in the bundle's order. */
+    bundle: (id: string) => all<PaymentRow>("select * from till_payments where bundle = ? order by rowid", id),
 
     /** The settlement went through: the payer is the settlement's, which the token took from the signed authorization. */
     settled(id: string, { payer, tx: hash }: { payer: string | undefined; tx: string }): boolean {
@@ -402,15 +439,30 @@ export function createTill({ db, tx, reads, chainId, asset, domain, till, submit
      * stays pending. Callbacks run inside the transaction that changes the payment, so the task moves with it. Decided
      * movements are left to `push`.
      */
-    async reconcile({ onHeld, onVoid }: { onHeld: (p: PaymentRow) => void; onVoid: (p: PaymentRow) => void }) {
+    async reconcile({ onHeld, onVoid, onBundle = (parts, held) => parts.forEach(held ? onHeld : onVoid) }: { onHeld: (p: PaymentRow) => void; onVoid: (p: PaymentRow) => void; onBundle?: (parts: PaymentRow[], held: boolean) => void }) {
       const head = await reads.getBlock({ blockTag: "latest" });
+      const seen = new Set<string>();
       for (const payment of all<PaymentRow>("select * from till_payments where state = 'pending' and created_at < ?", now() - SETTLE_GRACE)) {
+        if (payment.bundle) {
+          // A bundle's parts share one authorization: the chain is read once for them, and they move together.
+          if (seen.has(payment.bundle)) continue;
+          seen.add(payment.bundle);
+        }
         const auth = (JSON.parse(payment.authorization) as { authorization: Authorization }).authorization;
         const found = await arrival(auth, payment.block, head).catch((error: Error) => {
           log.warn("till: payment not checked against the chain yet", { payment: payment.id, error });
           return null;
         });
         if (!found) continue;
+        if (payment.bundle) {
+          const id = payment.bundle;
+          tx(() => {
+            const parts = all<PaymentRow>("select * from till_payments where bundle = ? and state = 'pending' order by rowid", id).filter((p) => setPayment(p.id, "pending", "tx" in found ? { state: "held", payer: auth.from, settle_tx: found.tx } : { state: "void", reason: found.reason }));
+            if (parts.length) onBundle(parts.map((p) => get(p.id)!), "tx" in found);
+          });
+          if ("tx" in found) log.info("till: found a bundle's settlement that was not recorded", { bundle: id, tx: found.tx });
+          continue;
+        }
         if ("tx" in found) {
           tx(() => {
             if (setPayment(payment.id, "pending", { state: "held", payer: auth.from, settle_tx: found.tx })) onHeld(get(payment.id)!);

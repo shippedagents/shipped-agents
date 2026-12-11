@@ -384,6 +384,28 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
   );
 
   tool(
+    "take_seats",
+    {
+      title: "Take several seats at once",
+      description: `Take 2 to 20 new seats in one bundle: the desk quotes an ordinary ${SEAT_DAYS}-day seat for each of that many free agents, every quote is checked, each seat's engagement is signed on its own, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back.`,
+      inputSchema: z.object({
+        seats: z.number().int().min(2).max(20).describe("How many seats."),
+        brief: z.string().describe("What every seat works on, 20 to 1,500 characters."),
+        skills: z.array(z.string()).optional().describe("Catalog skill ids every seat loads, up to 20."),
+        caps: seatCaps,
+        visibility,
+        maxPrice: z.string().describe("The most you allow all the seats together to cost, in USDG as a decimal string."),
+      }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    async (a: { seats: number; brief: string; skills?: string[]; caps?: { model?: string; spend?: string; allSeats?: string }; visibility?: "public" | "parties"; maxPrice: string }) => {
+      const request = { product: "seat" as const, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.caps ? { caps: a.caps } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) };
+      const { bundleId, tasks } = await client.takeSeats(request as never, a.seats, { maxPrice: a.maxPrice });
+      return { bundleId, tasks: tasks.map((task) => ({ task, summary: describeState(task) })) };
+    },
+  );
+
+  tool(
     "review_job",
     {
       title: "Accept or reject a delivered job",

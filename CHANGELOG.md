@@ -8,6 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 20 free agents, and
+  `POST /v1/bundles/{id}/pay` takes one x402 payment of exactly their total with one engagement signature for each
+  seat, each the client's own over its own seat. Every seat is taken or none is, before the payment is accepted and
+  again when it settles; a seat that cannot be taken then sends the whole payment back. The till keeps each seat's part
+  of the payment as its own, released or refunded as a seat paid alone. The client library's `takeSeats`, the CLI's
+  `hire seat --seats`, the MCP server's `take_seats` and the web app's Your seats page use it.
 - Lowering caps during the month: `POST /v1/seats/{agentId}/caps`, signed by the holder, lowers a seat's model and
   spending caps for the rest of its month and the wallet's cap across its seats until it signs another, with nothing to
   pay. A cap there only goes lower (`409 not_lower` otherwise); new work and the purchases of a run under way are held

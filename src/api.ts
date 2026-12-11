@@ -29,7 +29,7 @@ import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, SHUTTING_
 import type { Logger } from "./log.ts";
 import type { Metrics } from "./metrics.ts";
 import type { Holdings } from "./lifecycle.ts";
-import { openapi, signatureBody } from "./openapi.ts";
+import { bundleSignatures, openapi, signatureBody } from "./openapi.ts";
 import { operatorGate, opsRoutes, type OpsDeps } from "./operator.ts";
 import type { Seats } from "./seats.ts";
 import { mountSecrets, type Vault } from "./secrets.ts";
@@ -80,6 +80,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 // MCP and A2A quote through this route in process, so each quote spends the bucket whichever way it came.
+// A bundle spends the same bucket once for each seat, in its route, once the desk has checked it.
 const QUOTING = new Set(["POST /v1/quotes"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
 const JSON_RPC = new Set(["/mcp", "/a2a"]);
@@ -88,7 +89,7 @@ const COUNCIL_ABI = parseAbi(["function isMember(address account) view returns (
 /** Headers for an answer that holds what only a hire's parties read. */
 const PRIVATE_HEADERS = { "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" };
 
-const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats", "/v1/seats/*", "/v1/sessions", "/v1/sessions/*", "/v1/agents", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/bundles", "/v1/bundles/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats", "/v1/seats/*", "/v1/sessions", "/v1/sessions/*", "/v1/agents", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
@@ -175,6 +176,18 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       },
     );
   const signatureOf = async (c: Context): Promise<Hex> => (await json(c, signatureBody)).signature as Hex;
+  const signaturesOf = async (c: Context): Promise<Hex[]> => (await json(c, bundleSignatures)).signatures as Hex[];
+  const bundleId = (c: Context) => {
+    const id = c.req.param("id") ?? "";
+    if (!UUID.test(id)) throw new DeskError(404, "unknown_bundle", "No bundle has that id. Ask for one first.");
+    return id;
+  };
+  /** A bundle as its client follows it: its seats' quotes in order, and each one's task once taken. */
+  const bundleView = (bundleId: string) => {
+    const { bundle, quotes } = desk.bundleOf(bundleId);
+    const tasks = desk.bundleTasks(bundleId);
+    return { bundleId: bundle.id, client: getAddress(bundle.client as Address), total: bundle.total, expiresAt: bundle.expires_at, paid: bundle.payment !== null, seats: quotes.map((quoteId, n) => ({ quoteId, task: tasks[n] ? taskView(tasks[n]!, sources) : null })) };
+  };
   const quoteId = (c: Context) => {
     const id = c.req.param("id") ?? "";
     if (!UUID.test(id)) throw new DeskError(404, "unknown_quote", "No quote has that id. Ask for a quote first.");
@@ -278,6 +291,15 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.use("/v1/ops/*", bodyLimit({ maxSize: 64 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Operator requests are at most 64 KB." }, 413) }));
   app.use("/v1/*", bodyLimit({ maxSize: 3 * 1024 * 1024, onError: (c) => c.json({ error: "too_large", detail: "Requests are at most 3 MB." }, 413) }));
 
+  // A bundle is checked whole before x402 is asked for anything: its signatures, its seats and its total. A bundle that
+  // is already paid answers with its seats, so a retry never pays twice.
+  app.post("/v1/bundles/:id/pay", async (c, next) => {
+    if (!facilitator || !config.revenueWallet) throw new DeskError(503, "payments_off", "This desk does not take x402 payments right now.");
+    const prior = await desk.bundlePayable(bundleId(c), await signaturesOf(c));
+    if (prior) return c.json({ tasks: prior.map((t) => taskView(t, sources)) }, 200);
+    await next();
+  });
+
   // A quote that is already paid answers with its task before x402 is asked for anything, so a retry never pays twice.
   app.post("/v1/quotes/:id/pay", async (c, next) => {
     if (!facilitator || !config.revenueWallet) throw new DeskError(503, "payments_off", "This desk does not take x402 payments right now.");
@@ -322,6 +344,20 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
               maxTimeoutSeconds: PAY_TIMEOUT,
             },
             description: "Shipped Agents: a commissioned run or a monthly seat, as quoted.",
+            mimeType: "application/json",
+          },
+          "POST /v1/bundles/*/pay": {
+            accepts: {
+              scheme: "exact",
+              network: networkOf(config.chainId),
+              payTo: getAddress(till.address),
+              price: async (ctx) => {
+                const { bundle } = desk.bundleOf(ctx.path.split("/")[3] ?? "");
+                return { asset: USDG, amount: bundle.total, extra: { ...USDG_DOMAIN } };
+              },
+              maxTimeoutSeconds: PAY_TIMEOUT,
+            },
+            description: "Shipped Agents: a bundle of monthly seats, as quoted, one payment for all of them.",
             mimeType: "application/json",
           },
           "POST /v1/seats/*/topups/*/pay": {
@@ -464,6 +500,28 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const task = await desk.acceptJob(quoteId(c), await signatureOf(c));
     if (task.state === "failed" && !task.job_id) throw new DeskError(503, "not_opened", `${task.error ?? "The job could not be opened."} Ask for a new quote.`);
     return c.json(acceptedView(task, sources), task.state === "opening" ? 202 : 201);
+  });
+
+  app.post("/v1/bundles", async (c) => {
+    const body = await c.req.json().catch(() => {
+      throw new DeskError(400, "bad_request", "The body is not JSON.");
+    });
+    // Checked first, so a request the desk refuses spends nothing more of the address's quote limit.
+    const { seats } = desk.bundleAsked(body);
+    const take = limits.take(`quote-ip:${callerOf(c)}`, config.limits.quoteIp, seats);
+    if (!take.ok) throw new DeskError(429, "rate_limited", `Too many quotes from this address: a bundle of ${seats} seats counts as ${seats}. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
+    const { bundle, quotes } = desk.quoteBundle(body, callerOf(c));
+    return c.json({ bundleId: bundle.id, total: bundle.total, expiresAt: bundle.expires_at, quotes: quotes.map((q) => quoteView(q, config)) }, 201);
+  });
+
+  app.get("/v1/bundles/:id", (c) => c.json(bundleView(bundleId(c))));
+
+  app.post("/v1/bundles/:id/pay", async (c) => {
+    const header = c.req.header("PAYMENT-SIGNATURE") ?? c.req.header("X-PAYMENT");
+    if (!header) throw new DeskError(402, "payment_required", "Pay over x402.");
+    const payment = decodePaymentSignatureHeader(header);
+    const tasks = await desk.holdBundle(bundleId(c), await signaturesOf(c), payment.payload);
+    return c.json({ tasks: tasks.map((t) => taskView(t, sources)) }, 202);
   });
 
   app.post("/v1/quotes/:id/pay", async (c) => {
