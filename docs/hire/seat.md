@@ -155,9 +155,14 @@ each, and one payment for all of them.
   over x402 for exactly the total. The desk checks every signature, every seat and the total before it asks for the
   payment. Every seat is taken or none is: before the payment is accepted, and again when it settles. If a seat cannot
   be taken when the payment arrives, none is, and the whole payment goes back to the wallet that paid.
-- **After it.** Each seat is a seat like any other: its own month, renewal, caps and usage, and its own part of the
-  payment in the desk's till, released as its month is used or refunded if it ends early. `GET /v1/bundles/{id}`
-  shows each seat's task.
+- **After it.** Once the payment has settled, each seat's engagement is recorded on its own. A seat whose engagement
+  cannot be recorded gets its own part of the payment back, as a seat paid alone would; the others go on. From then on
+  each seat is a seat like any other: its own month, renewal, caps and usage, and its own part of the payment in the
+  desk's till, released as its month is used or refunded if it ends early. `GET /v1/bundles/{id}` shows each seat's
+  task.
+- **Limits.** A bundle counts as all its seats against the open-quote limit and the per-address quote limit, and as
+  one hire against the wallet's own limit when it is paid. In the public numbers, each seat of a bundle lists its own
+  part of the payment and the bundle's whole payment, which one transfer to the till backs.
 
 <!-- tabs -->
 

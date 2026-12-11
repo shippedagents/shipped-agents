@@ -590,7 +590,10 @@ curl -s $DESK/numbers/hires.json | jq -c '.hires[] | select(.payment) | .moves[]
 
 Each payment into the till is checked the same way as a settled payment: its `tx` moves the listed amount of the price's
 asset from the payer to the till. Each listed move is a transfer of its amount from the till to its `to`, a refund
-goes back to the wallet that paid, and one transfer backs one payment or one move of one hire.
+goes back to the wallet that paid, and one transfer backs one payment or one move of one hire. The one exception is a
+seat taken in a bundle: its `payment.amount` is its own part, and `payment.bundle` lists the bundle's whole payment,
+`amount`, with every seat's part in `parts`. The parts add up to the amount, and one transfer of that amount from the
+payer to the till backs every seat of the bundle.
 
 ## A job's outcome on Shipped's registry
 

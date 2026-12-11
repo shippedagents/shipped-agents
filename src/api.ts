@@ -30,6 +30,7 @@ import type { Logger } from "./log.ts";
 import type { Metrics } from "./metrics.ts";
 import type { Holdings } from "./lifecycle.ts";
 import { bundleSignatures, openapi, signatureBody } from "./openapi.ts";
+import { BUNDLE_MAX } from "./bundles.ts";
 import { operatorGate, opsRoutes, type OpsDeps } from "./operator.ts";
 import type { Seats } from "./seats.ts";
 import { mountSecrets, type Vault } from "./secrets.ts";
@@ -80,7 +81,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HASH = /^0x[0-9a-fA-F]{64}$/;
 const REQUEST_ID = /^[A-Za-z0-9._-]{8,64}$/;
 // MCP and A2A quote through this route in process, so each quote spends the bucket whichever way it came.
-const QUOTING = new Set(["POST /v1/quotes"]);
+// A bundle spends the bucket once here, and once more for each seat after its first in its route.
+const QUOTING = new Set(["POST /v1/quotes", "POST /v1/bundles"]);
 const UNLIMITED = new Set(["/health", "/ready"]);
 const JSON_RPC = new Set(["/mcp", "/a2a"]);
 const COUNCIL_ABI = parseAbi(["function isMember(address account) view returns (bool)"]);
@@ -505,6 +507,11 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const body = await c.req.json().catch(() => {
       throw new DeskError(400, "bad_request", "The body is not JSON.");
     });
+    const seats = Number((body as { seats?: unknown } | null)?.seats);
+    if (Number.isInteger(seats) && seats > 1) {
+      const take = limits.take(`quote-ip:${callerOf(c)}`, config.limits.quoteIp, Math.min(seats, BUNDLE_MAX) - 1);
+      if (!take.ok) throw new DeskError(429, "rate_limited", `Too many quotes from this address: a bundle of ${seats} seats counts as ${seats}. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
+    }
     const { bundle, quotes } = desk.quoteBundle(body, callerOf(c));
     return c.json({ bundleId: bundle.id, total: bundle.total, expiresAt: bundle.expires_at, quotes: quotes.map((q) => quoteView(q, config)) }, 201);
   });

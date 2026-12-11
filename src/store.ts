@@ -393,6 +393,8 @@ export function openStore(dataDir: string) {
       openCount: (client: string, caller: string) => Number(one<{ n: number }>("select count(*) as n from quotes where lower(client) = lower(?) and caller = ? and status = 'open' and expires_at >= ?", client, caller, now())!.n),
       /** Quotes nobody accepted, gone for `age` seconds. Accepted terms stay: their hash and address are on chain. */
       prune: (age: number) => Number(run("delete from quotes where status != 'accepted' and expires_at < ? and id not in (select quote_id from tasks)", now() - age).changes),
+      /** Removes an open quote nobody took, such as one of a bundle that could not be quoted whole. */
+      drop: (id: string) => void run("delete from quotes where id = ? and status = 'open' and id not in (select quote_id from tasks)", id),
     },
     tasks: {
       add: (row: NewTask) =>

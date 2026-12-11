@@ -9,7 +9,8 @@ import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 /** Bundles of seats: one quote for each seat, one engagement signed for each, one payment for all of them. */
 let d: DeskWorld;
 before(async () => {
-  d = await deskWorld({ env: { SA_SEAT_RELEASE_EVERY: "3600" } });
+  // A wallet takes up two quotes in a short time at most here, so a bundle of three pays only as one hire.
+  d = await deskWorld({ env: { SA_SEAT_RELEASE_EVERY: "3600", SA_LIMITS: JSON.stringify({ quoteIp: { burst: 40, perMinute: 0.5 }, quoteClient: { burst: 2, perMinute: 0.5 } }) } });
 });
 after(() => d.stop());
 
@@ -226,4 +227,56 @@ test("a bundle's settlement the desk missed is found on the chain and takes ever
     assert.equal(d.store.tasks.get(t.id)!.state, "failed");
     assert.equal(d.store.agents.get(t.agent_id)!.status, "idle", "every seat is free again");
   }
+});
+
+test("a bundle counts as all its seats against the quote limits and as one hire against the wallet's own, and one that cannot be quoted whole leaves no quote behind", async () => {
+  for (let i = 0; i < 5; i++) await d.addAgent("seat");
+  const client = await d.client(30_000_000n);
+  // Open quotes: one already held, and a bundle of five would make six, over the five allowed.
+  const single = await d.post("/v1/quotes", { product: "seat", client: client.address, brief });
+  assert.equal(single.status, 201);
+  const over = await ask(client.address, 5);
+  const refused = (await over.json()) as { error: string; detail: string };
+  assert.deepEqual([over.status, refused.error], [429, "too_many_open_quotes"]);
+  assert.match(refused.detail, /a bundle of 5 seats would take 6, over the 5 allowed/);
+
+  // A seat that cannot be quoted takes the bundle's other quotes with it.
+  const other = await d.client(10_000_000n);
+  const open = () => d.store.db.prepare("select count(*) as n from quotes where lower(client) = lower(?) and status = 'open'").get(other.address) as { n: number };
+  const add = d.store.quotes.add;
+  let made = 0;
+  d.store.quotes.add = (row) => {
+    if (++made === 2) throw new Error("the disk is full");
+    return add(row);
+  };
+  try {
+    assert.equal((await ask(other.address, 2)).status, 500);
+  } finally {
+    d.store.quotes.add = add;
+  }
+  assert.equal(open().n, 0, "the first seat's quote is not left open");
+
+  // From one address, a bundle spends the quote limit once for each seat: two of twenty use the forty allowed here.
+  const from = "198.51.100.77";
+  const quote = (seats: number) => d.request("/v1/bundles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seats, request: { product: "seat", client: other.address, brief } }) }, from);
+  for (let i = 0; i < 2; i++) assert.equal((await quote(20)).status, 409, "too few seats free, and still counted");
+  const limited = await quote(2);
+  assert.deepEqual([limited.status, ((await limited.json()) as { error: string }).error], [429, "rate_limited"]);
+
+  // Three seats paid by a wallet that may take up two quotes in a short time: the bundle is one.
+  const payer = await d.client(30_000_000n);
+  const b = await bundle(payer, 3);
+  const res = await payBundle(payer, b.bundleId, b.signatures);
+  assert.equal(res.status, 202, await res.clone().text());
+});
+
+test("old bundles that were never paid are pruned with their quotes", async () => {
+  for (let i = 0; i < 2; i++) await d.addAgent("seat");
+  const client = await d.client(10_000_000n);
+  const b = await bundle(client, 2);
+  d.store.db.prepare("update seat_bundles set expires_at = expires_at - 3 * 86400 where id = ?").run(b.bundleId);
+  d.store.db.prepare("update quotes set expires_at = expires_at - 3 * 86400 where id in (select value from json_each((select quotes from seat_bundles where id = ?)))").run(b.bundleId);
+  await d.travel(3_700);
+  await d.desk.tick();
+  assert.equal((await d.request(`/v1/bundles/${b.bundleId}`)).status, 404);
 });

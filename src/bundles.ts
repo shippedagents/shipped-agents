@@ -52,6 +52,8 @@ export function openBundles(db: DatabaseSync, now = () => Math.floor(Date.now() 
       db.prepare("insert into seat_bundles (id, client, quotes, total, expires_at, payment, created_at) values (?, ?, ?, ?, ?, null, ?)").run(row.id, row.client, row.quotes, row.total, row.expires_at, now());
       return get(row.id)!;
     },
+    /** Removes bundles that were never paid and whose quotes ran out more than `age` seconds ago. Returns how many. */
+    prune: (age: number) => Number(db.prepare("delete from seat_bundles where payment is null and expires_at < ?").run(now() - age).changes),
     /** The payment that took the bundle; false when another payment took it first. */
     paid: (id: string, payment: string) => Number(db.prepare("update seat_bundles set payment = ? where id = ? and payment is null").run(payment, id).changes) === 1,
   };

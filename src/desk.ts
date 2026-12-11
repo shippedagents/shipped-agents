@@ -206,10 +206,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** A quote request names its client without proof, so open quotes are counted per client and asking address. */
-  function admitQuote(client: Address, caller: string) {
+  function admitQuote(client: Address, caller: string, count = 1) {
     admit(client);
     const open = store.quotes.openCount(client, caller);
-    if (open >= config.limits.openQuotes) throw new DeskError(429, "too_many_open_quotes", `You hold ${open} open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour.`, 600);
+    if (open + count > config.limits.openQuotes) throw new DeskError(429, "too_many_open_quotes", count > 1 ? `You hold ${open} open quotes for this wallet, and a bundle of ${count} seats would take ${open + count}, over the ${config.limits.openQuotes} allowed. Ask for fewer, accept one, or ask again once some expire: each lasts an hour.` : `You hold ${open} open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour.`, 600);
   }
 
   /** A wallet's own limit: the quotes it takes up, which its signature proves, never quotes asked for in its name. */
@@ -580,9 +580,24 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if ("error" in seat) throw new DeskError(400, "bad_request", seat.error!);
     const { seats } = parsed.data;
     store.quotes.expire();
-    const free = store.agents.idle("seat").filter((r) => !pool.rotating?.(r.agent_id));
+    // The agents with the fewest open quotes on them, as a seat quoted alone gets.
+    const free = store.agents
+      .idle("seat")
+      .filter((r) => !pool.rotating?.(r.agent_id))
+      .map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length }))
+      .sort((a, b) => a.open - b.open)
+      .map((r) => r.row);
     if (seats > free.length) throw new DeskError(409, "not_enough_seats", `This desk has ${free.length} ${free.length === 1 ? "seat" : "seats"} free now, so a bundle takes at most ${free.length}. Nothing was quoted. Ask for fewer, or again later.`, 300);
-    const quotes = free.slice(0, seats).map((row, n) => quote({ ...seat.request, agent: row.agent_id }, caller, { admitted: n > 0 }));
+    // The open-quote limit counts the bundle as all its seats from the start, so it is refused whole or not at all.
+    admitQuote(seat.request.client, caller, seats);
+    const quotes: Quote[] = [];
+    try {
+      for (const row of free.slice(0, seats)) quotes.push(quote({ ...seat.request, agent: row.agent_id }, caller, { admitted: true }));
+    } catch (error) {
+      // A seat that cannot be quoted leaves none of the bundle's quotes open behind it.
+      for (const q of quotes) store.quotes.drop(q.terms.quoteId);
+      throw error;
+    }
     const total = quotes.reduce((sum, q) => sum + BigInt(q.terms.price.amount), 0n);
     const bundle = bundles.add({ id: randomUUID(), client: seat.request.client.toLowerCase(), quotes: JSON.stringify(quotes.map((q) => q.terms.quoteId)), total: total.toString(), expires_at: Math.min(...quotes.map((q) => q.terms.validUntil)) });
     return { bundle, quotes };
@@ -629,10 +644,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const payment = paymentIdOf(parsed.data.authorization);
     store.tx(() => {
       if (!bundles.paid(bundleId, payment)) throw new DeskError(409, "already_paying", "This bundle is already being paid for. Nothing more was charged.");
+      // A bundle is taken up once, as one hire: its seats would otherwise outrun the wallet's own limit before it pays.
+      takeUp(rows[0]!.client);
       for (const [n, row] of rows.entries()) {
         if (!store.quotes.accept(row.id)) throw new DeskError(409, "quote_used", "A seat of this bundle was already taken. Nothing was charged. Ask for a new bundle.");
         if (!store.agents.swap(row.agent_id, "idle", "reserved")) throw new DeskError(409, "seat_taken", `Another client took seat ${row.agent_id} of this bundle first, so none was taken. Nothing was charged. Ask for a new bundle.`);
-        takeUp(row.client);
         store.tasks.add({ id: ids[n]!, product: "seat", quote_id: row.id, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: bundlePartId(payment, n), signature: signatures[n]!, parent: null, brief: null, state: "paying" });
       }
       try {
@@ -1043,7 +1059,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   async function tick() {
     store.quotes.expire();
     if (now() - pruned > 3_600) {
-      const quotes = store.quotes.prune(DAY);
+      const quotes = store.quotes.prune(DAY) + bundles.prune(DAY);
       const buckets = limits.prune();
       pruned = now();
       if (quotes + buckets > 0) log.info("desk: pruned", { quotes, buckets });
