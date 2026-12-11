@@ -10,7 +10,7 @@ import { RPC_URLS } from "@shippedcalls/sdk";
 import { createPublicClient, createTestClient, http } from "viem";
 import { USDG } from "../src/chain.ts";
 import { anvilBin, forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
-import { freePort, tool } from "./anvil.ts";
+import { freeForkPort, freePort, tool } from "./anvil.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sa-anvil-"));
 after(() => rmSync(dir, { recursive: true, force: true }));
@@ -109,7 +109,8 @@ test("desk:scripted, the smoke desk and the rehearsal print that one line, never
   const refusing = await upstream(true);
   t.after(() => refusing.close());
   for (const script of ["scripted-desk.ts", "smoke-desk.ts", "rehearse-fork.ts"]) {
-    const port = await freePort();
+    // FORK_PORT and the ports after it: each script checks the desk's port, the next one, before it starts anything.
+    const port = await freeForkPort();
     const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "..", "ops", script)], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: refusing.url, FORK_PORT: String(port), FORK_RETRY_SECONDS: "0", ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
@@ -127,7 +128,7 @@ test("npm run rehearse:fork and the CI retry run a fork the endpoints refuse onc
   const refusing = await upstream(true);
   t.after(() => refusing.close());
   const run = async (args: string[]) => {
-    const env = { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: refusing.url, FORK_PORT: String(await freePort()), FORK_RETRY_SECONDS: "0", ANVIL_BIN: tool("anvil") };
+    const env = { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: refusing.url, FORK_PORT: String(await freeForkPort()), FORK_RETRY_SECONDS: "0", ANVIL_BIN: tool("anvil") };
     const child = spawn(process.execPath, ["--disable-warning=ExperimentalWarning", ...args], { cwd: join(import.meta.dirname, ".."), env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
@@ -192,7 +193,7 @@ test("killing the process that started the smoke desk, as killing npm does, stop
     assert.ok(i < 100, "the upstream anvil started");
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  const port = await freePort();
+  const port = await freeForkPort();
   const script = join(import.meta.dirname, "..", "ops", "smoke-desk.ts");
   const parent = spawn("/bin/sh", ["-c", `"${process.execPath}" --disable-warning=ExperimentalWarning "${script}" & echo $! ; wait`], { env: { PATH: process.env.PATH, HOME: dir, FORK_RPC_URL: `http://127.0.0.1:${upstreamPort}`, FORK_PORT: String(port), FORK_RETRY_SECONDS: "0", ANVIL_BIN: tool("anvil") }, stdio: ["ignore", "pipe", "ignore"] });
   const pid = Number(await new Promise<string>((resolve) => parent.stdout.once("data", (chunk) => resolve(String(chunk)))));
