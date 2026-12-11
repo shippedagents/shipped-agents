@@ -350,6 +350,7 @@ export async function boot(config: Config, options: BootOptions) {
   const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null };
   const views = options.views(booted);
   const app = createApi({
+    trading: config.trading.on ? trading : null,
     files,
     config,
     chains,

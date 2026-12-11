@@ -33,7 +33,7 @@ export function actionView(a: ActionRow) {
     by: a.source,
     kind: a.kind,
     market: a.market,
-    side: a.buy === null ? null : a.buy ? "buy" : "sell",
+    side: a.buy === null ? null : a.buy ? ("buy" as const) : ("sell" as const),
     size: a.size,
     price: a.price,
     type: a.tif,
@@ -48,7 +48,7 @@ export function actionView(a: ActionRow) {
 }
 
 export function fillView(f: FillRow, link: (hash: `0x${string}`) => string) {
-  return { at: Math.floor(f.time / 1000), market: f.market, side: f.buy ? "buy" : "sell", size: f.size, price: f.price, fee: f.fee, closedPnl: f.closed_pnl, oid: f.oid, ...(f.hash ? { link: link(f.hash as `0x${string}`) } : {}) };
+  return { at: Math.floor(f.time / 1000), market: f.market, side: f.buy ? ("buy" as const) : ("sell" as const), size: f.size, price: f.price, fee: f.fee, closedPnl: f.closed_pnl, oid: f.oid, ...(f.hash ? { link: link(f.hash as `0x${string}`) } : {}) };
 }
 
 /**
@@ -126,9 +126,11 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
     }
   }
 
-  /** Every active seat with a mandate: value marks from each period's first minute, and fills. */
+  let ticked = 0;
+  /** Every active seat with a mandate, once a minute: value marks from each period's first minute, and fills. */
   async function tick() {
-    if (!settings.on) return;
+    if (!settings.on || now() - ticked < 60_000) return;
+    ticked = now();
     for (const h of store.seats.inState("active")) {
       if (!seatOf(h.agent_id)) continue;
       await guard.tick(h.agent_id).catch(() => {});

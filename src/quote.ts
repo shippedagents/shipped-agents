@@ -442,6 +442,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
 
   if (request.product === "seat" && request.trading && !ctx.trading) throw new QuoteError("trading_off", "This desk does not take trading mandates. Ask without trading.");
+  if (ctx.trading && visibilityOf(request) !== "parties") throw new QuoteError("trading_private", "A seat that trades is private to its client: its mandate and record are never public. Ask again with visibility parties, or leave visibility out.");
   const quoteId = randomUUID();
   const bond = (price * BigInt(config.workerBondBps)) / 10_000n;
   const uploads = request.product === "seat" ? request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) : [];
