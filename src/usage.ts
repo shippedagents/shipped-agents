@@ -164,6 +164,10 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
 
   /** What one task paid so far, at cost in USDG units: the dollar stablecoins its agent paid for it, failed ones aside. */
   const paidBy = (task: TaskRow) => meterTask(task).spend;
+  const paidOf = (taskId: string) => {
+    const task = store.tasks.get(taskId);
+    return task ? paidBy(task) : 0n;
+  };
 
   const topups = (holdingId: string) => all<TopupRow>("select * from seat_topups where holding_id = ? order by created_at, id", holdingId);
   const paidIn = (holdingId: string, from: number, to: number) => topups(holdingId).filter((t) => t.state === "paid" && t.paid_at! >= from && t.paid_at! < to);
@@ -341,8 +345,8 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
    * room is left, because other runs hold it, waits for them; one that resumes with the cap reached starts with
    * nothing, to wrap up. The grant bounds what the run may pay and, with what it pays, its model use.
    *
-   * `spend` is what the run may still pay from now, read at each payment: the seat's own spending room and what is left
-   * of its grant, whichever is less.
+   * `spend` is what the run may still pay from now, read at each payment: the seat's own spending room as the run
+   * started less what it has paid since, and what is left of its grant, whichever is less.
    */
   function begin(holding: HoldingRow, period: PeriodRow, taskId: string, { started = false }: { started?: boolean } = {}): SeatStart {
     const at = now();
@@ -350,7 +354,14 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
       const state = caps(holding, period, at);
       if (state.reached) return { refused: `${state.refusal} The message did not run, and nothing was charged for it.` };
     }
-    const own = () => seatSpendRoom(holding, period);
+    // The seat's own room as the run starts, less what the run pays from then on. Read again from the month's meter, it
+    // would miss every payment made once the month has ended, which falls outside the month.
+    const room = seatSpendRoom(holding, period, at);
+    const paidAt = paidOf(taskId);
+    const own = () => {
+      const since = paidOf(taskId) - paidAt;
+      return room > since ? room - since : 0n;
+    };
     if (walletCap(holding.client) === null) return { spend: own, stop: () => null, release: () => {} };
     const together = across(holding.client, at)!;
     const free = together.cap - together.used - heldByOthers(holding.client, holding.agent_id);

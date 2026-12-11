@@ -9,7 +9,7 @@ import type { Agent } from "../src/agents.ts";
 import { queued, USDG } from "../src/chain.ts";
 import { loopDriver, type Driver, type MessagesApi } from "../src/model.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
-import { SESSION_SCOPE } from "../src/runs.ts";
+import { SESSION_NOTE, SESSION_SCOPE } from "../src/runs.ts";
 import { forWorker, messageHash, SESSION_STOPPED } from "../src/seats.ts";
 import { clientSessionMessage, seatMessage } from "../src/signing.ts";
 import { createWorker } from "../src/worker.ts";
@@ -31,8 +31,8 @@ const DESK = "http://desk.test";
 const brief = "Answer our partner inbox and keep notes on every thread.";
 const shop = fresh().address;
 
-async function seat(client: PrivateKeyAccount, agentId: string) {
-  const q = await d.quote({ product: "seat", client: client.address, brief, agent: agentId, caps: { allSeats: "4" } });
+async function seat(client: PrivateKeyAccount, agentId: string, caps: Record<string, string> = { allSeats: "4" }) {
+  const q = await d.quote({ product: "seat", client: client.address, brief, agent: agentId, caps });
   const res = await d.payer(client)(`${DESK}/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(client, q) }) });
   const body = (await res.json()) as { task: { id: string } };
   assert.equal(res.status, 202, JSON.stringify(body));
@@ -92,26 +92,37 @@ function scripted(scripts: Record<string, Step[]>, failAt: Record<string, number
   };
   return loopDriver(api, { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 });
 }
+const accounts = new Map<string, PrivateKeyAccount>();
+/** A seat agent whose account this file holds, with gas and 5 USDG to pay with. */
+async function payingAgent() {
+  const account = queued(fresh());
+  const id = await d.addAgent("seat", account);
+  accounts.set(id, account);
+  await d.mint(account.address, 5_000_000n);
+  return id;
+}
+const agentOf = (id: string) => ({ id: BigInt(id), row: d.store.agents.get(id)!, account: accounts.get(id)!, shipped: { jobs: {} } }) as unknown as Agent;
+// USDG counts as dollars on this test chain as it does on Robinhood Chain, so seat purchases count against allowances.
+const policy = () => policyOf(d.config.caps, [], { bond: bondRule(d.config), dollars: [`31337:${USDG}`] });
+/** The desk's worker for this file's agents, each seat message through the desk's one gate. */
+const workerWith = (driver: Driver) => createWorker({ config: d.config, chains: d.chains, store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [...accounts.keys()].map(agentOf) }, books: d.books, policy: policy(), enclave: d.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: (task, started) => forWorker(d.seats.gate(task, started)) });
+const charge = (units: bigint) => units + (units * BigInt(d.config.seats.markupBps) + 9_999n) / 10_000n;
+
 const pay = (amount: string) => ({ tool: "pay_transfer", input: { to: shop, amount, asset: "USDG", purpose: "Market data for the message" } });
 const deliver = { tool: "deliver", input: { summary: "The message is answered.", body: "# Answer\n\nWhat the message asked for.", stuck: [] } };
 
 test("one gate holds a seat message's run to the least of its seat's room, its share across the wallet's seats and its session's ceiling, from now, through a retry, two seats at once and an end while it launches, and a session's message steers its own run only", async () => {
   const client = await d.client(20_000_000n);
-  const accounts = new Map<string, PrivateKeyAccount>();
-  const [a, b] = [queued(fresh()), queued(fresh())];
-  const idA = await d.addAgent("seat", a);
-  const idB = await d.addAgent("seat", b);
-  accounts.set(idA, a).set(idB, b);
-  for (const account of [a, b]) await d.mint(account.address, 5_000_000n);
+  const idA = await payingAgent();
+  const idB = await payingAgent();
   await seat(client, idA);
   await seat(client, idB);
-  const agentOf = (id: string) => ({ id: BigInt(id), row: d.store.agents.get(id)!, account: accounts.get(id)!, shipped: { jobs: {} } }) as unknown as Agent;
   const results = new Map<string, string[]>();
   const scripts: Record<string, Step[]> = {
     "Buy last week's closes for TSLA.": [pay("0.6"), pay("0.6"), deliver],
     "Buy the TSLA tape.": [pay("1"), deliver],
     "Buy the AAPL tape.": [pay("1.2"), deliver],
-    "Count the partner threads.": [deliver],
+    "Count the partner threads.": [{ tool: "notes_write", input: { name: "threads", text: "12 partner threads." } }, deliver],
     "Then list their senders.": [deliver],
   };
   const prompts = new Map<string, string>();
@@ -125,9 +136,7 @@ test("one gate holds a seat message's run to the least of its seat's room, its s
       return loop.run(run);
     },
   };
-  // USDG counts as dollars on this test chain as it does on Robinhood Chain, so seat purchases count against allowances.
-  const policy = policyOf(d.config.caps, [], { bond: bondRule(d.config), dollars: [`31337:${USDG}`] });
-  const worker = () => createWorker({ config: d.config, chains: d.chains, store: d.store, pool: { get: (id) => agentOf(String(id)), all: () => [agentOf(idA), agentOf(idB)] }, books: d.books, policy, enclave: d.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: (task, started) => forWorker(d.seats.gate(task, started)) });
+  const worker = () => workerWith(driver);
 
   // A session that lets its messages pay 1 USDG in all. Its message pays 0.6, the model fails, and the run resumes:
   // from now only 0.4 is left, so the same 0.6 again is refused in the session's words.
@@ -153,7 +162,6 @@ test("one gate holds a seat message's run to the least of its seat's room, its s
   assert.deepEqual([paid(idA, tape), paid(idB, aapl)], [[1_000_000n], []], "the second seat's share has no room for 1.2 USDG");
   assert.match(results.get("Buy the AAPL tape.")!.at(-1)!, /over_seat_allowance|left of its spending allowance/);
   const together = d.usage.caps(h, d.holdings.covering(h, now())!).allSeats!;
-  const charge = (units: bigint) => units + (units * BigInt(d.config.seats.markupBps) + 9_999n) / 10_000n;
   assert.ok(together.cap - together.used >= charge(1_200_000n), `the cap across the seats still had room for it: ${together.used} of ${together.cap} used`);
   assert.match(prompts.get("Buy the TSLA tape.")!, /Through a session the client opened, not signed by the client, for that run only:\nBuy last week's closes for TSLA\./, "a later run remembers the session's message as one, not as the client's own words");
 
@@ -167,4 +175,25 @@ test("one gate holds a seat message's run to the least of its seat's room, its s
   assert.deepEqual(endedInLaunch, { ended: true, stopped: 1 }, "the launched message is not counted as stopped; the queued one is");
   assert.equal(d.store.tasks.get(count)!.state, "delivered", "a launched message runs to its end");
   assert.deepEqual([d.store.tasks.get(senders)!.state, d.store.tasks.get(senders)!.error], ["failed", SESSION_STOPPED]);
+  assert.equal(d.notes(idB).read("threads"), `${SESSION_NOTE}\n\n12 partner threads.`, "a note the session's message wrote says where it came from");
+});
+
+test("a run that goes on past its seat's month pays from the room it started with, less what it has paid since", async () => {
+  const client = await d.client(10_000_000n);
+  const id = await payingAgent();
+  await seat(client, id, { spend: "2" });
+  const ends = d.store.seats.live(id)!.ends_at;
+  const text = "Buy each close as it comes in.";
+  const results = new Map<string, string[]>();
+  const loop = scripted({ [text]: [pay("0.4"), pay("0.4"), pay("0.4"), pay("0.4"), pay("0.4"), pay("0.4"), deliver] }, {}, results, new Map());
+  // The message starts two minutes before the month ends, and its run makes every purchase after it has ended.
+  await d.travel(ends - now() - 120);
+  const message = await signed(client, id, text);
+  await workerWith({ run: async (run) => (await d.travel(180), loop.run(run)) }).tick();
+  const spent = paid(id, message);
+  assert.equal(d.store.tasks.get(message)!.state, "delivered");
+  const total = spent.reduce((sum, p) => sum + p, 0n);
+  assert.ok(charge(total) <= 2_000_000n, `the month's spending cap of 2 USDG holds past its end: ${spent.length} purchases, ${total} paid`);
+  assert.ok(spent.length < 6 && spent.length >= 4, `the purchases past the room were refused, the ones within it made: ${spent.length}`);
+  assert.match(results.get(text)!.at(-1)!, /left of its spending allowance this month/);
 });

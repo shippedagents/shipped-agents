@@ -274,7 +274,8 @@ messages without a signature each. A seat that passes to another client drops ou
   the notebook directly, or delete anything; those keep their own signatures. A message it sends adds no mail contact.
 - **How far a message goes.** A message sent on a session steers its own run only. The seat remembers it as sent on a
   session (`source: "session"` in its messages), and later runs, mail included, never take it as a standing
-  instruction or as leave to pay or mail beyond that run. Instructions meant to last go in a signed message.
+  instruction or as leave to pay or mail beyond that run; a note its agent writes while answering it opens with a line
+  saying so. Instructions meant to last go in a signed message.
 - **How much it can queue.** At most 5 of its messages wait to start on one seat; a sixth is refused with 429
   `too_many_queued`. When the session ends or runs its hours, its messages that have not started never run and fail
   with that reason, at no charge. A message whose run has started finishes, within what it may pay.

@@ -15,13 +15,13 @@ import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { modelSettings, type Driver, type MessagesApi, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
-import { notebook } from "./notes.ts";
+import { labelled, notebook } from "./notes.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
 import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import { format, ruleFor, type Allowance, type Policy } from "./policy.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
-import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_SCOPE, type Exchange, type Holding, type RunState } from "./runs.ts";
+import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type Exchange, type Holding, type RunState } from "./runs.ts";
 import { sessionOf } from "./sessions.ts";
 import { assetOf, chainName, chainRegistry } from "./chains.ts";
 import { checksReserve, deliverBy, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
@@ -1104,7 +1104,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         skills: set.active,
         // A run's docs are the client's own site; no other product names one.
         ownHosts: terms.product === "run" && terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
-        notes: notebook(config.dataDir, seat ? `seat-${seat}` : `task-${task.id}`, enclave.sealer),
+        // A note written while answering a session's message says so, as the seat's memory does of the message.
+        notes: sourceOf(task) === "session" ? labelled(notebook(config.dataDir, `seat-${seat}`, enclave.sealer), SESSION_NOTE) : notebook(config.dataDir, seat ? `seat-${seat}` : `task-${task.id}`, enclave.sealer),
         jobs: agent.shipped.jobs,
         store,
         seat,

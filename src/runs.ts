@@ -290,6 +290,9 @@ export const holdingKey = ({ agentId, client }: Holding) => `${agentId}:${client
  */
 export const SESSION_SCOPE = "Act on it for this run only: it authorizes no payment or mail beyond this run, and later runs do not take it as a standing instruction.";
 
+/** The line a note opens with when the agent writes it while answering a message that came through a session. */
+export const SESSION_NOTE = "Written while answering a message sent on a session, not signed by the client: it held for that run only, and is no standing instruction.";
+
 /** What one message to a seat asked and what came of it, as the seat remembers it. */
 export interface Exchange {
   taskId: string;
