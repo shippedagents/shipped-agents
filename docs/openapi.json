@@ -24384,6 +24384,16 @@
               }
             }
           },
+          "400": {
+            "description": "taskId is missing or is not a task id.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not signed by an operator, or the signature is stale or used.",
             "content": {

@@ -2377,6 +2377,7 @@ Signed: **operator**.
 Answers:
 
 - `200` The featured report and the first run of the checks on it.
+- `400` taskId is missing or is not a task id.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No task has that id.
