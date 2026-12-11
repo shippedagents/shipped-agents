@@ -5,7 +5,7 @@ import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePayment
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { DraftInput } from "./briefs.ts";
-import type { DeliveryDocument } from "./delivery.ts";
+import { DELIVERY_V1, DELIVERY_V2, type DeliveryDocument } from "./delivery.ts";
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
 import type { SkillState } from "./skills/staged.ts";
@@ -956,15 +956,24 @@ export function createClient(options: ClientOptions = {}) {
     const task = await getTask(taskId);
     if (!task.delivery) throw new ShippedError("no_step_one", task.report ? `Task ${taskId}'s report is delivered whole, with no step one. Read it with report.` : `Task ${taskId} has no step one yet: ${describeState(task)} Follow it until it is delivered.`);
     const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
-    const raw = (await api.send("GET", `/v1/tasks/${taskId}/delivery`, { headers: proof })).text;
+    const read = (signed?: Record<string, string>) => api.send("GET", `/v1/tasks/${taskId}/delivery`, { headers: signed });
+    // A v2 step one shows the agent's headings and stuck points, so the desk serves it to the parties alone while the
+    // report is sealed, even for a public job.
+    const raw = (
+      await read(proof).catch(async (error: unknown) => {
+        if (proof || !(error instanceof DeskRefusal && error.code === "signature_required") || !options.wallet) throw error;
+        return read(await readHeaders(taskId));
+      })
+    ).text;
     let doc: DeliveryDocument;
     try {
       doc = JSON.parse(raw) as DeliveryDocument;
     } catch {
       return { verdict: verdictOf([{ name: "step_one", ok: false, detail: "Step one is not JSON." }], [], []), delivery: null, raw, task };
     }
-    const wrong = [doc.format !== "shipped-agents/delivery/v1" && "format", doc.taskId !== task.id && "task", doc.agentId !== task.agentId && "agent", doc.client.toLowerCase() !== task.client.toLowerCase() && "client", doc.jobId !== task.jobId && "job"].filter(Boolean);
-    const own = { name: "step_one", ok: wrong.length === 0, detail: wrong.length ? `Step one is not this task's: it names another ${wrong.join(", ")}.` : `Step one is task ${task.id}'s, for client ${task.client} and agent ${task.agentId}.` };
+    const wrong = [doc.taskId !== task.id && "task", doc.agentId !== task.agentId && "agent", doc.client.toLowerCase() !== task.client.toLowerCase() && "client", doc.jobId !== task.jobId && "job"].filter(Boolean);
+    const misformat = await formatProblem(doc);
+    const own = { name: "step_one", ok: wrong.length === 0 && misformat === null, detail: wrong.length ? `Step one is not this task's: it names another ${wrong.join(", ")}.` : (misformat ?? `Step one is task ${task.id}'s, for client ${task.client} and agent ${task.agentId}.`) };
     const f = await facts();
     let onChain: Awaited<ReturnType<typeof chainChecks>> = { checks: [], notChecked: [{ name: "chain", detail: `No RPC for chain ${chainId}, so the job's evidence and the payments were not read from the chain. Pass rpc.` }], warnings: [] };
     try {
@@ -980,6 +989,24 @@ export function createClient(options: ClientOptions = {}) {
     const attestation = { name: "attestation", ok: covers, detail: covers ? "The attestation step one carries covers the deliverable and the work log it names." : "The attestation step one carries covers another deliverable or work log." };
     const enclave = await runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks({ attestation: doc.report.attestation } as Report, { evidence, verifyQuote: options.verifyQuote, allowUnattested }));
     return { verdict: verdictOf([own, attestation, ...onChain.checks, ...enclave.checks], [...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
+  }
+
+  /**
+   * Why step one is not in the format its job's terms name, or null when it is. A job quoted before v2 names none and
+   * takes v1; a v2 job's step one in v1 would hide the outline and the stuck points the client signed for. When the
+   * terms cannot be read, step one is held to a format this client knows.
+   */
+  async function formatProblem(doc: DeliveryDocument): Promise<string | null> {
+    if (doc.format !== DELIVERY_V1 && doc.format !== DELIVERY_V2) return `Step one is in a format this client does not know (${String(doc.format)}).`;
+    let named: string;
+    try {
+      named = (await termsOf(doc.termsHash)).stepOne ?? DELIVERY_V1;
+    } catch (error) {
+      if (error instanceof CheckFailed) return error.message;
+      if (error instanceof ShippedError) return null;
+      throw error;
+    }
+    return doc.format === named ? null : `Step one is in ${doc.format}, and the job's terms name ${named}.`;
   }
 
   async function runtimeEvidence(agentId: string, f: Facts) {
@@ -1050,7 +1077,9 @@ export function createClient(options: ClientOptions = {}) {
     const c = d.counts;
     const when = `delivered ${formatTime(d.delivered.at)}${d.outcome.onTime === false ? ", after the deadline" : d.outcome.onTime ? ", by the deadline" : ""}`;
     const paid = d.outcome.paidCalls ? ` ${d.outcome.paidCalls.succeeded} of ${plural(d.outcome.paidCalls.paid, "paid call")} answered with a success.` : "";
-    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}`;
+    const words = d.outline?.reduce((sum, s) => sum + s.words, 0) ?? 0;
+    const outline = d.outline ? ` The report's outline holds ${plural(d.outline.length, "section")} and ${plural(words, "word")}.` : "";
+    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}${outline}`;
   }
 
   /** USDG, in base units, that Shipped's job registry holds for this wallet: refunds and other payouts of settled jobs. */

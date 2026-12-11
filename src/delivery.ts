@@ -1,6 +1,7 @@
 import { concat, keccak256, stringToBytes, stringToHex, type Hash, type Hex } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import type { CheckResult, Line } from "./lines.ts";
+import { parse, plainText, type Block, type Inline } from "./markdown.ts";
 
 /**
  * Step one of a two-step delivery: what a job's reviewer reads before ruling, and what its hash on the job binds.
@@ -17,8 +18,19 @@ import type { CheckResult, Line } from "./lines.ts";
  * agent's record), the delivery time (the envelope), and each payment's label, product, payee, amount, asset and
  * transaction (the agent's public ledger and the chain). Where the requests went is a count of origins and of endpoints
  * only: on a brief that asks which vendors or sources there are, the sites the agent visited are the answer.
+ *
+ * v2, for jobs whose terms name it (`stepOne`), adds two things the agent wrote, so the reviewer sees the shape of the
+ * work before ruling: the body's outline (each heading, cut to eight words, with its section's size) and the stuck
+ * points in full. The body itself, the summary, the requests and the answers stay sealed.
  */
-export const DELIVERY_FORMAT = "shipped-agents/delivery/v1";
+export const DELIVERY_V1 = "shipped-agents/delivery/v1";
+export const DELIVERY_V2 = "shipped-agents/delivery/v2";
+export type DeliveryFormat = typeof DELIVERY_V1 | typeof DELIVERY_V2;
+
+/** The most words of a heading step one shows; a longer one is cut to these, never left out. */
+export const HEADING_WORDS = 8;
+/** The most characters, so eight words joined by dashes cannot carry a sentence. */
+export const HEADING_CHARS = 80;
 
 /** A request the agent made and what came back: its lines in the transcript. */
 type RequestLines = Line[];
@@ -35,6 +47,7 @@ interface ReportLike {
     jobId: string | null;
     termsHash: string;
     summary: string;
+    body: string;
     stuck: string[];
     payments: Payment[];
     ledgerHead: Hash;
@@ -55,7 +68,7 @@ export const SECTIONS = ["requests", "payments", "stuck", "endpoints"] as const;
 export type Section = (typeof SECTIONS)[number];
 
 export interface DeliveryDocument {
-  format: typeof DELIVERY_FORMAT;
+  format: DeliveryFormat;
   taskId: string;
   product: string;
   agentId: string;
@@ -78,6 +91,26 @@ export interface DeliveryDocument {
   report: { hash: Hash; deliverableHash: Hash; transcriptHead: Hash; ledgerHead: Hash; attestation: ReportLike["attestation"] };
   /** A workroom hire's: counts and salted hashes that show what was run and checked without what it found. */
   workroom?: WorkroomStep;
+  /** v2: the body's sections in order, as `outlineOf` reads them. */
+  outline?: OutlineSection[];
+  /** v2: every place the agent got stuck, in its own words, as the report lists them. */
+  stuck?: string[];
+}
+
+/**
+ * One section of the body: a heading and what follows it up to the next heading of any level. The text before the
+ * first heading, when there is any, is a section of level 0 with no heading. `words` counts the section's text outside
+ * code blocks, its tables' cells included and its heading not; `links` counts the links the web app would render.
+ */
+export interface OutlineSection {
+  level: number;
+  heading: string | null;
+  /** The heading ran past `HEADING_WORDS` words or `HEADING_CHARS` characters, and `heading` is its start. */
+  cut: boolean;
+  words: number;
+  tables: number;
+  links: number;
+  code: number;
 }
 
 /**
@@ -219,13 +252,60 @@ export function workroomStepOf(report: ReportLike): WorkroomStep {
   };
 }
 
-/** Step one for a stored report, `served` exactly as its parties will read it, and the deadline the terms name. */
-export function deliveryOf(served: string, deadline: number | null): DeliveryDocument {
+const wordCount = (text: string) => text.split(/\s+/).filter(Boolean).length;
+const linksIn = (nodes: Inline[]): number => nodes.reduce((n, node) => n + (node.type === "link" ? 1 : node.type === "strong" || node.type === "em" || node.type === "del" ? linksIn(node.children) : 0), 0);
+
+function tally(blocks: Block[], into: OutlineSection) {
+  const text = (nodes: Inline[]) => {
+    into.words += wordCount(plainText(nodes));
+    into.links += linksIn(nodes);
+  };
+  for (const b of blocks) {
+    if (b.type === "heading" || b.type === "paragraph") text(b.children);
+    else if (b.type === "code") into.code++;
+    else if (b.type === "list") for (const item of b.items) tally(item, into);
+    else if (b.type === "quote") tally(b.children, into);
+    else if (b.type === "table") {
+      into.tables++;
+      for (const cell of [...b.head, ...b.rows.flat()]) text(cell);
+    }
+  }
+}
+
+/** A heading as step one shows it: its words, cut to `HEADING_WORDS` and then to `HEADING_CHARS`. */
+function headingOf(nodes: Inline[]): { heading: string; cut: boolean } {
+  const words = plainText(nodes).split(/\s+/).filter(Boolean);
+  const kept = Array.from(words.slice(0, HEADING_WORDS).join(" "));
+  return { heading: kept.slice(0, HEADING_CHARS).join("").trimEnd(), cut: words.length > HEADING_WORDS || kept.length > HEADING_CHARS };
+}
+
+/** The body's outline: its sections in order, read with the parser the web app renders the body with. */
+export function outlineOf(body: string): OutlineSection[] {
+  const sections: OutlineSection[] = [];
+  const filled = (s: OutlineSection) => s.level > 0 || s.words + s.tables + s.links + s.code > 0;
+  let current: OutlineSection = { level: 0, heading: null, cut: false, words: 0, tables: 0, links: 0, code: 0 };
+  for (const block of parse(body)) {
+    if (block.type !== "heading") {
+      tally([block], current);
+      continue;
+    }
+    if (filled(current)) sections.push(current);
+    current = { level: block.level, ...headingOf(block.children), words: 0, tables: 0, links: linksIn(block.children), code: 0 };
+  }
+  if (filled(current)) sections.push(current);
+  return sections;
+}
+
+/**
+ * Step one for a stored report, `served` exactly as its parties will read it, the deadline the terms name, and the
+ * format they name.
+ */
+export function deliveryOf(served: string, deadline: number | null, format: DeliveryFormat = DELIVERY_V1): DeliveryDocument {
   const report = JSON.parse(served) as ReportLike;
   const d = report.deliverable;
   const sections = sectionsOf(report);
   return {
-    format: DELIVERY_FORMAT,
+    format,
     taskId: d.taskId,
     product: d.product,
     agentId: d.agentId,
@@ -241,13 +321,14 @@ export function deliveryOf(served: string, deadline: number | null): DeliveryDoc
     payments: d.payments.map((p) => ({ mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, tx: p.tx, status: p.status })),
     report: { hash: hashOf(served), deliverableHash: report.deliverableHash, transcriptHead: report.transcript.at(-1)!.hash, ledgerHead: d.ledgerHead, attestation: report.attestation },
     ...(d.workroom !== undefined ? { workroom: workroomStepOf(report) } : {}),
+    ...(format === DELIVERY_V2 ? { outline: outlineOf(d.body ?? ""), stuck: d.stuck } : {}),
   };
 }
 
 /**
  * Every way a released report differs from the step one its job's evidence binds: its hash, the hashes its attestation
- * covers, the outcome, the delivery time, each section's salted hash and count, the count of origins, and each payment.
- * An empty list means every count step one showed checks against the report.
+ * covers, the outcome, the delivery time, each section's salted hash and count, the count of origins, each payment, and
+ * in v2 the outline and every stuck point. An empty list means everything step one showed checks against the report.
  */
 export function checkDelivery(delivery: string, served: string): string[] {
   const problems: string[] = [];
@@ -259,8 +340,8 @@ export function checkDelivery(delivery: string, served: string): string[] {
   } catch {
     return ["Step one or the report is not JSON."];
   }
-  if (doc.format !== DELIVERY_FORMAT) return [`Step one is in a format this check does not know (${String(doc.format)}).`];
-  const mine = deliveryOf(served, doc.delivered?.deadline ?? null);
+  if (doc.format !== DELIVERY_V1 && doc.format !== DELIVERY_V2) return [`Step one is in a format this check does not know (${String(doc.format)}).`];
+  const mine = deliveryOf(served, doc.delivered?.deadline ?? null, doc.format);
   if (doc.report?.hash !== mine.report.hash) problems.push("The report does not hash to the report hash step one holds.");
   for (const k of ["deliverableHash", "transcriptHead", "ledgerHead"] as const) if (doc.report?.[k] !== mine.report[k]) problems.push(`The report's ${k} differs from step one's.`);
   if (canonical(doc.report?.attestation ?? null) !== canonical(mine.report.attestation)) problems.push("The report's attestation differs from step one's.");
@@ -274,5 +355,7 @@ export function checkDelivery(delivery: string, served: string): string[] {
   if (canonical(doc.payments ?? null) !== canonical(mine.payments)) problems.push("The report's payments are not the ones step one lists.");
   for (const k of ["taskId", "agentId", "client", "engagementId", "jobId", "termsHash"] as const) if (doc[k] !== mine[k]) problems.push(`The report's ${k} is not step one's.`);
   if (canonical(doc.workroom ?? null) !== canonical(mine.workroom ?? null)) problems.push("The report's record of its workroom, files and checks does not give what step one shows of them.");
+  if (canonical(doc.outline ?? null) !== canonical(mine.outline ?? null)) problems.push("The report's body does not have the outline step one shows.");
+  if (canonical(doc.stuck ?? null) !== canonical(mine.stuck ?? null)) problems.push("The report's stuck points are not the ones step one shows.");
   return problems;
 }
