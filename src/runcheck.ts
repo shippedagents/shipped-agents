@@ -5,7 +5,7 @@ import { parseUnits } from "viem";
 import { exchangesOf, termsOf, type Exchange } from "./exchanges.ts";
 import { pageText } from "./pagetext.ts";
 import type { Line, Step } from "./lines.ts";
-import { runsOwn, whyOf, type RunDelivery } from "./runpart.ts";
+import { markedAsGuess, runsOwn, whyOf, type RunDelivery } from "./runpart.ts";
 import { requestEntries, type Finding } from "./runreport.ts";
 
 type Lines = readonly (Step | Line)[];
@@ -539,10 +539,12 @@ export function holdToRecord(delivery: { summary: string; run: RunDelivery }, li
     const hedge = titleHedge ?? textHedge;
     // A guess is marked once, in its title or in a sentence of its text: a title may state as fact what the record
     // shows while its text marks the inference drawn from it. Whether a title states the guess itself is the reading's.
+    // The finding's own words are the mark, whatever its guess field says.
     const titleMarked = titleHedge !== null || TITLE_GUESS.test(ownWords(f.title));
+    const guess = f.guess || markedAsGuess(f);
     const once = 'Mark it as a guess once, by opening its title with "Guess:" or in one sentence of its text';
-    if (!f.guess && hedge) add1("G1", `Finding ${k} hedges ("${hedge}") and is not marked as a guess. ${once}, or leave it out.`, `It hedges ("${hedge}") and was not marked as a guess.`);
-    else if (f.guess && !textHedge && !titleMarked) add1("G2", `Finding ${k} is marked as a guess and reads as fact. ${once}, or leave it out.`, "It was marked as a guess and reads as fact.");
+    if (!guess && hedge) add1("G1", `Finding ${k} hedges ("${hedge}") and is not marked as a guess. ${once}, and set its guess field to true; or leave it out.`, `It hedges ("${hedge}") and was not marked as a guess.`);
+    else if (guess && !textHedge && !titleMarked) add1("G2", `Finding ${k} is marked as a guess and reads as fact. ${once}, or leave it out.`, "It was marked as a guess and reads as fact.");
 
     // U1 to U4: what is the run's, not the product's; never a phrase the requests it cites hold. Each leaves out only
     // the sentence it is in.
