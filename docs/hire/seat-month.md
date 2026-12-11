@@ -86,10 +86,15 @@ nothing to pay: `POST /v1/seats/{agentId}/caps` with any of `model`, `spend` and
   nothing changes, the other caps in the request included. A top-up raises a cap; so do the terms of a renewal or a new
   seat.
 - `model` and `spend` replace the seat's caps before top-ups for the rest of the month it is in. New messages,
-  scheduled runs and mail are held to them at once, and so are the purchases of a run under way. The seat's next
-  month runs under the caps its renewal's terms carry, which are the ones you signed, not the ones you lowered.
+  scheduled runs and mail are held to them at once. A run under way is held too: its purchases to the lower spending
+  cap at its next payment, and it is asked to deliver at its next turn once the lower model cap is reached. The seat's
+  next month runs under the caps its renewal's terms carry, which are the ones you signed, not the ones you lowered.
 - `allSeats` replaces your wallet's cap across its seats, or sets one if you had none, until you sign another in the
-  terms of a seat or a renewal.
+  terms of a seat or a renewal. Runs under way on any of your seats are held to the room left under it at once. A
+  cap across seats signed in a quote issued before you lowered it does not raise it again when that quote is paid: the
+  lower of the two holds. One signed in a quote issued afterwards takes its place.
+- Lowerings sent at the same moment are each checked again as they are written, so the lowest of them is the one in
+  force, whatever order they arrive in.
 
 The answer is the seat as it stands, with `caps` as they are now.
 

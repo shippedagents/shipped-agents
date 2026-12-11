@@ -1023,6 +1023,62 @@ test("a client lowers caps mid-month with its signature: only lower, held at onc
   assert.equal(d.usage.walletCap(client.address), 8_000_000n, "a cap across seats the wallet signs later takes its place");
 });
 
+test("lowered caps hold whatever order they come in, and hold runs already under way: the lowest lowering is in force, the share across seats shrinks to the wallet's room, and a lowering beats a quote issued before it", async () => {
+  const client = await d.client(20_000_000n);
+  const a = await buy(client, { caps: { model: "1.5", allSeats: "8" } });
+  const b = await buy(client);
+  const month = () => d.holdings.covering(a.holding(), now())!;
+
+  // Two lowerings checked side by side: whichever is written second is checked again as it is written.
+  const five = d.usage.lowerCaps(a.holding(), month(), { model: 1_200_000n });
+  const eight = d.usage.lowerCaps(a.holding(), month(), { model: 1_400_000n });
+  five();
+  assert.throws(() => eight(), (e: unknown) => (e as { code?: string }).code === "not_lower", "the higher one, checked before the lower was written, is refused when written");
+  assert.equal(d.usage.monthCaps(month()).model, 1_200_000n);
+  const sent = await Promise.all([1_100_000n, 1_150_000n].map(async (v) => (await d.post(`/v1/seats/${a.agentId}/caps`, { model: v.toString(), ...(await act(client, a.agentId, lowerCapsHash({ model: v.toString() }))) })).status));
+  assert.ok(sent.includes(200), String(sent));
+  assert.equal(d.usage.monthCaps(month()).model, 1_100_000n, "sent together over HTTP, the lower one is in force");
+
+  // A run under way on seat A holds a share of the cap across the wallet's seats; lowering that cap from seat B holds it.
+  const message = sentSchema.parse(await (await send(client, a.agentId, "Buy the closes as they come.")).json());
+  const gate = d.usage.begin(a.holding(), month(), message.taskId);
+  assert.ok("spend" in gate);
+  assert.equal(gate.spend(), 2_000_000n, "its own spending room binds before the cap across seats is lowered");
+  const lowered = await d.post(`/v1/seats/${b.agentId}/caps`, { allSeats: "1000000", ...(await act(client, b.agentId, lowerCapsHash({ allSeats: "1000000" }))) });
+  assert.equal(lowered.status, 200);
+  assert.equal(gate.spend(), 1_000_000n, "the run may pay no more than the wallet's room now");
+  spendModel(a.agentId, message.taskId, 1);
+  assert.match(gate.stop() ?? "", /^This message used the room its seat had across your seats\./, "and is told to stop once that is used");
+  gate.release();
+
+  // A lowering beats a cap across seats signed in a quote issued before it, and the lower of the two holds.
+  await d.addAgent("seat");
+  const before = await d.quote({ product: "seat", client: client.address, brief, caps: { allSeats: "9" } });
+  d.usage.lowerCaps(a.holding(), month(), { allSeats: 500_000n })();
+  const res = await pay(client, `/v1/quotes/${before.quoteId}/pay`, { signature: await d.sign(client, before) });
+  assert.equal(res.status, 202);
+  await until(() => d.store.tasks.forQuote(before.quoteId)?.state === "working", "the seat to start");
+  assert.equal(d.usage.walletCap(client.address), 500_000n, "a quote issued before the lowering does not raise it");
+  // A lowering in the same second as a quote's issue counts as made after it, so the next quote comes a second later.
+  await d.travel(2);
+  const after = await buy(client, { caps: { allSeats: "9" } });
+  assert.ok(after);
+  assert.equal(d.usage.walletCap(client.address), 9_000_000n, "a cap signed in a quote issued after it does");
+});
+
+test("a seat's model cap lowered while a run goes on stops the run at its next turn", async () => {
+  const { client, agentId, holding } = await buy(undefined, { caps: { model: "1.5" } });
+  const month = d.holdings.covering(holding(), now())!;
+  const message = sentSchema.parse(await (await send(client, agentId, "Draft replies to the newest partner threads.")).json());
+  const gate = d.usage.begin(holding(), month, message.taskId);
+  assert.ok("spend" in gate);
+  spendModel(agentId, message.taskId, 1);
+  assert.equal(gate.stop(), null);
+  d.usage.lowerCaps(holding(), month, { model: 1_000_000n })();
+  assert.equal(gate.stop(), "This seat reached its model usage allowance for the month: 1 USDG of 1 USDG. Deliver what you have now; the client can top up or send the rest next month.");
+  gate.release();
+});
+
 async function renewWith(client: PrivateKeyAccount, agentId: string, extra: Record<string, unknown>) {
   const asked = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId, ...extra }, await signSeatRead(client, agentId, d.config.publicUrl));
   const q = (await asked.json()) as Record<string, unknown> & { quoteId: string; typedData: { message: Record<string, string> } };
