@@ -49,7 +49,7 @@ async function start() {
     ...(env.SHIPPED_AGENTS_CHAIN_ID ? { chainId: Number(env.SHIPPED_AGENTS_CHAIN_ID) } : {}),
     ...(registry ? { registry } : {}),
     ...(till ? { till } : {}),
-    ...nodeChecks({ rpc, pccsUrl: env.SA_PCCS_URL }),
+    ...nodeChecks({ rpc, pccsUrl: env.SA_PCCS_URL, baseRpc: env.SHIPPED_AGENTS_BASE_RPC }),
   });
 
   // How the desk runs, read once at start for the instructions; a desk that does not answer in time is left unnamed.

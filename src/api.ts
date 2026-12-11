@@ -673,6 +673,14 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     // Served byte for byte as stored: the registry holds the keccak256 of exactly these bytes.
     return c.body(row.evidence, 200, { "content-type": "application/json; charset=utf-8" });
   });
+  // Every runtime the agent recorded on the Engagement Registry, each with the transaction that recorded it: a report is
+  // checked against the runtime that made it, which a release replaces as the agent's current one.
+  app.get("/agents/:id/runtimes.json", (c) => {
+    const id = c.req.param("id");
+    if (!store.agents.get(id)) return c.json({ error: "not_found", detail: "No agent has that id." }, 404);
+    const runtimes = store.agents.runtimes(id).map((r) => ({ evidenceHash: r.evidence_hash, measurement: r.measurement, tx: r.tx, block: r.block, evidence: r.evidence }));
+    return c.json({ agentId: id, runtimes }, 200, { "cache-control": "no-cache" });
+  });
   app.get("/agents/:id/registration.json", (c) => {
     const file = views.registration(c.req.param("id"));
     return file ? c.json(file) : c.json({ error: "not_found", detail: "No agent has that id." }, 404);

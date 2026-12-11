@@ -7,6 +7,7 @@ import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
 import { readRegistry } from "../registry.ts";
 import type { checkRun } from "../runreport.ts";
 import type { TaskView } from "../shapes.ts";
+import { measuredRuntime, type Approval, type ApprovalReader, type EventEntry, type MeasuredRuntime } from "./runtime.ts";
 
 /**
  * The check of a run's report: `checkRun` in src/runreport.ts, which re-renders the desk's parts by the renderer version
@@ -335,19 +336,47 @@ async function paymentProblem(reads: PublicClient, p: Payment, agentWallet: stri
   return `${hash} holds no transfer of ${p.amount} from ${from} to ${p.to}`;
 }
 
+/** A runtime the agent recorded on the Engagement Registry before its current one, as the desk serves it. */
+export interface EarlierRuntime {
+  /** The runtime evidence exactly as served. */
+  served: string;
+  /** The transaction that recorded it. */
+  tx: Hash;
+}
+
 export interface EnclaveContext {
   /** The agent's runtime evidence as served, and the hash the registry holds for it, when they could be read. */
   evidence: { served: string; recordedHash: Hash } | null;
+  /** The agent's earlier runtimes, as the desk serves them. Read only when the current one did not make the report. */
+  earlier?: () => Promise<EarlierRuntime[]>;
+  /** Whether a transaction recorded this evidence for this agent on the Engagement Registry, and when. */
+  recorded?: (runtime: EarlierRuntime) => Promise<{ ok: boolean; at: number | null; detail: string }>;
+  /** Reads the app contract's approvals on Base. Without it, the release check is listed as not made. */
+  approvals?: ApprovalReader;
+  /** When the report was delivered, as the report itself says. */
+  deliveredAt?: number;
   verifyQuote?: QuoteVerifier;
   allowUnattested: boolean;
 }
 
+const quoteOf = (served: string): Hex | null => {
+  try {
+    return (JSON.parse(served) as { quote?: Hex | null }).quote ?? null;
+  } catch {
+    return null;
+  }
+};
+const isoOf = (seconds: number) => new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+
 /**
  * Where the report was made. A development attestation proves nothing about that. A TDX quote must carry this
- * report's data under the deliverable tag and the measurements of the agent's recorded runtime; Intel's collateral
- * is checked when a verifier is given, and listed as not checked when it is not.
+ * report's data under the deliverable tag and the measurements of a runtime the agent recorded: its current one, or
+ * one before it that the desk serves and the registry shows it recorded. That runtime's release, its compose hash, must
+ * be one the app's contract on Base approved when the report was delivered. Intel's collateral is checked when a
+ * verifier is given, and listed as not checked when it is not.
  */
-export async function enclaveChecks(report: Report, { evidence, verifyQuote, allowUnattested }: EnclaveContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[]; excused: string[] }> {
+export async function enclaveChecks(report: Report, context: EnclaveContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[]; excused: string[] }> {
+  const { evidence, earlier, recorded, verifyQuote, allowUnattested } = context;
   const checks: Check[] = [];
   const notChecked: Verdict["notChecked"] = [];
   const warnings: string[] = [];
@@ -358,7 +387,7 @@ export async function enclaveChecks(report: Report, { evidence, verifyQuote, all
     warnings.push("The report was made in a development runtime. It was accepted because unattested reports were allowed.");
     return { checks, notChecked, warnings, excused: ["enclave"] };
   }
-  let fields;
+  let fields: ReturnType<typeof quoteFields>;
   try {
     fields = quoteFields(a.quote);
   } catch (error) {
@@ -368,17 +397,46 @@ export async function enclaveChecks(report: Report, { evidence, verifyQuote, all
   const carries = equalBytes(fields.reportData, deliverableReportData(a.reportData));
   checks.push({ name: "enclave", ok: carries, detail: carries ? "The TDX quote carries this report's data under the deliverable tag." : "The TDX quote carries other report data than this report's." });
 
+  const measuredAs = (quote: Hex | null) => {
+    if (!quote) return false;
+    try {
+      const r = quoteFields(quote);
+      return equalBytes(r.mrTd, fields.mrTd) && r.rtmrs.every((reg, i) => equalBytes(reg, fields.rtmrs[i]!));
+    } catch {
+      return false;
+    }
+  };
+  // The evidence of the runtime that made the report, once the registry shows the agent recorded it.
+  let made: string | null = null;
   if (!evidence) notChecked.push({ name: "runtime", detail: "The agent's runtime evidence could not be read, so the quote's measurements were not compared with it." });
   else if (hashOf(evidence.served) !== evidence.recordedHash) checks.push({ name: "runtime", ok: false, detail: "The runtime evidence the desk serves is not the one recorded on the Engagement Registry." });
-  else {
-    const recorded = (JSON.parse(evidence.served) as { quote?: Hex | null }).quote;
-    if (!recorded) checks.push({ name: "runtime", ok: false, detail: "The agent's recorded runtime evidence holds no TDX quote." });
-    else {
-      const r = quoteFields(recorded);
-      const match = equalBytes(r.mrTd, fields.mrTd) && r.rtmrs.every((reg, i) => equalBytes(reg, fields.rtmrs[i]!));
-      checks.push({ name: "runtime", ok: match, detail: match ? "The quote's MRTD and RTMR0-3 equal those of the agent's recorded runtime: the same image, configuration and app." : "The quote was measured differently from the agent's current runtime evidence. If the agent was upgraded after this delivery that is expected; otherwise the report came from other code." });
+  else if (measuredAs(quoteOf(evidence.served))) {
+    made = evidence.served;
+    checks.push({ name: "runtime", ok: true, detail: "The quote's MRTD and RTMR0-3 equal those of the agent's recorded runtime: the same image, configuration and app." });
+  } else if (!earlier || !recorded) {
+    checks.push({ name: "runtime", ok: false, detail: "The quote was measured differently from the agent's current runtime evidence, and the runtimes it recorded before were not read." });
+  } else {
+    let list: EarlierRuntime[] | null = null;
+    try {
+      list = await earlier();
+    } catch (error) {
+      notChecked.push({ name: "runtime", detail: `The quote was measured differently from the agent's current runtime, and the runtimes it recorded before could not be read: ${firstLine(error)}` });
+    }
+    const found = list?.find((r) => measuredAs(quoteOf(r.served)));
+    if (list && !found) checks.push({ name: "runtime", ok: false, detail: `The quote was measured differently from every runtime the agent recorded: its current one and the ${list.length} before it that the desk serves. The report came from code the agent never recorded.` });
+    else if (found) {
+      try {
+        const on = await recorded!(found);
+        if (on.ok) made = found.served;
+        checks.push({ name: "runtime", ok: on.ok, detail: on.ok ? `The quote's MRTD and RTMR0-3 equal those of a runtime the agent recorded on the Engagement Registry${on.at === null ? "" : ` on ${isoOf(on.at)}`}, before its current one (transaction ${found.tx}): the same image, configuration and app.` : on.detail });
+      } catch (error) {
+        notChecked.push({ name: "runtime", detail: `The runtime that matches the quote could not be found on the Engagement Registry: ${firstLine(error)}` });
+      }
     }
   }
+
+  if (!made) notChecked.push({ name: "release", detail: "No runtime the agent recorded is shown to match the report, so the release that made it is not known." });
+  else await release(made, fields.rtmrs[3]!, context, checks, notChecked, warnings);
 
   if (!verifyQuote) notChecked.push({ name: "intel", detail: "Intel's collateral was not checked here. Run npm run cli -- report in a checkout of the repository, or pass verifyQuote." });
   else {
@@ -390,6 +448,40 @@ export async function enclaveChecks(report: Report, { evidence, verifyQuote, all
     }
   }
   return { checks, notChecked, warnings, excused: [] };
+}
+
+/**
+ * Whether the app's contract on Base approved the release that made the report when the report was delivered. The
+ * release and the app are read from the runtime's event log, which must replay to the report quote's RTMR3; the desk
+ * says neither.
+ */
+async function release(served: string, rtmr3: Uint8Array, { approvals, deliveredAt }: EnclaveContext, checks: Check[], notChecked: Verdict["notChecked"], warnings: string[]) {
+  const fail = (detail: string) => checks.push({ name: "release", ok: false, detail });
+  let measured: MeasuredRuntime;
+  try {
+    const log = (JSON.parse(served) as { eventLog?: EventEntry[] }).eventLog;
+    if (!Array.isArray(log)) return fail("The runtime evidence carries no event log, so the release it ran cannot be read.");
+    measured = await measuredRuntime(log);
+  } catch (error) {
+    return fail(`The runtime evidence's event log cannot be replayed: ${firstLine(error)}`);
+  }
+  if (!equalBytes(measured.rtmr3, rtmr3)) return fail("The runtime's event log does not replay to the quote's RTMR3, so the release it names is not the one measured.");
+  const { composeHash, appId } = measured;
+  if (!composeHash || !appId) return fail("RTMR3 does not measure exactly one compose hash and one app id.");
+  if (!approvals) return notChecked.push({ name: "release", detail: `No Base RPC was given, so whether the app's contract ${appId} on Base approved release ${composeHash} when the report was delivered was not read. Run npm run cli -- report in a checkout of the repository, or pass base.` });
+  if (deliveredAt === undefined) return notChecked.push({ name: "release", detail: "The report gives no delivery time, so the approval in force then was not read." });
+  let approval: Approval;
+  try {
+    approval = await approvals(appId, composeHash, deliveredAt);
+  } catch (error) {
+    return notChecked.push({ name: "release", detail: `The app's contract ${appId} could not be read on Base: ${firstLine(error)}` });
+  }
+  const when = `${isoOf(deliveredAt)} (Base block ${approval.block}${approval.epoch === null ? "" : `, app key epoch ${approval.epoch}`})`;
+  if (!approval.contract) return fail(`No contract was at the app's address ${appId} on Base when the report was delivered, ${when}.`);
+  if (!approval.allowed) return fail(`The app's contract ${appId} on Base did not approve release ${composeHash} when the report was delivered, ${when}. ${approval.now.allowed ? "It approves it now, after the delivery." : "It does not approve it now either."}`);
+  if (approval.now.allowed) return checks.push({ name: "release", ok: true, detail: `The app's contract ${appId} on Base approved release ${composeHash} when the report was delivered, ${when}, and still does.` });
+  checks.push({ name: "release", ok: true, detail: `The app's contract ${appId} on Base approved release ${composeHash} when the report was delivered, ${when}. Its approval was removed later, so that release may no longer receive the app's keys; the report was delivered while it was approved.` });
+  warnings.push(`The release that made this report, ${composeHash}, is no longer approved by the app's contract. It was approved when the report was delivered.`);
 }
 
 export function verdictOf(checks: Check[], notChecked: Verdict["notChecked"], warnings: string[], excused: string[] = []): Verdict {

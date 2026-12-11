@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import { bytesToHex, hexToBytes, keccak256, stringToBytes, type Address, type Hash, type Hex } from "viem";
 import { canonical } from "@shippedcalls/sdk";
+import { DSTACK_RUNTIME_EVENT, eventPreimage } from "./client/runtime.ts";
 
-/** dstack's event type for runtime events, the ones extended into RTMR3. */
-export const DSTACK_RUNTIME_EVENT = 0x08000001;
+export { DSTACK_RUNTIME_EVENT, eventPreimage };
 export const EVIDENCE_FORMAT = "shipped-agents/runtime-evidence/v1";
 
 /** One entry of dstack's TDX event log, in the JSON form dstack serves: hex without `0x`, `imr` counted from 0. */
@@ -67,17 +67,6 @@ const fromHex = (value: string) => {
 const plain = (bytes: Uint8Array) => Buffer.from(bytes).toString("hex");
 const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && Buffer.from(a).equals(b);
 const lower = (value: string | null | undefined) => (value ?? "").replace(/^0x/i, "").toLowerCase();
-
-/** The exact bytes dstack hashes for a runtime event. */
-export function eventPreimage(entry: Pick<EventLogEntry, "event" | "event_payload" | "version">): Uint8Array {
-  if (entry.version === 2) {
-    // RFC 8785 for these three fields is sorted keys, no whitespace and JSON.stringify's string escaping.
-    return stringToBytes(`{"name":${JSON.stringify(entry.event)},"payload":"${lower(entry.event_payload)}","type":${DSTACK_RUNTIME_EVENT}}`);
-  }
-  const type = new Uint8Array(4);
-  new DataView(type.buffer).setUint32(0, DSTACK_RUNTIME_EVENT, true);
-  return Buffer.concat([type, Buffer.from(":"), Buffer.from(entry.event, "utf8"), Buffer.from(":"), fromHex(entry.event_payload)]);
-}
 
 /** The digest an event contributes: recomputed for dstack's runtime events, as stated for firmware and kernel events. */
 export function eventDigest(entry: EventLogEntry): Uint8Array {

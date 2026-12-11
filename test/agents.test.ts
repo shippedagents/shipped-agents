@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTestClient, createWalletClient, http, type Abi, type Address } from "viem";
+import { createTestClient, createWalletClient, http, type Abi, type Address, type Hash } from "viem";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { agentPool, registrationUri, type AgentPool } from "../src/agents.ts";
@@ -80,6 +80,17 @@ test("evidence stored without its hash on chain is recorded again, and one agent
   const renewed = store.agents.get(second!.agent_id)!.evidence!;
   assert.notEqual(renewed, unrecorded, "the agent was attested again");
   assert.equal((await reader.runtimeOf(BigInt(second!.agent_id)))?.evidenceHash, evidenceHashOf(renewed), "the registry holds the hash of what is served");
+
+  // Every runtime recorded is kept with its transaction, newest first, so a report from an earlier one can be checked.
+  const kept = store.agents.runtimes(second!.agent_id);
+  assert.equal(kept[0]?.evidence, renewed, "the runtime recorded last comes first");
+  assert.ok(kept.some((r) => r.evidence === second!.evidence), "and the first one is kept");
+  for (const r of kept) {
+    const receipt = await w.reads.getTransactionReceipt({ hash: r.tx as Hash });
+    assert.equal(receipt.blockNumber, BigInt(r.block));
+    assert.equal(r.evidence_hash, evidenceHashOf(r.evidence));
+  }
+  assert.ok(!kept.some((r) => r.evidence === unrecorded), "evidence never recorded on chain is not kept as recorded");
 });
 
 test("a registration whose receipt was not seen is found on the next pass, never registered twice", async () => {

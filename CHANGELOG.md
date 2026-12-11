@@ -8,6 +8,15 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A report is checked against the release that made it, not the desk's current one. `runtime` matches the quote with
+  the agent's current runtime or, after a release, with an earlier runtime the desk serves at
+  `/agents/<agentId>/runtimes.json` and the transaction that recorded it confirms on the Engagement Registry. The new
+  `release` check replays that runtime's RTMR3 for its compose hash and app id, and reads on Base whether the app's
+  contract approved that compose hash at the app key epoch in force when the report was delivered. A release whose
+  approval was removed later still verifies the reports it delivered while approved, and says so; a report delivered
+  after the removal, or by a release never approved, fails. The CLI and the MCP server read Base through its public
+  endpoints or `SHIPPED_AGENTS_BASE_RPC`; the library takes `base`; a browser lists `release` as not checked. The desk
+  keeps every runtime an agent records.
 - Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 20 free agents, and
   `POST /v1/bundles/{id}/pay` takes one x402 payment of exactly their total with one engagement signature for each
   seat, each the client's own over its own seat. Every seat is taken or none is, before the payment is accepted and

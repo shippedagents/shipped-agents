@@ -124,11 +124,12 @@ test("a TDX attestation is held to its report data, the agent's recorded runtime
 
   const unverified = await enclaveChecks(parsed, { evidence, allowUnattested: false });
   assert.deepEqual(unverified.checks.map((c) => [c.name, c.ok]), [["enclave", true], ["runtime", true]]);
-  assert.deepEqual(unverified.notChecked.map((c) => c.name), ["intel"], "Intel's collateral is not checked without a verifier, and is not passed either");
+  assert.deepEqual(unverified.notChecked.map((c) => c.name), ["release", "intel"], "Intel's collateral and the release's approval are not checked without a verifier and Base, and are not passed either");
+  assert.match(unverified.notChecked[0]!.detail, /^No Base RPC was given, so whether the app's contract 0x[0-9a-fA-F]{40} on Base approved release 0x[0-9a-f]{64} when the report was delivered was not read\./);
 
   const verified = await enclaveChecks(parsed, { evidence, allowUnattested: false, verifyQuote: async () => ({ ok: true, status: "UpToDate", advisories: [] }) });
   assert.deepEqual(failed(verified.checks), []);
-  assert.deepEqual(verified.notChecked, []);
+  assert.deepEqual(verified.notChecked.map((c) => c.name), ["release"]);
   const refused = await enclaveChecks(parsed, { evidence, allowUnattested: false, verifyQuote: async () => ({ ok: false, status: "OutOfDate", advisories: ["INTEL-SA-00837"] }) });
   assert.deepEqual(failed(refused.checks), ["intel"]);
 
