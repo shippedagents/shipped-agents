@@ -608,11 +608,14 @@ export function whyClause(why: StopWhy, x: Exchange): string | null {
 /** A call at no charge the run did not sign because the seller had answered one with 402 earlier in the run. */
 const freeRefused = (x: Exchange) => (x.declined as { freeRefused?: boolean } | null)?.freeRefused === true;
 
-/** For a run that took a call at no charge, why it did not try the paid offers: said beside the payment of nothing. */
+/**
+ * For a run that took a call at no charge over paid offers it did not try: what the product offered and what was taken,
+ * said beside the payment of nothing. Why the run did not try them (its wallet, its limits) is the run's, not the
+ * product's, so the team's report leaves it to the request's result in the work log.
+ */
 export function passedOver(x: Exchange): string | null {
   if (!x.paid || x.paid.units !== "0" || !x.declined) return null;
-  const why = whyClause(x.declined.kind, { ...x, paid: null });
-  return why ? `The paid offers were not tried: ${why}.` : null;
+  return `The ${x.paid.amount} offer was taken; the paid offers were not tried.`;
 }
 
 /** Why the desk says the run did not pay a 402, once. */
@@ -658,7 +661,7 @@ const sameFinding = (a: Finding, b: Finding) => a.title === b.title && a.text ==
  * Whether a finding quotes an answer: a passage it puts in quotes or a code span, of eight code points or more, that
  * the answer's text holds word for word.
  */
-function quotes(f: Finding, x: Exchange): boolean {
+export function quotes(f: Finding, x: Exchange): boolean {
   if (!x.body) return false;
   const passages = [...`${f.title}\n${f.text}`.matchAll(/"([^"\n]+)"|\u201c([^\u201d\n]+)\u201d|`([^`\n]+)`/g)].map((m) => (m[1] ?? m[2] ?? m[3])!.trim());
   return passages.some((p) => [...p].length >= 8 && x.body!.includes(p));

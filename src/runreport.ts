@@ -228,17 +228,18 @@ export function fallbackSummary(record: Lines, part: Pick<RunPart, "result" | "s
   const at = stop ? numbered.get(stop.request) : [...numbered.values()].at(-1);
   if (part.result.reached === "yes") {
     const x = numbered.get(part.result.requests.at(-1) ?? -1);
-    if (x?.paid && x.paid.units === "0") return `The call succeeded at no charge: ${call(x)} offered a free call on ${quoted(x.paid.chain)}, the run took it, and it answered ${x.status}.${passedOver(x) ? ` ${passedOver(x)}` : ""}`;
+    if (x?.paid && x.paid.units === "0") return `The call succeeded at no charge: ${call(x)} offered a free call on ${quoted(x.paid.chain)}, the run took it, and it answered ${x.status}.${passedOver(x) ? " The paid offers were not tried." : ""}`;
     if (x?.paid) return `The paid call succeeded: ${call(x)} asked ${quoted(x.paid.amount)} on ${quoted(x.paid.chain)}, was paid, and answered ${x.status}.`;
     if (x) return `The run did what the brief asks: ${call(x)} ${answered(x)}.`;
   }
   // A 402 the run did not pay: the run reached the paid call, said in one sentence, partly reached or not, with what
-  // the 402 asked, how many other ways it offered (as the stop section names them) and why the run did not pay.
+  // the 402 asked, how many other x402 offers it made (as the stop section names them) and why the run did not pay. The
+  // count is of the x402 offers the desk reads; an answer may name ways to pay by other protocols, which it does not.
   if (at && at.status === 402 && !at.paid && at.offers.length) {
     const others = otherWays(at);
     const why = unpaidWhy(at);
     const reason = why ? whyClause(why, at) : null;
-    return `The run reached the paid call and did not pay it: ${call(at)} answered 402 asking ${offerName(tried(at)!, at)}${others ? `, with ${counted(others, "other way")} to pay` : ""}${reason ? `, and ${reason}` : ""}.`;
+    return `The run reached the paid call and did not pay it: ${call(at)} answered 402 asking ${offerName(tried(at)!, at)}${others ? `, with ${counted(others, "other x402 offer")}` : ""}${reason ? `, and ${reason}` : ""}.`;
   }
   // Stopped anywhere else: what it reached, when partly, then where it stopped.
   const reached = part.result.reached === "partly" ? part.result.requests.flatMap((n) => (n === at?.request ? [] : (numbered.get(n) ?? []))) : [];

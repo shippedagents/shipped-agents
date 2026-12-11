@@ -13,7 +13,7 @@ import { exchangesOf } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import type { MessagesApi } from "./model.ts";
 import { chargedAt, usageOf, type TurnUsage } from "./prices.ts";
-import { holdToRecord, type Problem } from "./runcheck.ts";
+import { holdToRecord, saidAgain, type Problem, type SaidAgain } from "./runcheck.ts";
 import type { RunDelivery } from "./runpart.ts";
 import { maskerFor, requestList, type ReportEdit } from "./runreport.ts";
 
@@ -27,7 +27,7 @@ Make it read plainly:
 - Lead the summary with the result as the desk's part shows it.
 - Take out what is about the sender's brief or request, or the run's own wallet, tools or instructions, the reason the run did not or could not pay among them (the desk's part gives that reason): the whole clause it is in, or the whole sentence when nothing else in it is about the product. Keep what the rest says about the product.
 - The summary may not state as fact what a finding marks as a guess.
-- Say each thing once: leave out a sentence that repeats another part.
+- Say each thing once: leave out a sentence that repeats another part, and delete each sentence the desk lists as said again in its finding.
 - Leave out a summary sentence about a problem that no finding in the report gives. Keep what the summary says was tried and what came of it.
 - Keep the summary to two sentences and 60 words at most.
 
@@ -77,9 +77,10 @@ const partsOf = (delivery: { summary: string; run: RunDelivery }) => ({
 });
 
 /** One edit call's request: the rules, the desk's part for the result, the parts, and the rule a last try broke. */
-export function editRequest({ model, lines, delivery, broke }: { model: string; lines: Lines; delivery: { summary: string; run: RunDelivery }; broke?: string }) {
+export function editRequest({ model, lines, delivery, deletions = [], broke }: { model: string; lines: Lines; delivery: { summary: string; run: RunDelivery }; deletions?: readonly SaidAgain[]; broke?: string }) {
   const desk = `The desk's part of the report, for the result only (do not edit it; take nothing from it but the result):\n\n${requestList(lines, delivery.run.result)}\n\nThe result as the run gave it: ${delivery.run.result.reached}.`;
   const parts = `The parts to edit:\n${JSON.stringify(partsOf(delivery), null, 2)}`;
+  const toDelete = deletions.length ? [{ type: "text" as const, text: `Sentences the desk found said again, each copied exactly from its finding. Delete each one:\n${deletions.map((d) => `- finding ${d.finding} (${d.of} says it): ${JSON.stringify(d.sentence)}`).join("\n")}` }] : [];
   const again = broke ? [{ type: "text" as const, text: `Your last edit broke this rule of the desk's, so it was not kept: ${broke} Edit the parts again as they are above, keeping to it.` }] : [];
   // Two bytes of UTF-8 a token, counted high: the parts are kept whole, the desk's part is cut to what is left.
   const room = (EDIT_INPUT - 1_500) * 2 - Buffer.byteLength(EDITOR + parts, "utf8");
@@ -89,7 +90,7 @@ export function editRequest({ model, lines, delivery, broke }: { model: string; 
     system: EDITOR,
     thinking: { type: "adaptive" as const },
     output_config: { effort: EDIT_EFFORT, format: FORMAT },
-    messages: [{ role: "user" as const, content: [{ type: "text" as const, text: cut(desk, Math.max(2_000, room)) }, { type: "text" as const, text: parts }, ...again] }],
+    messages: [{ role: "user" as const, content: [{ type: "text" as const, text: cut(desk, Math.max(2_000, room)) }, { type: "text" as const, text: parts }, ...toDelete, ...again] }],
   };
 }
 
@@ -151,32 +152,39 @@ export async function editReport({ delivery, lines, model, call }: { delivery: {
   const own = !delivery.run.summaryFromRecord;
   const record = recordWords(lines);
   const delivered = new Set(holdToRecord(masked, lines).map(key));
+  const deletions = saidAgain(masked.run, lines);
   const note = (after: ReportEdit["after"], kept: boolean, why: string | null, tries: number): ReportEdit => ({ model, before, after, kept, why, tries });
+  const notKept = (after: ReportEdit["after"], why: string, tries: number) => ({ ...delivery, run: { ...delivery.run, edit: note(after, false, why, tries) } });
+  // An edit that holds but left a sentence it was to delete: kept if one more try does not hold.
+  let held: { summary: string; run: RunDelivery & { edit: ReportEdit } } | null = null;
   let broke: string | undefined;
   let after: ReportEdit["after"] = null;
   for (let tries = 1; tries <= EDIT_CALLS; tries += 1) {
     let edited: Edited;
     try {
-      edited = await call(editRequest({ model, lines, delivery: masked, ...(broke ? { broke } : {}) }));
+      edited = await call(editRequest({ model, lines, delivery: masked, deletions, ...(broke ? { broke } : {}) }));
     } catch (e) {
-      return { ...delivery, run: { ...delivery.run, edit: note(after, false, `The edit did not come back: ${(e as Error).message}`, tries) } };
+      return held ?? notKept(after, `The edit did not come back: ${(e as Error).message}`, tries);
     }
     const texts = new Map(edited.findings.map((f) => [f.n, f.text]));
     after = { summary: own ? edited.summary : delivery.summary, findings: before.findings.map((t, i) => texts.get(i + 1) ?? t) };
     const numbers = edited.findings.map((f) => f.n).sort((a, b) => a - b).join(",");
-    if (numbers !== before.findings.map((_, i) => i + 1).join(",")) return { ...delivery, run: { ...delivery.run, edit: note(after, false, `The edit gave back findings ${numbers || "none"}, not each of the report's.`, tries) } };
+    if (numbers !== before.findings.map((_, i) => i + 1).join(",")) return held ?? notKept(after, `The edit gave back findings ${numbers || "none"}, not each of the report's.`, tries);
     const brought = [...(own ? broughtIn(before.summary, after.summary, record).map((b) => `the summary, ${b}`) : []), ...before.findings.flatMap((t, i) => broughtIn(`${masked.run.findings[i]!.title}\n${t}`, after!.findings[i]!, record).map((b) => `finding ${i + 1}, ${b}`))];
-    if (brought.length) return { ...delivery, run: { ...delivery.run, edit: note(after, false, `The edit brought in what neither the report nor its record has: ${brought.join("; ")}.`, tries) } };
+    if (brought.length) return held ?? notKept(after, `The edit brought in what neither the report nor its record has: ${brought.join("; ")}.`, tries);
     const run = { ...delivery.run, findings: delivery.run.findings.map((f, i) => ({ ...f, text: after!.findings[i]! })) };
     const result = { summary: after.summary, run };
     const found = holdToRecord(result, lines).filter((p) => !delivered.has(key(p)));
-    if (!found.length) return { ...result, run: { ...run, edit: note(after, true, null, tries) } };
-    // A summary over the rules' length gets one more try with the rule stated; anything else keeps the delivered text.
+    const left = deletions.filter((d) => after!.findings[d.finding - 1]!.includes(d.sentence));
+    if (!found.length && !left.length) return { ...result, run: { ...run, edit: note(after, true, null, tries) } };
+    if (!found.length) held = { ...result, run: { ...run, edit: note(after, true, null, tries) } };
+    // A summary over the rules' length, or a sentence left that was to go, gets one more try with the rule stated; any
+    // other rule broken keeps the delivered text.
     if (tries < EDIT_CALLS && found.every((p) => p.rule === "S1")) {
-      broke = found.map((p) => p.text).join(" ");
+      broke = [...found.map((p) => p.text), ...(left.length ? [`It kept sentences it was to delete: ${left.map((d) => `finding ${d.finding}, "${d.sentence}"`).join("; ")}.`] : [])].join(" ");
       continue;
     }
-    return { ...delivery, run: { ...delivery.run, edit: note(after, false, `The code rules found in the edit what they had not found in the report: ${found.map((p) => p.text).join(" ")}`, tries) } };
+    return held ?? notKept(after, `The code rules found in the edit what they had not found in the report: ${found.map((p) => p.text).join(" ")}`, tries);
   }
-  return { ...delivery, run: { ...delivery.run, edit: note(after, false, "No edit held.", EDIT_CALLS) } };
+  return held ?? notKept(after, "No edit held.", EDIT_CALLS);
 }

@@ -106,3 +106,32 @@ test("a summary the desk wrote from the record is the desk's: the edit leaves it
   const out = await editReport({ delivery: desk, lines: record, model: "claude-opus-5-5", call });
   assert.equal(out.summary, "The run reached the paid call and did not pay it.");
 });
+
+test("the edit is given the sentences said again to delete; one it keeps gets one more try, and an edit that held stays when that try does not", async () => {
+  const title = "The Overview page gives the base URL and nothing more about it";
+  const repeated = "The Overview page gives the base URL and nothing more.";
+  const said = finding({ title, text: `${repeated} The block endpoint answered once paid.` });
+  const given = delivery({ findings: [said] });
+  const deleted = { summary: given.summary, findings: [{ n: 1, text: "The block endpoint answered once paid." }] };
+  const kept = { summary: given.summary, findings: [{ n: 1, text: said.text }] };
+  const once = edits(deleted);
+  const out = await editReport({ delivery: given, lines: record, model: "claude-opus-5-5", call: once.call });
+  assert.match(once.requests[0]!.messages[0]!.content.at(-1)!.text, /^Sentences the desk found said again[^]*- finding 1 \(its title says it\): "The Overview page gives the base URL and nothing more\."/);
+  assert.deepEqual([out.run.findings[0]!.text, out.run.edit.kept, out.run.edit.tries], ["The block endpoint answered once paid.", true, 1]);
+
+  const again = edits(kept, deleted);
+  const second = await editReport({ delivery: given, lines: record, model: "claude-opus-5-5", call: again.call });
+  assert.equal(again.requests.length, 2);
+  assert.match(again.requests[1]!.messages[0]!.content.at(-1)!.text, /It kept sentences it was to delete: finding 1, "The Overview page gives the base URL and nothing more\."/);
+  assert.deepEqual([second.run.findings[0]!.text, second.run.edit.tries], ["The block endpoint answered once paid.", 2]);
+
+  const worse = edits({ ...kept, summary: "The block endpoint demands payment." }, { ...deleted, summary: "The block endpoint demands payment." });
+  const held = await editReport({ delivery: given, lines: record, model: "claude-opus-5-5", call: worse.call });
+  assert.equal(worse.requests.length, 1, "a word from outside is no edit to hold");
+  assert.equal(held.run.edit.kept, false);
+  const shorter = "The block endpoint answered once paid, and the Overview page gives the URL.";
+  const failing = edits({ ...kept, summary: shorter }, new Error("overloaded"));
+  const fallback = await editReport({ delivery: given, lines: record, model: "claude-opus-5-5", call: failing.call });
+  assert.equal(failing.requests.length, 2);
+  assert.deepEqual([fallback.summary, fallback.run.edit.kept, fallback.run.edit.tries], [shorter, true, 1], "the first edit held; the second try failing keeps it");
+});

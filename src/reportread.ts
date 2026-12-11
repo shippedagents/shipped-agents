@@ -26,8 +26,8 @@ The desk's request list is part of the record: what it says a request offered, w
 A finding may carry passages copied word for word from its requests; the desk has checked that each is there. Such a passage stands unless the same request shows the opposite in text a person sees. A statement that applies what a page says of one thing to another thing the same page gives its own terms for is contradicted by those terms.
 
 1. List every statement of fact in the parts you are given: the summary, the result, each stop and each finding. A statement of fact is anything the team could check: what a page or an answer says or does not say, a name, a number, a count, a price, a status, a field, a time, a comparison, a cause. Look for each in the requests its part names (the summary may rest on any request); when what shows it is in another request, answer found with that request. Give one verdict:
-- found: give the request and a passage copied exactly from its answer, or from the request list, that shows the statement. A statement that something is absent is found when the record holds the page, or every page it speaks of, whole and the thing is not there: give the request of that page (of several, one, and the others in why) and no passage. That something is not documented is found when the record holds the docs index and every page it lists whole;
-- contradicted: a request shows otherwise in text a person sees; give the request and the passage;
+- found: give the request and a passage copied exactly from its answer, or from the request list, that shows the statement. A statement that something is absent is found when the record holds the page, or every page it speaks of, whole and the thing is not there: give the request of that page (of several, one, and the others in why) and no passage. A statement that something is missing, unclear or not said, or that a customer cannot tell or know it, is also looked for in the text of every answer in the record, the API's own answers and its 402s too, not only the pages it names. When an answer says it and the statement's finding does not give that answer's words for it, the statement is contradicted, with that request and passage; when the finding gives them, the statement is judged on the pages it names. That something is not documented is found when the record holds the docs index and every page it lists whole;
+- contradicted: a request shows otherwise in text a person sees; give the request and the passage. Every count, and every "only", "one other", "every", "each", "all", "no" and "none", is held to the record exactly: a count of a 402's offers to the desk's list of the x402 offers that request made and to the answer's own text, which may name other ways to pay that the list does not hold. A count or such a word the record shows otherwise is contradicted;
 - not_found: nothing in those requests shows it;
 - wider: it reaches past what was read: something said to be missing from a page the record does not hold, holds in part or cuts for this check, a rule drawn from one answer, an "every", "only" or "never" the requests do not show, or a count that is not exact;
 - guess_as_fact: an inference or a guess stated as fact;
@@ -87,6 +87,8 @@ const isHtml = (x: Pick<Exchange, "contentType" | "body">) => /html/i.test(x.con
 const answerText = (x: Exchange) => (x.body === null ? (x.note ?? "(no body)") : isHtml(x) ? pageText(x.body) : x.body);
 /** What a person sees of an answer: a contradiction must stand on this. */
 export const visibleText = (x: Exchange) => (x.body === null ? "" : isHtml(x) ? pageText(x.body, { visible: true }) : x.body);
+/** What a request showed: its answer's visible text and, for a paid request, the 402 it answered first. */
+const shownBy = (x: Exchange) => `${visibleText(x)}${x.challenge?.body ? `\n${x.challenge.body}` : ""}`;
 
 /** Whether a page holds `passage` only in text a person does not see on it: a meta tag, a hidden element. */
 function hiddenOnly(x: Exchange | undefined, passage: string | null): boolean {
@@ -177,13 +179,30 @@ function partsText(delivery: { summary: string; run: RunDelivery }, mask: (t: st
  * the whole of it within `inputCap` tokens as `tokensOf` counts them. The record takes what the rest leaves; the list,
  * then the brief, then the parts are cut when they alone would not fit.
  */
+/**
+ * The x402 offers the desk read from each 402 the record holds, by request, with their count: what a count of a 402's
+ * offers in the report is checked against. The desk reads x402 offers only; an answer's own text may name other ways
+ * to pay, which the reading finds in the record.
+ */
+export function offersText(lines: Lines): string | null {
+  const with402 = exchangesOf(lines).filter((x) => x.request !== null && (x.offers.length > 0 || x.asked.length > 0));
+  if (!with402.length) return null;
+  const one = (o: Exchange["offers"][number]) => `${o.amount ?? `${o.units} in the smallest unit of ${o.asset}`} on ${o.chain ?? o.network} by the ${o.scheme} scheme`;
+  const entry = (x: Exchange) => {
+    const named = x.offers.length ? x.offers.map(one) : x.asked;
+    return `Request ${x.request}: ${named.length} x402 offer${named.length === 1 ? "" : "s"}: ${named.join("; ")}.`;
+  };
+  return `The x402 offers the desk read from each 402 (an answer's own text may name ways to pay by other protocols, which this list does not hold):\n${with402.map(entry).join("\n")}`;
+}
+
 export function readerRequest({ model, brief, lines, delivery, inputCap, only }: { model: string; brief: string; lines: Lines; delivery: { summary: string; run: RunDelivery }; inputCap: number; only?: readonly number[] }) {
   const mask = maskerFor(lines);
   // The parts keep a fixed allowance, so the record's own share, and so its bytes, are the same for a rewritten report.
   const free = inputCap - tokensOf(READER) - tokensOf(JSON.stringify(FORMAT)) - 200;
   const parts = cutTo(partsText(delivery, mask, only), Math.floor(free * 0.25) * 2);
   const briefText = cutTo(`The client's brief:\n${mask(brief)}`, Math.floor(free * 0.05) * 2);
-  const list = cutTo(`The desk's request list:\n${requestList(lines, delivery.run.result)}`, Math.floor(free * 0.2) * 2);
+  const offers = offersText(lines);
+  const list = cutTo(`The desk's request list:\n${requestList(lines, delivery.run.result)}${offers ? `\n\n${offers}` : ""}`, Math.floor(free * 0.2) * 2);
   const room = free - Math.floor(free * 0.25) - tokensOf(briefText) - tokensOf(list);
   const record = `The record:\n${recordText(lines, Math.max(0, room) * 2)}`;
   return {
@@ -281,6 +300,9 @@ function sentenceOf(f: Finding, s: Reading["statements"][number]): { in: "title"
  * counted as unverified and sends nothing back, unless the passage is in that request only in text not shown on the
  * page and the statement is about what the page says or shows: then it goes back as a problem of its own.
  */
+/** A statement that something is missing, unclear, unsaid or cannot be told. */
+const ABSENT = /\b(?:no|not|never|nothing|none|cannot|without|missing|unclear|lacks?|omits?)\b|n't\b/i;
+
 export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: string; run: RunDelivery }, { leaveOut = false }: { leaveOut?: boolean } = {}): { problems: Problem[]; notes: string[]; unverified: number } {
   const byRequest = new Map(exchangesOf(lines).flatMap((x) => (x.request === null ? [] : [[x.request, x] as const])));
   const { run } = delivery;
@@ -292,7 +314,7 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
   const listed = requestEntries(lines);
   const desk = (x: Exchange) => `${termsOf(x)}\n${listed.get(x.request!) ?? ""}`;
   const holds = (x: Exchange) => `${answerText(x)}\n${desk(x)}`;
-  const seen = (x: Exchange | undefined, passage: string | null) => x !== undefined && passage !== null && passage.trim() !== "" && fold(`${visibleText(x)}\n${desk(x)}`).includes(fold(passage));
+  const seen = (x: Exchange | undefined, passage: string | null) => x !== undefined && passage !== null && passage.trim() !== "" && fold(`${shownBy(x)}\n${desk(x)}`).includes(fold(passage));
   for (const s of reading.statements) {
     const part = s.part.trim();
     const quoted = `"${s.statement.trim().slice(0, 200)}"`;
@@ -302,7 +324,9 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
     const hidden = verdict === "found" && s.request !== null && !seen(byRequest.get(s.request), s.passage) && hiddenOnly(byRequest.get(s.request), s.passage) && aboutThePage(`${s.statement} ${s.sentence}`);
     if (verdict === "found" && s.request !== null && !seen(byRequest.get(s.request), s.passage) && !hidden) unverified += 1;
     if ((verdict === "found" && !hidden) || verdict === "not_checked") continue;
-    if (verdict === "contradicted" && (s.request === null || !seen(byRequest.get(s.request), s.passage) || (finding?.support.length && !finding.support.some((p) => p.request === s.request)))) continue;
+    // A finding's own passages stand against other requests; a statement that something is absent, unclear or cannot be
+    // told does not, since any answer in the record may say it.
+    if (verdict === "contradicted" && (s.request === null || !seen(byRequest.get(s.request), s.passage) || (finding?.support.length && !finding.support.some((p) => p.request === s.request) && !ABSENT.test(s.statement)))) continue;
     const at = finding ? sentenceOf(finding, s) : null;
     const add = (rule: string, text: string, why: string, keep: boolean, passage: Problem["passage"] = null) =>
       problems.push({ rule, part, finding: finding ? k : null, text, why, sentence: at ? { in: at.in, at: at.at } : null, passage, keep: keep || (finding !== undefined && at === null) || part.startsWith("stop") || part === "result" });

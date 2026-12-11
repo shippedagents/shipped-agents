@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Step } from "../src/lines.ts";
-import { holdToRecord, LISTED, sendBack, withhold, type Problem } from "../src/runcheck.ts";
+import { holdToRecord, LISTED, saidAgain, sendBack, THRESHOLDS, withhold, type Problem } from "../src/runcheck.ts";
 import { runReportOf, type RunDelivery } from "../src/runpart.ts";
 import type { Finding } from "../src/runreport.ts";
 import { offer, record, request } from "./runreport.fixture.ts";
@@ -491,4 +491,24 @@ test("a request named inside a code span, or the topic a sentence opens with, ne
   assert.deepEqual(say('The Quickstart shows `curl "https://api.acme.example/v1/plain?symbol=ETH"` and says "missing_symbol".'), ["F1"], "held to the Quickstart, which does not say it");
   const spec = [...record, ...request("https://api.acme.example/openapi.json", true, json(13, { paths: { "/v1/plain": { required: ["symbol", "venue"] } } }))];
   assert.deepEqual(rules(report({ findings: [finding({ title: "The spec names the fields", text: "For /v1/plain: the required fields are `symbol` and `venue`.", requests: [13, 12] })] }), spec), [], "the endpoint is the topic, the spec the source");
+});
+
+test("a finding's sentence is said again when most of its content words are in its title, its stop's line or an earlier sentence; nothing is sent back for it", () => {
+  const session = '{"error":"session_required","detail":"This call needs a session."}';
+  const lines = request("https://api.acme.example/v1/price?symbol=ETH", true, { request: 1, status: 401, contentType: "application/json", body: session, truncated: false });
+  const f = (title: string, text: string): Finding => ({ title, text, requests: [1], support: [], detour: false, guess: false });
+  const cedar = f(
+    "The price call requires a session that the docs index, Quickstart and API pages never mention.",
+    'The Quickstart says the first request answers 402. The docs index, the Quickstart page and the API page do not mention a session. The call answered 401 "session_required".',
+  );
+  const run = { findings: [cedar], stops: [{ request: 1, finding: 1 }] };
+  assert.equal(THRESHOLDS.saidAgain, 0.8);
+  assert.deepEqual(saidAgain(run, lines).map((d) => [d.finding, d.sentence, d.of]), [[1, "The docs index, the Quickstart page and the API page do not mention a session.", "its title"]]);
+  const stopLine = f("The price endpoint needs a session", "The endpoint answered with the error session_required and the detail that this call needs a session.");
+  assert.deepEqual(saidAgain({ findings: [stopLine], stops: [{ request: 1, finding: 1 }] }, lines).map((d) => d.of), ["its stop's line"], "the answer's excerpt is on the stop's line when the finding does not quote it");
+  assert.deepEqual(saidAgain({ findings: [stopLine], stops: [] }, lines), [], "no stop, no stop's line");
+  const twice = f("Prices are fixed", "The paid answer gave the same usd figure as the example. The paid answer gave the example's usd figure again. Guess: the price is fixed.");
+  assert.deepEqual(saidAgain({ findings: [twice], stops: [] }, lines).map((d) => d.of), ["sentence 1"]);
+  assert.deepEqual(saidAgain({ findings: [f("A session is needed", "A session is needed.")], stops: [] }, lines), [], "under four content words, nothing is held to repeat");
+  assert.deepEqual(holdToRecord({ summary: "The price call answered 401.", run: { result: { reached: "no", requests: [] }, stops: [{ request: 1, finding: 1 }], findings: [cedar] } }, lines).filter((p) => p.text.includes("said again")), [], "not one of the rules a report is held to");
 });
