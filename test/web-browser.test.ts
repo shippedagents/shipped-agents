@@ -614,6 +614,36 @@ it("a seat's own caps: refused in the page above the desk's, shown on review bef
   await context.close();
 });
 
+it("Your seats: several seats at once, with how many times the wallet signs said before it signs, one engagement each and one payment", async () => {
+  for (let i = 0; i < 3; i++) await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 20_000_000n });
+  const left = await world.balance(client.account.address);
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/seats`);
+  await page.getByRole("heading", { name: "Take several seats at once" }).waitFor({ timeout: 20_000 });
+  await page.locator("main").getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(page);
+  await page.getByRole("button", { name: "Sign 2 engagements and pay" }).waitFor({ timeout: 20_000 });
+  // Typed key by key: the form rerenders as the wallet's session arrives, and a fill can land between the two.
+  const seatsField = page.getByLabel("Seats", { exact: true });
+  await seatsField.click();
+  await seatsField.press("ControlOrMeta+a");
+  await seatsField.pressSequentially("3");
+
+  await page.getByLabel("What every seat works on", { exact: true }).fill("Answer our partner inbox and keep notes on every thread.");
+  const total = world.config.prices.seat * 3n;
+  await page.getByText(`Your wallet asks you to sign 4 times: once for each of the 3 seats' engagements, then once for one payment of ${Number(total) / 1e6} USDG for all of them.`).waitFor();
+  await page.getByRole("button", { name: "Sign 3 engagements and pay" }).click();
+  await page.getByText(/^3 seats paid: seat \d+, seat \d+, seat \d+\. Each starts once its engagement is recorded\.$/).waitFor({ timeout: 30_000 });
+  const tasks = world.store.tasks.inState("paying", "opening", "working").filter((t) => t.client.toLowerCase() === client.account.address.toLowerCase());
+  assert.equal(tasks.length, 3);
+  for (const t of tasks) await reaches(world, t.id, "working");
+  assert.equal(new Set(tasks.map((t) => t.engagement_id)).size, 3, "an engagement of its own for each seat");
+  assert.equal(await world.balance(client.account.address), left - total, "one payment for the three");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("Your seats: one signature lists every seat the wallet holds with its month, use and latest messages, messages each without another, and the session ends", async () => {
   const client = await world.wallet({ usdgUnits: 20_000_000n });
   const buy = async () => {
