@@ -1,4 +1,4 @@
-import { createPublicClient, fallback, getAddress, http as httpTransport, isAddress, keccak256, stringToBytes, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
+import { BaseError, createPublicClient, decodeEventLog, fallback, getAddress, http as httpTransport, isAddress, isAddressEqual, keccak256, stringToBytes, TransactionReceiptNotFoundError, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
 import { CallsError, canonical, createClient as createShipped, DEEDS, deedsAbi, hashJson, RPC_URLS, rpcEndpoints, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
 import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
@@ -14,13 +14,15 @@ import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
+import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
 import { checkAuthorization, checkQuote, checkRequirement, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
-import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
@@ -146,6 +148,13 @@ export interface ClientOptions {
   verifyAgent?: (agentId: string, options: { allowUnattested: boolean; registry: Address; chainId: number }) => Promise<AgentCheck>;
   /** Shipped's job registry contract, where jobs live. Shipped's own by default. */
   deeds?: Address;
+  /**
+   * Base, where the desk's app contract records which releases may receive the app's keys: an RPC or a viem transport,
+   * and the chain it must serve, 8453 unless a test says otherwise. Without it, whether the app's contract approved the
+   * release that made a report when the report was delivered is listed as not checked. `src/client/node.ts` gives
+   * Base's public endpoints.
+   */
+  base?: { rpc?: string | readonly string[]; transport?: Transport; chainId?: number };
   /**
    * Loads the check of a run's report (`checkRun` in src/runreport.ts) the first time a report with a run part is read.
    * Imported from the checkout by default; the web app fetches it as a module of its own (web/runcheck.ts).
@@ -925,7 +934,7 @@ export function createClient(options: ClientOptions = {}) {
     const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
     const [onChain, enclave] = await Promise.all([
       ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw }) : { checks: [], notChecked: [], warnings: [] },
-      runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks(offline.report!, { evidence, verifyQuote: options.verifyQuote, allowUnattested })),
+      runtimeContext(task.agentId, f, offline.report.deliverable.deliveredAt).then((context) => enclaveChecks(offline.report!, { ...context, verifyQuote: options.verifyQuote, allowUnattested })),
     ]);
     const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
     return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
@@ -978,8 +987,79 @@ export function createClient(options: ClientOptions = {}) {
     // The attestation step one carries covers the deliverable and the work log it names, as the report's does.
     const covers = doc.report.attestation.reportData === attestedData(doc.report.deliverableHash, doc.report.transcriptHead);
     const attestation = { name: "attestation", ok: covers, detail: covers ? "The attestation step one carries covers the deliverable and the work log it names." : "The attestation step one carries covers another deliverable or work log." };
-    const enclave = await runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks({ attestation: doc.report.attestation } as Report, { evidence, verifyQuote: options.verifyQuote, allowUnattested }));
+    const enclave = await runtimeContext(task.agentId, f, doc.delivered.at).then((context) => enclaveChecks({ attestation: doc.report.attestation } as Report, { ...context, verifyQuote: options.verifyQuote, allowUnattested }));
     return { verdict: verdictOf([own, attestation, ...onChain.checks, ...enclave.checks], [...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
+  }
+
+  /**
+   * What the enclave checks read of the agent's runtimes: its current evidence, the ones it recorded before as the desk
+   * serves them, each held to the transaction that recorded it, and the app contract's approvals on Base.
+   */
+  async function runtimeContext(agentId: string, f: Facts, deliveredAt: number): Promise<Omit<EnclaveContext, "verifyQuote" | "allowUnattested">> {
+    const approvals = baseApprovals();
+    return {
+      evidence: await runtimeEvidence(agentId, f),
+      earlier: async () => {
+        const answer = JSON.parse((await api.send("GET", `/agents/${agent(agentId)}/runtimes.json`)).text) as { runtimes?: { evidence?: unknown; tx?: unknown }[] };
+        return (answer.runtimes ?? []).flatMap((r) => (typeof r.evidence === "string" && typeof r.tx === "string" && /^0x[0-9a-fA-F]{64}$/.test(r.tx) ? [{ served: r.evidence, tx: r.tx as Hash }] : []));
+      },
+      recorded: (runtime) => recordedRuntime(agentId, f, runtime),
+      ...(approvals ? { approvals } : {}),
+      deliveredAt,
+    };
+  }
+
+  /** Whether a transaction recorded this runtime evidence for this agent on the Engagement Registry, and when. */
+  async function recordedRuntime(agentId: string, f: Facts, { served, tx }: EarlierRuntime): Promise<{ ok: boolean; at: number | null; detail: string }> {
+    const reads = chain();
+    let receipt;
+    try {
+      receipt = await reads.getTransactionReceipt({ hash: tx });
+    } catch (error) {
+      if (error instanceof BaseError && error.walk((e) => e instanceof TransactionReceiptNotFoundError)) return { ok: false, at: null, detail: `Transaction ${tx}, which the desk says recorded the runtime that made the report, is not on chain ${f.chainId}.` };
+      throw error;
+    }
+    const hash = keccak256(stringToBytes(served));
+    let measurement: string | undefined;
+    try {
+      measurement = (JSON.parse(served) as { composeHash?: string }).composeHash;
+    } catch {
+      measurement = undefined;
+    }
+    for (const log of receipt.status === "success" ? receipt.logs : []) {
+      if (!isAddressEqual(log.address, f.registry)) continue;
+      let event;
+      try {
+        event = decodeEventLog({ abi: engagementRegistryAbi, data: log.data, topics: log.topics });
+      } catch {
+        continue;
+      }
+      if (event.eventName !== "RuntimeSet") continue;
+      const args = event.args as unknown as { agentId: bigint; measurement: Hash; evidenceHash: Hash };
+      if (args.agentId !== BigInt(agentId) || args.evidenceHash.toLowerCase() !== hash) continue;
+      if (args.measurement.toLowerCase() !== measurement?.toLowerCase()) return { ok: false, at: null, detail: `Transaction ${tx} recorded the runtime that matches the report under another measurement than the compose hash its evidence names.` };
+      const block = await reads.getBlock({ blockNumber: receipt.blockNumber });
+      return { ok: true, at: Number(block.timestamp), detail: "" };
+    }
+    return { ok: false, at: null, detail: `Transaction ${tx} did not record the runtime evidence that matches the report for agent ${agentId} on the Engagement Registry: the desk serves a runtime the agent never recorded.` };
+  }
+
+  let baseReads: ApprovalReader | null | undefined;
+  /** The app contract's approvals, read on Base once its RPC is shown to serve Base. Null without one. */
+  function baseApprovals(): ApprovalReader | null {
+    if (baseReads !== undefined) return baseReads;
+    const b = options.base;
+    const urls = typeof b?.rpc === "string" ? [b.rpc] : (b?.rpc ?? []);
+    const transport = b?.transport ?? (urls.length === 1 ? httpTransport(urls[0]) : urls.length ? fallback(urls.map((u) => httpTransport(u))) : null);
+    if (!transport) return (baseReads = null);
+    const reads = createPublicClient({ transport }) as PublicClient;
+    const read = appApprovals(reads);
+    const want = b?.chainId ?? 8453;
+    return (baseReads = async (app, composeHash, at) => {
+      const served = await reads.getChainId();
+      if (served !== want) throw new Error(`The Base RPC serves chain ${served}, not ${want}.`);
+      return read(app, composeHash, at);
+    });
   }
 
   async function runtimeEvidence(agentId: string, f: Facts) {

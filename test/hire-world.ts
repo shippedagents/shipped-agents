@@ -83,7 +83,7 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
    * the files it delivered. With `run`, a run's findings report: the requests go into the work log, and the body and
    * the stuck list are the desk's rendering of them and the run part. Returns the report and its envelope.
    */
-  async function deliver(taskId: string, { payments = [], body = "# Result\n\nThe work, in full.", summary = "The work is done, with sources.", files, run }: { payments?: Payment[]; body?: string; summary?: string; files?: Uint8Array; run?: { requests: Step[]; part: RunPart } } = {}) {
+  async function deliver(taskId: string, { payments = [], body = "# Result\n\nThe work, in full.", summary = "The work is done, with sources.", files, run, attest = enclave.attest }: { payments?: Payment[]; body?: string; summary?: string; files?: Uint8Array; run?: { requests: Step[]; part: RunPart }; attest?: (reportData: Hash) => Promise<{ type: string; quote: Hex | null; attestation: Hex | null }> } = {}) {
     const task = d.store.tasks.get(taskId)!;
     const quote = d.store.quotes.get(task.quote_id)!;
     const terms = termsOf(quote);
@@ -100,7 +100,7 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
     tx.add({ type: "deliver", deliverable: deliverableHash });
     const reportData = keccak256(stringToBytes(canonical({ deliverableHash, transcriptHead: tx.head() })));
     const salt = twoStep(terms) ? { salt: toHex(randomBytes(32)) } : {};
-    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await enclave.attest(reportData)), reportData }, ...salt });
+    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await attest(reportData)), reportData }, ...salt });
     if (files) {
       d.files!.archives.reserve(taskId);
       const archive = d.files!.archives.writer(taskId);

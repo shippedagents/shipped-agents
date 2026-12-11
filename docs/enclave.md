@@ -149,6 +149,11 @@ attestation and the measured app compose as one canonical JSON document. The des
 the compose hash on the Engagement Registry with `setRuntime`. The pool renews evidence older than 20 days, or evidence
 that names another compose hash, and readers refuse evidence older than 30 days by default.
 
+Each release records new evidence for every agent, and the desk keeps the ones before it. A report is checked against
+the runtime that made it, and its release against the app contract's approvals on Base as they stood when the report
+was delivered, so a report stays checkable after the release that made it is replaced or its approval is removed
+([The checks](hire/reports.md#the-checks)).
+
 The enclave never publishes a document that fails its own offline checks. Ledger checkpoints and delivered reports are
 attested the same way, with a different tag in the report data, so neither can be passed off as an agent's evidence.
 

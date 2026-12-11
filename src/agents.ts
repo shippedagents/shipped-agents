@@ -101,7 +101,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     const served = await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
     store.agents.setEvidence(agentId.toString(), served);
     const hash = evidenceHashOf(served);
-    await spending({ purpose: "evidence", agentId: agentId.toString() }, () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash));
+    const receipt = await spending({ purpose: "evidence", agentId: agentId.toString() }, () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash));
+    store.agents.recordRuntime({ agent_id: agentId.toString(), evidence_hash: hash, measurement: enclave.composeHash, evidence: served, tx: receipt.transactionHash, block: Number(receipt.blockNumber) });
     recorded.set(agentId.toString(), hash);
     return hash;
   }

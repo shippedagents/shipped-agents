@@ -237,13 +237,19 @@ Send the signing address, the time and the signature as `X-Wallet`, `X-Wallet-At
 | `payments` | Each payment is on chain | Each settled payment on Robinhood Chain is a successful transaction moving that amount from the agent's wallet (for a prepaid card, from the desk's card wallet the payment names) to that payee, and each transfer backs one payment. | When the report lists settled payments on Robinhood Chain |
 | `other_chains` | Payments on other chains | Listed as not checked: payments on other chains (Base) are checked by `npm run cli -- verify ledger <agentId>` against the agent's public ledger. | When the report lists payments on another chain |
 | `enclave` | Made inside the enclave | A TDX quote carries this report's data under the `shipped-agents/deliverable` tag. | Always |
-| `runtime` | Measured as the agent's recorded runtime | The quote's measurements (MRTD and RTMR0 to RTMR3) equal those in the agent's runtime evidence, and that evidence is the one recorded on the Engagement Registry. | For a TDX report |
+| `runtime` | Measured as the agent's recorded runtime | The quote's measurements (MRTD and RTMR0 to RTMR3) equal those of a runtime the agent recorded on the Engagement Registry: its current one, or one before it, which the desk serves at `/agents/<agentId>/runtimes.json` and the transaction that recorded it confirms. A release replaces the agent's current runtime, so a report from an earlier release is held to the runtime that made it. | For a TDX report |
+| `release` | The release was approved when the report was delivered | That runtime's event log replays to the quote's RTMR3, and the compose hash and app id it measured show that the app's contract on Base (dstack's `DstackApp`, at the app id) allowed that compose hash at the app key epoch in force when the report was delivered, read at the last Base block before the delivery time. A release whose approval was removed later still passes, and says so. | For a TDX report, when the client has a Base RPC: the CLI uses Base's public endpoints or `SHIPPED_AGENTS_BASE_RPC`, the library its `base` option. Not checked in a browser. |
 | `intel` | Intel confirms the hardware | Intel's collateral accepts the quote's TCB status. | For a TDX report, in Node. Always not checked in a browser. |
 | `chain` | Read from the chain | Listed as not checked when the client has no RPC for the chain, so the engagement, the evidence and the payments were not read. | When there is no RPC |
 
 A payment still pending when the report was made is listed as a warning, since the chain cannot confirm it yet. What
 `enclave`, `runtime` and `intel` together establish, and the limits of TDX evidence, are in
 [The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not).
+
+The delivery time `release` reads the approval at is the report's own `deliveredAt`, which the same quote attests: the
+release that made the report states it. For a job, its evidence on chain is posted after it. The approval is read
+with historical state (`eth_call` at a past block), which Base's public endpoints serve; an endpoint that keeps recent
+state only leaves `release` not checked, with the error it gave.
 
 The CLI ends with one of three lines. `VERIFIED` means every check ran and passed. `NOT FULLY CHECKED` means no check
 failed but something was not checked, or a failure was allowed with `--allow-unattested`; each line above it says why.

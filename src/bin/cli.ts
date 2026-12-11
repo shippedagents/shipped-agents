@@ -115,7 +115,7 @@ async function clientFor(values: Values, { io, overrides }: Context, { needsWall
     fetch: io.fetch,
     confirm: prompt ? confirmer(io, values.yes === true) : undefined,
     onRetry: ({ waitMs, reason }) => io.err(`The desk is ${reason === "rate limited" ? "limiting requests" : "not answering"}. Trying again in ${Math.ceil(waitMs / 1000)} s.`),
-    ...nodeChecks({ rpc, pccsUrl: env.SA_PCCS_URL }),
+    ...nodeChecks({ rpc, pccsUrl: env.SA_PCCS_URL, baseRpc: env.SHIPPED_AGENTS_BASE_RPC }),
     ...overrides,
   });
 }

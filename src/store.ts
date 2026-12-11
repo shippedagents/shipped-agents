@@ -75,6 +75,17 @@ export interface AgentRow {
   created_at: number;
 }
 
+/** A runtime an agent recorded on the Engagement Registry: the evidence exactly as served, and the transaction. */
+export interface RuntimeRow {
+  agent_id: string;
+  evidence_hash: string;
+  measurement: string;
+  evidence: string;
+  tx: string;
+  block: number;
+  recorded_at: number;
+}
+
 export interface PendingRow {
   key_name: string;
   wallet: string;
@@ -235,6 +246,10 @@ create table if not exists task_events (
   task_id text not null, at integer not null, from_state text, to_state text not null, note text
 );
 create index if not exists task_events_task on task_events(task_id);
+create table if not exists agent_runtimes (
+  agent_id text not null, evidence_hash text not null, measurement text not null, evidence text not null,
+  tx text not null, block integer not null, recorded_at integer not null, primary key (agent_id, evidence_hash)
+);
 create table if not exists pending (
   key_name text primary key, wallet text not null, kind text not null, created_at integer not null
 );
@@ -370,6 +385,11 @@ export function openStore(dataDir: string) {
       /** Moves the agent from one status to another only if it is still in the first; false when another caller won. */
       swap: (agentId: string, from: AgentRow["status"], to: AgentRow["status"]) => Number(run("update agents set status = ? where agent_id = ? and status = ?", to, agentId, from).changes) === 1,
       setEvidence: (agentId: string, evidence: string) => run("update agents set evidence = ? where agent_id = ?", evidence, agentId),
+      /** Keeps a runtime the agent recorded, so its reports can be checked against it after the next release. */
+      recordRuntime: (row: Omit<RuntimeRow, "recorded_at">) =>
+        run("insert into agent_runtimes (agent_id, evidence_hash, measurement, evidence, tx, block, recorded_at) values (?, ?, ?, ?, ?, ?, ?) on conflict (agent_id, evidence_hash) do nothing", row.agent_id, row.evidence_hash, row.measurement, row.evidence, row.tx, row.block, now()),
+      /** Every runtime the agent recorded, newest first. */
+      runtimes: (agentId: string) => all<RuntimeRow>("select * from agent_runtimes where agent_id = ? order by block desc", agentId),
       /** After a wallet rotation: the agent's new key and address. The rotation records evidence for the new wallet itself. */
       rekey: (agentId: string, wallet: string, keyName: string) => Number(run("update agents set wallet = ?, key_name = ? where agent_id = ?", wallet, keyName, agentId).changes) === 1,
     },
