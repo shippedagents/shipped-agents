@@ -392,6 +392,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     purpose: string;
     viaOwnHost: boolean;
     call: string | null;
+    /** A call at no charge a 402 offered: only an x402 call pays one. */
+    zero?: boolean;
   }
 
   /** The skill's limits, then the policy, in the ledger's single step. With `dry`, the same checks and no record. */
@@ -400,7 +402,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     checkPayee(policy, { chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to }, from);
     checkSkillSpend(p.skill ? limited(p.skill) : null, { chainId: p.chainId, asset: p.asset, to: p.to, amount: p.value }, p.skill ? skillSpent(p.skill, p.chainId, p.asset) : { job: 0n, day: 0n });
     const marked = markOf(p.to, hirer, ctx.products);
-    const auth = { kind: "payment" as const, agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client, mark: p.viaOwnHost ? ("commissioned" as const) : marked.mark, product: marked.product?.id ?? null, skill: p.skill?.name ?? null, purpose: p.purpose, chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to, call: p.call };
+    const auth = { kind: "payment" as const, agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client, mark: p.viaOwnHost ? ("commissioned" as const) : marked.mark, product: marked.product?.id ?? null, skill: p.skill?.name ?? null, purpose: p.purpose, chainId: p.chainId, asset: p.asset, amount: p.value, to: p.to, call: p.call, ...(p.zero ? { zero: true } : {}) };
     if (dry) {
       book.preview(policy, from, auth);
       return null;
@@ -416,19 +418,28 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     return domain ? { ...domain, symbol: rule!.symbol } : null;
   };
 
-  type Paying = Omit<Payment, "chainId" | "to" | "asset" | "value"> & { maxPay: string | null };
-  const paymentOf = (offer: Offer, opts: Paying): Payment => ({ ...opts, chainId: chainOfOffer(offer)!, to: getAddress(offer.payTo), asset: getAddress(offer.asset), value: BigInt(offer.amount) });
+  type Paying = Omit<Payment, "chainId" | "to" | "asset" | "value" | "zero"> & { maxPay: string | null };
+  // An offer of zero reaches here only once shapeOf passed it: exact, EIP-3009, in a pinned token under its own domain.
+  const paymentOf = (offer: Offer, opts: Paying): Payment => ({ ...opts, chainId: chainOfOffer(offer)!, to: getAddress(offer.payTo), asset: getAddress(offer.asset), value: BigInt(offer.amount), zero: BigInt(offer.amount) === 0n });
+
+  /**
+   * Hosts that answered a call at no charge with another 402. Their offers of zero are refused for the rest of the run,
+   * so the next call takes a paid offer beside one, rather than signing another zero for the same refusal.
+   */
+  const freeRefused = new Set<string>();
 
   /** Why an offer cannot be paid now, and what kind of reason that is: its shape, the chain, maxPay, the skill's limits and the caps. */
-  const declineOf = (opts: Paying) => (offer: Offer): { kind: Declined["kind"]; why: string } | null => {
-    const shape = shapeOf(offer, pinned);
+  const declineOf = (opts: Paying, host: string | null = null) => (offer: Offer): { kind: Declined["kind"]; why: string; freeRefused?: boolean } | null => {
+    const shape = shapeOf(offer, pinned, { zero: true });
     if (shape) return shape;
+    if (offer.amount === "0" && host !== null && freeRefused.has(host)) return { kind: "terms", why: "it is a call at no charge, and this host answered one with 402 already", freeRefused: true };
     const p = paymentOf(offer, opts);
     if (!readsFor(p.chainId)) return { kind: "network", why: `the runtime has no connection to ${nameOf(p.chainId)}` };
     const rule = ruleFor(policy, p.chainId, p.asset)!;
     if (opts.maxPay !== null) {
       // Offers are in whole units, so one is within the cap exactly when it is within the cap cut to whole units.
       const cap = unitsOf(opts.maxPay, rule.decimals).units;
+      if (cap === 0n) return { kind: "probe", why: `it asks for ${format(p.value, rule)}, and a maxPay of ${format(cap, rule)} signs nothing` };
       if (p.value > cap) return { kind: "probe", why: `it asks for ${format(p.value, rule)}, more than the ${format(cap, rule)} maxPay you set` };
     }
     try {
@@ -438,7 +449,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     }
     return null;
   };
-  const refusalFor = (opts: Paying) => (offer: Offer): string | null => declineOf(opts)(offer)?.why ?? null;
+  const refusalFor = (opts: Paying, host: string | null = null) => (offer: Offer): string | null => declineOf(opts, host)(offer)?.why ?? null;
 
   /**
    * Offers the wallet holds enough for come first, then the cheapest in dollars (whole tokens for anything else), then
@@ -502,7 +513,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       networks: payNetworks,
       reads: readsFor,
       domainOf: (chainId, asset) => domainOf(registry, chainId, asset),
-      refusal: refusalFor(opts),
+      refusal: refusalFor(opts, url.host),
       rank: (offers) => rank(offers, short),
       authorize: (offer) => {
         const held = short.get(offerKey(offer));
@@ -515,6 +526,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
       describe,
       now,
     });
+    if (bought.entry && BigInt(bought.entry.amount) === 0n && bought.res?.status === 402) freeRefused.add(url.host);
     // What the 402 asked, as the seller wrote it, so a report can set it beside the docs whether or not it was paid.
     // A blocked payee is never named back, and a 402 that offered one is not shown: its body may name it.
     const hidden = bought.offers.some((o) => blocks(policy, String(o.payTo)));
@@ -525,7 +537,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     if (waiting) throw new ToolError(waiting.code, waiting.message, { ...terms, declined: wanting, ...(answer ? { answer: await answerOf(answer) } : {}) });
     if (!bought.entry) {
       // Nothing paid: the seller's 402 is the answer, read like any other, beside why it was not paid.
-      const declined = declinedOf(bought, opts);
+      const declined = declinedOf(bought, opts, url.host);
       const res = bought.res ?? answer;
       if (!res) return { status: 402, contentType: null, body: null, truncated: false, paid: null, refused: bought.refused, ...terms, ...(declined ? { declined } : {}) };
       return { ...(await answerOf(res)), paid: null, refused: bought.refused, ...terms, ...(declined ? { declined } : {}) };
@@ -539,8 +551,8 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   }
 
   /** Why a 402 went unpaid when the wallet could have paid it: the key's refusal, or the reason that says most of the offers'. */
-  function declinedOf(bought: Awaited<ReturnType<typeof payFetch>>, opts: Paying): Declined | null {
-    const judged = bought.offers.map((o) => ({ o, why: declineOf(opts)(o) }));
+  function declinedOf(bought: Awaited<ReturnType<typeof payFetch>>, opts: Paying, host: string): Declined | null {
+    const judged = bought.offers.map((o) => ({ o, why: declineOf(opts, host)(o) }));
     const of = (o: Offer, kind: Declined["kind"]): Declined => ({ kind, ...offerAmount(o) });
     if (bought.unsigned) {
       const tried = judged.find((j) => j.why === null);
@@ -548,7 +560,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     }
     if (!judged.length || judged.some((j) => j.why === null)) return null;
     const first = DECLINED_ORDER.map((kind) => judged.find((j) => j.why!.kind === kind)).find(Boolean)!;
-    return of(first.o, first.why!.kind);
+    return { ...of(first.o, first.why!.kind), ...(first.why!.freeRefused ? { freeRefused: true } : {}) };
   }
 
   const offerAmount = (o: Offer) => {

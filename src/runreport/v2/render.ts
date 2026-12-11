@@ -380,11 +380,11 @@ export function otherWays(x: Exchange): number {
   return upto.length + others.length + zeros.length;
 }
 
-/** The sentence after what a 402 asked: what else it offered, a call at no charge said as one, never taken. */
+/** The sentence after what a 402 asked: what else it offered, a call at no charge said as one. */
 function alsoSentence(x: Exchange): string | null {
   const { upto, zeros } = offersOf(x);
   const named = otherOffers(x).slice(upto.length);
-  const zero = zeros.length ? `a call at no charge (${zeros.map((g, i) => (i === 0 ? offerName(g.offer, x) : `the same on ${networkOf(g.offer)}`)).join(", and ")}), which this run did not take: it signs no payment of zero` : null;
+  const zero = zeros.length ? `a call at no charge (${zeros.map((g, i) => (i === 0 ? offerName(g.offer, x) : `the same on ${networkOf(g.offer)}`)).join(", and ")}), which this run did not take` : null;
   // Each part may hold an "and" of its own, so the last is set off by a comma.
   const items = [...named, ...(zero ? [zero] : [])];
   return items.length ? `The 402 also offered ${items.length < 2 ? items[0] : `${items.slice(0, -1).join(", ")}, and ${items.at(-1)}`}.` : null;
@@ -528,6 +528,7 @@ export function whySentence(why: StopWhy, x: Exchange): string | null {
     case "scheme":
       return "This run uses none of the payment schemes the 402 offered, so it did not pay.";
     case "terms":
+      if (freeRefused(x)) return "This run did not take the call at no charge: the seller had answered one with 402 earlier in the run, so it signed no other.";
       return `This run did not pay ${offer}: it could not sign its terms as given.`;
     case "call_cap":
       return over("this run pays for one call");
@@ -565,7 +566,7 @@ export function whyClause(why: StopWhy, x: Exchange): string | null {
     case "scheme":
       return "the run uses none of the payment schemes it offered";
     case "terms":
-      return "the run could not sign its terms as given";
+      return freeRefused(x) ? "the seller had answered a call at no charge with 402 earlier in the run, so the run signed no other" : "the run could not sign its terms as given";
     case "call_cap":
       return "that is more than the run pays for one call";
     case "task_cap":
@@ -585,6 +586,9 @@ export function whyClause(why: StopWhy, x: Exchange): string | null {
       return null;
   }
 }
+
+/** A call at no charge the run did not sign because the seller had answered one with 402 earlier in the run. */
+const freeRefused = (x: Exchange) => (x.declined as { freeRefused?: boolean } | null)?.freeRefused === true;
 
 /** Why the desk says the run did not pay a 402, once. */
 export function unpaidText(x: Exchange): string | null {

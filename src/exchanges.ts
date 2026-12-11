@@ -52,6 +52,8 @@ export interface Declined {
   chain: string | null;
   /** For funds: what the wallet held on that network. */
   held?: string;
+  /** For terms: the offer was a call at no charge, and the seller had answered one with 402 earlier in the run. */
+  freeRefused?: boolean;
 }
 
 /** A paid 402 as the product sent it: its decoded PAYMENT-REQUIRED header and the answer itself. */

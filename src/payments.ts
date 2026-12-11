@@ -317,8 +317,13 @@ export function shapeProblem(offer: Offer, pinned: (chainId: number, asset: Addr
   return shapeOf(offer, pinned)?.why ?? null;
 }
 
-/** Why an offer cannot be signed, as one of the kinds a report can name: its scheme, its network, its token, or its terms. */
-export function shapeOf(offer: Offer, pinned: (chainId: number, asset: Address) => (Domain & { symbol: string }) | null): { kind: "scheme" | "network" | "token" | "terms"; why: string } | null {
+/**
+ * Why an offer cannot be signed, as one of the kinds a report can name: its scheme, its network, its token, or its terms.
+ * An amount of zero is signed only where the caller takes one (`zero`): an EIP-3009 authorization of zero moves nothing,
+ * and its signature can be used once, as a transfer of nothing to the payee it names, on that chain and token, before
+ * it expires. Every other check holds for it as for any amount.
+ */
+export function shapeOf(offer: Offer, pinned: (chainId: number, asset: Address) => (Domain & { symbol: string }) | null, { zero = false }: { zero?: boolean } = {}): { kind: "scheme" | "network" | "token" | "terms"; why: string } | null {
   if (offer.scheme !== "exact") return { kind: "scheme", why: `the ${offer.scheme} scheme is not accepted, only exact` };
   const chainId = chainOfOffer(offer);
   if (chainId === null) return { kind: "network", why: `${offer.network} is not a network the agent pays on` };
@@ -330,7 +335,7 @@ export function shapeOf(offer: Offer, pinned: (chainId: number, asset: Address) 
   const domain = pinned(chainId, getAddress(offer.asset));
   if (!domain) return { kind: "token", why: `${offer.asset} on chain ${chainId} is not an asset the agent may pay in` };
   if (offer.extra?.name !== domain.name || offer.extra?.version !== domain.version) return { kind: "terms", why: `it names a signing domain other than ${domain.symbol}'s own` };
-  if (typeof offer.amount !== "string" || !/^\d+$/.test(offer.amount) || BigInt(offer.amount) === 0n) return { kind: "terms", why: "it asks for no valid amount" };
+  if (typeof offer.amount !== "string" || !/^(0|[1-9]\d*)$/.test(offer.amount) || (offer.amount === "0" && !zero)) return { kind: "terms", why: "it asks for no valid amount" };
   if (!(Number.isInteger(offer.maxTimeoutSeconds) && offer.maxTimeoutSeconds > 0)) return { kind: "terms", why: "it names no valid time for the authorization" };
   return null;
 }

@@ -84,6 +84,11 @@ export interface Spend {
   asset: Address;
   amount: bigint;
   to: Address;
+  /**
+   * A call at no charge a seller's 402 offered, paid with an EIP-3009 authorization of zero: the only payment of zero
+   * allowed. It moves no money; the payee, the token and every cap are checked as for any payment.
+   */
+  zero?: boolean;
 }
 
 export interface Spent {
@@ -232,7 +237,7 @@ export function check(policy: Policy, spend: Spend, spent: Spent, self: Address,
   if (!rule) throw new PolicyError("asset_not_allowed", `Paying ${spend.asset} on chain ${spend.chainId} is not allowed.`);
   if (typeof spend.amount !== "bigint") throw new PolicyError("bad_amount", "An amount is a whole number of the asset's smallest unit.");
   checkPayee(policy, spend, self);
-  if (spend.amount <= 0n) throw new PolicyError("bad_amount", "A payment has to be more than zero.");
+  if (spend.amount < 0n || (spend.amount === 0n && spend.zero !== true)) throw new PolicyError("bad_amount", "A payment has to be more than zero.");
   if (spend.amount > rule.perPayment) throw new PolicyError("over_payment_cap", `${format(spend.amount, rule)} is over the ${format(rule.perPayment, rule)} cap for one payment.`);
   if (spent.job + spend.amount > rule.perJob) throw new PolicyError("over_job_cap", `This job has ${format(rule.perJob - spent.job, rule)} left of its ${format(rule.perJob, rule)} cap.`);
   if (spent.day + spend.amount > rule.perDay) throw new PolicyError("over_day_cap", `Today has ${format(rule.perDay - spent.day, rule)} left of the ${format(rule.perDay, rule)} daily cap.`);

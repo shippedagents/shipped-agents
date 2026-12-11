@@ -699,12 +699,14 @@ test("a concede held up by the agent's stuck transaction names it, replaces it a
   unmined.set(stuckTx, { from: agent.account.address, nonce: 0, to: DEEDS, input: "0x1234", gas: 90_000n, maxFeePerGas: 1_000_000_000n, maxPriorityFeePerGas: 0n });
   const rows = [{ chain_id: 4663, tx: stuckTx, wallet: agent.account.address.toLowerCase(), nonce: 0, purpose: "evidence", task_id: "t-other", agent_id: "1", state: "sent", at: now - 60 }];
   // The gas book, as the meter fills it: every version the desk signs at the nonce is booked as it is signed.
-  const gas = { settled: () => {}, versions: () => [...rows, ...broadcast.map((raw) => ({ ...rows[0]!, tx: keccak256(raw), at: Math.floor(Date.now() / 1000) }))] } as never;
+  const gas = { settled: () => {}, versions: () => [...rows, ...broadcast.map((raw) => ({ ...rows[0]!, tx: keccak256(raw), at: now }))] } as never;
   const id = taskIn(w, "1", { product: "job", jobId: "53", deadline: now + 86_400, bond: 1_000_000n });
   pendingTxs = 1;
   broadcast.length = 0;
   try {
-    const { worker, logs } = workerIn(w, ending, { gas });
+    // The worker reads the time it says a transaction has waited from this clock: from the wall clock, a second's tick
+    // between `now` and the pass would make 61 s, which rounds up to 2 minutes.
+    const { worker, logs } = workerIn(w, ending, { gas, clock: () => now });
     await worker.tick();
     assert.ok(logs.some((l) => l.includes(`task ${id}: job 53 not given up yet (try 1): transaction ${stuckTx} at nonce 0, an evidence send for task t-other, has waited 1 minute unmined, so no other is sent`)));
     assert.equal(broadcast.length, 0, "not replaced before it has waited ten minutes");
@@ -1422,6 +1424,25 @@ test("a job settled at its default split returns the bond as float and books non
   assert.deepEqual(payoutOf(deed(909, 6), 1_000_000n), { credit: 989_901n, bondBack: 989_901n, revenue: 0n, reviewerFee: 0n, registryFee: 0n, bondFee: 9_999n });
   assert.deepEqual(payoutOf(deed(10_000, 1), 1_000_000n), { credit: 10_890_000n, bondBack: 1_000_000n, revenue: 9_890_000n, reviewerFee: 0n, registryFee: 100_000n, bondFee: 10_000n }, "an accepted job is split as before");
   assert.deepEqual(payoutOf(deed(0, 2), 1_000_000n), { credit: 0n, bondBack: 0n, revenue: 0n, reviewerFee: 0n, registryFee: 0n, bondFee: 0n });
+});
+
+test("a run with no saved conversation does not start again after it spent, and does after a call at no charge alone", async () => {
+  const started = async (amount: bigint) => {
+    const w = await world();
+    const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test" });
+    const policy = policyOf(config.caps, [], { bond: bondRule(config) });
+    const agent = agentIn(w, "1");
+    const id = taskIn(w, "1");
+    const client = getAddress(w.store.tasks.get(id)!.client);
+    w.books(agent.id).authorize(policy, agent.account.address, { kind: "payment", agentId: "1", scope: `task:${id}`, client, mark: "earned", product: null, skill: null, purpose: "data", chainId: 4663, asset: USDG, amount, to: seller, ...(amount === 0n ? { zero: true } : {}) });
+    let called = 0;
+    await workerIn(w, { run: async () => (called++, { text: "", stop: "aborted", refusal: null }) }).worker.tick();
+    return { called, error: w.store.tasks.get(id)!.error };
+  };
+  const spent = await started(1_000_000n);
+  assert.equal(spent.called, 0);
+  assert.match(spent.error ?? "", /stopped after it had spent, and there is no saved conversation/);
+  assert.ok((await started(0n)).called > 0, "a call at no charge spent nothing: the run starts from its brief");
 });
 
 test("a restart between turns resumes the conversation, and the usage of every turn is metered", async () => {
