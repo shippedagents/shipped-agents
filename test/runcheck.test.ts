@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Step } from "../src/lines.ts";
-import { holdToRecord, LISTED, saidAgain, sendBack, THRESHOLDS, withhold, type Problem } from "../src/runcheck.ts";
+import { holdToRecord, LISTED, paidWords, saidAgain, sendBack, THRESHOLDS, withhold, type Problem } from "../src/runcheck.ts";
 import { runReportOf, type RunDelivery } from "../src/runpart.ts";
 import type { Finding } from "../src/runreport.ts";
 import { offer, record, request } from "./runreport.fixture.ts";
@@ -511,4 +511,13 @@ test("a finding's sentence is said again when most of its content words are in i
   assert.deepEqual(saidAgain({ findings: [twice], stops: [] }, lines).map((d) => d.of), ["sentence 1"]);
   assert.deepEqual(saidAgain({ findings: [f("A session is needed", "A session is needed.")], stops: [] }, lines), [], "under four content words, nothing is held to repeat");
   assert.deepEqual(holdToRecord({ summary: "The price call answered 401.", run: { result: { reached: "no", requests: [] }, stops: [{ request: 1, finding: 1 }], findings: [cedar] } }, lines).filter((p) => p.text.includes("said again")), [], "not one of the rules a report is held to");
+});
+
+test("a word that says a payment was made is flagged only where the record shows no payment settled", () => {
+  const summary = "The Firecrawl search endpoint answered 402 asking 0.0252 USDC on Base or Solana, and the run stopped there without a paid search result. The homepage's Web Search price does not match the price llms.txt lists or the price charged, and llms.txt gives no request or response schema for the endpoint.";
+  const unpaid = request("https://stableenrich.dev/api/firecrawl/search", true, { request: 1, status: 402, contentType: "application/json", body: "", truncated: false });
+  const flagged = paidWords({ summary, run: { findings: [{ title: "t", text: "The team bought nothing.", requests: [1], support: [], detour: false, guess: false }] } }, unpaid);
+  assert.deepEqual(flagged.map((f) => [f.part, f.word]), [["the summary", "charged"], ["finding 1", "bought"]]);
+  assert.match(flagged[0]!.sentence, /^The homepage's Web Search price does not match the price llms\.txt lists or the price charged/);
+  assert.deepEqual(paidWords({ summary, run: { findings: [] } }, record).filter((f) => f.part === "the summary").length, record.some((l) => (l as { output?: { paid?: { status?: string } } }).output?.paid?.status === "settled") ? 0 : 1, "a settled payment in the record: nothing to flag");
 });

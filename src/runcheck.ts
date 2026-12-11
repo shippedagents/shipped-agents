@@ -417,6 +417,30 @@ export function saidAgain(run: Pick<RunDelivery, "findings" | "stops">, lines: L
     });
   });
 }
+/** Words that say money changed hands: true only of a payment the record shows settled. */
+const PAID_WORDS = /\b(charged|paid for|bought|purchased|cost us|spent)\b/i;
+
+/** A word of the summary or a finding that says a payment was made, where the record shows none settled. */
+export interface PaidWord {
+  part: string;
+  sentence: string;
+  word: string;
+}
+
+/**
+ * The sentences that say a payment was made ("charged", "paid for", "bought" and kin) in a run whose record shows no
+ * payment settled. Not one of the rules a report is held to: the editing pass replaces the word with "asked", the 402's
+ * own word for what it wanted, or deletes its clause (src/reportedit.ts).
+ */
+export function paidWords(delivery: { summary: string; run: Pick<RunDelivery, "findings"> }, lines: Lines): PaidWord[] {
+  if (exchangesOf(lines).some((x) => x.paid && (x.paid.status === "settled" || x.paid.status === "used") && x.paid.units !== "0")) return [];
+  const parts: [string, string][] = [["the summary", delivery.summary], ...delivery.run.findings.map((f, i): [string, string] => [`finding ${i + 1}`, f.text])];
+  return parts.flatMap(([part, text]) => sentencesOf(text).flatMap((sentence) => {
+    const m = PAID_WORDS.exec(sentence);
+    return m ? [{ part, sentence, word: m[1]! }] : [];
+  }));
+}
+
 /** A sentence with fewer content words than this says too little to be held to repeat anything. */
 const SAID_AGAIN_WORDS = 4;
 

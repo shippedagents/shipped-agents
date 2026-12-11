@@ -31,7 +31,8 @@ A finding may carry passages copied word for word from its requests; the desk ha
 - not_found: nothing in those requests shows it;
 - wider: it reaches past what was read: something said to be missing from a page the record does not hold, holds in part or cuts for this check, a rule drawn from one answer, an "every", "only" or "never" the requests do not show, or a count that is not exact;
 - guess_as_fact: an inference or a guess stated as fact;
-- not_checked: it rests on a part cut for this check.
+- not_checked: it rests on an answer this check had no room to show.
+A statement about what an answer holds past the part the record shows (its request line says how long the answer was, how much the record holds and how much this check shows) is not_found unless one of the excerpts below that answer shows it, or the request line gives it (an answer's length).
 Give with each statement the sentence of its part it comes from, copied exactly.
 2. Judge each part once, as a whole: ok, or repeats (it says what another part says), list_only (it says only what the request list shows), contradicts (it disagrees with another part). Name the other part where there is one.
 3. Judge the result: does what the result and the stops say match the record, given the brief?
@@ -134,18 +135,24 @@ export function fenceFor(texts: readonly string[]): string {
  * answer's text inside a fence no answer can close, each answer cut at ANSWER_CHARS and the whole at `bytes`,
  * credentials masked. The same record gives the same bytes, so a second reading reads it from the cache.
  */
-export function recordText(lines: Lines, bytes: number): string {
+export function recordText(lines: Lines, bytes: number, terms: readonly string[] = []): string {
   const mask = maskerFor(lines);
   const at = timesOf(lines);
   const numbered = exchangesOf(lines).filter((x) => x.request !== null);
-  const texts = numbered.map((x) => mask([...answerText(x)].slice(0, ANSWER_CHARS).join("") + ([...answerText(x)].length > ANSWER_CHARS ? `\n${CUT}` : "")));
+  const texts = numbered.map((x) => {
+    const held = [...answerText(x)];
+    if (held.length <= ANSWER_CHARS) return mask(held.join(""));
+    const shown = held.slice(0, ANSWER_CHARS).join("");
+    const past = excerptsPast(held.join(""), shown, terms);
+    return mask(`${shown}\n${CUT}${past.length ? `\n${past.join("\n")}` : ""}`);
+  });
   const challenges = numbered.map((x) => (x.challenge ? mask(x.challenge.body ?? "") : null));
   const fence = fenceFor([...texts, ...challenges.filter((c): c is string => c !== null)]);
   const head = `The record's fence code: ${fence}`;
   const unpaid = notPaid(lines);
   const framed = numbered.map((x, i) => {
     const when = at.has(x.call) ? new Date(at.get(x.call)! * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") : "time not recorded";
-    const answered = x.status === null ? `no answer (${x.error ?? "none"})` : `${x.status}, ${x.contentType ?? "no content type"}, ${x.truncated ? "read in part" : "read whole"}`;
+    const answered = x.status === null ? `no answer (${x.error ?? "none"})` : `${x.status}, ${x.contentType ?? "no content type"}, ${sizeOf(x)}`;
     const line = mask(`[request ${x.request}, ${when}] ${x.method} ${x.url} -> ${answered}${unpaid.has(x.request!) ? `\n[not paid: ${unpaid.get(x.request!)}]` : ""}`);
     const before402 = challenges[i] === null ? "" : `\n[the 402 before payment]\n<<answer ${fence}>>\n${challenges[i]}\n<<end ${fence}>>`;
     return { open: `${line}${before402}\n<<answer ${fence}>>\n`, close: `\n<<end ${fence}>>` };
@@ -158,6 +165,47 @@ export function recordText(lines: Lines, bytes: number): string {
     return `${f.open}${text}${f.close}`;
   })];
   return blocks.join("\n\n");
+}
+
+/** How much of an answer there was, how much the record holds, and how much this check shows: one clause. */
+function sizeOf(x: Exchange): string {
+  const held = [...answerText(x)].length;
+  const total = x.length ? `${x.length.whole ? "" : "at least "}${x.length.characters.toLocaleString("en-US")} characters` : null;
+  const shown = held > ANSWER_CHARS ? `; this check shows the first ${ANSWER_CHARS.toLocaleString("en-US")}, and past them only the excerpts below it` : "";
+  if (!x.truncated && held <= ANSWER_CHARS) return "read whole";
+  return x.truncated ? `read in part: the answer was ${total ?? "longer than the record holds"}, and the record holds the first ${held.toLocaleString("en-US")}${shown}` : `read whole, ${held.toLocaleString("en-US")} characters${shown}`;
+}
+
+/** How many excerpts past a cut each answer may carry, and how many characters each holds around its term. */
+export const EXCERPTS = { perAnswer: 8, around: 100 } as const;
+
+/**
+ * Short marked excerpts from past the part an answer shows, one around each name, number or quoted term the report
+ * uses that only that cut part holds: so a true statement about it can be checked, and nothing else of it is shown.
+ */
+function excerptsPast(held: string, shown: string, terms: readonly string[]): string[] {
+  const lower = held.toLowerCase();
+  const seen = shown.toLowerCase();
+  const out: string[] = [];
+  for (const term of terms) {
+    if (out.length >= EXCERPTS.perAnswer) break;
+    const t = term.toLowerCase();
+    if (t.length < 3 || seen.includes(t)) continue;
+    const at = lower.indexOf(t, shown.length);
+    if (at < 0) continue;
+    const from = Math.max(shown.length, at - EXCERPTS.around);
+    out.push(`[excerpt at character ${at.toLocaleString("en-US")}, for "${term}"] ${held.slice(from, at + t.length + EXCERPTS.around)}`);
+  }
+  return out;
+}
+
+/** The names, numbers and quoted terms a report uses: what an excerpt past a cut is taken around. */
+export function reportTerms(delivery: { summary: string; run: RunDelivery }): string[] {
+  const text = [delivery.summary, ...delivery.run.findings.flatMap((f) => [f.title, f.text])].join("\n");
+  const quoted = [...text.matchAll(/"([^"\n]{3,80})"|\u201c([^\u201d\n]{3,80})\u201d|`([^`\n]{3,80})`/g)].map((m) => (m[1] ?? m[2] ?? m[3])!);
+  const numbers = [...text.matchAll(/\b\d[\d,.]*\d\b/g)].map((m) => m[0]);
+  const names = [...text.matchAll(/(?<=[^.!?:]\s)[A-Z][\w-]{2,}/g)].map((m) => m[0]);
+  return [...new Set([...quoted, ...numbers, ...names])];
 }
 
 /** The agent's parts, numbered as the reader names them back: all of them, or the findings `only` names (from 1). */
@@ -204,7 +252,7 @@ export function readerRequest({ model, brief, lines, delivery, inputCap, only }:
   const offers = offersText(lines);
   const list = cutTo(`The desk's request list:\n${requestList(lines, delivery.run.result)}${offers ? `\n\n${offers}` : ""}`, Math.floor(free * 0.2) * 2);
   const room = free - Math.floor(free * 0.25) - tokensOf(briefText) - tokensOf(list);
-  const record = `The record:\n${recordText(lines, Math.max(0, room) * 2)}`;
+  const record = `The record:\n${recordText(lines, Math.max(0, room) * 2, reportTerms(delivery))}`;
   return {
     model,
     max_tokens: READING_OUTPUT,

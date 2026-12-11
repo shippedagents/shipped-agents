@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Step } from "../src/lines.ts";
 import type { MessagesApi } from "../src/model.ts";
-import { ANSWER_CHARS, fenceFor, offersText, pageText, problemsOf, read, READER, readerRequest, recordText, tokensOf, Unfinished, type Reading } from "../src/reportread.ts";
+import { ANSWER_CHARS, EXCERPTS, fenceFor, offersText, reportTerms, pageText, problemsOf, read, READER, readerRequest, recordText, tokensOf, Unfinished, type Reading } from "../src/reportread.ts";
 import type { RunDelivery } from "../src/runpart.ts";
 import { withhold } from "../src/runcheck.ts";
 import type { Finding } from "../src/runreport.ts";
@@ -270,4 +270,19 @@ test("the reading gets each 402's x402 offers with their count, and holds every 
   assert.match(sent.messages[0]!.content[2]!.text, /The desk's request list:[^]*Request 1: 2 x402 offers:[^]*\n\nThe parts to check:/);
   assert.match(READER, /Every count, and every "only", "one other", "every", "each", "all", "no" and "none", is held to the record exactly: a count of a 402's offers to the desk's list of the x402 offers that request made and to the answer's own text/);
   assert.match(READER, /A statement that something is missing, unclear or not said, or that a customer cannot tell or know it, is also looked for in the text of every answer in the record, the API's own answers and its 402s too, not only the pages it names\. When an answer says it and the statement's finding does not give that answer's words for it, the statement is contradicted, with that request and passage; when the finding gives them, the statement is judged on the pages it names\./);
+});
+
+test("a cut answer's line gives its size and what the record holds; past the cut only excerpts around the report's own terms are shown, and the rest is unsupported", () => {
+  const pad = (n: number) => '{"id":"x","title":"Filler entry"},'.repeat(Math.ceil(n / 34)).slice(0, n);
+  const body = `{"resources":[${pad(70_000)}{"id":"cardano","title":"Cardano files"},${pad(29_900)}`;
+  const catalog = request("https://www.blockchainiq.co/api/x402/v1", true, { request: 1, status: 200, contentType: "application/json", body, truncated: true, length: { characters: 119_374, whole: true } });
+  const report = delivery({ findings: [finding({ requests: [1], title: "The catalog is one very large answer", text: 'It is 119,374 characters and lists "Cardano files" and "passes".' })] }, "The catalog is very large.");
+  const terms = reportTerms(report);
+  assert.ok(terms.includes("Cardano files") && terms.includes("passes") && terms.includes("119,374"));
+  const text = recordText(catalog, 400_000, terms);
+  assert.match(text, /-> 200, application\/json, read in part: the answer was 119,374 characters, and the record holds the first 99,955; this check shows the first 60,000, and past them only the excerpts below it/);
+  assert.match(text, /\[excerpt at character 70,0\d\d, for "Cardano files"\] [^\n]*Cardano files/);
+  assert.doesNotMatch(text, /for "passes"/, "a term the record does not hold at all has no excerpt");
+  assert.ok((text.match(/\[excerpt at/g) ?? []).length <= EXCERPTS.perAnswer);
+  assert.match(READER, /A statement about what an answer holds past the part the record shows [^]* is not_found unless one of the excerpts below that answer shows it/);
 });

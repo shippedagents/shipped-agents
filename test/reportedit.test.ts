@@ -156,3 +156,14 @@ test("an edit may not cut into a clause that \"only\", \"every\", \"all\", \"no\
   assert.deepEqual([out.summary, out.run.edit.kept], [summary, false]);
   assert.match(out.run.edit.why!, /^The edit cut into a clause a word like "only" governs: the summary, "only in usdc on base or in stablecoins on tempo" lost/);
 });
+
+test("the edit is given the words of a payment the record does not show, and may put the 402's own \"asked\" in their place", async () => {
+  const summary = "The block endpoint asked for a payment. The Overview price does not match the price charged.";
+  const unpaid = [...request("https://api.acme.example/v1/block", true, { request: 1, status: 402, contentType: "application/json", body: '{"price":"0.01"}', truncated: false })];
+  const given = delivery({ result: { reached: "no", requests: [] }, findings: [finding({ text: "The Overview page gives the base URL https://api.acme.example." })] }, summary);
+  const fixed = { summary: "The block endpoint asked for a payment. The Overview price does not match the price asked.", findings: [{ n: 1, text: "The Overview page gives the base URL https://api.acme.example." }] };
+  const { requests, call } = edits(fixed);
+  const out = await editReport({ delivery: given, lines: unpaid, model: "claude-opus-5-5", call });
+  assert.match(requests[0]!.messages[0]!.content.map((b) => b.text).join("\n"), /Words that say a payment was made, where the record shows none settled[^]*- the summary, "charged": "The Overview price does not match the price charged\."/);
+  assert.deepEqual([out.summary, out.run.edit.kept], [fixed.summary, true], "\"asked\" is allowed in its place");
+});
