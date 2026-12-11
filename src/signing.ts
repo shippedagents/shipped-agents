@@ -52,6 +52,18 @@ const usdgWords = (units: bigint) => {
   const fraction = (units % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
   return `${units / 1_000_000n}${fraction ? `.${fraction}` : ""}`;
 };
+/** The most revision notes one job takes, from the client and the reviewer together. */
+export const MAX_REVISIONS = 3;
+/** The longest revision note, in characters. */
+export const NOTE_MAX = 2_000;
+/** A note's length as the desk counts it: in characters, so a letter outside the basic plane counts once. */
+export const noteLength = (note: string) => [...note].length;
+/**
+ * A job's client or reviewer asking its agent to revise the work: the revision's number on the task, so one signature
+ * asks for one revision, then the desk and the time, then the note itself after a blank line, so the wallet shows
+ * exactly what it sends.
+ */
+export const revisionMessage = (taskId: string, n: number, desk: string, at: number, note: string) => `Shipped Agents\nAsk for revision ${n} of task ${taskId}\nDesk ${desk}\nAt ${at}\n\n${note}`;
 /** An action on a seat: the seat, the desk, the unix time, and a hash of what the action asks for. */
 export const seatMessage = (agentId: string, desk: string, at: number, contentHash: string) => `Shipped Agents seat ${agentId}\nDesk ${desk}\n${at}\n${contentHash}`;
 /** A product owner's submission, update or withdrawal on one desk. */

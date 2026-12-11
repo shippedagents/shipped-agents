@@ -119,7 +119,7 @@ test("a job delivered in two steps posts step one's hash as its evidence and ser
 
   const task = h.store.tasks.get(taskId)!;
   const evidence = h.desk.hooks.evidenceFor(task, task.report!);
-  assert.equal(evidence.uri, `${h.config.publicUrl}/v1/tasks/${taskId}/delivery`);
+  assert.equal(evidence.uri, `${h.config.publicUrl}/v1/tasks/${taskId}/deliveries/1`, "the evidence names the first delivery's own address");
   assert.equal(evidence.hash, keccak256(stringToBytes(task.delivery!)), "the job's evidence is step one's hash");
   const view = (await (await h.request(`/v1/tasks/${taskId}`)).json()) as { delivery: string | null };
   assert.equal(view.delivery, `${h.config.publicUrl}/v1/tasks/${taskId}/delivery`);

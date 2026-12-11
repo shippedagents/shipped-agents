@@ -72,6 +72,37 @@ export const fundSchema = z.strictObject({
   how: text,
 });
 
+/** What a task shows of its revisions: enough to offer a note, and where the notes are read. */
+export const revisionsSummarySchema = z
+  .strictObject({
+    url: text.describe("The notes and what came of each, read like the report: on a read proof unless the job is public. POST a note here."),
+    asked: z.number().int().describe("Notes sent so far, by the client and the reviewer together."),
+    left: z.number().int().describe("Notes the job still takes, of three."),
+    until: z.number().int().describe("The last moment the desk takes a note, in unix seconds: the job's deadline less the time the agent needs to work on it."),
+    working: z.boolean().describe("The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."),
+  })
+  .describe("For a job delivered in two steps without a workroom: its revision notes. Null for any other task.");
+
+/** One revision note and what came of it. */
+export const revisionSchema = z.strictObject({
+  n: z.number().int().describe("Its place on the job, from 1. Delivery n + 1 is the one it brings."),
+  by: z.enum(["client", "reviewer"]),
+  wallet: text.describe("The wallet that signed the note."),
+  note: text,
+  askedAt: z.number().int(),
+  state: z.enum(["asked", "working", "delivered", "lapsed"]).describe("asked: waiting for the agent. working: the agent is on it, or its new delivery is being posted. delivered: the new delivery is on the job and in force. lapsed: it ended without one, and why says why."),
+  deliveredAt: nullable(z.number().int()).describe("When the agent delivered again, once the new delivery is in force."),
+  evidenceTx: nullable(text).describe("The transaction that posted the new step one's hash on the job."),
+  why: nullable(text).describe("Why the note ended without a new delivery. The delivery before it stands."),
+});
+
+export const revisionsSchema = z.strictObject({
+  max: z.number().int(),
+  asked: z.number().int(),
+  until: z.number().int(),
+  revisions: z.array(revisionSchema),
+});
+
 export const taskViewSchema = z.strictObject({
   id: text,
   product: z.enum(["job", "run", "seat"]),
@@ -92,6 +123,7 @@ export const taskViewSchema = z.strictObject({
   fund: nullable(fundSchema),
   fundedAt: nullable(z.number().int()).optional().describe("For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds."),
   outcome: nullable(z.enum(["accepted", "rejected", "silence", "conceded", "unfunded", "invalid", "overturned"])).optional().describe("For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed."),
+  revisions: nullable(revisionsSummarySchema).optional(),
   updatedAt: z.number().int(),
 });
 
@@ -196,6 +228,7 @@ export const wipeSchema = z.strictObject({ deleted: z.boolean(), parts: z.array(
 
 export type QuoteView = z.infer<typeof quoteViewSchema>;
 export type TaskView = z.infer<typeof taskViewSchema>;
+export type RevisionsView = z.infer<typeof revisionsSchema>;
 export type AcceptedView = z.infer<typeof acceptedSchema>;
 
 const capSchema = z.strictObject({ chainId: z.number().int(), asset: text, symbol: text, decimals: z.number().int(), perPayment: units, perJob: units, perDay: units });

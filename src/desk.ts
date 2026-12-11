@@ -1209,7 +1209,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (twoStep(terms)) {
         const delivery = canonical(deliveryOf(report, terms.deadline ?? null));
         store.tasks.update(task.id, { delivery });
-        return { uri: `${config.publicUrl}/v1/tasks/${task.id}/delivery`, hash: keccak256(stringToBytes(delivery)) };
+        // Each delivery's step one has an address of its own, so the evidence keeps serving its bytes after a revision
+        // puts another in force at /delivery.
+        return { uri: `${config.publicUrl}/v1/tasks/${task.id}/deliveries/1`, hash: keccak256(stringToBytes(delivery)) };
       }
       if (terms.visibility === "public") return { uri: `${config.publicUrl}/v1/tasks/${task.id}/report`, hash: keccak256(stringToBytes(report)) };
       const envelope = envelopeOf(report, !privateHire(termsOf(task)));

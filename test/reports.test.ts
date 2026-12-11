@@ -62,7 +62,7 @@ test("a parties job posts step one as its evidence, and serves its envelope to a
   const { task, terms, report } = await delivered(job(client.address, reviewer.address));
   assert.equal(terms.visibility, "parties");
   const evidence = d.desk.hooks.evidenceFor(task, report);
-  assert.equal(evidence.uri, `http://desk.test/v1/tasks/${task.id}/delivery`);
+  assert.equal(evidence.uri, `http://desk.test/v1/tasks/${task.id}/deliveries/1`);
   assert.equal(evidence.hash, keccak256(stringToBytes(d.store.tasks.get(task.id)!.delivery!)), "the hash on the job is step one's");
   const res = await d.request(`/v1/tasks/${task.id}/envelope`);
   assert.equal(res.status, 200);

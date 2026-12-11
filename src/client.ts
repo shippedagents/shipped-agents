@@ -10,7 +10,7 @@ import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
 import type { SkillState } from "./skills/staged.ts";
 import { plural } from "./plural.ts";
-import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
+import type { AcceptedView, QuoteView, RevisionsView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
@@ -24,14 +24,14 @@ import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, typ
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 import type { RosterEntry } from "./roster.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, RunCheck, Verdict } from "./client/report.ts";
 export type { Eip1193, Wallet } from "./client/wallet.ts";
 export type { DeskConfig, Product, QuoteInput } from "./client/checks.ts";
-export type { AcceptedView, QuoteView, TaskView };
+export type { AcceptedView, QuoteView, RevisionsView, TaskView };
 
 export const DEFAULT_DESK = "https://desk.shippedagents.com";
 /** The header a seat read session travels in. */
@@ -212,7 +212,7 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility">> & { notice?: string | null }) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility" | "revisions">> & { notice?: string | null }) => {
   // A failed job's notice says where giving it up stands: on its way, landed with the amount, or past its deadline.
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}${task.product === "job" && task.notice ? ` ${task.notice}` : ""}`;
   // A job delivered in two steps: step one, the release and each ending say what they leave the client with. A
@@ -1053,6 +1053,49 @@ export function createClient(options: ClientOptions = {}) {
     return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}`;
   }
 
+  /**
+   * Asks the agent to revise a delivered job: a note from the client's or the reviewer's wallet, signed by it after the
+   * confirm step. The agent works on it before the deadline and delivers again; step one stays as it is until the new
+   * one is on the job, and the reviewer can accept it meanwhile. Returns the job's notes, the new one last.
+   */
+  async function revise(taskId: string, note: string): Promise<RevisionsView> {
+    const s = await wallet();
+    const text = note.trim();
+    if (!text || noteLength(text) > NOTE_MAX) throw new ShippedError("bad_note", `Write the note in 1 to ${NOTE_MAX.toLocaleString("en")} characters.`);
+    const task = await getTask(taskId);
+    const r = task.revisions;
+    if (!r) throw new ShippedError("not_revisable", task.product === "job" ? `Task ${taskId}'s job cannot be revised: only a job delivered in two steps without a workroom can be.` : `Task ${taskId} is a ${task.product}. Only a job is revised.`);
+    if (task.state !== "delivered" || !task.delivery) throw new ShippedError("not_delivered", `Task ${taskId} has no step one on its job to revise: ${describeState(task)}`);
+    if (r.left === 0) throw new ShippedError("revisions_used", `Job ${task.jobId} has had its ${MAX_REVISIONS} revisions. Rule on step one as it stands.`);
+    if (r.working) throw new ShippedError("revision_under_way", `The agent is working on revision ${r.asked}. Send another note once it delivers again or that revision ends.`);
+    if (now() > r.until) throw new ShippedError("too_late", `The desk took notes on job ${task.jobId} until ${formatTime(r.until)}, so the agent had time to work before the deadline. Rule on step one as it stands.`);
+    const n = r.asked + 1;
+    const f = await facts();
+    await confirmed({
+      kind: "review",
+      title: `Ask for revision ${n} of job ${task.jobId}`,
+      lines: [
+        `Note to the agent: ${text}`,
+        `The agent works on it before the deadline and delivers again. Step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile.`,
+        `Revision ${n} of the ${MAX_REVISIONS} this job takes. The client and the reviewer read the note${task.visibility === "public" ? ", and so can anyone, since the job is public" : ""}.`,
+        `This signs a message with ${s.address}. It sends no transaction and moves no money.`,
+      ],
+      pays: 0n,
+      details: { taskId: task.id, jobId: task.jobId, n, note: text },
+    });
+    const at = now();
+    const signature = await s.signMessage(revisionMessage(task.id, n, f.publicUrl, at, text));
+    return JSON.parse((await api.send("POST", `/v1/tasks/${task.id}/revisions`, { body: { note: text, wallet: s.address, at, signature } })).text) as RevisionsView;
+  }
+
+  /** A job's revision notes and what came of each. A job only its parties read needs `headers` or this client's wallet. */
+  async function revisions(taskId: string, { headers }: { headers?: Record<string, string> } = {}): Promise<RevisionsView> {
+    const task = await getTask(taskId);
+    if (!task.revisions) throw new ShippedError("not_revisable", `Task ${taskId} takes no revision notes: only a job delivered in two steps without a workroom does.`);
+    const proof = headers ?? (task.visibility === "parties" ? await readHeaders(task.id) : undefined);
+    return JSON.parse((await api.send("GET", `/v1/tasks/${task.id}/revisions`, { headers: proof })).text) as RevisionsView;
+  }
+
   /** USDG, in base units, that Shipped's job registry holds for this wallet: refunds and other payouts of settled jobs. */
   async function owed(): Promise<bigint> {
     const s = await wallet();
@@ -1540,6 +1583,8 @@ export function createClient(options: ClientOptions = {}) {
     accept: (taskId: string, reason = "", opts: { force?: boolean; allowUnattested?: boolean } = {}) => rule("accept", taskId, reason, opts),
     /** Rejects a delivered job as its reviewer wallet. Shipped's registry credits the client, who withdraws it with `withdraw`. */
     reject: (taskId: string, reason: string, opts: { allowUnattested?: boolean } = {}) => rule("reject", taskId, reason, opts),
+    revise,
+    revisions,
     owed,
     withdraw,
     seat,
