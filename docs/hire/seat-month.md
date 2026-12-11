@@ -69,8 +69,10 @@ not use goes back when it ends. A message whose seat finds the room held by your
 
 A renewal keeps the seat's own caps unless its request names new ones, and only when it is asked for with the read
 proof of the wallet that holds the seat: the caps say what you budget, and a quote's answer goes to whoever asked. The
-CLI, the web app and the library send the proof, and check that the renewal's caps are the seat's own or the ones you
-named, so a renewal cannot raise a cap you did not ask to raise. Asked for without the proof, a renewal quote carries
+CLI, the web app and the library send the proof, and check that the renewal's caps are the ones you named or, where
+you named none, the ones you signed for the month it renews: they read that month's engagement on chain, and the terms
+and private part the desk serves for it must hash to what the engagement carries. A renewal cannot raise a cap you did
+not ask to raise, whatever the seat's status says. Asked for without the proof, a renewal quote carries
 the caps its request names, or the desk's, and says so in `notices`.
 
 `seat status` shows `caps`, the caps the seat's month runs under and your wallet's cap across seats, and its `usage`
