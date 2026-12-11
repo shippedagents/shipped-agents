@@ -17,7 +17,6 @@ import { OPENING_HOLD } from "../src/desk.ts";
 import { deskHiring } from "../src/hiring.ts";
 import { acceptProxied, addressOf, clientIp, ipKey, limiter, proxyHeader, proxyList, seconds } from "../src/limits.ts";
 import { mountMcp } from "../src/mcp.ts";
-import { bondRule, policyOf } from "../src/policy.ts";
 import { LAPSE_RULE, type Outcome } from "../src/store.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
@@ -284,7 +283,7 @@ test("the gas an agent holds for opening a job is reckoned from what the job hol
 
 test("a job's bond is held to the desk's bond rule at accept, never to the agent's purchase caps", async () => {
   const book = d.books(BigInt(poolId));
-  const policy = policyOf(d.config.caps, [], { bond: bondRule(d.config) });
+  const { policy } = d;
   const agent = agentWallet();
   const shop = "0x000000000000000000000000000000000000dEaD";
   // A whole day of purchases at the caps, which a bond used to share.
@@ -317,7 +316,7 @@ test("a job's bond is held to the desk's bond rule at accept, never to the agent
 
 test("at accept, the bonds the agent locked in the last day and those promised to its accepted jobs are held to the day cap, and a full day says when room opens", async () => {
   const book = d.books(BigInt(poolId));
-  const policy = policyOf(d.config.caps, [], { bond: bondRule(d.config) });
+  const { policy } = d;
   const agent = agentWallet();
   const posted = [];
   for (let i = 0; i < 49; i++) posted.push(book.authorize(policy, agent, { kind: "bond", agentId: poolId, scope: `task:day-${i}`, client: null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: d.config.chainId, asset: USDG, amount: 1_000_000n, to: DEEDS }).seq);

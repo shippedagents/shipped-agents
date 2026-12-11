@@ -8,7 +8,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { hashJson } from "@shippedcalls/sdk";
 import { signSeatRead } from "../src/access.ts";
 import { USDG } from "../src/chain.ts";
-import { policyOf } from "../src/policy.ts";
+import { PolicyError } from "../src/policy.ts";
 import { LIVE } from "../src/store.ts";
 import { submitHash, type ProductInput } from "../src/catalog.ts";
 import { contactsSchema, messageSchema, messagesSchema, schedulesSchema, seatViewSchema, sentSchema, statementSchema, termsSchema, wipeSchema } from "../src/hiring.ts";
@@ -275,6 +275,19 @@ test("a seat's spending allowance is what can still be paid before the charge fo
   assert.ok(marked.charge(left) <= 2_000_000n && marked.charge(left + 1n) > 2_000_000n, String(left));
 });
 
+test("the desk's policy counts USDG as dollars, so a seat run's allowance holds its purchases as a desk's does", async () => {
+  const { client, agentId } = await buy();
+  const msg = sentSchema.parse(await (await send(client, agentId, "Buy last week's closes.")).json());
+  const book = d.books(agentId);
+  const wallet = d.store.agents.get(agentId)!.wallet as Address;
+  const payment = (amount: bigint) => ({ kind: "payment" as const, agentId, scope: `task:${msg.taskId}`, client: client.address, mark: "earned" as const, product: null, skill: null, purpose: "Closes", chainId: 31337, asset: USDG, amount, to: getAddress("0x8ba1f109551bD432803012645Ac136ddd64DBA72") });
+  // A run the worker starts with 1 USDG left of its seat's allowance, as dollars at 18 decimals.
+  const run = { ...d.policy, allowance: { left: 10n ** 18n, from: book.entries().length } };
+  assert.throws(() => book.authorize(run, wallet, payment(1_500_000n)), (e: unknown) => e instanceof PolicyError && e.code === "over_seat_allowance", "1.5 USDG is over the 1 left");
+  book.authorize(run, wallet, payment(600_000n));
+  assert.throws(() => book.authorize(run, wallet, payment(600_000n)), (e: unknown) => e instanceof PolicyError && e.code === "over_seat_allowance", "and what it paid counts: 0.4 is left");
+});
+
 test("a renewal in the last week joins the month at its end, bills the usage in its terms and itemises it for the holder only", async () => {
   const { client, agentId, taskId, holding } = await buy();
   const early = await d.post("/v1/quotes", { product: "seat", client: client.address, brief, agentId });
@@ -283,7 +296,7 @@ test("a renewal in the last week joins the month at its end, bills the usage in 
 
   const msg = sentSchema.parse(await (await send(client, agentId, "Work through the partner inbox.")).json());
   spendModel(agentId, msg.taskId, 0.75);
-  const bought = d.books(agentId).authorize(policyOf(d.config.caps), d.store.agents.get(agentId)!.wallet as Address, { kind: "payment", agentId, scope: `task:${msg.taskId}`, client: client.address, mark: "earned", product: null, skill: null, purpose: "A dataset", chainId: 31337, asset: USDG, amount: 250_000n, to: getAddress("0x8ba1f109551bD432803012645Ac136ddd64DBA72") });
+  const bought = d.books(agentId).authorize(d.policy, d.store.agents.get(agentId)!.wallet as Address, { kind: "payment", agentId, scope: `task:${msg.taskId}`, client: client.address, mark: "earned", product: null, skill: null, purpose: "A dataset", chainId: 31337, asset: USDG, amount: 250_000n, to: getAddress("0x8ba1f109551bD432803012645Ac136ddd64DBA72") });
   d.books(agentId).settle(bought.seq, `0x${"ab".repeat(32)}`);
   finish(msg.taskId);
 

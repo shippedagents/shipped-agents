@@ -31,7 +31,7 @@ import { limiter } from "../src/limits.ts";
 import { logger } from "../src/log.ts";
 import { metrics } from "../src/metrics.ts";
 import { notebook } from "../src/notes.ts";
-import { bondRule, policyOf } from "../src/policy.ts";
+import { deskPolicy } from "../src/policy.ts";
 import { engagementTypedData } from "../src/registry.ts";
 import { openRuns, openUsage } from "../src/runs.ts";
 import { createSeats } from "../src/seats.ts";
@@ -109,6 +109,9 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     SA_PRICE_SEAT: "3",
     SA_OPERATORS: operator.address,
     SA_CAPS: JSON.stringify([{ chainId: 31337, asset: USDG, symbol: "USDG", decimals: 6, perPayment: "5000000", perJob: "20000000", perDay: "50000000" }]),
+    // USDG counts as dollars here as it does on Robinhood Chain, where the chain registry says so: seat allowances and
+    // the dollar total are measured in dollars, and a payment in an asset that does not count passes them unmeasured.
+    SA_DOLLAR_ASSETS: `31337:${USDG}`,
     // The council reads step one with its members' keys here, so tests can name it; a desk turns this on only once it does.
     SA_COUNCIL_READS_STEP_ONE: "1",
     ...env,
@@ -156,7 +159,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     attest: async () => `0x${"ab".repeat(32)}` as Hash,
   };
   const books = openBooks(join(dataDir, "ledgers"));
-  const policy = policyOf(config.caps, config.blocked ?? [], { bond: bondRule(config) });
+  const policy = deskPolicy(config, chains.registry);
   const catalog = openCatalog({ db: store.db, dataDir, reserved: () => [desk.address, tillAccount.address, USDG], verify: verifier(w.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(w.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId, blocked: () => policy.blocked });
   const vault = openVault(dataDir, enclave.sealer);
   const seatSkills = openSeatSkills({ db: store.db, dataDir, catalog, vault, sealer: enclave.sealer, policy });
@@ -305,6 +308,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     jobs,
     interim,
     books,
+    /** The desk's spending policy, built as the desk builds it: a worker a test runs on this desk pays under it. */
+    policy,
     addAgent,
     mint,
     balance,

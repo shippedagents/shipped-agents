@@ -30,7 +30,7 @@ import { metrics as openMetrics, type Gauge, type Metrics } from "./metrics.ts";
 import { claudeDriver, claudeMessages, type Driver, type MessagesApi } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { notebook } from "./notes.ts";
-import { bondRule, capSettings, DOLLAR_DECIMALS, policyOf, type Policy } from "./policy.ts";
+import { deskPolicy, DOLLAR_DECIMALS, type Policy } from "./policy.ts";
 import { memorySettings, openMemory, openRuns, openUsage } from "./runs.ts";
 import { createSeats, type Seats } from "./seats.ts";
 import { vault as openVault, type Vault } from "./secrets.ts";
@@ -194,7 +194,7 @@ export async function boot(config: Config, options: BootOptions) {
   const store = openStore(config.dataDir);
   const gas = gasBook(store.db, { log });
   meterSends(gas.meter);
-  const policy = policyOf(config.caps, config.blocked ?? [], { bond: bondRule(config), registry: chains.registry, ...capSettings(env) });
+  const policy = deskPolicy(config, chains.registry);
   const books = openBooks(join(config.dataDir, "ledgers"));
   const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log });
   const limits = limiter(store.db);
