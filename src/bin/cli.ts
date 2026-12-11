@@ -15,6 +15,7 @@ import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
 import { sectionSize } from "../delivery.ts";
+import { plural } from "../plural.ts";
 import { shown } from "../hostile.ts";
 import type { WorkroomPart } from "../envelope.ts";
 import type { CheckResult } from "../lines.ts";
@@ -568,7 +569,7 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
     if (d.outline) {
       // The headings and the stuck points are the agent's words: controls that would drive the terminal are written out.
       io.out(d.outline.length ? "\nOutline of the report, as the agent headed it:" : "\nOutline of the report: the body has no text.");
-      for (const s of d.outline) io.out(`  ${"  ".repeat(Math.max(0, s.level - 1))}${s.heading === null ? "(before the first heading)" : `${shown(s.heading)}${s.cut ? " …" : ""}`}  ${sectionSize(s)}`);
+      for (const s of d.outline) io.out(`  ${s.more ? `(${plural(s.more, "more section")})` : s.heading === null ? "(before the first heading)" : `${shown(s.heading)}${s.cut ? " …" : ""}`}  ${sectionSize(s)}`);
       io.out(d.stuck?.length ? `\nWhere the agent got stuck, in its words:\n${d.stuck.map((s) => `  - ${shown(s)}`).join("\n")}` : "\nThe agent listed no place it got stuck.");
     }
     if (d.workroom) {

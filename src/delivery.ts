@@ -21,8 +21,9 @@ import { plural } from "./plural.ts";
  * only: on a brief that asks which vendors or sources there are, the sites the agent visited are the answer.
  *
  * v2, for jobs whose terms name it (`stepOne`), adds two things the agent wrote, so the reviewer sees the shape of the
- * work before ruling: the body's outline (each heading, cut to eight words, with its section's size) and the stuck
- * points in full. The body itself, the summary, the requests and the answers stay sealed.
+ * work before ruling: the body's outline (its top-level headings, at most twelve, each cut to eight words, with each
+ * section's size) and the stuck points in full. The body itself, the summary, the requests and the answers stay sealed,
+ * and so does every deeper heading: a list of vendors under one heading each would be the work itself.
  */
 export const DELIVERY_V1 = "shipped-agents/delivery/v1";
 export const DELIVERY_V2 = "shipped-agents/delivery/v2";
@@ -32,6 +33,8 @@ export type DeliveryFormat = typeof DELIVERY_V1 | typeof DELIVERY_V2;
 export const HEADING_WORDS = 8;
 /** The most characters, so eight words joined by dashes cannot carry a sentence. */
 export const HEADING_CHARS = 80;
+/** The most headings the outline shows; the sections after them are counted together, with no heading. */
+export const OUTLINE_SECTIONS = 12;
 
 /** A request the agent made and what came back: its lines in the transcript. */
 type RequestLines = Line[];
@@ -99,12 +102,13 @@ export interface DeliveryDocument {
 }
 
 /**
- * One section of the body: a heading and what follows it up to the next heading of any level. The text before the
- * first heading, when there is any, is a section of level 0 with no heading. `words` counts the section's text outside
- * code blocks, its tables' cells included and its heading not; `links` counts the links the web app would render.
+ * One line of the outline. A section is a top-level heading (the first heading level the body uses) and everything up
+ * to the next one, deeper headings included: those count into it, and their text is never shown. The text before the
+ * first top-level heading, when there is any, is a line with no heading; so is the last line, which carries `more`,
+ * when the body has more than `OUTLINE_SECTIONS` sections. `words` counts the text outside code blocks, table cells and
+ * deeper headings included and the section's own heading not; `links` counts the links the web app would render.
  */
 export interface OutlineSection {
-  level: number;
   heading: string | null;
   /** The heading ran past `HEADING_WORDS` words or `HEADING_CHARS` characters, and `heading` is its start. */
   cut: boolean;
@@ -112,6 +116,8 @@ export interface OutlineSection {
   tables: number;
   links: number;
   code: number;
+  /** The last line only: how many sections past the twelfth it counts together. */
+  more?: number;
 }
 
 /**
@@ -280,21 +286,30 @@ function headingOf(nodes: Inline[]): { heading: string; cut: boolean } {
   return { heading: kept.slice(0, HEADING_CHARS).join("").trimEnd(), cut: words.length > HEADING_WORDS || kept.length > HEADING_CHARS };
 }
 
-/** The body's outline: its sections in order, read with the parser the web app renders the body with. */
+/** The body's outline, read with the parser the web app renders the body with. */
 export function outlineOf(body: string): OutlineSection[] {
-  const sections: OutlineSection[] = [];
-  const filled = (s: OutlineSection) => s.level > 0 || s.words + s.tables + s.links + s.code > 0;
-  let current: OutlineSection = { level: 0, heading: null, cut: false, words: 0, tables: 0, links: 0, code: 0 };
-  for (const block of parse(body)) {
-    if (block.type !== "heading") {
-      tally([block], current);
-      continue;
+  const blocks = parse(body);
+  const top = Math.min(...blocks.flatMap((b) => (b.type === "heading" ? [b.level] : [])));
+  const empty = (): OutlineSection => ({ heading: null, cut: false, words: 0, tables: 0, links: 0, code: 0 });
+  const before = empty();
+  const shown: OutlineSection[] = [];
+  const rest: OutlineSection = { ...empty(), more: 0 };
+  let current = before;
+  for (const block of blocks) {
+    if (block.type === "heading" && block.level === top) {
+      if (shown.length < OUTLINE_SECTIONS) {
+        current = { ...empty(), ...headingOf(block.children), links: linksIn(block.children) };
+        shown.push(current);
+        continue;
+      }
+      // Past the twelfth, a heading is counted with what follows it, as a deeper one is.
+      rest.more!++;
+      current = rest;
     }
-    if (filled(current)) sections.push(current);
-    current = { level: block.level, ...headingOf(block.children), words: 0, tables: 0, links: linksIn(block.children), code: 0 };
+    tally([block], current);
   }
-  if (filled(current)) sections.push(current);
-  return sections;
+  const filled = before.words + before.tables + before.links + before.code > 0;
+  return [...(filled ? [before] : []), ...shown, ...(rest.more ? [rest] : [])];
 }
 
 /** A section's size as the outline shows it: "180 words, 1 table, 3 links". */

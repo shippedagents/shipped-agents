@@ -20,7 +20,7 @@ import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } fr
 import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import { format, ruleFor, type Allowance, type Policy } from "./policy.ts";
-import { DELIVERY_V2, HEADING_WORDS } from "./delivery.ts";
+import { DELIVERY_V2, HEADING_WORDS, OUTLINE_SECTIONS } from "./delivery.ts";
 import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
 import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type Exchange, type Holding, type RunState } from "./runs.ts";
 import { sessionOf } from "./sessions.ts";
@@ -125,7 +125,7 @@ The desk checks every sentence you write against the record. While there is time
  * What a job whose step one shows the outline is told about its headings: its reviewer reads them before accepting, so
  * a heading that states a finding hands the work over before it is paid for.
  */
-export const OUTLINE_NOTE = `The reviewer rules before reading your report. What it reads first is the outline of your body: each heading, with how many words its section has and how many tables, links and code blocks, and your stuck list in full. So give each section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most ${HEADING_WORDS} words; a longer heading is cut.`;
+export const OUTLINE_NOTE = `The reviewer rules before reading your report. What it reads first is the outline of your body: its top-level headings, the first ${OUTLINE_SECTIONS} of them, each with how many words its section has and how many tables, links and code blocks, and your stuck list in full. Deeper headings are not shown. So give each top-level section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most ${HEADING_WORDS} words; a longer heading is cut.`;
 
 /** Whether a run's first turn gave it the deliver that takes findings; null when nothing was frozen yet. */
 export function frozenFindings(saved: RunState | null): boolean | null {

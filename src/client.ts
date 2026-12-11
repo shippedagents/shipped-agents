@@ -1078,7 +1078,8 @@ export function createClient(options: ClientOptions = {}) {
     const when = `delivered ${formatTime(d.delivered.at)}${d.outcome.onTime === false ? ", after the deadline" : d.outcome.onTime ? ", by the deadline" : ""}`;
     const paid = d.outcome.paidCalls ? ` ${d.outcome.paidCalls.succeeded} of ${plural(d.outcome.paidCalls.paid, "paid call")} answered with a success.` : "";
     const words = d.outline?.reduce((sum, s) => sum + s.words, 0) ?? 0;
-    const outline = d.outline ? ` The report's outline holds ${plural(d.outline.length, "section")} and ${plural(words, "word")}.` : "";
+    const sections = d.outline?.reduce((sum, s) => sum + (s.more ?? (s.heading === null ? 0 : 1)), 0) ?? 0;
+    const outline = d.outline ? ` The report's outline holds ${plural(sections, "section")} and ${plural(words, "word")}.` : "";
     return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}${outline}`;
   }
 

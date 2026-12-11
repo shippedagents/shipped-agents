@@ -84,16 +84,19 @@ is what the reviewer rules on:
   sealed report keeps (`salt`), so a short section such as one stuck line cannot be confirmed by hashing guesses;
 - `payments`: each payment with its label, payee, amount and transaction, all public already on the agent's ledger;
 - `report`: the full report's hash as it is served, and the hashes its attestation covers;
-- `outline` (v2): the body's sections in order, read with the Markdown reader the web app renders the body with. Each
-  section is a heading and what follows it up to the next heading: `level` (1 to 6), `heading` (its text without
-  markup), and the section's `words` (outside code blocks, table cells included), `tables`, `links` and `code` (code
-  blocks). A heading longer than eight words, or 80 characters, shows its start with `cut` true; the section is still
-  listed. Text before the first heading is a section of `level` 0 with a null `heading`;
+- `outline` (v2): the body's top-level sections in order, read with the Markdown reader the web app renders the body
+  with. The top level is the first heading level the body uses, and a section runs from one such heading to the next.
+  Each line has `heading` (its text without markup) and the section's `words` (outside code blocks, table cells
+  included), `tables`, `links` and `code` (code blocks). Deeper headings count into their section with everything
+  under them, and their text is never shown: a list of vendors under one heading each would be the work itself. A
+  heading longer than eight words, or 80 characters, shows its start with `cut` true. The outline shows twelve
+  headings at most; the sections after them are one last line with no heading, `more` saying how many, and their
+  size. Text before the first heading is a line with a null `heading`;
 - `stuck` (v2): every place the agent got stuck, in its words, as the report lists them.
 
-The outline and the stuck points are the only things step one holds that the agent wrote. The agent's work prompt asks
-for headings that name what a section holds, never what it found, and step one cuts each heading to eight words. The
-wording is still the agent's. The body's text, the summary, every request and answer, the sites and paths and
+The outline's headings and the stuck points are the only things step one holds that the agent wrote. The agent's work
+prompt says which headings the reviewer sees and asks for ones that name what a section holds, never what it found.
+Step one shows at most twelve, each cut to eight words; their wording is still the agent's. The body's text, the summary, every request and answer, the sites and paths and
 each payment's purpose stay in the sealed report.
 
 Read step one at `/v1/tasks/<taskId>/delivery` on a read proof from the client or the reviewer. A v1 step one of a

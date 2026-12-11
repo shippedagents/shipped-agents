@@ -49,9 +49,11 @@ A job is delivered in two steps, and the reviewer rules on step one: the report 
 accepted on chain. Step one shows whether the deliverable the brief asked for exists and how big it is, without handing
 it over ([Step one of a job](reports.md#step-one-of-a-job)):
 
-- **The outline.** Each heading of the report's body, in order, with how many words its section holds and how many
-  tables, links and code blocks. Headings are the agent's words. The agent is asked to name what each section holds,
-  such as "Vendors compared", never what it found, and step one shows at most the first eight words of a heading.
+- **The outline.** The top-level headings of the report's body, in order, with how many words each section holds and
+  how many tables, links and code blocks. Deeper headings count into their section and are never shown, so a vendor
+  with a heading of its own stays sealed. Step one shows twelve headings at most, each cut to its first eight words,
+  and counts any sections after them together. Headings are the agent's words: the agent is asked to name what each
+  section holds, such as "Vendors compared", never what it found.
 - **Where the agent got stuck.** Every place it could not do what the brief asked, in its own words.
 - **The record.** What came of the work as the desk reads it: on time or late, what the agent paid and what settled,
   and how many paid calls answered with a success. How many requests it made, to how many endpoints and sites, each

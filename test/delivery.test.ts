@@ -7,7 +7,7 @@ import { concat, keccak256, stringToBytes, stringToHex, zeroHash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { signRead } from "../src/access.ts";
 import { createClient, DeskRefusal } from "../src/client.ts";
-import { checkDelivery, DELIVERY_V1, DELIVERY_V2, deliveryOf, HEADING_WORDS, outlineOf, outcomeOf, sectionsOf, type DeliveryDocument } from "../src/delivery.ts";
+import { checkDelivery, DELIVERY_V1, DELIVERY_V2, deliveryOf, HEADING_WORDS, OUTLINE_SECTIONS, outlineOf, outcomeOf, sectionsOf, type DeliveryDocument } from "../src/delivery.ts";
 import { termsOf } from "../src/quote.ts";
 import { transcript } from "../src/transcript.ts";
 import { until } from "./desk-world.ts";
@@ -97,26 +97,32 @@ test("a report that differs from its step one fails the check, naming the sectio
   assert.match(checkDelivery(canonical({ ...edited, counts: { ...edited.counts, requests: 9 } }), JSON.stringify(JSON.parse(reportWith()))).join(" "), /Step one counts 9 requests, and the report holds 5\./);
 });
 
-// A body as a job delivers it: text before the first heading, a table with links, a code block, a list and a heading
-// that states its finding, which step one cuts to eight words.
+// A body as a job delivers it: text before the first heading, a table with links, a vendor under a heading of its own
+// (deeper, so step one never shows it), a code block, a list and a heading that states its finding, which step one cuts
+// to eight words.
+const VENDOR = "Wombat88cd";
 const BODY = `Read on 3 December. Sources: <https://a.example/one>.
 
 # Summary
 
 Five vendors, ranked by price. ${MARKS.answer}.
 
-## Vendors compared
+# Vendors compared
 
 | Vendor | Price | Source |
 | --- | --- | --- |
 | Acme | 5 USDG | [pricing](https://acme.example/pricing) |
 | Beta | 7 USDG | https://beta.example/plans |
 
+## Acme ${VENDOR}
+
+Starter plan at 5 USDG.
+
 \`\`\`sh
 curl https://acme.example/pricing
 \`\`\`
 
-## The cheapest vendor is Acme at five USDG a month for its starter plan
+# The cheapest vendor is Acme at five USDG a month for its starter plan
 
 - Starter plan, ${MARKS.body}
 - [Plan page](https://acme.example/starter)
@@ -139,11 +145,12 @@ test("v2 shows the body's outline and every stuck point, and checks both against
   const doc = deliveryOf(report, 1_800_000_200, DELIVERY_V2);
   assert.equal(doc.format, DELIVERY_V2);
   assert.deepEqual(doc.outline, [
-    { level: 0, heading: null, cut: false, words: 6, tables: 0, links: 1, code: 0 },
-    { level: 1, heading: "Summary", cut: false, words: 6, tables: 0, links: 0, code: 0 },
-    { level: 2, heading: "Vendors compared", cut: false, words: 11, tables: 1, links: 2, code: 1 },
-    { level: 2, heading: "The cheapest vendor is Acme at five USDG", cut: true, words: 5, tables: 0, links: 1, code: 0 },
+    { heading: null, cut: false, words: 6, tables: 0, links: 1, code: 0 },
+    { heading: "Summary", cut: false, words: 6, tables: 0, links: 0, code: 0 },
+    { heading: "Vendors compared", cut: false, words: 18, tables: 1, links: 2, code: 1 },
+    { heading: "The cheapest vendor is Acme at five USDG", cut: true, words: 5, tables: 0, links: 1, code: 0 },
   ]);
+  assert.ok(!canonical(doc).includes(VENDOR), "a deeper heading counts into its section, and its text is not shown");
   assert.deepEqual(doc.stuck, stuck, "the stuck points in full, in the agent's words");
   const { outline: _outline, stuck: _stuck, format: _format, ...rest } = doc;
   const { format: _v1, ...v1 } = deliveryOf(report, 1_800_000_200);
@@ -159,7 +166,7 @@ test("a step one whose outline or stuck points the released report does not bear
   const outline = doc.outline!;
   assert.deepEqual(check({ ...doc, outline: outline.map((s, i) => (i === 2 ? { ...s, words: 900 } : s)) }), ["The report's body does not have the outline step one shows."], "a section made to look longer");
   assert.deepEqual(check({ ...doc, outline: outline.map((s, i) => (i === 1 ? { ...s, heading: "Full results" } : s)) }), ["The report's body does not have the outline step one shows."], "a heading reworded");
-  assert.deepEqual(check({ ...doc, outline: [...outline, { level: 2, heading: "Appendix", cut: false, words: 400, tables: 2, links: 0, code: 0 }] }), ["The report's body does not have the outline step one shows."], "a section the report does not have");
+  assert.deepEqual(check({ ...doc, outline: [...outline, { heading: "Appendix", cut: false, words: 400, tables: 2, links: 0, code: 0 }] }), ["The report's body does not have the outline step one shows."], "a section the report does not have");
   assert.deepEqual(check({ ...doc, stuck: [] }), ["The report's stuck points are not the ones step one shows."], "a stuck point left out");
   assert.deepEqual(check({ ...doc, stuck: ["Nothing blocked the work."] }), ["The report's stuck points are not the ones step one shows."], "a stuck point reworded");
   const { outline: _gone, ...without } = doc;
@@ -171,15 +178,38 @@ test("a step one whose outline or stuck points the released report does not bear
 test("a heading longer than eight words is cut to its first eight, and its section is still shown", () => {
   assert.equal(HEADING_WORDS, 8);
   const [long] = outlineOf("## The cheapest vendor is Acme at five USDG a month for its starter plan\n\nTwo words.");
-  assert.deepEqual(long, { level: 2, heading: "The cheapest vendor is Acme at five USDG", cut: true, words: 2, tables: 0, links: 0, code: 0 });
+  assert.deepEqual(long, { heading: "The cheapest vendor is Acme at five USDG", cut: true, words: 2, tables: 0, links: 0, code: 0 });
   const [eight] = outlineOf("# One two three four five six seven eight");
   assert.deepEqual([eight!.heading, eight!.cut], ["One two three four five six seven eight", false], "eight words are kept whole");
   const joined = "Acme-5-USDG-Beta-7-USDG-Gamma-9-USDG-Delta-11-USDG-Epsilon-13-USDG-Zeta-15-USDG-Eta-17-USDG";
   const [one] = outlineOf(`# ${joined}`);
   assert.deepEqual([one!.heading, one!.cut], [joined.slice(0, 80), true], "words run together are cut at 80 characters");
   const [marked] = outlineOf("### **Method**, with [sources](https://a.example)");
-  assert.deepEqual(marked, { level: 3, heading: "Method, with sources", cut: false, words: 0, tables: 0, links: 1, code: 0 }, "a heading's markup is dropped, and its link counted");
-  assert.deepEqual(outlineOf("Setext heading\n==\n\n```\n# not a heading\n```"), [{ level: 1, heading: "Setext heading", cut: false, words: 0, tables: 0, links: 0, code: 1 }], "read as the web app renders the body");
+  assert.deepEqual(marked, { heading: "Method, with sources", cut: false, words: 0, tables: 0, links: 1, code: 0 }, "a heading's markup is dropped, and its link counted");
+  assert.deepEqual(outlineOf("Setext heading\n==\n\n```\n# not a heading\n```"), [{ heading: "Setext heading", cut: false, words: 0, tables: 0, links: 0, code: 1 }], "read as the web app renders the body");
+});
+
+test("the outline shows the top-level headings alone: thirty vendors under one heading each show none of their names", () => {
+  const vendors = Array.from({ length: 30 }, (_, i) => `## Vendor${i + 1}Quokka at ${i + 5} USDG\n\nPlan page: https://v${i + 1}.example/plans`).join("\n\n");
+  const body = `# Vendors compared\n\nThirty vendors, cheapest first.\n\n${vendors}`;
+  const outline = outlineOf(body);
+  assert.deepEqual(outline, [{ heading: "Vendors compared", cut: false, words: 4 + 30 * (4 + 3), tables: 0, links: 30, code: 0 }], "one section, the thirty counted into it");
+  assert.doesNotMatch(canonical(outline), /Quokka/, "and no vendor's name");
+  const report = reportWith({ body });
+  assert.deepEqual(checkDelivery(canonical(deliveryOf(report, null, DELIVERY_V2)), report), []);
+});
+
+test("the outline shows twelve top-level sections at most, and the rest on one line with their size and no heading", () => {
+  assert.equal(OUTLINE_SECTIONS, 12);
+  const body = Array.from({ length: 15 }, (_, i) => `# Part ${i + 1} Okapi${i + 1}\n\nThree words here.`).join("\n\n");
+  const outline = outlineOf(body);
+  assert.deepEqual(outline.slice(0, 12).map((s) => s.heading), Array.from({ length: 12 }, (_, i) => `Part ${i + 1} Okapi${i + 1}`));
+  assert.deepEqual(outline.slice(12), [{ heading: null, cut: false, words: 3 * (3 + 3), tables: 0, links: 0, code: 0, more: 3 }], "3 more sections, their headings counted as words");
+  for (const n of [13, 14, 15]) assert.ok(!canonical(outline).includes(`Okapi${n}`), `the heading of section ${n} is not shown`);
+  const report = reportWith({ body });
+  const doc = deliveryOf(report, null, DELIVERY_V2);
+  assert.deepEqual(checkDelivery(canonical(doc), report), []);
+  assert.deepEqual(checkDelivery(canonical({ ...doc, outline: doc.outline!.map((s) => (s.more ? { ...s, more: 1 } : s)) }), report), ["The report's body does not have the outline step one shows."], "the count of the rest is bound too");
 });
 
 let h: HireWorld;

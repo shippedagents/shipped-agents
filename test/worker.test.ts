@@ -337,7 +337,7 @@ test("a job whose step one shows the outline is told to give headings that name 
   worker.start({ every: 20 });
   await until(() => prompts.size === 2);
   await worker.stop();
-  assert.match(OUTLINE_NOTE, /give each section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most 8 words; a longer heading is cut\./);
+  assert.match(OUTLINE_NOTE, /its top-level headings, the first 12 of them, .* Deeper headings are not shown\. So give each top-level section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most 8 words; a longer heading is cut\./);
   assert.ok(prompts.get("1 job quoted under v2")!.includes(OUTLINE_NOTE), "told before the brief");
   assert.ok(!prompts.get("2 job quoted before v2")!.includes(OUTLINE_NOTE), "a job quoted before v2 is told what it was told then");
 });

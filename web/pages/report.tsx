@@ -9,7 +9,7 @@ import { shown } from "../../src/hostile.ts";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
-import { chainName, date, dateTime, short, usdg } from "../format.ts";
+import { chainName, date, dateTime, plural, short, usdg } from "../format.ts";
 import { href } from "../routes.ts";
 import { viewerOf } from "../task.ts";
 import { listOf, summarize } from "../verdict.ts";
@@ -307,17 +307,17 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
       </dl>
       {d.outline ? (
         <>
-          <p class="muted">The outline's headings and the stuck points below are the agent's own words. The desk took everything else here from the record. The body, the summary and every request and answer stay sealed until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
+          <p class="muted">The headings and the stuck points below are the agent's own words; the desk took everything else here from the record. The outline shows the report's top-level headings, at most twelve. Deeper headings count into their section and stay sealed with the body, the summary and every request and answer until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
           <h3>Outline of the report</h3>
           {d.outline.length ? (
-            <ol class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+            <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
               {d.outline.map((s, i) => (
-                <li key={i} style={{ marginLeft: `${Math.max(0, s.level - 1) * 1.2}em` }}>
-                  {s.heading === null ? <span class="muted">Before the first heading</span> : `${shown(s.heading)}${s.cut ? " …" : ""}`}
+                <li key={i}>
+                  {s.more ? <span class="muted">{plural(s.more, "more section")}</span> : s.heading === null ? <span class="muted">Before the first heading</span> : `${shown(s.heading)}${s.cut ? " …" : ""}`}
                   <span class="muted"> · {sectionSize(s)}</span>
                 </li>
               ))}
-            </ol>
+            </ul>
           ) : (
             <p class="muted">The body has no text.</p>
           )}

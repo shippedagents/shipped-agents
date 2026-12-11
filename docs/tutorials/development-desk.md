@@ -590,8 +590,7 @@ Payments the agent made:
   settled        0.25 USDG to 0x068a410A9b37fFf1AB26eD88D404B24B14f83417  earned  0xcd04c9f114ee5df54a7399cdf7795dcccdb6d39bb216389cf30fe476fbf52c7d
 
 Outline of the report, as the agent headed it:
-  Canned result  35 words
-    The brief as the agent received it  13 words
+  Canned result  55 words
 
 Where the agent got stuck, in its words:
   - Nothing was researched: a script played the model.
@@ -622,7 +621,7 @@ SHIPPED_AGENTS_KEY=$REVIEWER_KEY npm run cli -- accept 98b88c23-4a94-4f58-b450-d
 ```text
 Accept job 11
 …
-  - Step one: 0 requests to 0 endpoints on 0 sites, 1 payment, 1 place it got stuck; delivered 2026-12-08 10:40:50Z, by the deadline. The report's outline holds 2 sections and 48 words.
+  - Step one: 0 requests to 0 endpoints on 0 sites, 1 payment, 1 place it got stuck; delivered 2026-12-08 10:40:50Z, by the deadline. The report's outline holds 1 section and 55 words.
   - The desk releases the full report to you and the client once it sees the acceptance on chain.
   - Reason, on the record: Five sellers, each with a source.
   - This sends a transaction from the reviewer wallet and needs a little ETH for gas.

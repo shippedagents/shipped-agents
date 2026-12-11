@@ -187,9 +187,9 @@ test("hire job with flags; the reviewer reads step one while the report is seale
   assert.match(read.text(), /^  \w+ +0\.25 USDG to 0x[0-9a-fA-F]{40}  /m, "a purchase reads in its token, with the symbol");
   assert.doesNotMatch(read.text(), /\d units\b/, "never in base units");
   assert.match(read.text(), /^SEALED: The report is sealed until the reviewer accepts the work on chain/m);
-  assert.match(read.text(), /^Outline of the report, as the agent headed it:\n  Result  4 words\n    Sources  2 words, 2 links$/m, "the outline, before the ruling");
+  assert.match(read.text(), /^Outline of the report, as the agent headed it:\n  Result  7 words, 2 links$/m, "the outline, before the ruling");
   assert.match(read.text(), /^Where the agent got stuck, in its words:\n  - The second vendor's prices need an account\.$/m);
-  assert.doesNotMatch(read.text(), /The work, in full|one\.example/, "and nothing else of the report");
+  assert.doesNotMatch(read.text(), /The work, in full|Sources|one\.example/, "and nothing else of the report, a deeper heading included");
   const anyone = terminal(null);
   assert.equal(await anyone.run(["report", taskId]), EXIT.waiting, anyone.text());
   assert.match(anyone.text(), /^Step one is read with the client's or the reviewer's key/m);
