@@ -9,6 +9,7 @@ import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { operatorAuth, signedTyped, signOperator, verifier } from "../src/access.ts";
 import type { Agent } from "../src/agents.ts";
 import { inviteGate, openInvites } from "../src/invites.ts";
+import { openFeatured, readerCheck, type ReportCheck } from "../src/featured.ts";
 import { openPause } from "../src/pause.ts";
 import { attention } from "../src/alerts.ts";
 import { createApi, type Views } from "../src/api.ts";
@@ -63,7 +64,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean> } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -200,6 +201,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const interim = new Map<string, string>();
   const alerts = attention({ config, store, till, mail, pool: { failing: () => [], rotations: () => [] }, funding: async () => [], paused: () => pause.state(), log });
   const registry = metrics();
+  // The featured report is checked as a reader checks it, through this app in process, unless a test stands in for that.
+  const featured = openFeatured({ db: store.db, store, terms: (task) => deskApi.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: featuredCheck ?? readerCheck({ fetch: (input, init) => fetcher()(input, init), publicUrl: config.publicUrl, chainId: 31337, rpc: w.url, registry: w.registry }) });
   const app = createApi({
     files,
     config,
@@ -229,6 +232,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     lifecycle,
     log,
     ...(councilMember ? { councilMember } : {}),
+    featured,
   });
 
   const env0 = (ip: string) => ({ incoming: { socket: { remoteAddress: ip } } });
@@ -275,6 +279,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     files,
     pause,
     invites,
+    featured,
     w,
     rotating,
     chains,

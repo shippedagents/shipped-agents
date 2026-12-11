@@ -18,6 +18,7 @@ import { publicView, type Bucket, type Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
 import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
+import type { Featured } from "./featured.ts";
 import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
@@ -89,7 +90,7 @@ const COUNCIL_ABI = parseAbi(["function isMember(address account) view returns (
 /** Headers for an answer that holds what only a hire's parties read. */
 const PRIVATE_HEADERS = { "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" };
 
-const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/bundles", "/v1/bundles/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats", "/v1/seats/*", "/v1/sessions", "/v1/sessions/*", "/v1/agents", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/bundles", "/v1/bundles/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats", "/v1/seats/*", "/v1/sessions", "/v1/sessions/*", "/v1/agents", "/v1/agents/*", "/v1/featured", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
@@ -121,7 +122,7 @@ export interface ApiDeps {
   advise: Advise;
   limits: Limiter;
   auth: OperatorAuth;
-  ops: Omit<OpsDeps, "config" | "chains" | "store" | "desk" | "till" | "auth" | "log" | "holdings" | "usage">;
+  ops: Omit<OpsDeps, "config" | "chains" | "store" | "desk" | "till" | "auth" | "log" | "holdings" | "usage" | "featured">;
   ready: () => Promise<Readiness>;
   /** Interim evidence an agent posted on its own job, as the worker stored it: the bytes its on-chain hash covers. */
   evidence: (taskId: string, n: number) => string | null;
@@ -139,9 +140,11 @@ export interface ApiDeps {
   councilMember?: (address: Address) => Promise<boolean>;
   /** Workroom hires' files: the clients' inputs and the delivered archives. Null when the desk runs no workrooms. */
   files?: WorkroomFiles | null;
+  /** The report an operator features (src/featured.ts). Null when the desk features none. */
+  featured?: Featured | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -650,6 +653,12 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   // The agents a client can choose when quoting, with what each takes, whether it is free, its skills and its record.
   app.get("/v1/agents", (c) => c.json({ agents: roster({ store, skills: (agentId) => seatSkills.record(agentId) }) }, 200, { "cache-control": "no-cache" }));
   app.route("/v1/sessions", seats.sessionRoutes());
+  // The report Shipped Agents' home page shows, while it stands as an example; nothing otherwise, and never a stand-in.
+  app.get("/v1/featured", (c) => {
+    const view = featured?.current() ?? null;
+    if (!view) return c.json({ error: "not_found", detail: "This desk features no report right now." }, 404, { "cache-control": "no-cache" });
+    return c.json(view, 200, { "cache-control": "public, max-age=300" });
+  });
   const verify = verifier(reads);
   mountSeatSkills(app, { skills: seatSkills, db: store.db, desk: config.publicUrl, seatClient: seats.seatClient, verify, reader: seats.reader });
   mountStaged(app, { staged, reader: seats.reader });
@@ -662,7 +671,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(seats.statement(await seats.reader(c, c.req.param("agentId"))), config.publicUrl), 200, STATEMENT_HEADERS));
 
   const gate = operatorGate(auth, log);
-  app.route("/v1/ops", opsRoutes({ config, chains, store, desk, till, auth, log, holdings, usage, ...ops }, gate));
+  app.route("/v1/ops", opsRoutes({ config, chains, store, desk, till, auth, log, holdings, usage, featured, ...ops }, gate));
   mountCatalog(app, { catalog, requireOperator: gate });
 
   const { agentsIndex, agentData, agentPage } = views;

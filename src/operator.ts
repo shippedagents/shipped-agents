@@ -17,6 +17,7 @@ import type { Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import type { Mail } from "./email.ts";
 import { DeskError } from "./errors.ts";
+import type { Featured, FeaturedState } from "./featured.ts";
 import { batchChecksum, fundingBatches, type Batch, type Need } from "./funding.ts";
 import { taskView, type Sources } from "./hiring.ts";
 import type { Books } from "./ledger.ts";
@@ -80,6 +81,8 @@ export interface OpsDeps {
   pause?: Pick<Pause, "state" | "pause" | "resume">;
   /** The invite list (src/invites.ts): who may hire while the desk is invite only, and the codes that add a wallet. */
   invites?: Invites;
+  /** The report the home page shows as an example (src/featured.ts). */
+  featured?: Pick<Featured, "state" | "set" | "clear"> | null;
   log: Logger;
 }
 
@@ -101,7 +104,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -341,6 +344,17 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
     // In the fragment, which a browser never sends: not to the ingress, a link preview or any Referer.
     return c.json({ code, link: `${config.publicUrl}/hire#invite=${code}`, ...view }, 201);
   });
+  // The report the home page shows: named by an operator, shown only while it passes every check a reader makes.
+  const example = () => {
+    if (!featured) throw new DeskError(503, "unavailable", "Featuring a report is not available on this desk.");
+    return featured;
+  };
+  app.get("/featured", (c) => c.json({ featured: example().state() }));
+  app.post("/featured", async (c) => {
+    const { taskId } = bodyOf(z.strictObject({ taskId: z.string() }), await body(c));
+    return c.json({ featured: await example().set(taskId) });
+  });
+  app.delete("/featured", (c) => c.json({ featured: null, cleared: example().clear() }));
   app.post("/pause", async (c) => {
     const { reason } = bodyOf(reasonBody, await body(c));
     const state = paused().pause(reason);
@@ -407,6 +421,11 @@ Commands:
   uninvite <wallet>            Take a wallet off the list: it gets no new quote, accept or paid hire. Work it already
                                has goes on.
   invites                      Each invited wallet with its note, how it was added and when, and the codes made.
+  feature <taskId>             Show this report on the home page as an example of finished work: a public job its
+                               reviewer accepted, or a public run. It is shown only while every check a reader makes
+                               passes; the answer says how the first run of them went.
+  featured                     The report featured, and how its last check went.
+  unfeature                    Feature no report.
   tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
                                --before takes the next value a page of tasks ends with.
   task <taskId>
@@ -483,6 +502,9 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     },
     uninvite: () => (args[0] ? ["DELETE", `/v1/ops/invites/${args[0]}`] : null),
     invites: () => ["GET", "/v1/ops/invites"],
+    feature: () => (args[0] ? ["POST", "/v1/ops/featured", { taskId: args[0] }] : null),
+    featured: () => ["GET", "/v1/ops/featured"],
+    unfeature: () => ["DELETE", "/v1/ops/featured"],
     tasks: () => ["GET", `/v1/ops/tasks${query(["state", "product", "client", "agent", "limit", "before"])}`],
     task: () => (args[0] ? ["GET", `/v1/ops/tasks/${args[0]}`] : null),
     retry: () => (args[0] ? ["POST", `/v1/ops/tasks/${args[0]}/retry`, {}] : null),
@@ -597,6 +619,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     // Whether the desk takes new work comes first, in words, so a pause is never read past.
     if (response.ok && (command === "status" || command === "pause" || command === "resume")) out(pauseLine(answer as { paused: { since: number; reason: string } | null }));
     if (response.ok && command === "status") out(inviteLine(answer as { inviteOnly?: boolean; invited?: number }));
+    if (response.ok && (command === "feature" || command === "featured" || command === "unfeature")) out(featuredLine((answer as { featured: FeaturedState | null }).featured));
     // The code is shown this once: the desk keeps only its hash.
     if (response.ok && command === "invite" && code) {
       const made = answer as { code: string; link: string; uses: number; expiresAt: number };
@@ -616,6 +639,14 @@ const pauseLine = ({ paused }: { paused: { since: number; reason: string } | nul
 
 const inviteLine = ({ inviteOnly, invited = 0 }: { inviteOnly?: boolean; invited?: number }) =>
   inviteOnly ? `INVITE ONLY: new work is taken from the ${invited} invited ${invited === 1 ? "wallet" : "wallets"} alone.` : `Open to any wallet${invited ? ` (${invited} on the invite list, which applies once SA_INVITE_ONLY is 1)` : ""}.`;
+
+const featuredLine = (state: FeaturedState | null) => {
+  if (!state) return "No report is featured.";
+  const named = `Task ${state.taskId}, featured since ${new Date(state.since * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}`;
+  if (!state.check) return `${named}: NOT SHOWN yet. Its checks have not finished; run ops featured again shortly.`;
+  const at = new Date(state.check.at * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+  return state.check.shown ? `${named}: SHOWN. Every one of its ${state.check.passed.length} checks passed at ${at}.` : `${named}: NOT SHOWN, as of ${at}. ${state.check.why}`;
+};
 
 const isRefusal = (answer: unknown): answer is { error: string; detail: string } =>
   typeof answer === "object" && answer !== null && typeof (answer as { error?: unknown }).error === "string" && typeof (answer as { detail?: unknown }).detail === "string";

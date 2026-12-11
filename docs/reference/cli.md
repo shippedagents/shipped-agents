@@ -504,6 +504,11 @@ Commands:
   uninvite <wallet>            Take a wallet off the list: it gets no new quote, accept or paid hire. Work it already
                                has goes on.
   invites                      Each invited wallet with its note, how it was added and when, and the codes made.
+  feature <taskId>             Show this report on the home page as an example of finished work: a public job its
+                               reviewer accepted, or a public run. It is shown only while every check a reader makes
+                               passes; the answer says how the first run of them went.
+  featured                     The report featured, and how its last check went.
+  unfeature                    Feature no report.
   tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
                                --before takes the next value a page of tasks ends with.
   task <taskId>
