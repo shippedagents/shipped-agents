@@ -638,7 +638,8 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   const tasks = world.store.tasks.inState("paying", "opening", "working").filter((t) => t.client.toLowerCase() === client.account.address.toLowerCase());
   assert.equal(tasks.length, 3);
   for (const t of tasks) await reaches(world, t.id, "working");
-  assert.equal(new Set(tasks.map((t) => t.engagement_id)).size, 3, "an engagement of its own for each seat");
+  // Read again once each has started: the rows taken above were read while some engagements were still opening.
+  assert.equal(new Set(tasks.map((t) => world.store.tasks.get(t.id)!.engagement_id)).size, 3, "an engagement of its own for each seat");
   assert.equal(await world.balance(client.account.address), left - total, "one payment for the three");
   assert.deepEqual(problems, []);
   await context.close();
