@@ -446,11 +446,12 @@ five minutes of the desk's clock, as a read proof's is, and each signature opens
 - `GET /v1/seats` lists every seat the wallet holds, active or in grace, each with its month and use and its three
   latest messages.
 - Every read a read session answers on one seat (`GET /v1/seats/{agentId}`, `/messages`, `/messages/{taskId}`,
-  `/contacts`, `/schedules`, `/usage`, `/notes`) answers it too.
+  `/contacts`, `/schedules`, `/usage`, `/notes`, `/skills/status`) answers it too.
 - `POST /v1/seats/{agentId}/messages` takes `{ text }` with no signature, and an optional `key` of 8 to 64 letters,
-  digits, `-` or `_`: the same key on the same seat is the same message, and a second send answers `409 replayed` with
-  the first one's `taskId`. At most 5 messages a session sent wait to start on one seat; a sixth answers `429
-  too_many_queued`.
+  digits, `-` or `_`. Retry the same message on the same seat and session with that key to get `409 replayed` and
+  the first `taskId`, even when the queue is full. A new session starts a new set of keys. Check the seat's messages
+  before resending on a new session. Up to five messages across all sessions can wait to start on one seat.
+  A sixth answers `429 too_many_queued`.
 
 What its messages may pay is the session's `spend` in all, across its messages and seats, and within each seat's own
 allowance and caps; a payment past it is refused, and the agent is told to say so in its answer. A message it sends

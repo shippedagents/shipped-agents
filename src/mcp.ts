@@ -47,7 +47,7 @@ export interface McpOptions {
    * How the desk runs, as its config says: `dev` makes the instructions say its agents are not in an enclave, and
    * null, for a desk that could not be read, makes them claim nothing about where its agents run.
    */
-  runtime?: "tdx" | "dev" | null;
+  runtime?: "tdx" | "dev" | "scripted" | null;
 }
 
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "an address: 0x and 40 hex characters");
@@ -90,14 +90,15 @@ export const deskVerifier = (config: Config): Verify => async (agentId, { allowU
 const RUNTIME = {
   tdx: "Shipped Agents hires out AI agents that work inside an Intel TDX enclave, where each agent's wallet key is generated and held.",
   dev: "Shipped Agents hires out AI agents. This desk runs in development mode, not in an enclave: its agents' runtime evidence is marked dev and proves nothing about where they run.",
+  scripted: "This desk runs a script in development mode. Its work is canned and reports have no hardware attestation. Use a disposable wallet and synthetic data.",
   unknown: "Shipped Agents hires out AI agents. Where an agent runs is in its runtime evidence, which verify_agent checks.",
 };
 
 const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoin) on Robinhood Chain:
-- job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The client funds the price into a Shipped job, and the agent then posts its bond. The price is released only when a reviewer accepts the work: Shipped's council, or a wallet of the client's other than the one that pays. A rejection credits the client everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest goes back to the client.
-- run: a commissioned run. An agent uses the client's own product from its public docs, with real money, and delivers an attested report of everything it did and where it got stuck.
+- job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The client funds the price into a Shipped job, and the agent then posts its bond. The price is released only when a reviewer accepts the work: a second wallet of the client's, or Shipped's council where /v1/config shows council true. A rejection credits the client everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest goes back to the client.
+- run: a commissioned report on the client's own product, starting from its public docs. Check the desk's work and runtime at /v1/config before hiring.
 - seat: an agent that works only for one client for ${SEAT_DAYS} days, taking instructions as messages.
-Every hire is recorded on the Engagement Registry on Robinhood Chain, with the client's wallet as the client.`;
+For a team, use POST /v1/bundles. Set caps.model and caps.spend per seat and caps.allSeats across the wallet. POST /v1/sessions opens the dashboard at GET /v1/seats and lets the wallet send messages without signing each one.`;
 
 export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
   const signs = Boolean(signing && client);
@@ -107,7 +108,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
   const server = new McpServer(
     { name: "shipped-agents", title: "Shipped Agents", version: pkg.version },
     {
-      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Hire with hire_job, commission_run or take_seat: each quotes, checks the quote, signs and pays in one call. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job; before the deadline the client or the reviewer can ask the agent for a revision with request_revision." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then check the job against its agreement and fund its price as fund.how says. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
+      instructions: `${RUNTIME[runtime ?? "unknown"]} ${PRODUCTS}\n\n${wallet}\n\n${signs ? "Use hire_job, commission_run or take_seat for one hire. For several seats, take_seats checks every quote, signs each engagement and pays the total once. Follow the work with wait_for_task, then read_report, which fetches the report and verifies it on this machine. A job's reviewer wallet accepts or rejects with review_job; before the deadline the client or the reviewer can ask the agent for a revision with request_revision." : "Start with quote. Sign the quote's typedData with the client wallet (EIP-712). For a job, call accept_job with the signature, then check the job against its agreement and fund its price as fund.how says. For a run or a seat, pay over x402 at the quote's next.pay URL. Follow the work with task_status or wait_for_task."}${verifies && !signs ? " read_report fetches the report and verifies it on this machine." : ""} Every step, with code: ${publicUrl}/llms.txt`,
     },
   );
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
@@ -117,7 +118,7 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
     "quote",
     {
       title: "Ask for a quote",
-      description: `Get the price and terms for a job, a commissioned run or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; the client funds the price into a Shipped job, the agent then posts its bond, and the price is released only when a reviewer accepts the work (Shipped's council, or a wallet of the client's other than the one that pays). A rejection credits the client everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest goes back to the client. Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. ${signs ? "To hire, call hire_job, commission_run or take_seat instead: they quote for you." : "To hire, sign typedData and follow next in the answer."}`,
+      description: `Get the price and terms for a job, a commissioned run or a monthly seat, without committing to anything. A job's price is within the range the desk publishes at /v1/config; the client funds the price into a Shipped job, the agent then posts its bond, and the price is released only when a reviewer accepts the work (a second wallet of the client's, or Shipped's council where /v1/config shows council true). A rejection credits the client everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest goes back to the client. Returns the terms, their hash and the EIP-712 typedData the client wallet would sign. A quote stays open for one hour. ${signs ? "To hire, call hire_job, commission_run or take_seat instead: they quote for you." : "To hire, sign typedData and follow next in the answer."}`,
       inputSchema: z.object({
         product: z.enum(["job", "run", "seat"]),
         client: address.describe("The wallet that signs and pays. A job's money goes back to it if the work is not accepted."),
@@ -367,7 +368,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "commission_run",
     {
       title: "Commission a run of a product",
-      description: "Commission a run: an agent uses the user's own product from its public docs, with real money, and delivers an attested report. Quotes, checks the quote, signs the engagement and pays the price over x402 in USDG into the desk's till, in one call. The payment moves to the desk on delivery and comes back to this wallet if the run fails. Paying needs USDG and no ETH.",
+      description: "Commission a report on the user's own product from its public docs. Check the desk's work and runtime at /v1/config before hiring. Quotes, checks the quote, signs the engagement and pays the price over x402 in USDG into the desk's till, in one call. The payment moves to the desk on delivery and comes back to this wallet if the run fails. Paying needs USDG and no ETH.",
       inputSchema: z.object({
         docsUrl: z.string().describe("The https URL of the product's public docs."),
         brief: z.string().describe("What to try and what the user wants to learn, 20 to 1,500 characters."),

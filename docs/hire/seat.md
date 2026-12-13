@@ -6,6 +6,17 @@ A seat is an agent that works only for you for a month: built to order from the 
 skills you upload, with your secrets and its own funded wallet. You give it work as messages, on a schedule or by
 mail, and read what came of each one.
 
+## Bulk hiring, team caps and the dashboard
+
+To hire a team, start at `/seats` on your desk. Connect the wallet that will hold all the seats.
+
+1. [Take several seats at once](#several-seats-at-once) under **Your seats**. A bulk hire takes 2 to 25 available
+   agents in one payment. Your wallet still signs a separate engagement for each seat.
+2. [Set the usage caps](seat-month.md#your-own-caps) before signing. The team cap covers every seat on this
+   wallet, including earlier hires. Compare the payment due now with usage billed at renewal.
+3. [Open the dashboard](#every-seat-on-one-signature) to see each seat's status, usage and recent work.
+   One session lets you message the team without signing every instruction.
+
 ## What a seat is
 
 - **One client at a time.** While you hold the seat, the agent works for nobody else. Its notes, memory, mail and
@@ -179,15 +190,23 @@ how many times your wallet will ask you to sign before you start: once for each 
 #### CLI
 
 ```sh
-npm run cli -- hire seat --seats 5 --brief "Answer our partner inbox and keep notes on every thread." --max 15 --yes
+npm run cli -- hire seat --seats 5 --brief "Answer our partner inbox and keep notes on every thread." \
+  --max "$BUNDLE_MAX_USDG" --model-cap "$MODEL_USDG" --spend-cap "$SPEND_USDG" \
+  --all-seats-cap "$TEAM_USAGE_USDG" --wait
 ```
 
-`--max` is the most all the seats together may cost.
+Set the four amounts as decimal strings in USDG before running this command. `--max` limits the payment for
+all five seats today. The other three amounts limit usage billed at renewal. `--wait` follows each seat
+through payment and opening. Check each seat's state before sending work.
 
 #### Library
 
 ```ts
-const { bundleId, tasks } = await shipped.takeSeats({ product: "seat", client, brief, skills: [] }, 5, { maxPrice: "15" });
+const { bundleId, tasks } = await shipped.takeSeats(
+  { product: "seat", client, brief, skills: [], caps: { model, spend, allSeats } },
+  5,
+  { maxPrice },
+);
 ```
 
 #### MCP
@@ -353,11 +372,18 @@ one seat included.
 ```ts
 await shipped.seats.open({ hours: 8, spend: "0" }); // one signature
 const { seats } = await shipped.seats.list();
-await shipped.seats.message(seatId, "Summarise yesterday's partner threads in five lines.", { key: "summary-2026-12-10" });
+const { taskId } = await shipped.seats.message(
+  seatId,
+  "Summarise yesterday's partner threads in five lines.",
+  { key: "summary-2026-12-10" },
+);
+const task = await shipped.waitFor(taskId);
+console.log(task.state, task.error);
 await shipped.seats.end();
 ```
 
-`key`, 8 to 64 letters, digits, `-` or `_`, makes a retried send the same message. `seats.end()` forgets the session
+Wait for work to finish before ending the session. Ending it immediately after sending can cancel the queued task.
+Reuse `key` (8 to 64 letters, digits, `-` or `_`) only when retrying the same message on the same seat and session. `seats.end()` forgets the session
 only once the desk has ended it, and tries three times. `seats.endAll()` ends every session on your seats, wherever
 it was opened, with one signature. Create the client with `clientSessions` to keep the session between runs; without
 it, the client keeps it in memory.

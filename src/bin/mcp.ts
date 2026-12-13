@@ -54,8 +54,8 @@ async function start() {
 
   // How the desk runs, read once at start for the instructions; a desk that does not answer in time is left unnamed.
   const runtime = await fetch(`${base}/v1/config`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(5_000) })
-    .then((r) => (r.ok ? (r.json() as Promise<{ runtime?: unknown }>) : null))
-    .then((c) => (c?.runtime === "dev" || c?.runtime === "tdx" ? c.runtime : null))
+    .then((r) => (r.ok ? (r.json() as Promise<{ runtime?: unknown; work?: unknown }>) : null))
+    .then((c) => (c?.work === "scripted" ? "scripted" : c?.runtime === "dev" || c?.runtime === "tdx" ? c.runtime : null))
     .catch(() => null);
 
   const registryOf = async (): Promise<Address> => {

@@ -52,15 +52,15 @@ function notes(s) {
   return out.join(" ");
 }
 
-/** Rows for an object's fields, nested objects two levels down as `parent.child`. */
-function rows(s, required = new Set(s?.required ?? []), prefix = "", depth = 0) {
+/** Show request fields down to a bundle's caps, and one level of detail for response summaries. */
+function rows(s, request = false, prefix = "", depth = 0) {
   const props = s?.properties ?? {};
   return Object.entries(props).flatMap(([name, p]) => {
     const path = `${prefix}${name}`;
-    const row = `| \`${path}\` | ${code(typeOf(p))} | ${prefix ? "" : required.has(name) ? "yes" : "no"} | ${notes(p)} |`;
+    const row = `| \`${path}\` | ${code(typeOf(p))} | ${prefix && !request ? "" : s.required?.includes(name) ? "yes" : "no"} | ${notes(p)} |`;
     const inner = p.type === "object" ? p : p.type === "array" && p.items?.type === "object" ? p.items : null;
-    if (!inner || depth >= 1) return [row];
-    return [row, ...rows(inner, new Set(inner.required ?? []), `${path}${p.type === "array" ? "[]" : ""}.`, depth + 1)];
+    if (!inner || depth >= (request ? 2 : 1)) return [row];
+    return [row, ...rows(inner, request, `${path}${p.type === "array" ? "[]" : ""}.`, depth + 1)];
   });
 }
 
@@ -68,16 +68,18 @@ const table = (lines) => (lines.length ? ["| Field | Type | Required | Notes |",
 
 function body(s) {
   const variants = s.oneOf ?? s.anyOf;
-  if (!variants) return table(rows(s));
+  if (!variants) return table(rows(s, true));
   return variants.flatMap((v) => {
     const tag = Object.entries(v.properties ?? {}).find(([, p]) => p.const !== undefined);
-    return ["", tag ? `With \`${tag[0]}\` set to \`${JSON.stringify(tag[1].const)}\`:` : "One of:", "", ...table(rows(v))];
+    return ["", tag ? `With \`${tag[0]}\` set to \`${JSON.stringify(tag[1].const)}\`:` : v.description ?? "One of:", "", ...table(rows(v, true))];
   });
 }
 
 const SCHEME_LINK = {
   wallet: "/reference/authentication/#read-a-private-report",
   seat: "/reference/authentication/#seats",
+  session: "/reference/authentication/#sessions-over-all-your-seats",
+  seatSession: "/reference/authentication/#read-sessions",
   operator: "/reference/authentication/#operators",
   x402: "/hire/payments/#x402-payments",
   webhook: "/reference/authentication/#the-mail-webhook",
@@ -86,7 +88,10 @@ const SCHEME_LINK = {
 function operation(path, method, op) {
   const out = [`## \`${method.toUpperCase()} ${path}\``, "", op.summary];
   const auth = (op.security ?? []).map((s) => Object.keys(s)[0]);
-  if (auth.length) out.push("", `Signed with: ${auth.map((a) => `[${a}](${SCHEME_LINK[a] ?? "/reference/authentication/"})`).join(", ")}.`);
+  if (auth.length) {
+    const choices = auth.map((a) => a ? `[${a}](${SCHEME_LINK[a] ?? "/reference/authentication/"})` : "a signature in the body");
+    out.push("", `Use ${choices.join(" or ")}.`);
+  }
   const params = op.parameters ?? [];
   if (params.length) {
     out.push("", "| Parameter | In | Type | Required |", "| --- | --- | --- | --- |");

@@ -18,6 +18,11 @@ const LEADS = [
   { query: "price", page: "/ways-to-buy/", section: "#prices-and-costs" },
   { query: "cost", page: "/ways-to-buy/", section: "#prices-and-costs" },
   { query: "agent fails", page: "/hire/payments/", section: "#when-the-agent-fails" },
+  { query: "bulk hire", page: "/hire/seat/" },
+  { query: "hire a team", page: "/hire/seat/" },
+  { query: "team-wide cap", page: "/hire/seat/", section: "#bulk-hiring-team-caps-and-the-dashboard" },
+  { query: "team dashboard", page: "/hire/seat/", section: "#bulk-hiring-team-caps-and-the-dashboard" },
+  { query: "message without signing", page: "/hire/seat/", section: "#bulk-hiring-team-caps-and-the-dashboard" },
   { query: "privacy", page: "/hire/privacy/" },
   { query: "refund", page: "/hire/payments/" },
 ];

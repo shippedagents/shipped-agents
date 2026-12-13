@@ -18,6 +18,35 @@ test("the API document has a section for every route in the OpenAPI document and
   assert.doesNotMatch(text, /agents\.shipped\.bond/);
 });
 
+test("a team quote advertises new seats and the per-seat and wallet caps", () => {
+  const doc = openapi({ publicUrl: "https://desk.test" });
+  type Schema = { properties: Record<string, Schema>; const?: string; maximum?: number; minimum?: number };
+  const operation = doc.paths["/v1/bundles"]!.post as { requestBody: { content: { "application/json": { schema: Schema } } } };
+  const { seats, request } = operation.requestBody.content["application/json"].schema.properties;
+  assert.deepEqual([seats!.minimum, seats!.maximum], [2, 25]);
+  const fields = request!.properties;
+  assert.equal(fields.product!.const, "seat");
+  assert.ok(!("agentId" in fields) && !("agent" in fields));
+  assert.deepEqual(Object.keys(fields.caps!.properties).sort(), ["allSeats", "model", "spend"]);
+  for (const cap of ["model", "spend", "allSeats"]) assert.ok(current().includes(`\`request.caps.${cap}\``));
+});
+
+test("clients can discover session reads, messaging and revocation without granting access to note text", () => {
+  const doc = openapi({ publicUrl: "https://desk.test" });
+  const auth = (path: string, method = "get") => (doc.paths[path]![method] as { security: Record<string, unknown>[] }).security;
+  const seat = "/v1/seats/{agentId}";
+  assert.equal(doc.components.securitySchemes.session.name, "X-Client-Session");
+  assert.equal(doc.components.securitySchemes.seatSession.name, "X-Seat-Session");
+  assert.deepEqual(auth("/v1/seats"), [{ session: [] }]);
+  assert.deepEqual(auth("/v1/sessions/end", "post"), [{ session: [] }]);
+  assert.deepEqual(auth(`${seat}/sessions/end`, "post"), [{ seatSession: [] }]);
+  for (const suffix of ["", "/messages", "/messages/{taskId}", "/contacts", "/schedules", "/usage", "/notes", "/skills/status"]) {
+    assert.deepEqual(auth(seat + suffix), [{ seat: [] }, { seatSession: [] }, { session: [] }], suffix);
+  }
+  for (const suffix of ["/notes/{name}", "/notebook"]) assert.deepEqual(auth(seat + suffix), [{ seat: [] }]);
+  assert.deepEqual(auth(`${seat}/messages`, "post"), [{ session: [] }, {}]);
+});
+
 // The error table says where each refusal comes from; the routes it names there must list its status.
 test("every status a route's refusals carry is listed in the OpenAPI document for a route they come from", () => {
   const doc = openapi({ publicUrl: "https://desk.test" }) as { paths: Record<string, Record<string, { responses: Record<string, unknown> }>> };

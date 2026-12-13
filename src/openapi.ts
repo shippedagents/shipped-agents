@@ -7,8 +7,8 @@ import { hiresQuery, hiresSchema } from "./hires.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
 import { acceptedSchema, bundleQuoteSchema, bundleViewSchema, configSchema, contactsSchema, errorSchema, featuredSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, taskQuery, usageQuery } from "./operator.ts";
-import { quoteRequest } from "./quote.ts";
-import { BUNDLE_MAX } from "./bundles.ts";
+import { quoteRequest, seatQuoteRequest } from "./quote.ts";
+import { BUNDLE_MAX, bundleRequest } from "./bundles.ts";
 import { clientSessionBody, contactsBody, endSessionsBody, lowerCapsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, sessionMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
 import { revisionBody } from "./revisions.ts";
@@ -54,7 +54,7 @@ export interface Route {
   summary: string;
   tag: "hire" | "tasks" | "seats" | "catalog" | "record" | "operations" | "operator";
   /** `seat`: the holder's read proof. Actions on a seat carry their signature in the body instead. */
-  auth?: "wallet" | "seat" | "operator" | "x402" | "webhook" | "engagement" | "session";
+  auth?: "wallet" | "seat" | "operator" | "x402" | "webhook" | "engagement" | "session" | "seatSession";
   /** The signature covers an X-Wallet-Nonce, which the desk takes once. */
   nonce?: true;
   /** A seat read that an open read session (X-Seat-Session), or a session over the holder's seats (X-Client-Session), answers in place of a read proof. */
@@ -174,9 +174,9 @@ export const ROUTES: Route[] = [
   {
     method: "post",
     path: "/v1/bundles",
-    summary: `A bundle of new seats for one client: { seats, request }, with seats from 2 to ${BUNDLE_MAX} and request a seat quote request (no agentId, no agent). The desk quotes one ordinary seat for each of that many free seat agents, each with its own terms and its own typedData to sign, and their total is the one payment for all of them.`,
+    summary: `Hire a team of 2 to ${BUNDLE_MAX} new seats in one bundle. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms and sign its typedData, then pay the total once.`,
     tag: "hire",
-    body: z.strictObject({ seats: z.number().int().min(2).max(BUNDLE_MAX), request: z.record(z.string(), z.unknown()) }),
+    body: bundleRequest.extend({ request: seatQuoteRequest.omit({ agentId: true, agent: true }) }),
     responses: { 201: { description: "The bundle: its total, when its first quote expires, and every seat's quote in the order its signature is sent.", schema: bundleQuoteSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 409: problem("The desk has fewer seats free than asked (not_enough_seats); detail says how many."), ...limited, 503: problem("The desk is paused and takes no new work.") },
   },
   { method: "get", path: "/v1/bundles/:id", summary: "A bundle and each seat's task once taken.", tag: "hire", params: { id: uuid }, responses: { 200: { description: "The bundle.", schema: bundleViewSchema }, 404: problem("No bundle has that id.") } },
@@ -283,7 +283,7 @@ export const ROUTES: Route[] = [
     body: clientSessionBody,
     responses: { 201: { description: "The session. At most 10 are open for one wallet; opening another ends the oldest.", schema: clientOpened }, 400: problem("A field needs changing; detail names it."), 401: problem("Not the wallet's signature over the session's lines, or the signed time is more than five minutes off."), 404: problem("The wallet holds no seat on this desk."), 409: problem("That signature was already used."), ...unchecked },
   },
-  { method: "post", path: "/v1/sessions/end", summary: "End the session sent in X-Client-Session. Anyone holding the token may end it. Messages it sent that have not started fail and never run.", tag: "seats", responses: { 200: { description: "Whether a session was ended, and how many of its messages were stopped before they started.", schema: z.strictObject({ ended: z.boolean(), stopped: z.number().int() }) }, 400: problem("No X-Client-Session header.") } },
+  { method: "post", path: "/v1/sessions/end", summary: "End the session sent in X-Client-Session. Anyone holding the token may end it. Messages it sent that have not started fail and never run.", tag: "seats", auth: "session", responses: { 200: { description: "Whether a session was ended, and how many of its messages were stopped before they started.", schema: z.strictObject({ ended: z.boolean(), stopped: z.number().int() }) }, 400: problem("No X-Client-Session header.") } },
   { method: "post", path: "/v1/sessions/end-all", summary: "End every session on your seats, wherever it was opened: each session over all of them and each read session on one of them. One signature over \"Shipped Agents\", \"End every session on the seats of <wallet>, over all of them and on each\", \"Desk <publicUrl>\" and \"At <unix seconds>\". Messages those sessions sent that have not started never run.", tag: "seats", body: endSessionsBody, responses: { 200: { description: "How many sessions over the seats and read sessions on them were ended, and how many messages were stopped before they started.", schema: z.strictObject({ ended: z.number().int(), readSessions: z.number().int(), stopped: z.number().int() }) }, 400: problem("A field needs changing; detail names it."), 401: problem("Not the wallet's signature, or the signed time is more than five minutes off."), 409: problem("That signature was already used."), ...unchecked } },
   { method: "get", path: "/v1/seats", summary: "Every seat the session's wallet holds, active or in grace: each one's month, what it used against its allowances, and its three latest messages.", tag: "seats", auth: "session", responses: { 200: { description: "Your seats.", schema: seatListSchema }, 401: problem("Open a session with POST /v1/sessions and send it in X-Client-Session. One that expired (session_expired), was ended (session_ended) or that this desk never opened (session_unknown) lists nothing.") } },
   {
@@ -295,18 +295,18 @@ export const ROUTES: Route[] = [
     body: sessionBody,
     responses: { 201: { description: "The session. At most 10 are open on one holding; opening another ends the oldest.", schema: sessionOpened }, ...holderAct },
   },
-  { method: "post", path: "/v1/seats/:agentId/sessions/end", summary: "End the read session sent in X-Seat-Session. Anyone holding the token may end it.", tag: "seats", params: { agentId }, responses: { 200: { description: "Whether a session was ended.", schema: z.strictObject({ ended: z.boolean() }) }, 400: problem("No X-Seat-Session header.") } },
+  { method: "post", path: "/v1/seats/:agentId/sessions/end", summary: "End the read session sent in X-Seat-Session. Anyone holding the token may end it.", tag: "seats", auth: "seatSession", params: { agentId }, responses: { 200: { description: "Whether a session was ended.", schema: z.strictObject({ ended: z.boolean() }) }, 400: problem("No X-Seat-Session header.") } },
   { method: "post", path: "/v1/seats/:agentId/sessions/end-all", summary: 'End every read session open on your seat, wherever it was opened. Sign hashJson({ action: "sessions.end" }).', tag: "seats", params: { agentId }, body: signedOnly, responses: { 200: { description: "How many were ended.", schema: z.strictObject({ ended: z.number().int() }) }, ...holderAct } },
   { method: "get", path: "/v1/seats/:agentId", summary: "Your seat: its months, what it used against this month's allowance, notices and what to do next.", tag: "seats", auth: "seat", session: true, params: { agentId }, responses: { 200: { description: "The seat.", schema: seatViewSchema }, ...sessionRead } },
   {
     method: "post",
     path: "/v1/seats/:agentId/messages",
-    summary: "Instruct a seat you hold. Sign the seat message over sha256 of the text, or send { text } with an optional key of your own on a session over your seats in X-Client-Session: the same key on the same seat is the same message, and at most 5 a session sent wait to start on one seat.",
+    summary: "Instruct a seat you hold. Send { text, key? } with X-Client-Session to skip signing each message, or omit the header and sign the seat message over sha256 of the text. Reuse a key only to retry the same send on the same seat and session. A seat can have five messages from sessions waiting to start.",
     tag: "seats",
     client: true,
     params: { agentId },
-    body: z.union([seatMessageBody, sessionMessageBody]),
-    responses: { 202: { description: "Queued as a task. Warnings say when an allowance is nearly used.", schema: sentSchema }, ...holderAct, 409: { description: "That message was already sent (taskId names its task), or the month's allowance is used: top up to continue.", schema: replayedSchema }, 429: problem("Five messages sessions sent already wait to start on this seat (too_many_queued), or this address made too many requests. Wait for Retry-After seconds.") },
+    body: z.union([seatMessageBody.describe("With a wallet signature in the body"), sessionMessageBody.describe("With X-Client-Session")]),
+    responses: { 202: { description: "Queued as a task. Warnings say when an allowance is nearly used.", schema: sentSchema }, ...holderAct, 401: problem("The signature is invalid or stale, or the session is unknown, expired or ended."), 403: problem("The session's wallet does not hold this seat."), 409: { description: "That message was already sent (taskId names its task), or the month's allowance is used: top up to continue.", schema: replayedSchema }, 429: problem("This seat already has five messages from sessions waiting to start (too_many_queued), or this address made too many requests. Wait for Retry-After seconds.") },
   },
   { method: "get", path: "/v1/seats/:agentId/messages", summary: "Your messages and their results, newest first.", tag: "seats", auth: "seat", session: true, params: { agentId }, query: pageQuery, responses: { 200: { description: "One page.", schema: messagesSchema }, ...sessionRead } },
   { method: "get", path: "/v1/seats/:agentId/messages/:taskId", summary: "One message and its result.", tag: "seats", auth: "seat", session: true, params: { agentId, taskId: uuid }, responses: { 200: { description: "The message.", schema: messageSchema }, ...sessionRead } },
@@ -458,6 +458,7 @@ export const openapiPath = (path: string) => path.replace(/:(\w+)/g, "{$1}");
 
 const SECURITY = {
   wallet: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by the client or reviewer over \"Shipped Agents\\nRead task {id}\\nDesk {publicUrl}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At. publicUrl is the desk's, from /v1/config." },
+  seatSession: { type: "apiKey", in: "header", name: "X-Seat-Session", description: "A read session on one seat from POST /v1/seats/{agentId}/sessions. It reads lists for up to eight hours. It cannot send messages or read note text." },
   session: { type: "apiKey", in: "header", name: "X-Client-Session", description: "A session over every seat a wallet holds, from POST /v1/sessions: one signature for 1 to 8 hours." },
   seat: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by the wallet that holds the seat over \"Shipped Agents\\nRead seat {agentId}\\nDesk {publicUrl}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At, or as wallet, at and signature in the query. Good for five minutes. Actions on a seat are signed in the body instead: personal_sign over \"Shipped Agents seat {agentId}\\nDesk {publicUrl}\\n{at}\\n{content hash}\", each signature used once." },
   operator: { type: "apiKey", in: "header", name: "X-Wallet-Signature", description: "personal_sign by a wallet in SA_OPERATORS over six lines: \"Shipped Agents operator\", the desk, the method and path, the time, a nonce and the body's SHA-256, as the authentication reference gives them. Each signature works once, within a minute." },
@@ -497,8 +498,6 @@ export function openapi(config: Pick<Config, "publicUrl">) {
       ...Object.entries(route.params ?? {}).map(([name, schema]) => ({ name, in: "path", required: true, schema: schemaOf(schema, "input") })),
       // A query parameter is required when the route refuses a request without it.
       ...Object.entries(route.query?.shape ?? {}).map(([name, schema]) => ({ name, in: "query", required: !(schema as z.ZodType).safeParse(undefined).success, schema: schemaOf(schema as z.ZodType, "input") })),
-      ...(route.session ? [{ name: "X-Seat-Session", in: "header", required: false, schema: { type: "string" } }] : []),
-      ...(route.session || route.client ? [{ name: "X-Client-Session", in: "header", required: false, schema: { type: "string" } }] : []),
       ...(route.auth === "wallet" || route.auth === "seat" || route.auth === "operator" ? ["X-Wallet", "X-Wallet-At", ...(route.auth === "operator" || route.nonce ? ["X-Wallet-Nonce"] : [])].map((name) => ({ name, in: "header", required: route.auth === "operator" || route.nonce === true, schema: { type: "string" } })) : []),
     ];
     paths[openapiPath(route.path)] = {
@@ -506,7 +505,9 @@ export function openapi(config: Pick<Config, "publicUrl">) {
       [route.method]: {
         summary: route.summary,
         tags: [route.tag],
-        ...(route.auth ? { security: [{ [route.auth]: [] }] } : {}),
+        ...(route.auth ? { security: [{ [route.auth]: [] }, ...(route.session ? [{ seatSession: [] }, { session: [] }] : [])] } : {}),
+        // The second option needs no header because the wallet signs the request body.
+        ...(route.client ? { security: [{ session: [] }, {}] } : {}),
         ...(parameters.length ? { parameters } : {}),
         ...(route.body ? { requestBody: { required: true, content: { "application/json": { schema: schemaOf(route.body, "input") } } } } : {}),
         ...(route.bytes ? { requestBody: { required: true, description: route.bytes, content: { "application/octet-stream": { schema: { type: "string", format: "binary" } } } } } : {}),
