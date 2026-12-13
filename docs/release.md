@@ -116,7 +116,18 @@ key service.
 
    For a new CVM the pinned CLI (1.3.0) requires a two-stage API request. Its `deploy --prepare-only` switch
    works only with an existing CVM. Prepare with `POST /cvms` without a commit token. Include the allowed
-   variable names and these settings, keeping the values local.
+   variable names in `compose_file.allowed_envs`. For the example compose the list is
+
+   ```json
+   [
+     "SA_ANTHROPIC_API_KEY", "SA_RPC_URL", "SA_EMAIL_API_KEY", "SA_EMAIL_WEBHOOK_SECRET",
+     "SA_ALERT_WEBHOOK_SECRET", "SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS", "SA_RPC_URL_8453",
+     "CLOUDFLARE_API_TOKEN"
+   ]
+   ```
+
+   Keep values local until encryption. Require `SA_BLOCKED_WALLETS="${blocked:?}"` and include each listed
+   variable exactly once, including empty optional values. Check the following settings during preparation.
 
    - `--kms base`: key release is governed by the app's own `DstackApp` on Base, not by Phala's backend.
    - `--image dstack-0.6.5`: the code needs dstack's v1 guest API (0.6.0 or later), and 0.6.5 is the image both
