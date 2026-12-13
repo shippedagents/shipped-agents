@@ -26,18 +26,29 @@ export function requireBoard(condition: unknown, detail: string): asserts condit
 
 const positive = z.int().positive();
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((v) => getAddress(v)).refine((v) => v !== zeroAddress);
-const settings = z.strictObject({
+const identity = z.strictObject({
   origin: z.string(), site: z.string(), title: z.string(),
   agentId: positive, wallet: address, name: z.string().regex(/^[A-Za-z0-9 ._-]{3,24}$/),
+});
+const enrollment = identity.extend({ mode: z.literal("identity") });
+const settings = identity.extend({
   reservedOnly: z.boolean().optional(),
   poster: address, rewardMicro: positive.max(10_000_000).multipleOf(20), totalMicro: positive.max(10_000_000),
   maxBondMicro: positive.max(500_000), gasWei: z.string().regex(/^[1-9]\d{0,14}$/),
   modelNanos: positive.max(1_000_000_000),
 });
-export type BoardSettings = ReturnType<typeof boardSettings>;
+export type BoardIdentity = z.infer<typeof enrollment> & { board: Address };
+export type BoardSettings = z.infer<typeof settings> & { board: Address };
 
-export function boardSettings(raw: string) {
-  const s = settings.parse(JSON.parse(raw));
+export function boardSettings(raw: string): BoardIdentity | BoardSettings {
+  const input = JSON.parse(raw);
+  if (input?.mode !== undefined) {
+    const s = { ...enrollment.parse(input), board };
+    requireBoard(s.name === s.name.trim(), "Check the board name.");
+    createGateway(s);
+    return s;
+  }
+  const s = settings.parse(input);
   const bond = s.rewardMicro / 20;
   requireBoard(s.poster !== s.wallet && s.name === s.name.trim() && bond <= s.maxBondMicro && s.rewardMicro + bond <= s.totalMicro,
     "The board identity, bond or reward exceeds the agreed terms.");
@@ -64,21 +75,12 @@ function transaction(call: Call, bond: bigint) {
   }
 }
 
-export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">) {
+export function boardIdentity(chains: Chains, pool: AgentPool, s: BoardIdentity | BoardSettings, measurement: Hash) {
   const { reads } = chains;
   const wallet = s.wallet;
   const id = BigInt(s.agentId);
-  const bond = BigInt(s.rewardMicro / 20);
-  const allowance = () => reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, board] });
-
   async function checkChain() {
     requireBoard(chains.chain.id === CHAIN_ID && await reads.getChainId() === CHAIN_ID, "Wrong chain.");
-  }
-
-  async function reverted(hash: Hash) {
-    const receipt = await reads.getTransactionReceipt({ hash });
-    return receipt.transactionHash === hash && receipt.status === "reverted"
-      && await reads.getBlockNumber({ cacheTime: 0 }) > receipt.blockNumber;
   }
 
   async function identity(agent: Agent) {
@@ -95,6 +97,22 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
       && runtime.evidenceHash === evidenceHashOf(agent.row.evidence), "The wallet or its runtime evidence does not match the registries.");
     requireBoard(code && keccak256(code) === codeHash, "Unrecognized board code.");
     return runtime.evidenceHash;
+  }
+
+  return { checkChain, identity };
+}
+
+export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">) {
+  const { reads } = chains;
+  const wallet = s.wallet;
+  const { checkChain, identity } = boardIdentity(chains, pool, s, measurement);
+  const bond = BigInt(s.rewardMicro / 20);
+  const allowance = () => reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, board] });
+
+  async function reverted(hash: Hash) {
+    const receipt = await reads.getTransactionReceipt({ hash });
+    return receipt.transactionHash === hash && receipt.status === "reverted"
+      && await reads.getBlockNumber({ cacheTime: 0 }) > receipt.blockNumber;
   }
 
   async function job(jobId: number) {

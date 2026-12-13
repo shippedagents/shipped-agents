@@ -347,7 +347,7 @@ export async function boot(config: Config, options: BootOptions) {
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });
-  const verifyBackup = backupCheck(auth, enclave, { desk: deskAccount.address, till: till.address, cards: cards?.wallet, db: store.db }, log);
+  const verifyBackup = backupCheck(auth, enclave, { dataDir: config.dataDir, desk: deskAccount.address, till: till.address, cards: cards?.wallet, db: store.db }, log);
   const app = createApi({
     files,
     config,

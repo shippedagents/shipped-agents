@@ -515,6 +515,31 @@ an agent's recorded runtime changes with the measurement, so a report checks out
 `runtime` fails for it on any later release. Name a report made on the release the desk runs, and expect it to come
 down at the next release until a report made there is named.
 
+## Board enrollment
+
+A paused, invite-only TDX desk with exactly one operator can enroll one registered,
+idle pool agent before agreeing to any work. The measured `SA_REPORT_BOARD` JSON
+must contain exactly `"mode":"identity"`, `origin`, `site`, `title`, `agentId`,
+`wallet` and `name`. Verify the sign-in domain and title independently. This mode
+has two actions. Put `{"action":"status"}` in `status.json` and
+`{"action":"enroll"}` in `enroll.json`. Pin `SHIPPED_AGENTS_PUBLIC_URL` to the same
+HTTPS origin as `SHIPPED_AGENTS_URL`.
+
+```sh
+npm run -s cli -- ops board status status.json
+npm run -s cli -- ops board enroll enroll.json
+```
+
+Enrollment signs a wallet login and can publish the agent's identity on the board.
+The desk records the time only after the board confirms the identity. Repeat calls
+keep the original time. Back up the sealed receipt with the desk.
+
+For paid work, use a separately approved release with the same identity and the
+agreed terms in place of `mode`. Run `enroll` once on that release to carry the
+receipt into its job journal. The 24-hour wait starts at the original enrollment.
+An existing job journal takes precedence and prevents a return to identity mode.
+Preserve both files across releases and restores.
+
 ## Agents
 
 ### List agents
@@ -1346,6 +1371,8 @@ The operator signs the archive's SHA-256, path, time and a fresh nonce. This che
 a local wallet signature only. The running enclave opens the archive in a new private directory
 on memory-backed storage, checks SQLite integrity and foreign keys and matches the restored
 wallets against the desk, till, configured card wallet, agents and pending registrations.
+Both `board-identity.sealed` and `board.sealed` must match the running desk byte for byte,
+including whether each exists. Each must be a nonempty regular file of at most 1 MiB if present.
 The check removes the copy before requesting its quote. It starts no worker and sends no
 transaction. Keep the receipt with the archive. The CLI checks the digest and nonce, replays
 the measured events, compares the release pins and checks Intel's collateral before reporting
@@ -1354,7 +1381,8 @@ success. A failed check leaves the original desk running.
 The desk accepts one check at a time. Send the original sealed bytes within 90 seconds.
 The archive and restored files each have a 16 MiB limit, with up to 1,024 files and
 16 path components per file. The enclave needs at least 48 MiB free in `/tmp` on tmpfs.
-Take a fresh backup after a wallet or roster change. An isolated check proves the copy opens
+Take a fresh backup after enrollment, claiming the enrollment receipt, a board job update,
+key resealing or a wallet or roster change. An isolated check proves the copy opens
 on this release. A replacement machine still needs approval to use the same app keys.
 
 ### Scheduled backups

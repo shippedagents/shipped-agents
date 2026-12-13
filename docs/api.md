@@ -2529,7 +2529,7 @@ Answers:
 
 ### `POST /v1/ops/board`
 
-Operate one external report job on a dedicated paused desk. Review the report before approving acceptance and delivery separately.
+On a paused desk, identity mode permits only status and enroll. A release with agreed terms permits one report. Review the report before approving acceptance and delivery separately.
 
 Use **operator**.
 
