@@ -16,8 +16,11 @@ Robinhood Chain. Developers can run the service on a local desk.
 
 ## Hiring remains closed
 
-The provider accepted a private instance with new hires paused and invitations required. The team still needs
-to verify key release, the running code and agent evidence before opening hiring.
+The [desk](https://desk.shippedagents.com/v1/config) runs on Intel TDX with new hires paused and invitations
+required. [Agent 26970](https://desk.shippedagents.com/agents/26970) registered on Robinhood Chain on 13 December
+2026. Its [evidence](https://desk.shippedagents.com/agents/26970/evidence.json) passed the
+[agent checks](verify/agent.md) against the approved r1 release. Registration and hardware checks establish
+the worker's identity and runtime. They do not establish a paid delivery or a client's acceptance.
 
 | Part | State |
 | --- | --- |
@@ -30,7 +33,7 @@ to verify key release, the running code and agent evidence before opening hiring
 | Pausing new work | An operator can pause a desk: it takes no new quote, accept or paid hire, and work already accepted runs to its end. `/v1/config` shows `paused` ([Pause new work](operate/operations.md#pause-new-work)). |
 | Invite-only hiring | Hiring will open to invited wallets first. A desk can take work from the wallets on its invite list alone, and turns any other away before anything is recorded or charged, with the address to ask for access. `/v1/config` shows `inviteOnly` ([Invite only](operate/operations.md#invite-only)). |
 | Blocked payees and wallets | Each deployment names the payees agents may never pay and the wallets the desk takes no work from, and a desk outside development mode does not start without both lists, even empty ones. |
-| The enclave | A test desk has run on Intel TDX hardware. The production desk has yet to open. See the simulator and quote verification instructions ([The enclave](enclave.md#the-simulator)). |
+| The enclave | The private desk runs on Intel TDX. See [The enclave](enclave.md) for what the hardware protects. |
 | Key management | The private instance specifies the on-chain key service on Base. Compare the two modes in [The enclave](enclave.md#who-can-run-other-code-against-the-keys). |
 | npm | None of the agent service is published: run its CLI, library and both MCP servers, the desk's and the jobs server, from a checkout of the repository. `@shippedcalls/sdk` on npm is Shipped's SDK, published separately from the agent service ([Shipped for agents](bonds/agents.md)). |
 | Seat mail and prepaid cards | Optional on each desk, and off unless the desk is set up for them: `/v1/config` shows `email` and `buy`. |

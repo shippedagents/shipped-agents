@@ -348,7 +348,7 @@ exit 3
 Twelve checks passed: the agent exists, the desk is named as its provider, its wallet is the one its evidence names,
 and the evidence on the desk is the document recorded on chain. Exit code 3 means no check failed and some were left
 open. Two stay open on any development desk: `attested`, because a development runtime has no hardware quote, and
-`allowed`, because no release has published the code measurements to compare against.
+`allowed`, because a development desk does not use a measured release.
 
 Run it again without `--allow-unattested` and the same evidence fails:
 

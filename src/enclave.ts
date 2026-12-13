@@ -26,7 +26,7 @@ export interface Enclave {
   /** The runtime evidence for one agent, serialized once: these exact bytes are what gets hashed and served. */
   evidence: (subject: Subject) => Promise<string>;
   /** A quote over any 32 bytes, used to attest a deliverable with its transcript. */
-  attest: (data: Hash) => Promise<{ type: "tdx" | "dev"; quote: Hex | null; attestation: Hex | null }>;
+  attest: (data: Hash, purpose?: "deliverable" | "backup") => Promise<{ type: "tdx" | "dev"; quote: Hex | null; attestation: Hex | null }>;
   /** A sealer at older key epochs, which the KMS gives while this compose hash is allowed at them. Only in a CVM. */
   sealerAt?: (epochs: Epochs) => Promise<Sealer>;
 }
@@ -140,8 +140,8 @@ export async function openEnclave({ dataDir, dev, endpoint, env = process.env, t
       if (failed.length) throw new Error(`The runtime produced evidence that fails its own checks: ${failed.map((c) => `${c.name} (${c.detail})`).join("; ")}`);
       return served;
     },
-    async attest(data) {
-      const { attestation, decoded } = await quoteFor(data, "deliverable");
+    async attest(data, purpose = "deliverable") {
+      const { attestation, decoded } = await quoteFor(data, purpose);
       return { type: "tdx", quote: bytesToHex(decoded.quote), attestation: bytesToHex(attestation) };
     },
   };

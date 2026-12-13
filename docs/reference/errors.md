@@ -117,7 +117,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | --- | --- | --- |
 | `above_maximum` | A job pays at most … USDG. | `POST /v1/quotes` |
 | `bad_amount` | A job's amount is USDG units, as a bigint above zero. (and 2 more) | `POST /v1/quotes` |
-| `bad_backup` | Varies. | `POST /v1/ops/restore` on a desk waiting for a backup |
+| `bad_backup` | The archive, store or wallet checks failed. Take a fresh backup and check again. | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup |
 | `bad_brief` | The brief is too long for Shipped's registry once the link to its terms is added. Shorten it. | `POST /v1/quotes` |
 | `bad_bundle` | The bundle is { files: [{ path, content }] } with each file's content in base64, as npm run cli -- skills pack writes it. (and 2 more) | `/v1/catalog`; `/v1/seats/{agentId}/skills`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `bad_caps` | A cap on … is more than 0 USDG. (and 4 more) | `POST /v1/quotes`; `/v1/seats/{agentId}/topups` |
@@ -129,7 +129,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
-| `bad_request` | The body is not JSON. (and 26 more) | Routes that take a body; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `POST /v1/ops/featured`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
+| `bad_request` | The body is not JSON. (and 27 more) | Routes that take a body; `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `POST /v1/ops/featured`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `bad_schedule` | List each time once. | `/v1/seats` |
 | `bad_seat` | The seat's … folder is a link or a file. (and 2 more) | `/v1/seats/{agentId}/secrets` |
 | `bad_time_zone` | … is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York. | `/v1/seats` |
@@ -206,6 +206,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
+| `timeout` | The backup did not arrive within 90 seconds. | `POST /v1/ops/backup/verify` |
 | `upload_too_slow` | … did not arrive in the … seconds it has (a minute, and a second a MiB). Nothing was kept; upload it again. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 
 ### 409 Conflict
@@ -216,7 +217,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `already_paying` | This quote is already paid for. Nothing more was charged. Follow the task at …/v1/tasks/…. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `board_hold` | Board operation stopped. Check status and any outstanding allowance before proceeding. (and 2 more) | `POST /v1/ops/board`; `/v1/ops` |
 | `bundle_changed` | The bundle's total is … USDG units and its seats come to …. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `busy` | A backup is being restored now. Wait for it to finish before sending another. (and 3 more) | `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
+| `busy` | Another restore check is in progress. (and 4 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
 | `changed` | The stored bundle does not match its hash. | `/v1/catalog` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -283,7 +284,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `too_large` | Mail is at most 40 MB. (and 3 more) | Routes that take a body; `POST /v1/inbound/email` |
+| `too_large` | Mail is at most 40 MB. (and 4 more) | Routes that take a body; `POST /v1/ops/backup/verify`; `POST /v1/inbound/email` |
 
 ### 422 Unprocessable
 
@@ -334,7 +335,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | Wallet rotation is not available on this desk. (and 7 more) | `/v1/ops` |
+| `unavailable` | The restore check needs 48 MiB free in /tmp on tmpfs. (and 10 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
 
 ### 507
 

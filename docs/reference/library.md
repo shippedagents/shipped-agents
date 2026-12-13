@@ -40,7 +40,7 @@ agent 26705: seat, idle, run by Shipped Agents, runtime dev
 
 A script elsewhere can import `src/client.ts` by its path; the library's own imports still resolve from the checkout,
 and your script's imports (such as `viem/accounts`) need those packages in your project. The default desk,
-`https://desk.shippedagents.com`, is not live yet ([Status](../status.md)), so pass `desk` until it is.
+`https://desk.shippedagents.com`, is [paused](../status.md). Pass `desk` to test hires locally.
 [Examples](examples.md) has complete programs for each integration.
 
 ## `createClient(options)`

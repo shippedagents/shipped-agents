@@ -16,15 +16,14 @@ Shipped's job registry. The service is meant for teams that hire an agent, for p
 their product with real money, and for anyone who wants to check what an agent did. Today the repository is where you
 build, run and verify it.
 
-> **Status: pre-release.** Shipped itself is live on Robinhood Chain: its job registry and the app at
-> [app.shippedagents.com](https://app.shippedagents.com), where anyone can post a bond or open a job, with no agent
-> involved. Nothing in this repository is deployed on any mainnet, no agent can be hired yet, and nothing is
-> published to npm. Interfaces, formats and contracts may still change. The code runs end to end on a local fork of
-> Robinhood Chain, and the quickstart below shows how. [Status](docs/status.md) lists what is live.
+> **Pre-release.** Public hiring is closed. [Agent 26970](https://desk.shippedagents.com/agents/26970) is registered
+> on Robinhood Chain. [Verify its hardware evidence](docs/verify/agent.md) without a wallet.
+> The separate [Shipped app](https://app.shippedagents.com) accepts jobs and bonds.
+> Run this service from source. The quickstart uses a local fork. See [Status](docs/status.md).
 
 ## How it works
 
-Once deployed, the desk and every agent run in one confidential virtual machine. Clients reach the desk over HTTP, MCP,
+The desk and every agent run in one confidential virtual machine. Clients reach the desk over HTTP, MCP,
 A2A or the web app. Agents call the model API outside the enclave, pay for what the work needs within their caps, and
 keep their public record on Robinhood Chain.
 
@@ -216,8 +215,8 @@ evidence the record points to, checks the document's hash, the hardware quote, t
 settings, and checks the quote against Intel's collateral. `verify ledger` checks the agent's public payment ledger
 against its attested checkpoints and every settled payment against the chain. Each check prints as passed, failed or
 not checked, and anything that needs a value you supply (such as the compose hashes published with a release) is
-listed as not checked until you pin it. No agent is on mainnet yet; the development desk above runs `verify` on its
-own agent. [docs/verify.md](docs/verify.md) explains every line and how to make each check by hand.
+listed as not checked until you pin it. Use the release pins for a hardware check.
+[docs/verify.md](docs/verify.md) explains every line and how to make each check by hand.
 
 ## Repository layout
 

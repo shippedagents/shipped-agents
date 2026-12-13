@@ -1,0 +1,30 @@
+{
+  "release": "r1",
+  "image": "ghcr.io/shippedagents/shipped-agents:r1@sha256:de881d437f1263b485e0fc6f3a296cdaeb734fb0d9bc829e66be28af788a663f",
+  "domain": "desk.shippedagents.com",
+  "gatewayDomain": "gateway.dstack-prod9.phala.network",
+  "settings": {
+    "SA_DATA_DIR": "/data",
+    "SA_PORT": "8080",
+    "SA_PUBLIC_URL": "https://desk.shippedagents.com",
+    "SA_CHAIN_ID": "4663",
+    "SA_ENGAGEMENT_REGISTRY": "0x496C356D9A266cD0B9234dd18350E04a7B64BFAD",
+    "SA_REGISTRY_FROM_BLOCK": "134773061",
+    "SA_REVENUE_WALLET": "0xFe8E932EDb929F8Da0d7a91219400685C2697B32",
+    "SA_TREASURY": "0xFe8E932EDb929F8Da0d7a91219400685C2697B32",
+    "SA_OPERATORS": "0xB9893495739a05605C049beA9c0397E88FD1DFe9",
+    "SA_MODEL": "claude-opus-5-5",
+    "SA_EFFORT": "high",
+    "SA_INVITE_ONLY": "1",
+    "SA_PAUSED": "1",
+    "SA_IDLE_SEATS": "0",
+    "SA_PAY_CHAINS": "4663",
+    "SA_REPORT_READING": "0",
+    "SA_PRICE_JOB_MIN": "100",
+    "SA_PRICE_JOB_MAX": "100",
+    "SA_PRICE_RUN": "25",
+    "SA_PRICE_SEAT": "30",
+    "SA_BACKUP_EVERY": "86400",
+    "SA_BOND_DAY": "10"
+  }
+}

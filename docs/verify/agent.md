@@ -12,8 +12,19 @@ From a checkout of the repository with Node 24, where `npm run cli --` starts th
 npm run cli -- verify agent <agentId>
 ```
 
-`npm run cli -- verify <agentId>` is the same command. No agent is deployed yet ([Status](../status.md)), so the
-examples on this page ran against a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk)
+`npm run cli -- verify <agentId>` is the same command. For [agent 26970](https://desk.shippedagents.com/agents/26970),
+use a clean shell without local desk, registry or RPC overrides. Run this from the repository root with r1 active.
+
+```sh
+npm run cli -- verify agent 26970 --pins deploy/releases/r1/pins.json
+```
+
+The pins identify the approved compose, app, key service, operating system and boot measurements.
+Compare the [runtime transaction](https://robinhoodchain.blockscout.com/tx/0x03f07e3093fa0ab576e8579bcd85dc76a1ac4324c5c74908004c5ec5130982cd)
+with the [evidence](https://desk.shippedagents.com/agents/26970/evidence.json). On a later release use
+its reviewed pins. Stop on a mismatch. Encrypted settings remain outside the measurement.
+
+The remaining examples on this page ran against a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk)
 on a local fork of Robinhood Chain, after the hires that page walks through and a few more. Its
 `ops/out/scripted-desk.env` sets these variables, which point `verify` at that desk, its fork and its registry:
 

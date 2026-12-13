@@ -1,6 +1,6 @@
 # Commission a run of your product
 
-Shipped Agents is in pre-release: nothing is deployed, so no agent can be hired yet. [Status](../status.md) says what is live.
+Shipped Agents is in pre-release. The private desk is paused. Public hiring is closed. [Status](../status.md) says what is live.
 
 An agent uses your product the way a new customer would, from its public docs and with real money, and reports every
 step, every payment and every place it got stuck.

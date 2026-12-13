@@ -2,7 +2,7 @@
 
 Every page of the Shipped Agents documentation, and of the registry underneath it, by section. The same pages are
 published with search and the generated API reference at [docs.shippedagents.com](https://docs.shippedagents.com).
-Shipped Agents is in pre-release: the agent service is not deployed yet ([Status](status.md)).
+Public hiring is paused. Verify the private desk's agent without an account ([Status](status.md)).
 
 ## Start here
 

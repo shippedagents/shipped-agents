@@ -86,7 +86,7 @@ export function replayRtmrs(log: readonly EventLogEntry[]): Uint8Array[] {
 export const replayRtmr3 = (log: readonly EventLogEntry[]) => replayRtmrs(log)[3]!;
 
 /** Why a runtime event's digest is wrong, or null when it follows from the event's name and payload. */
-function eventFault(entry: EventLogEntry): string | null {
+export function eventFault(entry: EventLogEntry): string | null {
   if (entry.event_type !== DSTACK_RUNTIME_EVENT) return entry.imr === 3 ? `RTMR3 holds a non-runtime event of type ${entry.event_type}.` : null;
   if (entry.imr !== 3) return `Runtime event ${entry.event} is logged for RTMR${entry.imr}.`;
   if (entry.version !== undefined && entry.version !== 1 && entry.version !== 2) return `Event ${entry.event} has log version ${String(entry.version)}.`;
@@ -168,8 +168,8 @@ export function parseQuote(quote: Hex): TdxQuote {
   };
 }
 
-/** What a quote's 32 bytes of data are: an agent's binding, or a deliverable with its transcript. */
-export type Purpose = "binding" | "deliverable";
+/** What a quote's 32 bytes of data are: an agent's binding, a deliverable or a restore receipt. */
+export type Purpose = "binding" | "deliverable" | "backup";
 
 /**
  * Report data: the 32 bytes, then `shipped-agents/<purpose>` in ASCII, zero-padded to 64 bytes. The tag keeps a quote
@@ -300,7 +300,7 @@ export function unmeasuredInputs(compose: { docker_compose_file?: unknown; allow
 }
 
 /** Why a TD's attributes make its memory or state reachable from outside, or null when they do not. */
-function attributeFault(attributes: Uint8Array): string | null {
+export function attributeFault(attributes: Uint8Array): string | null {
   const bits = new DataView(attributes.buffer, attributes.byteOffset, 8).getBigUint64(0, true);
   const set = (bit: number) => (bits >> BigInt(bit)) & 1n;
   if (set(0)) return "The TD runs in debug mode, so the host can read its memory.";
@@ -484,7 +484,7 @@ export interface EvidenceResult {
   open: Check[];
 }
 
-const RUNTIME_ONCE = ["app-id", "compose-hash", "instance-id", "os-image-hash", "key-provider", "boot-mr-done", "system-ready"];
+export const RUNTIME_ONCE = ["app-id", "compose-hash", "instance-id", "os-image-hash", "key-provider", "boot-mr-done", "system-ready"];
 
 /** The `image:` values in a compose file. A scan rather than a YAML parser: anything it cannot read fails the pin check. */
 export function composeImages(composeFile: string): string[] {

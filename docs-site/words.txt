@@ -31,6 +31,7 @@ subresource
 subuid
 Svix
 sysinfo
+tmpfs
 topups
 unmined
 unpayable

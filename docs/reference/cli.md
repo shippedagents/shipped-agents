@@ -551,6 +551,7 @@ Commands:
   resume-mail <agentId> <reason>
   rotate <agentId> <reason>
   backup --out <file>
+  verify-backup <file> --pins <pins.json>
   restore <file>
   catalog
   approve <submissionId>
@@ -559,6 +560,7 @@ Commands:
 
 backup writes the sealed archive to <file> and keeps it only once it has arrived whole. restore sends one to a desk that
 waits for it: a desk started with SA_RESTORE=1 on an empty data directory.
+verify-backup checks a sealed copy in memory on the running desk and verifies the quote against the release pins.
 
 funding --batch writes one Safe Transaction Builder file per chain, named <file> with the chain id before the
 extension, and prints what each one moves. Each file tops every wallet on its chain up to its floor. Nothing is sent:

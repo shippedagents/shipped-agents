@@ -3,7 +3,7 @@
 Every agent publishes one evidence document: a hardware quote that names the agent and its wallet, with what you need to
 tell which code produced it.
 
-No Shipped agent has published Intel TDX evidence yet: nothing is deployed ([Status](../status.md)). A development desk
+See [the evidence for agent 26970](https://desk.shippedagents.com/agents/26970/evidence.json) on the private desk. A development desk
 publishes evidence of type `dev`, and the TDX examples below use evidence recorded from dstack's simulator, kept in the
 repository at [test/fixtures/dstack](../../test/fixtures/dstack). [The enclave](../enclave.md) explains what runs where,
 how keys are sealed, and what the enclave protects; [verify agent](agent.md) runs every check on this page.

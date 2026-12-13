@@ -259,7 +259,7 @@ function dropRestoredAlerts(dataDir: string, log: Logger) {
  * run ahead of the other, and all of them when the backup names no time. That happens in the staged store before it is
  * marked complete, so a restart at any point after boots a store whose codes are already expired.
  */
-export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dataDir: string, enclave: Pick<Enclave, "sealer" | "sealerAt">, log: Logger, now: () => number = () => Math.floor(Date.now() / 1000)) {
+export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dataDir: string, enclave: Pick<Enclave, "sealer" | "sealerAt">, log: Logger, now: () => number = () => Math.floor(Date.now() / 1000), limit?: { bytes: number; files: number }) {
   return restore(source, dataDir, enclave.sealer, enclave.sealerAt, (staging, at) => {
     if (!existsSync(join(staging, STORE))) return;
     const db = new DatabaseSync(join(staging, STORE));
@@ -268,7 +268,7 @@ export function restoreBackup(source: AsyncIterable<Uint8Array> | Iterable<Uint8
     } finally {
       db.close();
     }
-  });
+  }, limit);
 }
 
 /** The request body, failing at its end unless it hashes to the digest the operator signed. */

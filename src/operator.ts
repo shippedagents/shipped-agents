@@ -7,6 +7,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./accounts.ts";
+import { readBackup, verifyBackupReceipt, type backupCheck } from "./backup-check.ts";
 import { saveBackup } from "./backup.ts";
 import { sameDesk } from "./client/checks.ts";
 import { readBoardFile } from "./board/file.ts";
@@ -72,6 +73,7 @@ export interface OpsDeps {
   usage: SeatUsage;
   /** A sealed archive of the data directory, streamed: `archive` in src/backup.ts. */
   backup?: () => Promise<ReadableStream<Uint8Array>>;
+  verifyBackup?: ReturnType<typeof backupCheck>;
   /** Seat mail: a pause after bounces or a complaint, and lifting it. */
   mail?: Pick<Mail, "paused" | "resume">;
   /** What needs a person, as the last pass found it. */
@@ -461,6 +463,7 @@ Commands:
   resume-mail <agentId> <reason>
   rotate <agentId> <reason>
   backup --out <file>
+  verify-backup <file> --pins <pins.json>
   restore <file>
   catalog
   approve <submissionId>
@@ -469,6 +472,7 @@ Commands:
 
 backup writes the sealed archive to <file> and keeps it only once it has arrived whole. restore sends one to a desk that
 waits for it: a desk started with SA_RESTORE=1 on an empty data directory.
+verify-backup checks a sealed copy in memory on the running desk and verifies the quote against the release pins.
 
 funding --batch writes one Safe Transaction Builder file per chain, named <file> with the chain id before the
 extension, and prints what each one moves. Each file tops every wallet on its chain up to its floor. Nothing is sent:
@@ -558,6 +562,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     "resume-mail": () => (args[0] && reason() ? ["POST", `/v1/ops/seats/${args[0]}/mail/resume`, { reason: reason() }] : null),
     rotate: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/rotate`, { reason: reason() }] : null),
     backup: () => (flags.has("out") ? ["POST", "/v1/ops/backup", {}] : null),
+    "verify-backup": () => (args.length === 1 && rest.length === 3 && flags.get("pins") ? ["POST", "/v1/ops/backup/verify"] : null),
     restore: () => (args[0] ? ["POST", "/v1/ops/restore"] : null),
     catalog: () => ["GET", "/v1/ops/catalog/queue"],
     approve: () => (args[0] ? ["POST", `/v1/ops/catalog/submissions/${args[0]}/approve`, {}] : null),
@@ -577,15 +582,23 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const account = privateKeyToAccount(key as `0x${string}`);
   const base = (env.SHIPPED_AGENTS_URL ?? "https://desk.shippedagents.com").replace(/\/$/, "");
   const [method, path, payload] = route;
-  const archive = command === "restore" ? args[0]! : null;
+  const checking = command === "verify-backup";
+  const archive = command === "restore" || checking ? args[0]! : null;
   const reach = (url: string, init?: RequestInit) =>
-    fetcher(url, command === "board" ? { ...init, redirect: "error" } : init).catch((error: unknown) => {
+    fetcher(url, command === "board" || checking ? { ...init, redirect: "error" } : init).catch((error: unknown) => {
       throw new Error(`The desk at ${base} could not be reached: ${(error as Error).message.slice(0, 200)}`);
     });
   try {
-    if (command === "board" && (!base.startsWith("https://") || base !== new URL(base).origin || base !== env.SHIPPED_AGENTS_PUBLIC_URL)) {
-      throw new Error("Pin SHIPPED_AGENTS_PUBLIC_URL to the exact HTTPS origin for board requests.");
+    if ((command === "board" || checking) && (!base.startsWith("https://") || base !== new URL(base).origin || base !== env.SHIPPED_AGENTS_PUBLIC_URL)) {
+      throw new Error(`Pin SHIPPED_AGENTS_PUBLIC_URL to the exact HTTPS origin for ${checking ? "backup checks" : "board requests"}.`);
     }
+    const pins = checking ? (await import("./verify.ts")).readPins(flags.get("pins")!) : null;
+    if (pins && ![pins.appIds, pins.composeHashes, pins.kmsIds, pins.osImages, pins.boot].every((values) => values?.length)) {
+      throw new Error("Provide complete app, compose, KMS, OS and boot pins before checking a backup.");
+    }
+    const copy = checking ? await readBackup(archive!).catch(() => {
+      throw new Error("Provide a complete sealed backup in a regular file of at most 16 MiB.");
+    }) : null;
     const settings = await reach(`${base}/v1/config`);
     const config = (await settings.json().catch(() => null)) as { publicUrl?: string; treasury?: string | null } | null;
     const desk = config?.publicUrl;
@@ -596,7 +609,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       throw new Error(`The desk at ${base} names itself ${desk}${pinned ? `, not the ${pinned} you pinned` : ""}, so ops signs nothing for it. Nothing was signed. ${next}`);
     }
     const body = payload === undefined ? "" : JSON.stringify(payload);
-    const digest = archive
+    const digest = copy ? createHash("sha256").update(copy).digest("hex") : archive
       ? await fileDigest(archive).catch((error: unknown) => {
           throw new Error(`${archive} could not be read: ${(error as Error).message.slice(0, 200)}`);
         })
@@ -605,7 +618,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     const response = await reach(
       `${base}${path}`,
       archive
-        ? ({ method, headers: { ...headers, "content-type": "application/octet-stream", "x-body-sha256": digest }, body: Readable.toWeb(createReadStream(archive)), duplex: "half" } as RequestInit)
+        ? ({ method, headers: { ...headers, "content-type": "application/octet-stream", "x-body-sha256": digest }, body: copy ?? Readable.toWeb(createReadStream(archive)), duplex: "half" } as RequestInit)
         : { method, headers: { ...headers, ...(body ? { "content-type": "application/json" } : {}) }, body: body || undefined },
     );
     if (command === "backup" && response.ok && response.body) {
@@ -644,6 +657,9 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       err(`${detail} (${error})`);
       if (Object.keys(rest).length) err(JSON.stringify(rest, null, 2));
       return 1;
+    }
+    if (checking && response.ok) {
+      await verifyBackupReceipt(answer, digest, headers["x-wallet-nonce"], pins!);
     }
     // Whether the desk takes new work comes first, in words, so a pause is never read past.
     if (response.ok && (command === "status" || command === "pause" || command === "resume")) out(pauseLine(answer as { paused: { since: number; reason: string } | null }));

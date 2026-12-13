@@ -2230,6 +2230,33 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
+### `POST /v1/ops/backup/verify`
+
+Check an isolated restore in the running enclave. Sign the archive SHA-256 as the body digest with the operator wallet and send it as X-Body-Sha256. Verify the returned quote against independent release pins.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Body-Sha256` | header | string | yes |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` A TDX quote over the backup digest, operator nonce, backup time and counts. Fields: `statement`, `proof`.
+- `400` Invalid request or restore check failed.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `408` Upload exceeded 90 seconds.
+- `409` A check is running.
+- `413` Archive exceeds 16 MiB.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The attested restore check is unavailable.
+
 ### `POST /v1/ops/restore`
 
 Restore a backup. Only a desk started with SA_RESTORE=1 on an empty data directory takes one, before it makes any key; the body is the archive, and X-Body-Sha256 its sha256, which the operator signs in place of the body.

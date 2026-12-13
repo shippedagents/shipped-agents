@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test, type TestContext } from "node:test";
+import { bytesToHex, hexToBytes } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { operatorAuth, signOperator } from "../src/access.ts";
+import { archive } from "../src/backup.ts";
+import { backupCheck, verifyBackupReceipt } from "../src/backup-check.ts";
+import { openEnclave, type Enclave } from "../src/enclave.ts";
+import { sha256Hex } from "../src/evidence.ts";
+import { keystore } from "../src/keystore.ts";
+import { silent } from "../src/log.ts";
+import { opsMain } from "../src/operator.ts";
+import { openStore } from "../src/store.ts";
+import { decode, encode } from "./simulator/attestation.ts";
+import { pinsFor, tdxAttest } from "./record-world.ts";
+
+const desk = "https://desk.test";
+const path = "/v1/ops/backup/verify";
+const pins = pinsFor(readFileSync(join(import.meta.dirname, "fixtures/dstack/evidence-v1.json"), "utf8"));
+const accepted = async () => ({ ok: true, status: "UpToDate", advisories: [] });
+
+async function fixture(t: TestContext) {
+  const dataDir = mkdtempSync(join(tmpdir(), "source-"));
+  const scratch = mkdtempSync(join(tmpdir(), "scratch-"));
+  const store = openStore(dataDir);
+  const local = await openEnclave({ dataDir, dev: true });
+  const enclave: Enclave = { ...local, mode: "tdx", attest: async (hash, purpose) => tdxAttest(hash, purpose) };
+  t.after(() => {
+    store.close();
+    local.sealer.close();
+    rmSync(dataDir, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  });
+  const keys = keystore(dataDir, enclave.sealer);
+  const accounts = { db: store.db, desk: keys.create("desk").address, till: keys.create("till").address };
+  store.agents.add({ agent_id: "14", wallet: keys.create("agent").address, key_name: "agent", kind: "pool", status: "idle" });
+  store.pending.add("pending", keys.create("pending").address, "seat");
+  const key = generatePrivateKey();
+  const operator = privateKeyToAccount(key);
+  const auth = operatorAuth({ db: store.db, reads: {} as never, operators: [operator.address], desk });
+  const check = backupCheck(auth, enclave, accounts, silent, () => scratch);
+  const snapshot = async () => new Uint8Array(await new Response(await archive({ dataDir, sealer: enclave.sealer, log: silent })).arrayBuffer());
+  const request = async (body: Uint8Array<ArrayBuffer>, digest = sha256Hex(body).slice(2)) => {
+    const headers = await signOperator(operator, { desk, path, digest, method: "POST" });
+    return new Request(desk + path, { method: "POST", headers: { ...headers, "x-body-sha256": digest, "content-type": "application/octet-stream" }, body });
+  };
+  return { check, request, snapshot, store, dataDir, scratch, accounts, enclave, key };
+}
+
+test("a restore check authenticates the copy, compares its wallets and binds the quote to the request and release", async (t) => {
+  const { check, request, snapshot, scratch, store, accounts } = await fixture(t);
+  const bytes = await snapshot();
+  const req = await request(bytes);
+  const digest = sha256Hex(bytes).slice(2);
+  const nonce = req.headers.get("x-wallet-nonce")!;
+  const proof = await check(req.clone());
+  assert.equal(proof.statement.wallets, 4);
+  assert.ok(proof.statement.files >= 5);
+  assert.equal(JSON.stringify(proof).includes(accounts.desk), false);
+  assert.deepEqual(readdirSync(scratch), []);
+  assert.equal(store.agents.list().length, 1);
+  await assert.rejects(check(req), { code: "replayed" });
+  await verifyBackupReceipt(proof, digest, nonce, pins, accepted);
+  await assert.rejects(verifyBackupReceipt(proof, digest, nonce, pins, async () => ({ ...await accepted(), ok: false })), /Intel/);
+  await assert.rejects(verifyBackupReceipt(proof, digest, nonce, { ...pins, appIds: [] }, accepted), /pins/);
+  await assert.rejects(verifyBackupReceipt(proof, digest, nonce + "x", pins, accepted), /different/);
+  const attestation = decode(hexToBytes(proof.proof.attestation as `0x${string}`)) as Map<string, Map<string, Map<string, Map<string, unknown>[]>>>;
+  const events = attestation.get("platform")!.get("data")!.get("event_log")!;
+  events.find((e) => e.get("imr") === 3)!.set("digest", Array(48).fill(0));
+  const altered = { ...proof, proof: { ...proof.proof, attestation: bytesToHex(encode(attestation as never)) } };
+  await assert.rejects(verifyBackupReceipt(altered, digest, nonce, pins, accepted), /event log/);
+  const changed = { ...proof, statement: { ...proof.statement, wallets: 3 } };
+  await assert.rejects(verifyBackupReceipt(changed, digest, nonce, pins, accepted), /does not cover/);
+});
+
+test("rejects mismatches, bad foreign keys and missing wallet keys without changing the source", async (t) => {
+  const { check, request, snapshot, dataDir, scratch, store, accounts } = await fixture(t);
+  const good = await snapshot();
+  await assert.rejects(check(await request(good, "1".repeat(64))), { code: "bad_backup" });
+  await assert.rejects(check(await request(good.slice(0, -20))), { code: "bad_backup" });
+  const till = accounts.till;
+  accounts.till = accounts.desk;
+  await assert.rejects(check(await request(good)), { code: "bad_backup" });
+  accounts.till = till;
+  store.db.exec("pragma foreign_keys=off; create table orphan (id text references agents(agent_id)); insert into orphan values ('15')");
+  await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  assert.equal(store.db.prepare("select id from orphan").get()?.id, "15");
+  store.db.exec("drop table orphan");
+  rmSync(join(dataDir, "keys/pending.sealed"));
+  await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  assert.deepEqual(readdirSync(scratch), []);
+});
+
+test("a stale pending registration or interrupted rotation cannot pass on wallet addresses alone", async (t) => {
+  const { snapshot, request, check, store } = await fixture(t);
+  const before = await snapshot();
+  store.pending.registering("pending", 42);
+  await assert.rejects(check(await request(before)), { code: "bad_backup" });
+  const pending = store.pending.list()[0]!;
+  store.pending.remove(pending.key_name);
+  store.agents.add({ agent_id: "15", wallet: pending.wallet, key_name: pending.key_name, kind: "seat", status: "idle" });
+  await assert.rejects(check(await request(before)), { code: "bad_backup" });
+  store.db.exec("create table wallet_rotations (agent_id text); insert into wallet_rotations values ('15')");
+  await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+});
+
+test("refuses unsigned, oversized, encoded, concurrent and unattested checks", async (t) => {
+  const { snapshot, request, check, scratch, enclave } = await fixture(t);
+  const bytes = await snapshot();
+  const unsigned = await request(bytes);
+  unsigned.headers.delete("x-wallet-signature");
+  await assert.rejects(check(unsigned), { code: "bad_proof" });
+  const encoded = await request(bytes);
+  encoded.headers.set("content-encoding", "gzip");
+  await assert.rejects(check(encoded), { code: "bad_request" });
+  const oversized = await request(bytes);
+  oversized.headers.set("content-length", String(16 * 1024 * 1024 + 1));
+  await assert.rejects(check(oversized), { code: "too_large" });
+  const first = await request(bytes);
+  const second = await request(bytes);
+  const both = await Promise.allSettled([check(first), check(second)]);
+  assert.equal(both.filter((v) => v.status === "rejected" && v.reason.code === "busy").length, 1);
+  enclave.mode = "dev";
+  await assert.rejects(check(await request(bytes)), { code: "unavailable" });
+  assert.deepEqual(readdirSync(scratch), []);
+});
+
+test("the CLI signs the file digest and fails closed on a successful response without a quote", async (t) => {
+  const { key, snapshot, dataDir, check } = await fixture(t);
+  const file = join(dataDir, "copy");
+  const trust = join(dataDir, "pins");
+  writeFileSync(file, await snapshot());
+  writeFileSync(trust, JSON.stringify(pins));
+  let sent = false;
+  const fetcher: typeof fetch = async (url, init) => {
+    assert.equal(init?.redirect, "error");
+    if (url === desk + "/v1/config") return Response.json({ publicUrl: desk });
+    const answer = await check(new Request(url, init));
+    sent = true;
+    return Response.json({ ...answer, proof: null });
+  };
+  const env = { SHIPPED_AGENTS_PUBLIC_URL: desk, SHIPPED_AGENTS_URL: desk, SA_OPERATOR_KEY: key };
+  const argv = ["verify-backup", file, "--pins", trust];
+  const errors: string[] = [];
+  const options = { env, fetcher, out: () => assert.fail(), err: (s: string) => errors.push(s) };
+  writeFileSync(trust, JSON.stringify({ ...pins, boot: [] }));
+  assert.equal(await opsMain(argv, options), 1);
+  assert.match(errors[0]!, /pins/i);
+  assert.equal(sent, false);
+  writeFileSync(trust, JSON.stringify(pins));
+  assert.equal(await opsMain(["verify-backup", trust, "--pins", trust], options), 1);
+  assert.match(errors[1]!, /sealed backup/);
+  assert.equal(sent, false);
+  const result = await opsMain(argv, options);
+  assert.equal(result, 1);
+  assert.equal(sent, true);
+});
