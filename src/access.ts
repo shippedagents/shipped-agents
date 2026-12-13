@@ -94,9 +94,9 @@ async function contractAt(reads: Pick<PublicClient, "getCode">, address: Address
  * goes to the chain only when the address holds code. A chain that cannot be read is an error, never a refusal, so an
  * outage does not read as a bad signature.
  */
-export async function signedBy(reads: Pick<PublicClient, "verifyMessage" | "getCode">, address: Address, message: string, signature: Hex): Promise<boolean> {
+export async function signedBy(reads: Pick<PublicClient, "verifyMessage" | "getCode">, address: Address, message: string, signature: Hex, localOnly = false): Promise<boolean> {
   if (signature.length % 2 === 1 || (signature.length === 132 && (await verifyMessage({ address, message, signature }).catch(() => false)))) return canonical(signature);
-  if (signature.length === 132 && !(await contractAt(reads, address))) return false;
+  if (localOnly || (signature.length === 132 && !(await contractAt(reads, address)))) return false;
   try {
     return await reads.verifyMessage({ address, message, signature });
   } catch (error) {
@@ -189,7 +189,7 @@ export function operatorAuth({ db, reads, operators, desk, now = () => Math.floo
   return {
     enabled: operators.length > 0,
     /** `digest` stands in for `body` when the body streams in after the check: the caller then holds it to the digest. */
-    async check({ method, path, body = "", digest = bodyDigest(body), headers }: { method: string; path: string; body?: string; digest?: string; headers: Headers }): Promise<Address> {
+    async check({ method, path, body = "", digest = bodyDigest(body), headers, localOnly }: { method: string; path: string; body?: string; digest?: string; headers: Headers; localOnly?: boolean }): Promise<Address> {
       if (operators.length === 0) throw new DeskError(404, "not_found", "Not found.");
       const proof = proofOf(headers);
       if (!proof?.nonce) throw new DeskError(401, "operator_signature_required", "Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature.");
@@ -197,7 +197,7 @@ export function operatorAuth({ db, reads, operators, desk, now = () => Math.floo
       const t = now();
       if (Math.abs(t - proof.at) > OPERATOR_WINDOW) throw new DeskError(401, "stale", "The signed time is more than a minute off.");
       const message = operatorMessage({ desk, method, path, at: proof.at, nonce: proof.nonce, digest });
-      if (!(await signedBy(reads, proof.address, message, proof.signature))) throw new DeskError(401, "bad_signature", "The signature does not match the request.");
+      if (!(await signedBy(reads, proof.address, message, proof.signature, localOnly))) throw new DeskError(401, "bad_signature", "The signature does not match the request.");
       prune.run(t - 2 * OPERATOR_WINDOW);
       if (Number(use.run(proof.address, proof.nonce, proof.at).changes) !== 1) throw new DeskError(401, "replayed", "That signature was already used.");
       return proof.address;

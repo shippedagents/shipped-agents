@@ -8,6 +8,7 @@ import { operatorAuth, signedTyped, verifier, type OperatorAuth } from "./access
 import { agentPool, type AgentPool } from "./agents.ts";
 import { attention, type Attention } from "./alerts.ts";
 import { createApi, SCRIPTED, type Lifecycle, type Readiness, type Views, type Work } from "./api.ts";
+import { backupCheck } from "./backup-check.ts";
 import { archive, awaitRestore, backupSchedule, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
@@ -346,6 +347,7 @@ export async function boot(config: Config, options: BootOptions) {
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });
+  const verifyBackup = backupCheck(auth, enclave, { desk: deskAccount.address, till: till.address, cards: cards?.wallet, db: store.db }, log);
   const app = createApi({
     files,
     config,
@@ -366,7 +368,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { board: openBoard({ config, enclave, pool, store, pause }, chains), pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites },
+    ops: { board: openBoard({ config, enclave, pool, store, pause }, chains), pool, books, funding, wallets, gas, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

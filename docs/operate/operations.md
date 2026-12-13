@@ -1332,6 +1332,31 @@ The archive opens only inside a CVM (the confidential VM the desk runs in) of th
 service allows that CVM's compose hash (the hash of the compose file it boots) at the archive's key epochs (the root
 and app epochs its sealing key was derived from). So it can be kept anywhere.
 
+### Check a sealed backup
+
+Check the copy you intend to keep off the machine. Use the same HTTPS origin for
+`SHIPPED_AGENTS_URL` and `SHIPPED_AGENTS_PUBLIC_URL`. Obtain the approved release's
+`pins.json` independently. It must include the app, compose, KMS, OS image and boot measurements.
+
+```sh
+npm run -s cli -- ops verify-backup desk-backup.sealed --pins pins.json
+```
+
+The operator signs the archive's SHA-256, path, time and a fresh nonce. This check accepts
+a local wallet signature only. The running enclave opens the archive in a new private directory
+on memory-backed storage, checks SQLite integrity and foreign keys and matches the restored
+wallets against the desk, till, configured card wallet, agents and pending registrations.
+The check removes the copy before requesting its quote. It starts no worker and sends no
+transaction. Keep the receipt with the archive. The CLI checks the digest and nonce, replays
+the measured events, compares the release pins and checks Intel's collateral before reporting
+success. A failed check leaves the original desk running.
+
+The desk accepts one check at a time. Send the original sealed bytes within 90 seconds.
+The archive and restored files each have a 16 MiB limit, with up to 1,024 files and
+16 path components per file. The enclave needs at least 48 MiB free in `/tmp` on tmpfs.
+Take a fresh backup after a wallet or roster change. An isolated check proves the copy opens
+on this release. A replacement machine still needs approval to use the same app keys.
+
 ### Scheduled backups
 
 With `SA_BACKUP_EVERY` set (in seconds, at least 3600), the desk also takes the same archive on a schedule and keeps it
@@ -1648,6 +1673,7 @@ reviewer, and the step.
 | `release <agentId>` | `POST /v1/ops/seats/<agentId>/release` |
 | `resume-mail <agentId> <reason>` | `POST /v1/ops/seats/<agentId>/mail/resume` |
 | `backup --out <file>` | `POST /v1/ops/backup` |
+| `verify-backup <file> --pins <pins.json>` | `POST /v1/ops/backup/verify` |
 | `restore <file>` | `POST /v1/ops/restore` |
 | `catalog` | `GET /v1/ops/catalog/queue` |
 | `approve <submissionId>` | `POST /v1/ops/catalog/submissions/<submissionId>/approve` |

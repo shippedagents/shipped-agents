@@ -328,7 +328,8 @@ export function settleRestore(dir: string): boolean {
  * the time the backup was taken, or null when its start frame names none: what it changes there is in place however
  * the restore ends. `at` is that time as well.
  */
-export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dir: string, current: Sealer, keyFor?: (epochs: Epochs) => Promise<Sealer>, prepare?: (staging: string, at: number | null) => void): Promise<{ at: number | null; files: string[] }> {
+export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8Array>, dir: string, current: Sealer, keyFor?: (epochs: Epochs) => Promise<Sealer>, prepare?: (staging: string, at: number | null) => void, limit?: { bytes: number; files: number }): Promise<{ at: number | null; files: string[] }> {
+  let bytes = 0;
   const holding = occupied(dir);
   if (holding.length) throw new Error(`${dir} already holds ${holding.slice(0, 5).join(", ")}; restore into an empty data directory.`);
   const staging = join(dir, RESTORING);
@@ -390,6 +391,7 @@ export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8
       if (name !== writing) {
         closeFile();
         const parts = name.split("/");
+        if (limit && (files.size >= limit.files || parts.length > 16)) throw new BackupError("Too many files or directories for the restore check.");
         if (name.startsWith("/") || parts.some((part) => part === "" || part === "." || part === "..") || parts[0] === RESTORING || name === "dev-seal.key" || files.has(name)) {
           throw new BackupError(`The archive names a file it may not restore: ${name.slice(0, 200)}.`);
         }
@@ -400,6 +402,8 @@ export async function restore(source: AsyncIterable<Uint8Array> | Iterable<Uint8
         files.add(name);
       }
       const body = plain.subarray(2 + length);
+      bytes += body.length;
+      if (limit && bytes > limit.bytes) throw new BackupError("The restored files exceed the scratch limit.");
       for (let done = 0; done < body.length; ) done += writeSync(fd!, body, done);
       plain.fill(0);
     }

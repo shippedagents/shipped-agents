@@ -295,6 +295,11 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     app.put("/v1/quotes/:id/inputs/:name", none);
     app.get("/v1/quotes/:id/inputs", none);
   }
+  app.post("/v1/ops/backup/verify", async (c) => {
+    if (!ops.verifyBackup) throw new DeskError(503, "unavailable", "Restore checks are unavailable.");
+    c.header("cache-control", "no-store");
+    return c.json(await ops.verifyBackup(c.req.raw));
+  });
   // Answered before any of the upload is read: a running desk never restores over its own data.
   app.post("/v1/ops/restore", () => {
     throw new DeskError(409, "not_empty", "This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory.");

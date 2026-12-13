@@ -1,5 +1,6 @@
 import { z } from "zod";
 import pkg from "../package.json" with { type: "json" };
+import { backupReceipt } from "./backup-check.ts";
 import { boardRequest } from "./board/worker.ts";
 import type { Config } from "./config.ts";
 import { adviceSchema, draftRequest } from "./briefs.ts";
@@ -424,6 +425,16 @@ export const ROUTES: Route[] = [
   { method: "post", path: "/v1/ops/agents/:id/attest", summary: "Record fresh runtime evidence for an agent now.", tag: "operator", auth: "operator", params: { id: agentId }, responses: { 200: { description: "The new evidence hash.", schema: opsAny }, 409: problem("The desk has a dedicated board worker.") } },
   { method: "post", path: "/v1/ops/agents/:id/rotate", summary: "Move an agent to a fresh enclave key: identity, balances on every chain it pays on, agent wallet, provider and evidence. A rotation cut short carries on when asked again.", tag: "operator", auth: "operator", params: { id: agentId }, body: reasonBody, responses: { 200: { description: "The old and new wallets and the steps taken.", schema: opsAny }, 409: problem("The agent has work in flight (busy), or its wallet holds tokens on another chain and too little ETH there to send them (needs_gas): detail says what is where and what to send. Nothing was moved."), 502: problem("A step failed; run it again.") } },
   { method: "post", path: "/v1/ops/backup", summary: "A sealed archive of the data directory, streamed: the store and every file as they were at one moment. It opens only in a CVM of the same app.", tag: "operator", auth: "operator", responses: { 200: { description: "The archive. A stream that stops before its end frame is not a backup.", media: "binary" } } },
+  {
+    method: "post", path: "/v1/ops/backup/verify", tag: "operator", auth: "operator",
+    summary: "Check an isolated restore in the running enclave. Sign the archive SHA-256 as the body digest with the operator wallet and send it as X-Body-Sha256. Verify the returned quote against independent release pins.",
+    bytes: "The unmodified sealed backup, up to 16 MiB.",
+    responses: {
+      200: { description: "A TDX quote over the backup digest, operator nonce, backup time and counts.", schema: backupReceipt },
+      400: problem("Invalid request or restore check failed."), 408: problem("Upload exceeded 90 seconds."), 409: problem("A check is running."),
+      413: problem("Archive exceeds 16 MiB."), 503: problem("The attested restore check is unavailable."),
+    },
+  },
   { method: "post", path: "/v1/ops/restore", summary: "Restore a backup. Only a desk started with SA_RESTORE=1 on an empty data directory takes one, before it makes any key; the body is the archive, and X-Body-Sha256 its sha256, which the operator signs in place of the body.", tag: "operator", auth: "operator", responses: { 200: { description: "Restored; the desk starts from it.", schema: z.strictObject({ restored: z.strictObject({ at: z.number().int(), files: z.number().int() }) }) }, 400: problem("Not a whole backup this desk can open; nothing was written."), 409: problem("This desk runs from its own data.") } },
   { method: "get", path: "/v1/ops/seats", summary: "Every seat held, in grace or being released, with stuck releases.", tag: "operator", auth: "operator", responses: { 200: { description: "Seats.", schema: opsAny } } },
   { method: "get", path: "/v1/ops/seats/:agentId", summary: "One seat with its months, the till's plan for each payment, and top-ups.", tag: "operator", auth: "operator", params: { agentId }, responses: { 200: { description: "The seat.", schema: opsAny }, 404: problem("No client holds that seat.") } },
@@ -497,6 +508,7 @@ export function openapi(config: Pick<Config, "publicUrl">) {
   for (const route of ROUTES) {
     const responses = { ...shared(route), ...route.responses };
     const parameters = [
+      ...(route.bytes && route.auth === "operator" ? [{ name: "X-Body-Sha256", in: "header", required: true, schema: { type: "string", pattern: "^[0-9a-f]{64}$" } }] : []),
       ...Object.entries(route.params ?? {}).map(([name, schema]) => ({ name, in: "path", required: true, schema: schemaOf(schema, "input") })),
       // A query parameter is required when the route refuses a request without it.
       ...Object.entries(route.query?.shape ?? {}).map(([name, schema]) => ({ name, in: "query", required: !(schema as z.ZodType).safeParse(undefined).success, schema: schemaOf(schema as z.ZodType, "input") })),

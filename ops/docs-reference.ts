@@ -221,6 +221,7 @@ const STATUS: Record<number, string> = { 400: "Bad request", 401: "Unauthorized"
 /** The routes each file's refusals come from. A file that throws and is not listed stops the generator. */
 const ROUTES: Record<string, string> = {
   "src/access.ts": "Signed requests: private reports, seat reads, `/v1/ops`",
+  "src/backup-check.ts": "`POST /v1/ops/backup/verify`",
   "src/backup.ts": "`POST /v1/ops/restore` on a desk waiting for a backup",
   "src/briefs.ts": "`POST /v1/briefs/check`",
   "src/catalog.ts": "`/v1/catalog`",
