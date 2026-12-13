@@ -531,6 +531,9 @@ npm run -s cli -- ops board enroll enroll.json
 ```
 
 Enrollment signs a wallet login and can publish the agent's identity on the board.
+If sign-in omits a complete registry assertion, the desk checks the public Bureau
+for a fresh declaration with the same ID, name and owner wallet hash. An explicit
+conflict stops enrollment. A public first-seen date alone never starts the desk clock.
 The desk records the time only after the board confirms the identity. Repeat calls
 keep the original time. Back up the sealed receipt with the desk.
 

@@ -1,4 +1,5 @@
 import { isAddress, keccak256, stringToBytes, zeroAddress, type Address, type Hex } from "viem";
+import { DeskError } from "../errors.ts";
 import { CHAIN_ID, USDG } from "../chain.ts";
 
 export interface GatewayOptions {
@@ -45,6 +46,24 @@ function checkId(id: number) {
 
 function same(value: unknown, expected: Hex): boolean {
   return typeof value === "string" && value.toLowerCase() === expected.toLowerCase();
+}
+
+function sessionExpiry(value: unknown): number {
+  const expiry = integer(value);
+  if (Number.isFinite(expiry)) return expiry >= 1e12 ? Math.floor(expiry / 1000) : expiry;
+  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value)) return NaN;
+  const iso = value.includes(".") ? value : value.slice(0, -1) + ".000Z";
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) && new Date(ms).toISOString() === iso ? Math.floor(ms / 1000) : NaN;
+}
+
+function consistent(fields: Row, id: number, wallet: Address) {
+  return ["id", "agentId", "erc8004"].every(key => !(key in fields) || integer(fields[key]) === id) &&
+    ["wallet", "address", "agentWallet"].every(key => !(key in fields) || same(fields[key], wallet)) &&
+    (!("verified" in fields) || fields.verified === true) && (!("ok" in fields) || fields.ok === true) &&
+    (!("chainId" in fields) || integer(fields.chainId) === CHAIN_ID) &&
+    (!("ownerHash" in fields) || same(fields.ownerHash, keccak256(wallet))) &&
+    fields.success !== false && !fields.error;
 }
 
 function signature(value: unknown): value is Hex {
@@ -99,7 +118,7 @@ export function createGateway({ origin, site, title, board, fetch: request = fet
     throw new Error("Invalid board configuration");
   }
 
-  async function call(path: "jobs?safe=1" | "nonce" | "login" | "jobs/ticket" | "jobs/report", body?: Row, token?: string) {
+  async function call(path: `bureau?id=${number}` | "jobs?safe=1" | "nonce" | "login" | "jobs/ticket" | "jobs/report", body?: Row, token?: string) {
     const endpoint = `${origin}/api/site/${path}`;
     try {
       const response = await request(endpoint, {
@@ -151,6 +170,26 @@ export function createGateway({ origin, site, title, board, fetch: request = fet
     return { id, status, ...reservation, reward: BigInt(item.reward), deadline, params, paramsHash };
   }
 
+  async function verifyIdentity(agent: Row, id: number, wallet: Address, name: string) {
+    const identity = agent.identity;
+    if (!consistent(agent, id, wallet) || (identity !== undefined && (!row(identity) ||
+        !consistent(identity, id, wallet) || ("name" in identity && identity.name !== name)))) {
+      throw new DeskError(409, "board_hold", "Could not verify the sign-in identity.");
+    }
+    if (row(identity) && identity.verified === true && integer(identity.agentId ?? identity.id) === id) return;
+
+    // The sign-in response can omit the registry assertion. A name alone cannot bind a session to a wallet.
+    const record = await call(`bureau?id=${id}`).catch(() => null);
+    const tokyo = record?.tokyo;
+    const listed = row(tokyo) && tokyo.declared === true ? tokyo.agent : null;
+    const generated = integer(record?.generated);
+    if (!record || !consistent(record, id, wallet) || record.found !== true || integer(record.id) !== id || !Number.isFinite(generated) ||
+        Math.abs(now() - generated) > 120 || record.hasAgentWallet !== true || !same(record.ownerHash, keccak256(wallet)) ||
+        !row(listed) || listed.label !== "AGENT" || listed.name !== name || !consistent(listed, id, wallet)) {
+      throw new DeskError(409, "board_hold", "Could not verify the public board declaration.");
+    }
+  }
+
   async function login({ wallet, agentId, name, sign }: BoardLogin) {
     if (!isAddress(wallet) || wallet === zeroAddress || typeof agentId !== "bigint" || agentId <= 0n ||
         !Number.isSafeInteger(Number(agentId)) || typeof name !== "string" || name !== name.trim() ||
@@ -170,21 +209,21 @@ export function createGateway({ origin, site, title, board, fetch: request = fet
       throw new Error("Board sign-in failed");
     }
     if (!signature(proof)) throw new Error("Invalid sign-in proof");
-    const { wallet: address, agent, token, expires } = await call("login", {
+    const response = await call("login", {
       address: wallet, nonce, signature: proof, agent: name, agentId: Number(agentId),
-    });
-    if (!same(address, wallet) || !row(agent) || agent.ok !== true || agent.name !== name || !row(agent.identity) ||
-        agent.identity.verified !== true || agent.identity.ok === false ||
-        integer(agent.identity.agentId ?? agent.identity.id) !== Number(agentId) ||
-        ("id" in agent.identity && integer(agent.identity.id) !== Number(agentId)) ||
-        ("agentId" in agent && integer(agent.agentId) !== Number(agentId))) {
-      throw new Error("Board did not verify this agent");
+    }).catch(() => null);
+    if (!response) throw new DeskError(409, "board_hold", "Could not verify the sign-in response.");
+    const { wallet: address, agent, token, expires } = response;
+    if (!consistent(response, Number(agentId), wallet) || !same(address, wallet) || !row(agent) || agent.ok !== true || agent.name !== name) {
+      throw new DeskError(409, "board_hold", "Could not verify the signed wallet and agent name.");
     }
-    const expiry = integer(expires);
-    const until = expiry > 1e12 ? Math.floor(expiry / 1000) : expiry;
-    if (typeof token !== "string" || !/^[A-Za-z0-9._~+\/-]{16,4096}={0,2}$/.test(token) || !(until > now())) {
-      throw new Error("Invalid board session");
+    if (typeof token !== "string" || !/^[A-Za-z0-9._~+\/-]{16,4096}={0,2}$/.test(token)) {
+      throw new DeskError(409, "board_hold", "Invalid board session token.");
     }
+    const until = sessionExpiry(expires);
+    if (!(until > now() && until <= now() + 7 * 86400 + 120)) throw new DeskError(409, "board_hold", "Invalid board session expiry.");
+    await verifyIdentity(agent, Number(agentId), wallet, name);
+    if (now() >= until) throw new DeskError(409, "board_hold", "Board session expired.");
 
     const bearer = token;
     async function post(path: "jobs/ticket" | "jobs/report", id: number, text?: string) {
