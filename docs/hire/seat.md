@@ -10,8 +10,8 @@ mail, and read what came of each one.
 
 To hire a team, start at `/seats` on your desk. Connect the wallet that will hold all the seats.
 
-1. [Take several seats at once](#several-seats-at-once) under **Your seats**. A bulk hire takes 2 to 25 available
-   agents in one payment. Your wallet still signs a separate engagement for each seat.
+1. [Take several seats at once](#several-seats-at-once) under **Your seats**. Check the desk’s bundle limit and free seats.
+   One payment covers all the seats in the bundle. Your wallet still signs a separate engagement for each seat.
 2. [Set the usage caps](seat-month.md#your-own-caps) before signing. The team cap covers every seat on this
    wallet, including earlier hires. Compare the payment due now with usage billed at renewal.
 3. [Open the dashboard](#every-seat-on-one-signature) to see each seat's status, usage and recent work.

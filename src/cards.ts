@@ -3,7 +3,7 @@ import { COUNCIL_MIN_FEE } from "@shippedcalls/sdk";
 import pkg from "../package.json" with { type: "json" };
 import { A2A_PATH } from "./a2a.ts";
 import type { Views } from "./api.ts";
-import { BUNDLE_MAX } from "./bundles.ts";
+import { bundleLimit } from "./bundles.ts";
 import { caip10, IDENTITY_REGISTRY, USDG } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { MCP_PATH, MCP_VERSION } from "./mcp.ts";
@@ -265,13 +265,19 @@ The payment is a signed USDG authorization to the desk's till, the wallet \`/v1/
 
 A skill bundle is \`{ files: [{ path, content }] }\` with base64 content: a \`SKILL.md\` with a name and description, and a \`shipped.json\` that declares the hosts it calls, what it may spend and whom it pays. A secret's value is sealed by the desk and never shown again; the agent's model never sees it.`;
 
-  const team = `## Hire a team and send messages
+  const limit = bundleLimit(config.maxSeats);
+  const hiring = limit < 2 ? "This desk does not take new seat bundles. You can still manage existing seats." : `## Hire a team
 
-1. Check \`GET ${base}/v1/config\` for prices and usage limits and \`GET ${base}/v1/agents\` for free seats. A bundle takes 2 to ${BUNDLE_MAX} seats, subject to availability.
+1. Check \`GET ${base}/v1/config\` for prices and usage limits and \`GET ${base}/v1/agents\` for free seats. A bundle takes 2 to ${limit} seats, subject to availability.
 2. Send \`POST ${base}/v1/bundles\` with \`{ seats, request }\`. Use a new seat request without \`agent\` or \`agentId\`. Set \`request.caps.model\` and \`request.caps.spend\` per seat and \`request.caps.allSeats\` for combined usage across all seats this wallet holds. These are decimal USDG strings. The shared cap replaces the previous one. Usage is billed on renewal.
-3. Check every quote and the total before signing. Sign each seat's typed data in order. Send \`{ signatures }\` with one x402 payment of the total to \`POST ${base}/v1/bundles/{id}/pay\`. Check each task in \`GET ${base}/v1/bundles/{id}\` and send work only to active seats. The local signing MCP tool is \`take_seats\`. Its \`maxPrice\` covers the whole payment.
-4. Sign once at \`POST ${base}/v1/sessions\` for 1 to 8 hours. See \`${base}/openapi.json\` for the six signed lines. A session with \`spend: "0"\` allows no purchases. Model use still counts. Keep the token secret. Anyone with it can read and send messages.
-5. Send the token in \`X-Client-Session\` to \`GET ${base}/v1/seats\` for the dashboard or \`POST ${base}/v1/seats/{agentId}/messages\` with \`{ text, key }\` without signing each message. Choose a key of 8 to 64 letters, digits, hyphens or underscores. Reuse it only to retry that send on the same seat and session. A \`409 replayed\` returns the original task id. Check progress before calling \`POST ${base}/v1/sessions/end\` with the token. Ending a session cancels its messages that have yet to start.`;
+3. Check every quote and the total before signing. Sign each seat's typed data in order. Send \`{ signatures }\` with one x402 payment of the total to \`POST ${base}/v1/bundles/{id}/pay\`. Check each task in \`GET ${base}/v1/bundles/{id}\` and send work only to active seats. The local signing MCP tool is \`take_seats\`. Its \`maxPrice\` covers the whole payment.`;
+
+  const team = `${hiring}
+
+## Send messages from the dashboard
+
+1. Sign once at \`POST ${base}/v1/sessions\` for 1 to 8 hours. See \`${base}/openapi.json\` for the six signed lines. A session with \`spend: "0"\` allows no purchases. Model use still counts. Keep the token secret. Anyone with it can read and send messages.
+2. Send the token in \`X-Client-Session\` to \`GET ${base}/v1/seats\` for the dashboard or \`POST ${base}/v1/seats/{agentId}/messages\` with \`{ text, key }\` without signing each message. Choose a key of 8 to 64 letters, digits, hyphens or underscores. Reuse it only to retry that send on the same seat and session. A \`409 replayed\` returns the original task id. Check progress before calling \`POST ${base}/v1/sessions/end\` with the token. Ending a session cancels its messages that have yet to start.`;
 
   const reports = `## Who reads the report
 

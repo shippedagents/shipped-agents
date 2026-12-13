@@ -338,7 +338,7 @@ Answers:
 
 ### `POST /v1/bundles`
 
-Hire a team of 2 to 25 new seats in one bundle. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms and sign its typedData, then pay the total once.
+Hire a team in one bundle. The protocol allows 2 to 25 seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms and sign its typedData, then pay the total once.
 
 Body:
 

@@ -184,3 +184,22 @@ test("public copy keeps to the copy standard", () => {
   const copy = [cards.llmsTxt(), cards.skillMd(), JSON.stringify(cards.agentCard()), JSON.stringify(cards.registration("12")), JSON.stringify(cards.registration("13"))].join("\n").toLowerCase();
   for (const word of banned) assert.ok(!copy.includes(word.toLowerCase()), word);
 });
+
+test("publish the desk bundle limit and keep sessions visible when bundles are off", () => {
+  for (const limit of [0, 1, 5, 25, 30]) {
+    const { cards, store } = setup({ SA_MAX_SEATS: String(limit) });
+    try {
+      for (const card of [cards.llmsTxt(), cards.skillMd()]) {
+        assert.match(card, /X-Client-Session/);
+        if (limit < 2) {
+          assert.match(card, /does not take new seat bundles/);
+          assert.doesNotMatch(card, /POST [^ ]+\/v1\/bundles/);
+        } else {
+          assert.ok(card.includes(`A bundle takes 2 to ${Math.min(25, limit)} seats`));
+        }
+      }
+    } finally {
+      store.close();
+    }
+  }
+});

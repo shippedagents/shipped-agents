@@ -297,7 +297,7 @@ Hints: openWorld.
 
 ### `take_seats`
 
-**Take several seats at once.** Take 2 to 25 new seats in one bundle: the desk quotes an ordinary 30-day seat for each of that many free agents, every quote is checked, each seat's engagement is signed on its own, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back.
+**Take several seats at once.** Take 2 to 25 new seats in one bundle. The desk may limit or disable bundles. Check team.bundleMax in /v1/config when present. The desk quotes an ordinary 30-day seat for each of that many free agents, every quote is checked, each seat's engagement is signed on its own, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back.
 
 Hints: openWorld.
 

@@ -174,7 +174,7 @@ export const ROUTES: Route[] = [
   {
     method: "post",
     path: "/v1/bundles",
-    summary: `Hire a team of 2 to ${BUNDLE_MAX} new seats in one bundle. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms and sign its typedData, then pay the total once.`,
+    summary: `Hire a team in one bundle. The protocol allows 2 to ${BUNDLE_MAX} seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms and sign its typedData, then pay the total once.`,
     tag: "hire",
     body: bundleRequest.extend({ request: seatQuoteRequest.omit({ agentId: true, agent: true }) }),
     responses: { 201: { description: "The bundle: its total, when its first quote expires, and every seat's quote in the order its signature is sent.", schema: bundleQuoteSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 409: problem("The desk has fewer seats free than asked (not_enough_seats); detail says how many."), ...limited, 503: problem("The desk is paused and takes no new work.") },
