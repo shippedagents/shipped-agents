@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync } from "node:fs";
+import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { isAddressEqual, keccak256, stringToBytes, zeroAddress, zeroHash, type Hash } from "viem";
 import { z } from "zod";
@@ -13,6 +13,7 @@ import type { Pause } from "../pause.ts";
 import { writeAtomic } from "../seal.ts";
 import { LIVE, type Store } from "../store.ts";
 import { boardChain, boardIdentity, boardSettings, requireBoard, type BoardChain, type BoardIdentity, type BoardSettings, type Call, type Operation } from "./chain.ts";
+import { readBoardState } from "./file.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { reportReserve, validateReportInput, writeReport } from "./write.ts";
 
@@ -111,8 +112,9 @@ function identityReceipt({ config, enclave }: Context, s: BoardSettings | BoardI
   const label = "board/identity/v1/" + digest(JSON.stringify({ chainId: CHAIN_ID, agentId, wallet, board, name, origin, site, title }));
   return {
     read() {
-      if (!lstatSync(path, { throwIfNoEntry: false })) return null;
-      const receipt = receiptSchema.parse(JSON.parse(enclave.sealer.open(readFileSync(path), label).toString()));
+      const sealed = readBoardState(path);
+      if (sealed === null) return null;
+      const receipt = receiptSchema.parse(JSON.parse(enclave.sealer.open(sealed, label).toString()));
       requireBoard(!receipt.claimed && receipt.enrolled <= now(), "Check the enrollment receipt and its terms journal.");
       return receipt.enrolled;
     },
@@ -159,13 +161,8 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
   const path = join(config.dataDir, "board.sealed");
   const label = "board/" + digest(JSON.stringify(s));
   function read(): Journal | null {
-    let sealed: Buffer;
-    try {
-      sealed = readFileSync(path);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !lstatSync(path, { throwIfNoEntry: false })) return null;
-      throw error;
-    }
+    const sealed = readBoardState(path);
+    if (sealed === null) return null;
     return JSON.parse(enclave.sealer.open(sealed, label).toString());
   }
   const save = (journal: Journal) => writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify(journal)), label));

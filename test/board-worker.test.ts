@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
@@ -234,6 +234,36 @@ test("neither a broken receipt nor an unreadable job journal starts a new enroll
   await assert.rejects(run(enroll), /stopped/);
   await assert.rejects(enrollment().run(enroll), /existing board journal/);
   assert.deepEqual(state.calls, ["login"]);
+});
+
+test("links, directories, empty and oversized board files stop enrollment before decryption", async (t) => {
+  const { run, enrollment, state, dataDir, ctx } = setup(t);
+  const target = join(dataDir, "target");
+  const decrypt = t.mock.method(ctx.enclave.sealer, "open");
+  for (const name of ["board-identity.sealed", "board.sealed"]) {
+    const path = join(dataDir, name);
+    const refused = async () => {
+      await assert.rejects(run(enroll), /stopped/);
+      await assert.rejects(enrollment().run(enroll), { code: "board_hold" });
+    };
+    symlinkSync(target, path);
+    await refused();
+    writeFileSync(target, "linked");
+    await refused();
+    assert.equal(readFileSync(target, "utf8"), "linked");
+    rmSync(target);
+    rmSync(path);
+    mkdirSync(path);
+    await refused();
+    rmSync(path, { recursive: true });
+    for (const size of [0, 1024 * 1024 + 1]) {
+      writeFileSync(path, Buffer.alloc(size));
+      await refused();
+    }
+    rmSync(path);
+  }
+  assert.equal(decrypt.mock.callCount(), 0);
+  assert.deepEqual(state.calls, []);
 });
 
 test("enroll once, inspect without a ticket, review before bonding, recover after restart and distinguish payment", async (t) => {

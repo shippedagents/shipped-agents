@@ -7,6 +7,7 @@ import { bytesToHex, hexToBytes, type Hex } from "viem";
 import { z } from "zod";
 import type { OperatorAuth } from "./access.ts";
 import { restoreBackup } from "./backup.ts";
+import { readBoardState } from "./board/file.ts";
 import type { Enclave } from "./enclave.ts";
 import { DeskError } from "./errors.ts";
 import { attributeFault, decodeAttestation, DSTACK_RUNTIME_EVENT, eventFault, parseQuote, replayRtmrs, reportDataOf, RUNTIME_ONCE, sha256Hex, verifyQuote, type Pins } from "./evidence.ts";
@@ -105,13 +106,7 @@ function scratch() {
 function boardFiles(dir: string) {
   try {
     if (!lstatSync(dir).isDirectory()) throw invalid();
-    return ["board-identity.sealed", "board.sealed"].map((name) => {
-      const path = join(dir, name);
-      const stat = lstatSync(path, { throwIfNoEntry: false });
-      if (!stat) return null;
-      if (!stat.isFile()) throw invalid();
-      return readBounded(path, 1024 * 1024);
-    });
+    return ["board-identity.sealed", "board.sealed"].map((name) => readBoardState(join(dir, name)));
   } catch {
     throw invalid();
   }
