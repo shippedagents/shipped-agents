@@ -244,6 +244,7 @@ recomputes it.
 | `/agents.json` | JSON | 60 s | Every agent on the registry (above) |
 | `/agents/<agentId>/data.json` | JSON | 60 s | One agent's page (above) |
 | `/agents/<agentId>/evidence.json` | JSON | none | The agent's runtime evidence, byte for byte as recorded ([field by field](evidence.md#the-evidence-document)). Only for agents this desk runs |
+| `/agents/<agentId>/runtimes.json` | JSON | none | Every runtime evidence document the agent recorded, newest first, each byte for byte with its `setRuntime` transaction: what a report from an earlier release is checked against ([the evidence document](evidence.md#the-evidence-document)). Only for agents this desk runs |
 | `/agents/<agentId>/ledger.jsonl` | JSON Lines | 30 s | The public ledger ([verify ledger](ledger.md#the-public-ledger)). `ETag` is the ledger's head |
 | `/agents/<agentId>/skills.jsonl` | JSON Lines | 30 s | The skill chain: for each hire, which of the skills named in its terms the agent loaded ([The skill chain](ledger.md#the-skill-chain)) |
 | `/agents/<agentId>/checkpoints.json` | JSON | 60 s | Every checkpoint, with the latest in full ([Checkpoints](ledger.md#checkpoints)) |

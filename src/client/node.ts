@@ -5,6 +5,9 @@ import { privateKeyToAccount } from "viem/accounts";
 import type { ClientOptions } from "../client.ts";
 import { ShippedError } from "./errors.ts";
 
+/** Base's public endpoints, which serve its history, as the chain registry (src/chains.ts) lists them. */
+const BASE_RPCS = ["https://mainnet.base.org", "https://base-rpc.publicnode.com"];
+
 /**
  * The Node side of the client: where a key comes from, and the checks that need Node (Intel's collateral for a TDX
  * quote, an agent's full verification). Browsers use the client without this file.
@@ -117,12 +120,13 @@ export async function loadAccount({ env = process.env, keystore, ask = askSecret
 }
 
 /**
- * The checks that need Node, for `createClient`: Intel's collateral for TDX quotes, and full agent verification.
+ * The checks that need Node, for `createClient`: Intel's collateral for TDX quotes, full agent verification, and Base
+ * for the app's approvals (`baseRpc`, comma-separated, or Base's public endpoints).
  * `desk` names a desk whose own evidence addresses are read from it directly, as `verify agent --desk` does, which is
  * how an agent of a development desk at http://127.0.0.1 is checked. Without it every evidence address goes through
  * the network guard, which takes public https addresses only.
  */
-export function nodeChecks({ rpc, pccsUrl, desk }: { rpc?: string; pccsUrl?: string; desk?: string } = {}): Pick<ClientOptions, "verifyQuote" | "verifyAgent"> {
+export function nodeChecks({ rpc, pccsUrl, desk, baseRpc }: { rpc?: string; pccsUrl?: string; desk?: string; baseRpc?: string } = {}): Pick<ClientOptions, "verifyQuote" | "verifyAgent" | "base"> {
   return {
     verifyQuote: async (quote) => (await import("../evidence.ts")).verifyQuote(quote, { pccsUrl }),
     verifyAgent: async (agentId, { allowUnattested, registry }) => {
@@ -130,5 +134,7 @@ export function nodeChecks({ rpc, pccsUrl, desk }: { rpc?: string; pccsUrl?: str
       const result = await verify.verifyAgent({ agentId, registry, rpc, allowUnattested, pccsUrl, ...(desk ? { fetchEvidence: verify.evidenceFrom(desk) } : {}) });
       return result as unknown as Awaited<ReturnType<NonNullable<ClientOptions["verifyAgent"]>>>;
     },
+    // The app's approvals are read at the block a report was delivered in, so the endpoint must keep Base's history.
+    base: { rpc: baseRpc ? baseRpc.split(",").map((url) => url.trim()).filter(Boolean) : BASE_RPCS },
   };
 }

@@ -76,6 +76,7 @@ const OUTSIDE_THE_API: Record<string, string> = {
   "GET /agents/:id": RECORD,
   "GET /agents/:id/data.json": RECORD,
   "GET /agents/:id/evidence.json": RECORD,
+  "GET /agents/:id/runtimes.json": RECORD,
   "GET /agents/:id/registration.json": RECORD,
   "GET /agents/:id/ledger.jsonl": RECORD,
   "GET /agents/:id/skills.jsonl": RECORD,

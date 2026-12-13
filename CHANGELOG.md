@@ -8,6 +8,16 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A report is checked against the release that made it, not the desk's current one. `runtime` matches the quote with
+  the agent's current runtime or, after a release, with an earlier runtime the desk serves at
+  `/agents/<agentId>/runtimes.json` and the transaction that recorded it confirms on the Engagement Registry. The new
+  `release` check replays that runtime's RTMR3 for its compose hash and app id, and reads on Base whether the app's
+  contract approved that compose hash at the app key epoch in force when the report was delivered. A release whose
+  approval was removed later still verifies the reports it delivered while approved, and says so; a report delivered
+  after the removal, or by a release never approved, fails. The CLI and the MCP server read Base through its public
+  endpoints or `SHIPPED_AGENTS_BASE_RPC`; the library takes `base`; a browser lists `release` as not checked. The desk
+  keeps every runtime an agent records.
+
 - What a job's reviewer sees before ruling: a job quoted from now on names `stepOne: "shipped-agents/delivery/v2"` in
   its terms, and its step one adds the report body's outline (its top-level headings in order, at most twelve, each cut
   to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's words, tables,

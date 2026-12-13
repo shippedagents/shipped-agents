@@ -47,6 +47,13 @@ fetches it from there. The registry's `runtimeOf(agentId)` returns `evidenceHash
 The document is canonical JSON (keys sorted at every level, no whitespace) and is never re-serialized, so do not
 reformat it before hashing.
 
+The desk also keeps every document an agent recorded and serves them at `/agents/<agentId>/runtimes.json`, newest first:
+`{ "agentId", "runtimes": [{ "evidenceHash", "measurement", "tx", "block", "evidence" }] }`, with `evidence` the
+document exactly as served and `tx` the `setRuntime` transaction that recorded it. A release replaces the agent's
+current runtime, and a report is checked against the runtime that made it, so a reader finds an earlier one here. None
+of it is taken on the desk's word: the reader hashes `evidence` and finds the `RuntimeSet` event in `tx` that records
+that hash for this agent, with the document's compose hash as its measurement.
+
 | Field | Type | Meaning | In `dev` evidence |
 | --- | --- | --- | --- |
 | `format` | string | `shipped-agents/runtime-evidence/v1` | the same |
