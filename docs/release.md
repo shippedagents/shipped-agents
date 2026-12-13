@@ -4,8 +4,8 @@ A release puts a new image of the desk into the one Phala Cloud CVM that runs ev
 digest, the compose file that names it is measured by dstack and approved on chain before the CVM may receive its keys,
 and every agent then records fresh evidence for the new code.
 
-No release has been made, and the image has not been booted on a real confidential VM ([Status](status.md)): what
-follows is the procedure for the first release and every one after it.
+The first private instance was requested with hiring paused and invitations required. The provider accepted
+the request. Key release and runtime evidence still need verification. See [Status](status.md).
 
 Terms are defined in [The enclave](enclave.md#terms). Two more:
 
@@ -22,15 +22,16 @@ The **operator** is whoever runs the deployment: the Phala Cloud workspace, the 
 | Step | Who | What |
 | --- | --- | --- |
 | One-time setup | operator, Safe | the Safe on Base; the `DstackApp` deployment (one transaction); the Phala account and the CVM; DNS for the desk's domain; a scoped Cloudflare token |
-| Each release | operator, Safe | the image push, by digest, and the blocked-wallet list (operator); `addComposeHash(<hash>)` on `DstackApp` (Safe); `phala deploy --commit` (operator) |
-| After a release | Safe | optionally `removeComposeHash(<old hash>)`, which ends rollback to it |
+| Each release | operator, Safe | the image push, by digest, and the blocked-wallet list (operator); `addComposeHashAtEpoch(N, <hash>)` on `DstackApp` (Safe); `phala deploy --commit` (operator) |
+| After a release | Safe | optionally `removeComposeHashAtEpoch(N, <old hash>)` to end rollback at epoch N |
 | Key epoch rotation | Safe, operator | `addComposeHashAtEpoch(N+1, <hash>)`, then `advanceAppEpoch(N)` (Safe); a CVM restart (operator) |
 | Wallet rotation | operator | `ops rotate`, and the gas it spends: up to five transactions from the agent's wallets and one from the desk |
 | Backup | operator | `ops backup`, and where the sealed archive is kept |
-| Restore onto a replacement CVM | operator, Safe | a release with `SA_RESTORE=1` (operator); `addComposeHash(<hash>)` for it (Safe); `ops restore` (operator) |
+| Restore onto a replacement CVM | operator, Safe | a release with `SA_RESTORE=1` (operator); `addComposeHashAtEpoch(N, <hash>)` for it (Safe); `ops restore` (operator) |
 | Secrets | operator, Safe | the encrypted variables (operator); changing their *names* changes the compose hash and needs the Safe's approval |
 
-Nothing in this procedure moves funds except a wallet rotation, which moves an agent's own balances to its new key.
+Here N is the current app key epoch. Budget separately for hosting, transaction fees and any wallet funding.
+A wallet rotation moves an agent's own balances to its new key.
 
 ## The image and the compose file
 
@@ -109,24 +110,13 @@ key service.
 1. **Safe on Base.** The app contract lives on Base, whatever chain the agents work on, so the Safe that owns it is
    on Base too. Do not transfer the app contract to an address nobody controls: the CVM would be frozen on its current
    code.
-2. **CVM on the on-chain KMS.** Build the blocked-wallet list in the same shell
-   ([Build the blocked-wallet list](#build-the-blocked-wallet-list)), then deploy the first release (below) with:
+2. **First CVM on the on-chain KMS.** Start with a reviewed [release compose](#write-the-release-compose)
+   with `SA_PAUSED=1` and `SA_INVITE_ONLY=1`. Build the [blocked-wallet list](#build-the-blocked-wallet-list)
+   and prepare all [encrypted variables](#secrets). Keep their values and commit tokens out of logs and Git.
 
-   ```sh
-   phala deploy -c deploy/releases/<release>/docker-compose.yml -n shipped-agents \
-     --kms base --image dstack-0.6.5 -t tdx.medium --node <node> \
-     --no-public-logs --no-public-sysinfo --no-pre-launch-script \
-     -e SA_ANTHROPIC_API_KEY=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
-     -e SA_ALERT_WEBHOOK_SECRET= -e SA_BLOCKED_PAYEES=... -e SA_BLOCKED_WALLETS="${blocked:?}" \
-     -e CLOUDFLARE_API_TOKEN=... --prepare-only
-   ```
-
-   The mail secrets and `SA_ALERT_WEBHOOK_SECRET` are passed empty when the desk has no mail or no alert webhook.
-   `SA_BLOCKED_PAYEES` and `SA_BLOCKED_WALLETS` are passed every time: if either is not set at all, the compose stops
-   and the desk does not start. `SA_BLOCKED_PAYEES` may be empty, and an agent may then pay any payee its caps allow.
-   `SA_BLOCKED_WALLETS` is the list just built: written as `"${blocked:?}"`, it stops the command before it runs when
-   `blocked` is empty or unset. The first release starts closed, with `SA_PAUSED` set to `1` in its release file, and
-   invite only, with `SA_INVITE_ONLY` set to `1` ([Write the release compose](#write-the-release-compose)).
+   For a new CVM the pinned CLI (1.3.0) requires a two-stage API request. Its `deploy --prepare-only` switch
+   works only with an existing CVM. Prepare with `POST /cvms` without a commit token. Include the allowed
+   variable names and these settings, keeping the values local.
 
    - `--kms base`: key release is governed by the app's own `DstackApp` on Base, not by Phala's backend.
    - `--image dstack-0.6.5`: the code needs dstack's v1 guest API (0.6.0 or later), and 0.6.5 is the image both
@@ -143,9 +133,16 @@ key service.
    - Keep `--fs` at its default (zfs) and never use `--ephemeral-data-disk`, which wipes the data disk on every boot.
    - Exactly one instance: the desk keeps state in sqlite on the data disk and the gateway has no session affinity.
 
-   `--prepare-only` prints the compose hash and a commit token. The Safe executes
-   `KmsAuth.deployAndRegisterApp(...)` with that hash (Phala's "Multisig and Governance" page has the exact calldata),
-   then `phala deploy --commit --token <token> --transaction-hash <tx>`. The app id is the new contract's address.
+   Verify the returned app compose, its SHA-256 hash, OS image, device, key service and port policy.
+   The Safe registers the app with `KmsAuth.deployAndRegisterApp(...)` using the approved hash and device.
+   The new contract address is the app ID. At a finalized Base block, check the Safe owns the app,
+   the epoch is zero, `allowAnyDevice` is false and the approved hash and device are allowed at that epoch.
+
+   Prepare again with the app ID. Stop on any drift. Verify the app's environment encryption key against
+   the trusted KMS signer, then encrypt the variables. Confirm there is no existing instance or pending
+   creation for the app. After billing approval, commit once with `POST /cvms` using the exact token,
+   app ID and compose hash from that preparation and the encrypted variables. If the result is uncertain,
+   check the instance inventory and pending operations before any retry.
 3. **DNS for the desk's domain** (the release file's `domain`, `desk.shippedagents.com` here), in Cloudflare with the
    proxy off:
    - `CNAME desk.shippedagents.com -> gateway.<gateway domain>`
@@ -288,6 +285,8 @@ downloaded before, run `npm run -s blocked-wallets -- --file SDN.XML`.
 
 ### Approve the compose hash
 
+Use this procedure for an existing CVM. For the first instance, follow [One-time setup](#one-time-setup).
+
 ```sh
 phala deploy --cvm-id <id> -c deploy/releases/<release>/docker-compose.yml \
   -e SA_ANTHROPIC_API_KEY=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
@@ -299,9 +298,10 @@ Phala replaces a CVM's encrypted variables as a set, so the command passes every
 blocked-wallet list just built. They reach the CVM with the new compose at the commit below.
 
 The command prints the compose hash (sha256 of the `app-compose.json` Phala will boot) and a commit token valid for 14
-days. Save the hash as `deploy/releases/<release>/compose-hash.txt` and commit it. The Safe then calls
-`addComposeHash(0x<hash>)` on the app's `DstackApp` (on Base, address = app id). Until it does, the KMS gives the new
-code no keys.
+days. Check the prepared app compose against the reviewed YAML and confirm the app ID, device and key service.
+Save the hash as `deploy/releases/<release>/compose-hash.txt`. Read `currentAppEpoch()` on the app's `DstackApp`
+on Base. The Safe calls `addComposeHashAtEpoch(N, 0x<hash>)` for that epoch. Before committing the upgrade,
+verify the Safe, epoch, hash and device at a finalized block. Keep the token private.
 
 ### Deploy
 
@@ -329,8 +329,8 @@ npm run -s cli -- verify agent <agentId> --pins pins.json     # Measurement show
 
 ### Retire the old hash
 
-Once every agent verifies, the Safe may call `removeComposeHash(0x<old hash>)`. That blocks a rollback to the old code
-and stops it from ever receiving keys again. Keep it allowed for as long as a rollback should stay possible. Reports the
+Once every agent verifies, the Safe may call `removeComposeHashAtEpoch(N, 0x<old hash>)` to revoke approval
+at epoch N. Keep the old hash allowed while rollback is needed. Reports the
 old code delivered while it was approved still verify: their `release` check reads the approval at the block of each
 report's delivery and says it was removed since. A report it delivered after the removal fails that check.
 
@@ -436,11 +436,11 @@ release like any other, approved by the Safe.
 1. **Write the restore release.** Copy the release file of the code to run, set `"SA_RESTORE": "1"` in its settings
    with `SA_OPERATORS` naming at least one operator wallet (the desk refuses to start without one), and write the
    compose with `node ops/release-compose.ts`.
-2. **Approve its compose hash.** Get the hash with `phala deploy ... --prepare-only` as for any release; the Safe calls
-   `addComposeHash(0x<hash>)`. A backup sealed under an earlier app key epoch opens only while this hash is also
-   allowed at that epoch (`addComposeHashAtEpoch`).
-3. **Deploy it to the replacement CVM** with `phala deploy --commit`, with the same encrypted variables as the first
-   deploy, every `-e` in [One-time setup](#one-time-setup), `SA_BLOCKED_PAYEES` and `SA_BLOCKED_WALLETS` included. The
+2. **Approve its compose hash.** Prepare the replacement with the existing app ID. The Safe calls
+   `addComposeHashAtEpoch(N, 0x<hash>)` for the current epoch and any earlier app epoch the backup needs.
+   Verify the replacement device and compose are allowed at each required epoch before proceeding.
+3. **Deploy it to the replacement CVM** with the same [encrypted variables](#secrets), including
+   `SA_BLOCKED_PAYEES` and `SA_BLOCKED_WALLETS`. Keep the original instance offline during recovery. The
    desk starts on the empty data volume and waits: `/ready` answers 503 with one failing check, `restore`, and every
    other route answers 503 `restoring`.
 4. **Send the backup** from a machine that holds an operator key:

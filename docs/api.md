@@ -2560,6 +2560,7 @@ One of:
 Answers:
 
 - `200` Board state, a private report for review or confirmed action.
+- `400` The request must be JSON matching the selected board action.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No board is configured.

@@ -32,7 +32,8 @@ sealed. Each agent publishes evidence, signed by the hardware, that binds its wa
 and anyone can check it with `npm run cli -- verify agent`. The evidence shows which code runs; it does not by itself
 keep the operator out. Under Phala Cloud's default key service, Phala and whoever controls the deployment could start
 other code that reads the sealed keys. Under the on-chain key service on Base, new code gets keys only after the app's
-Safe approves its compose hash in a public transaction. No deployment exists yet, so neither is in use.
+Safe approves its compose hash in a public transaction. The first private instance is configured for this mode.
+Key release and agent evidence still need verification.
 [The enclave](../enclave.md#who-can-run-other-code-against-the-keys) states exactly what each mode allows.
 
 ## The desk refuses a configuration it did not measure
@@ -83,7 +84,7 @@ The Engagement Registry has no owner, no upgrade path and no payable function. I
 fuzz, security and stateful invariant tests, and `contracts/mutation-test.sh` checks the suite by making 43 deliberate
 changes to the contract, one at a time: each one makes at least one test fail. Its security notes cover replay, signature malleability, contract
 signers, unbounded lists and the upgradeable Identity Registry it reads ([Engagement
-Registry](../../contracts/README.md#security-notes)). It is not deployed on any mainnet yet.
+Registry](../../contracts/README.md#security-notes)). It is [live on Robinhood Chain](../status.md#what-is-live).
 
 Shipped's job registry, which holds a job's money, is live and not upgradeable
 ([How a job settles](bond-registry.md)).

@@ -9,9 +9,8 @@ Anyone can check the evidence from public data with `npm run cli --
 verify agent <agentId>` from a checkout of the repository. [Runtime evidence, field by field](verify/evidence.md)
 lists every check on it, and [Releasing the enclave](release.md) gives the release procedure.
 
-No release has been deployed yet. The TDX path has run end to end against dstack's simulator, and quote verification
-has been tested on real Intel-signed quotes; [The simulator](#the-simulator) below says what that does and does not
-show.
+A test desk has run on TDX hardware. The private instance still needs its own key release and evidence checks.
+See [Status](status.md) for hiring availability and [The simulator](#the-simulator) for local tests.
 
 ## Terms
 
@@ -91,8 +90,8 @@ Nothing here is unbreakable. Intel's hardware, dstack's code and the KMS are eac
 
 ### Who can run other code against the keys
 
-This decides whether "the operator is kept out" is true. dstack offers two key services. No deployment exists yet, so
-neither is in use.
+The key service controls which code can open sealed wallets. The private instance specifies the on-chain service
+on Base. Check the service and compose hash against the evidence of each running agent.
 
 **With Phala Cloud's KMS (Phala Cloud's default).** Phala's backend decides which compose hashes receive the app's
 keys, and the workspace that deploys the CVM can push a new compose. So Phala, and whoever controls the Phala Cloud
@@ -101,7 +100,7 @@ exactly which code produced it, but it does not keep the operator out.
 
 **With the on-chain KMS on Base.** Keys go only to compose hashes the app's `DstackApp` contract allows, and only its
 owner can add one. With the owner a Safe on Base, every code change is a public Safe transaction calling
-`addComposeHash` before the new code can get keys, and anyone can read the allow-list. What stays trusted: the Safe's
+`addComposeHashAtEpoch` before the new code can get keys, and anyone can read the allow-list. What stays trusted: the Safe's
 signers, who can approve new code (so the operator is constrained only as far as every approval is public and
 visible before it takes effect); Phala's 2-of-3 Safe that owns the shared KMS contract and its list of allowed OS
 images; and the KMS itself, which runs in its own TEE. [Releasing the enclave](release.md#one-time-setup) gives the
@@ -206,5 +205,5 @@ What it does not show: anything about real hardware. The simulator's measurement
 quotes are signed by a test PKI. Quote verification against Intel was tested separately on two real quotes: Phala's
 published production quote (`GET https://cloud-api.phala.com/api/v1/attestations/raw/b920…d6f6`) and the original
 quote inside dstack's fixture. Both verify `UpToDate` with collateral from Phala's PCCS and from Intel's PCS, and the
-fixture's quote with its report data patched fails its signature. The measurements of this image on a real CVM can be
-checked only after a first deploy ([Releasing the enclave](release.md)).
+fixture's quote with its report data patched fails its signature. Verify each release against measurements from its
+own CVM ([Releasing the enclave](release.md)).

@@ -25996,6 +25996,16 @@
               }
             }
           },
+          "400": {
+            "description": "The request must be JSON matching the selected board action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "401": {
             "description": "Not signed by an operator, or the signature is stale or used.",
             "content": {
