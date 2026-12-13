@@ -6,7 +6,7 @@ import { bytesToHex, createTestClient, createWalletClient, hexToBytes, http, par
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { createClient, type Check, type Verdict } from "../src/client.ts";
 import { deliverableReportData } from "../src/client/report.ts";
-import { blockAtOrBefore, measuredRuntime } from "../src/client/runtime.ts";
+import { appApprovals, blockAtOrBefore, measuredRuntime } from "../src/client/runtime.ts";
 import { decodeAttestation, evidenceHashOf, replayRtmr3, serialize, sha256Hex, type EvidenceDocument } from "../src/evidence.ts";
 import { dstackAppRuntime } from "./fixtures/dstack-app.ts";
 import { measure } from "./simulator/attestation.ts";
@@ -82,6 +82,8 @@ async function runBy(r: Release) {
     },
   });
   await h.desk.hooks.delivered(h.store.tasks.get(task.id)!);
+  // Anvil mines on demand. Make sure the last block covers delivery even if the second changed after the payment.
+  await h.later(0);
   return task.id;
 }
 
@@ -177,6 +179,17 @@ test("RTMR3 replayed in the reader agrees with the desk's own replay and the quo
     assert.equal(measured.composeHash, r.composeHash);
     assert.equal(measured.appId, app);
   }
+});
+
+test("the latest approval cannot stand in for delivery while Base is behind", async () => {
+  const approvals = appApprovals({
+    getBlock: async () => ({ number: 10n, timestamp: 1_000n }),
+    getCode: async () => "0x01",
+    readContract: async ({ functionName }: { functionName: string }) => functionName === "currentAppEpoch" ? 0n : true,
+  } as unknown as PublicClient);
+  await assert.rejects(approvals(app, r1.composeHash, 1_001), /latest Base block predates delivery/);
+  const approval = await approvals(app, r1.composeHash, 1_000);
+  assert.deepEqual([approval.block, approval.allowed], [10n, true]);
 });
 
 test("the block at a time is found by its timestamp, however the chain spaces its blocks", async () => {

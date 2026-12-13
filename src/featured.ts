@@ -7,7 +7,7 @@ import type { Verdict } from "./client/report.ts";
 import type { Deliverable } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
 import type { Logger } from "./log.ts";
-import type { Terms } from "./quote.ts";
+import { twoStep, type Terms } from "./quote.ts";
 import { sealedWhy } from "./release.ts";
 import type { FeaturedView } from "./shapes.ts";
 import type { Store, TaskRow } from "./store.ts";
@@ -36,10 +36,6 @@ export const CHECK_TIMEOUT_MS = 120_000;
  * job, with the evidence on the job.
  */
 const REQUIRED = ["envelope", "deliverable", "transcript", "attestation", "task", "engagement", "enclave", "runtime", "release", "intel"];
-const required = (product: "job" | "run") => (product === "job" ? [...REQUIRED, "evidence"] : REQUIRED);
-
-/** Payments that moved money: settled on chain, or an authorization the chain shows used. */
-const PAID = new Set(["settled", "used"]);
 
 /** The last run of the checks on the named report. */
 export interface FeaturedCheck {
@@ -181,10 +177,19 @@ export function openFeatured({ db, store, terms: termsOf, publicUrl, registry, c
       const passed = verdict.checks.filter((c) => c.ok).map((c) => c.name);
       const failed = verdict.checks.filter((c) => !c.ok).map(({ name, detail }) => ({ name, detail }));
       const notChecked = verdict.notChecked.map(({ name, detail }) => ({ name, detail }));
-      const missing = required(task.product as "job" | "run").filter((name) => !passed.includes(name));
+      const { deliverable } = JSON.parse(task.report!) as { deliverable: Deliverable };
+      const required = [...REQUIRED];
+      if (task.product === "job") required.push("evidence");
+      if (twoStep(terms)) required.push("delivery");
+      if (deliverable.payments.some((p) => p.status === "settled")) required.push("payments");
+      // The reader can pass the transfers it found while another payment has no transaction to check.
+      if (deliverable.payments.some((p) => p.status === "used" || (p.status === "settled" && (!p.tx || !isAddress(p.asset, { strict: false }))))) {
+        notChecked.push({ name: "payments", detail: "The reader could not verify the transaction and asset for every payment counted as spent." });
+      }
+      const missing = required.filter((name) => !passed.includes(name));
       const shown = verdict.ok && failed.length === 0 && notChecked.length === 0 && missing.length === 0;
       const reason = shown ? null : failed.length ? `Failed: ${failed.map((c) => c.name).join(", ")}.` : notChecked.length ? `Not checked: ${notChecked.map((c) => c.name).join(", ")}.` : `Never made: ${missing.join(", ")}.`;
-      record(taskId, { at, shown, passed, failed, notChecked, why: reason }, shown ? viewOf(task, terms, passed, at) : null);
+      record(taskId, { at, shown, passed, failed, notChecked, why: reason }, shown ? viewOf(task, terms, deliverable, passed, at) : null);
     } catch (error) {
       log.error("featured: the check failed", { taskId, error });
       if (taskId) record(taskId, notShown(at, `The checks could not finish: ${said(error)}`), null);
@@ -200,11 +205,10 @@ export function openFeatured({ db, store, terms: termsOf, publicUrl, registry, c
     else log.warn("featured: report not shown", { taskId, why: result.why });
   }
 
-  function viewOf(task: TaskRow, terms: Terms, passed: string[], at: number): FeaturedView {
-    const d = (JSON.parse(task.report!) as { deliverable: Deliverable }).deliverable;
+  function viewOf(task: TaskRow, terms: Terms, d: Deliverable, passed: string[], at: number): FeaturedView {
     const spent = new Map<string, FeaturedView["spent"][number]>();
     for (const p of d.payments) {
-      if (!PAID.has(p.status) || !isAddress(p.asset, { strict: false })) continue;
+      if (p.status !== "settled") continue;
       const asset = getAddress(p.asset);
       const key = `${p.chainId}:${asset}`;
       const known = (registry ? assetOf(registry, p.chainId, asset) : undefined) ?? (asset === USDG ? { decimals: 6, symbol: "USDG" } : asset === zeroAddress ? { decimals: 18, symbol: "ETH" } : null);

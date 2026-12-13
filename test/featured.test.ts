@@ -8,7 +8,7 @@ import { featuredSchema } from "../src/hiring.ts";
 import { silent } from "../src/log.ts";
 import { opsMain } from "../src/operator.ts";
 import { until } from "./desk-world.ts";
-import { hireWorld, type HireWorld } from "./hire-world.ts";
+import { hireWorld, type HireWorld, type Payment } from "./hire-world.ts";
 
 let h: HireWorld;
 let reader: ReportCheck;
@@ -17,7 +17,7 @@ let check: ReportCheck;
 const shop = privateKeyToAccount(generatePrivateKey()).address;
 
 before(async () => {
-  h = await hireWorld({ featuredCheck: (taskId, signal) => check(taskId, signal) });
+  h = await hireWorld({ env: { SA_LIMITS: JSON.stringify({ ip: { burst: 500, perMinute: 500 } }) }, featuredCheck: (taskId, signal) => check(taskId, signal) });
   reader = readerCheck({ fetch: h.fetcher(), publicUrl: h.config.publicUrl, chainId: 31337, rpc: h.w.url, registry: h.w.registry });
   check = reader;
 });
@@ -140,6 +140,10 @@ test("a private report, a sealed job and a job nobody accepted cannot be named, 
     assert.deepEqual((await ops("GET", "/v1/ops/featured")).body, { featured: null }, "a refused report is not named");
 
     h.store.tasks.update(jobId, { state: "paid", outcome: "accepted" });
+    check = async () => passing(JOB_CHECKS.filter((name) => name !== "delivery"));
+    assert.equal((await h.featured.set(jobId)).check!.why, "Never made: delivery.");
+    assert.equal(h.featured.current(), null);
+    check = async () => passing(JOB_CHECKS);
     assert.equal((await ops("POST", "/v1/ops/featured", { taskId: jobId })).body.featured!.check!.shown, true);
     const view = featuredSchema.parse((await featured()).body);
     assert.deepEqual([view.product, view.jobId, view.title, view.price, view.docsUrl], ["job", h.store.tasks.get(jobId)!.job_id, "Weekly gas report", "10000000", null]);
@@ -154,12 +158,30 @@ test("a private report, a sealed job and a job nobody accepted cannot be named, 
   }
 });
 
+test("a featured report may have no spending, but every amount it shows must have been checked", async () => {
+  const taskId = await deliveredRun();
+  const report = JSON.parse(h.store.tasks.get(taskId)!.report!) as { deliverable: { payments: Payment[] } };
+  const [first, second] = report.deliverable.payments;
+  const f = openFeatured({ db: new DatabaseSync(":memory:"), store: h.store, terms: (task) => h.desk.termsOf(task), publicUrl: h.config.publicUrl, log: silent, check: async () => passing(report.deliverable.payments.length ? RUN_CHECKS : RUN_CHECKS.filter((name) => name !== "payments")) });
+  for (const status of ["used", "settled"]) {
+    report.deliverable.payments = [first!, { ...second!, tx: null, status }];
+    h.store.tasks.update(taskId, { report: JSON.stringify(report) });
+    assert.equal((await f.set(taskId)).check!.why, "Not checked: payments.", status);
+    assert.equal(f.current(), null, status);
+  }
+  report.deliverable.payments = [];
+  h.store.tasks.update(taskId, { report: JSON.stringify(report) });
+  assert.equal((await f.set(taskId)).check!.shown, true);
+  assert.deepEqual(f.current()?.spent, []);
+});
+
 test("a check that fails, leaves anything unchecked, skips a check the example needs or cannot run takes the report down", async () => {
   const taskId = await deliveredRun();
   const cases: [string, ReportCheck, string][] = [
     ["a failed check", async () => ({ ...passing(RUN_CHECKS.filter((n) => n !== "runtime")), checks: [...passing(RUN_CHECKS.filter((n) => n !== "runtime")).checks, { name: "runtime", ok: false, detail: "Measured differently." }], ok: false, failures: ["runtime"] }), "Failed: runtime."],
     ["a check not made", async () => ({ ...passing(RUN_CHECKS.filter((n) => n !== "intel")), notChecked: [{ name: "intel", detail: "Intel's collateral could not be fetched." }] }), "Not checked: intel."],
     ["missing approval", async () => passing(RUN_CHECKS.filter((n) => n !== "release")), "Never made: release."],
+    ["missing settled payment checks", async () => passing(RUN_CHECKS.filter((n) => n !== "payments")), "Never made: payments."],
     ["a check never listed", async () => passing(RUN_CHECKS.filter((n) => n !== "enclave" && n !== "intel")), "Never made: enclave, intel."],
     ["checks that could not run", async () => Promise.reject(new Error("the RPC is down")), "The checks could not run: the RPC is down"],
   ];
@@ -296,7 +318,7 @@ test("ops feature, featured and unfeature say in one line whether the report is 
     check = reader;
   }
   const cleared = await run("unfeature");
-  assert.deepEqual([cleared.code, cleared.out[0]], [0, "No report is featured."]);
+  assert.deepEqual([cleared.code, cleared.out[0]], [0, "No report is featured."], cleared.err.join("\n"));
   const refused = await run("feature", crypto.randomUUID());
   assert.deepEqual([refused.code, refused.err[0]], [1, "No task has that id. (not_found)"]);
   assert.equal((await run("feature")).code, 2, "a task id is needed");

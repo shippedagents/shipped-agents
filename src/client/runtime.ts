@@ -102,8 +102,8 @@ const reverted = (error: unknown) => error instanceof BaseError && Boolean(error
  * take turns, so blocks evenly spaced in time are found in a few reads, and any spacing in about twice log2 of the
  * chain's length.
  */
-export async function blockAtOrBefore(reads: PublicClient, at: number): Promise<{ number: bigint; timestamp: number } | null> {
-  const head = await reads.getBlock();
+export async function blockAtOrBefore(reads: PublicClient, at: number, latest?: { number: bigint; timestamp: bigint }): Promise<{ number: bigint; timestamp: number } | null> {
+  const head = latest ?? await reads.getBlock();
   if (Number(head.timestamp) <= at) return { number: head.number, timestamp: Number(head.timestamp) };
   const first = await reads.getBlock({ blockNumber: 0n });
   if (Number(first.timestamp) > at) return null;
@@ -138,7 +138,10 @@ export function appApprovals(reads: PublicClient): ApprovalReader {
     return { epoch, allowed };
   };
   return async (app, composeHash, at) => {
-    const [then, head] = await Promise.all([blockAtOrBefore(reads, at), reads.getBlockNumber()]);
+    const latest = await reads.getBlock();
+    if (Number(latest.timestamp) < at) throw new Error("The latest Base block predates delivery. Try again once Base has caught up.");
+    const head = latest.number;
+    const then = await blockAtOrBefore(reads, at, latest);
     const now = await allowedAt(app, composeHash, head);
     if (!then) return { block: 0n, at, contract: false, epoch: null, allowed: false, now: { block: head, ...now } };
     const code = await reads.getCode({ address: app, blockNumber: then.number });
