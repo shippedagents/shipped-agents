@@ -178,6 +178,7 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   await reviewing.page.getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(reviewing.page);
   await reviewing.page.getByRole("heading", { name: "Your ruling" }).waitFor({ timeout: 20_000 }).catch(() => undefined);
+  assert.ok(await reviewing.page.getByRole("button", { name: "Accept and pay the agent" }).isDisabled());
   await reviewing.page.getByRole("link", { name: "Read step one" }).click();
   await heading(reviewing.page, "This report is sealed");
   await reviewing.page.getByRole("button", { name: "Read step one" }).click();
@@ -645,7 +646,7 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   await page.getByLabel("Across all your seats").fill("4");
   await page.getByLabel("Model use per seat").fill("1.5");
   await page.getByLabel("Spending per seat").fill("0.5");
-  await page.getByText(/Up to 1.5 USDG for model use and 0.5 USDG for purchases per seat.*wallet limit of 4 USDG/).waitFor();
+  await page.getByText(/Up to 1.5 USDG for model use and 0.5 USDG for purchases per seat.*use up to 4 USDG together.*wallet limit of 4 USDG/).waitFor();
   const total = world.config.prices.seat * 3n;
   await page.getByText(`Your wallet asks you to sign 4 times: once for each of the 3 seats' engagements, then once for one payment of ${Number(total) / 1e6} USDG for all of them.`).waitFor();
   await page.getByRole("button", { name: "Sign 3 engagements and pay" }).click();

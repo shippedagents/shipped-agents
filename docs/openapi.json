@@ -7611,7 +7611,7 @@
     },
     "/v1/bundles": {
       "post": {
-        "summary": "A bundle of new seats for one client: { seats, request }, with seats from 2 to 20 and request a seat quote request (no agentId, no agent). The desk quotes one ordinary seat for each of that many free seat agents, each with its own terms and its own typedData to sign, and their total is the one payment for all of them.",
+        "summary": "A bundle of new seats for one client: { seats, request }, with seats from 2 to 25 and request a seat quote request (no agentId, no agent). The desk quotes one ordinary seat for each of that many free seat agents, each with its own terms and its own typedData to sign, and their total is the one payment for all of them.",
         "tags": [
           "hire"
         ],
@@ -7625,7 +7625,7 @@
                   "seats": {
                     "type": "integer",
                     "minimum": 2,
-                    "maximum": 20
+                    "maximum": 25
                   },
                   "request": {
                     "type": "object",
@@ -9290,7 +9290,7 @@
                 "properties": {
                   "signatures": {
                     "minItems": 2,
-                    "maxItems": 20,
+                    "maxItems": 25,
                     "type": "array",
                     "items": {
                       "type": "string",

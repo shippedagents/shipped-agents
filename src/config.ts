@@ -163,7 +163,7 @@ export interface Limits {
 
 export const DEFAULT_LIMITS: Limits = {
   ip: { burst: 120, perMinute: 120 },
-  quoteIp: { burst: 20, perMinute: 0.5 },
+  quoteIp: { burst: 25, perMinute: 0.5 },
   quoteClient: { burst: 10, perMinute: 0.5 },
   briefIp: { burst: 6, perMinute: 0.2 },
   briefClient: { burst: 6, perMinute: 0.2 },
@@ -178,7 +178,7 @@ const usdg = (env: NodeJS.ProcessEnv, key: string, fallback: string) => usdgToUn
 const DAY = 86_400;
 /** A seat's month, as SEAT_DAYS in src/quote.ts: no seat setting runs longer. */
 const SEAT_MONTH = 30 * DAY;
-const MAX_IDLE_SEATS = 20;
+const MAX_IDLE_SEATS = 25;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;

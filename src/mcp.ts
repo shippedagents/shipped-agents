@@ -4,6 +4,7 @@ import type { Address, Hex } from "viem";
 import { z } from "zod";
 import { createMcpHandler, McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import pkg from "../package.json" with { type: "json" };
+import { BUNDLE_MAX } from "./bundles.ts";
 import { createClient, describeState, ShippedError, type Hire, type ShippedAgents } from "./client.ts";
 import { formatUsdg } from "./client/checks.ts";
 import type { Config } from "./config.ts";
@@ -404,9 +405,9 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "take_seats",
     {
       title: "Take several seats at once",
-      description: `Take 2 to 20 new seats in one bundle: the desk quotes an ordinary ${SEAT_DAYS}-day seat for each of that many free agents, every quote is checked, each seat's engagement is signed on its own, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back.`,
+      description: `Take 2 to ${BUNDLE_MAX} new seats in one bundle: the desk quotes an ordinary ${SEAT_DAYS}-day seat for each of that many free agents, every quote is checked, each seat's engagement is signed on its own, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back.`,
       inputSchema: z.object({
-        seats: z.number().int().min(2).max(20).describe("How many seats."),
+        seats: z.number().int().min(2).max(BUNDLE_MAX).describe("How many seats."),
         brief: z.string().describe("What every seat works on, 20 to 1,500 characters."),
         skills: z.array(z.string()).optional().describe("Catalog skill ids every seat loads, up to 20."),
         caps: seatCaps,

@@ -409,7 +409,7 @@ function Revise({ task, revisions, viewer, refresh }: { task: TaskView; revision
           <p class="mono" style={{ fontSize: "13px" }}>
             {revisions.left} of {MAX_REVISIONS} notes left. Notes are taken until {dateTime(revisions.until)}.
           </p>
-          <Field id="revision-note" label="Note to the agent" hint="Say what to change against the brief. The client and the reviewer read it, and it goes into the work log the report keeps." count={{ n: length, max: NOTE_MAX }}>
+          <Field id="revision-note" label="Note to the agent" hint={task.visibility === "public" ? "Anyone can read this note. Leave out private information. The note also goes into the work log." : "Say what to change against the brief. The client and reviewer can read the note. It also goes into the work log."} count={{ n: length, max: NOTE_MAX }}>
             <textarea id="revision-note" rows={4} value={note} onInput={(e) => setNote(e.currentTarget.value)} placeholder="Give the source for each seller's monthly volume." />
           </Field>
           <div class="btn-row">
@@ -607,7 +607,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
       )}
       {error !== null && !failed && <ProblemNotice error={error} />}
       <div class="btn-row">
-        <Button kind="solid" busy={decision === "accept"} disabled={decision !== null || !onChain || (failed !== null && !force)} onClick={() => rule("accept")}>
+        <Button kind="solid" busy={decision === "accept"} disabled={decision !== null || !onChain || (Boolean(task.delivery) && !session?.client.hasReadDelivery(task.id)) || (failed !== null && !force)} onClick={() => rule("accept")}>
           Accept and pay the agent
         </Button>
         <Button busy={decision === "reject"} disabled={decision !== null || !onChain || short3} onClick={() => rule("reject")}>

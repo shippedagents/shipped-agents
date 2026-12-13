@@ -144,7 +144,7 @@ first month is 30 days plus whatever was left of that hour.
 A wallet that needs more than one seat can take them in one bundle: one quote for each seat, one engagement signed for
 each, and one payment for all of them.
 
-- **The quote.** `POST /v1/bundles` with `{ seats, request }`, where `seats` is 2 to 20 and `request` is a seat quote
+- **The quote.** `POST /v1/bundles` with `{ seats, request }`, where `seats` is 2 to 25 and `request` is a seat quote
   request as above, without `agentId` or `agent`. The desk quotes an ordinary seat for each of that many free agents,
   each with its own terms and its own `typedData`, and answers with the bundle's `total`, which is exactly the sum of
   its quotes. A desk with fewer seats free than asked answers 409 `not_enough_seats`, saying how many it has.

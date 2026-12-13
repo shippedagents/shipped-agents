@@ -75,7 +75,7 @@ test("a bundle quotes one ordinary seat for each of as many free agents as asked
   for (const [seats, extra, status, code, detail] of [
     [free + 1, {}, 409, "not_enough_seats", new RegExp(`^This desk has ${free} seats free now, so a bundle takes at most ${free}\\.`)],
     [1, {}, 400, "bad_request", /A bundle is 2 seats or more/],
-    [21, {}, 400, "bad_request", /at most 20 seats/],
+    [26, {}, 400, "bad_request", /at most 25 seats/],
     [2, { agentId: "1" }, 400, "bad_request", /A bundle takes new seats/],
     [2, { agent: "1" }, 400, "bad_request", /A bundle takes new seats/],
   ] as const) {
@@ -259,7 +259,7 @@ test("a bundle counts once against the open quotes and as one hire against the w
   // From one address, a bundle spends the quote limit once for each seat, and a request the desk refuses spends nothing.
   const from = "198.51.100.77";
   const quote = (seats: number) => d.request("/v1/bundles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seats, request: { product: "seat", client: privateKeyToAccount(generatePrivateKey()).address, brief } }) }, from);
-  for (let i = 0; i < 5; i++) assert.equal((await quote(20)).status, 409, "too few seats free: refused before anything is counted");
+  for (let i = 0; i < 5; i++) assert.equal((await quote(25)).status, 409, "too few seats free: refused before anything is counted");
   for (let i = 0; i < 10; i++) assert.equal((await quote(4)).status, 201, `bundle ${i + 1} of four seats, ${4 * (i + 1)} of the forty allowed`);
   const limited = await quote(2);
   assert.deepEqual([limited.status, ((await limited.json()) as { error: string }).error], [429, "rate_limited"]);

@@ -229,8 +229,8 @@ the renderer version that wrote them. The page fetches it the first time it read
 to the client as `runCheck`. It carries the check and the renderer's own files and imports nothing, and the build
 stops on any other import. A report without a run part, and every other page, never fetches it.
 
-The first load is the script and the stylesheet: about 1,089,000 and 41,800 bytes, 265,400 and 7,900 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,131,520 bytes, 273,408 with brotli, the next KiB above what it
+The first load is the script and the stylesheet: about 1,107,400 and 41,800 bytes, 269,800 and 7,900 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,149,952 bytes, 278,528 with brotli, the next KiB above what it
 measures, and fails the build past it; the figure, the workroom's parts, the skill checker and the run check load
 later, so they may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages

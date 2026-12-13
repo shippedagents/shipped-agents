@@ -13,6 +13,7 @@ import { createPublicClient, http } from "viem";
 import { mountA2a } from "../src/a2a.ts";
 import { gasFee, JOB_GAS, openGas } from "../src/agents.ts";
 import { DEEDS, USDG } from "../src/chain.ts";
+import { DEFAULT_LIMITS } from "../src/config.ts";
 import { OPENING_HOLD } from "../src/desk.ts";
 import { deskHiring } from "../src/hiring.ts";
 import { acceptProxied, addressOf, clientIp, ipKey, limiter, proxyHeader, proxyList, seconds } from "../src/limits.ts";
@@ -86,6 +87,20 @@ test("a bucket spends its burst, refills at its rate, and keeps its count across
   assert.deepEqual(limits.take("ip:2", bucket), { ok: true }, "buckets are per key");
   clock += 100_000;
   assert.equal(limits.prune(86_400), 2);
+});
+
+test("the largest bundle fits a full quote bucket and an oversized first request spends nothing", () => {
+  const file = new DatabaseSync(":memory:");
+  let at = 0;
+  const limits = limiter(file, () => at);
+  const bucket = DEFAULT_LIMITS.quoteIp;
+  const key = "quote-ip:1";
+  assert.equal(limits.take(key, { ...bucket, burst: 5 }, 6).ok, false);
+  assert.equal(limits.take(key, bucket, 25).ok, true);
+  assert.deepEqual(limits.take(key, bucket, 25), { ok: false, retryAfter: 3_000 });
+  at += 3_000;
+  assert.equal(limits.take(key, bucket, 25).ok, true);
+  file.close();
 });
 
 test("the client address comes from the socket unless a trusted proxy forwarded it", () => {

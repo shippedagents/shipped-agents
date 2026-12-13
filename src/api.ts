@@ -518,6 +518,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
     // Checked first, so a request the desk refuses spends nothing more of the address's quote limit.
     const { seats } = desk.bundleAsked(body);
+    if (seats > config.limits.quoteIp.burst) throw new DeskError(400, "bad_request", `This desk allows at most ${config.limits.quoteIp.burst} quotes at once. Ask for fewer seats.`);
     const take = limits.take(`quote-ip:${callerOf(c)}`, config.limits.quoteIp, seats);
     if (!take.ok) throw new DeskError(429, "rate_limited", `Too many quotes from this address: a bundle of ${seats} seats counts as ${seats}. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
     const { bundle, quotes } = desk.quoteBundle(body, callerOf(c));
@@ -723,7 +724,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   });
   app.route("/v1/seats", seats.routes());
   // The agents a client can choose when quoting, with what each takes, whether it is free, its skills and its record.
-  app.get("/v1/agents", (c) => c.json({ agents: roster({ store, skills: (agentId) => seatSkills.record(agentId) }) }, 200, { "cache-control": "no-cache" }));
+  app.get("/v1/agents", (c) => c.json({ agents: roster({ store, ready: desk.agentReady, skills: (agentId) => seatSkills.record(agentId) }) }, 200, { "cache-control": "no-cache" }));
   app.route("/v1/sessions", seats.sessionRoutes());
   // The report Shipped Agents' home page shows, while it stands as an example; nothing otherwise, and never a stand-in.
   app.get("/v1/featured", (c) => {

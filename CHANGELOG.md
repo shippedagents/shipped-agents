@@ -53,7 +53,7 @@ All notable changes to this project are recorded here. The format follows
   use it. Every note sent counts toward the three. A job worked in a workroom takes no notes, nor does a job whose first
   evidence names `/v1/tasks/{id}/delivery`, as jobs delivered before notes were taken do, so that address keeps its step one.
 
-- Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 20 free agents, and
+- Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 25 free agents, and
   `POST /v1/bundles/{id}/pay` takes one x402 payment of exactly their total with one engagement signature for each
   seat, each the client's own over its own seat. Every seat is taken or none is, before the payment is accepted and
   again when it settles; a seat that cannot be taken then sends the whole payment back. The till keeps each seat's part

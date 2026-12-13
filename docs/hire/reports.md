@@ -379,9 +379,9 @@ library, `force: true`; in the web app, the "I read the failed checks and accept
 | --- | --- | --- |
 | `envelope`, `deliverable`, `transcript`, `attestation` | The report served is not the one the agent hashed, logged and attested. | Do not accept it. Save it with `--out` and report the task. |
 | `task`, `terms` | The report belongs to another task, client or set of terms. | Check the task id; do not accept a report made for someone else. |
-| `engagement`, `evidence`, `payments` | The chain disagrees with the report: there is no such engagement, or a transaction the report names is not on chain or does not move what it says. A read that fails (a timeout, a 429, a 503) is not a failure: the check is listed as not checked, "Could not be read from the chain", and `accept` does not need `--force` for it. | Run again with a working `--rpc`. A disagreement that stays means the report cannot be relied on. |
+| `engagement`, `evidence`, `payments` | The chain disagrees with the report: there is no such engagement, or a transaction the report names is not on chain or does not move what it says. A failed read leaves the check unverified. If job evidence could not be read, `accept` stops unless you use `--force`. | Run again with a working `--rpc`. A disagreement that stays means the report cannot be relied on. |
 | `enclave` | The report was made outside an enclave, or its quote carries other data. | On a development desk this is expected. Anywhere else, do not accept it. |
-| `runtime` | The quote was measured differently from the agent's current runtime evidence. | If the agent's software was updated after the delivery, this is expected; [Verifying](../verify.md) checks the agent itself. Otherwise the report came from other code. |
+| `runtime` | The measured runtime differs from the evidence for the release that made the report. | Check the release at delivery. An upgrade since then does not explain a mismatch. See [Verifying](../verify.md). |
 | `intel` | Intel's collateral rejects the quote's TCB status. | Read [The enclave](../enclave.md) on TCB status before accepting. |
 
 ## Save the report exactly as served

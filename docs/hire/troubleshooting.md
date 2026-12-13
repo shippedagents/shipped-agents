@@ -250,7 +250,7 @@ The same messages, ending "No ruling was sent." or "Nothing was withdrawn.", com
 | Limit | Applies to | Allows |
 | --- | --- | --- |
 | Per network address | Every request from one IPv4 address or IPv6 /64 | A burst of 120, then 120 a minute |
-| Quotes per network address | Every quote request, through the API, MCP or A2A | A burst of 20, then one every two minutes |
+| Quotes per network address | Every quote request, through the API, MCP or A2A | A burst of 25, then one every two minutes |
 | Quotes taken up per wallet | Accepting a job, or paying for a run or a seat, from anywhere | A burst of 10, then one every two minutes |
 | Open quotes per wallet | Quotes one network address holds unaccepted for one wallet | 5 |
 | Silences per wallet | Jobs that count against the wallet ([Two jobs left unfunded or unreviewed](../hiring.md#two-jobs-left-unfunded-or-unreviewed)) | 2, then `not_taking_work` |

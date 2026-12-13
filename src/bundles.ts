@@ -3,7 +3,7 @@ import { z } from "zod";
 import { quoteRequest } from "./quote.ts";
 
 /** The most seats one bundle takes; a desk with fewer free seat agents quotes at most as many as it has free. */
-export const BUNDLE_MAX = 20;
+export const BUNDLE_MAX = 25;
 
 /**
  * A bundle of new seats for one client: one ordinary seat quote for each seat, with its own agent, terms and engagement

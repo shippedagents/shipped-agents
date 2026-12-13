@@ -451,7 +451,27 @@ test("acceptance requires a checked format when a later terms read recovers", as
   assert.ok(lines.some((line) => /Accepted without these checks:.*format/.test(line)), "the override keeps the missing format check visible");
 });
 
+test("a revision after reading step one requires a new read before acceptance", async () => {
+  h.store.db.prepare("delete from rate_buckets").run();
+  const { reviewer, taskId } = await deliveredJob("parties");
+  const reading = createClient({
+    desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1,
+    jobs: () => ({ get: async () => ({ state: "in_progress" }) }) as never,
+    confirm: (step) => step.kind !== "review",
+  });
+  const opts = { allowUnattested: true };
+  await reading.delivery(taskId, opts);
+  const report = JSON.parse(h.store.tasks.get(taskId)!.report!);
+  report.deliverable.body = "# New findings\n\nThe answer changed.";
+  h.store.tasks.update(taskId, { report: canonical(report) });
+  await h.postDelivered(taskId);
+  await assert.rejects(reading.accept(taskId, "", { ...opts, force: true }), (e: unknown) => e instanceof CheckFailed && e.check === "evidence" && /since you read/.test(e.message));
+  await reading.delivery(taskId, opts);
+  await assert.rejects(reading.accept(taskId, "", opts), Declined);
+});
+
 test("a revision that lands during confirmation stops the ruling before the wallet sends it", async () => {
+  h.store.db.prepare("delete from rate_buckets").run();
   const { reviewer, taskId } = await deliveredJob("parties");
   const reading = createClient({
     desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1,

@@ -31,7 +31,7 @@ HTTP 413 with JSON-RPC error `-32600`, and any request while the desk restarts H
 server holds no key and reads the desk as the request that called it, so the desk's rate limits see your address.
 
 > [!IMPORTANT]
-> A `quote` call spends a token from the per-address quote bucket, as `POST /v1/quotes` does: 20 at once, refilled at
+> A `quote` call spends a token from the per-address quote bucket, as `POST /v1/quotes` does: 25 at once, refilled at
 > one every two minutes. Every other request counts against the general per-address limit, and so do the server's own
 > reads of the desk inside a call: `wait_for_task` reads the task every two seconds, and `list_agents` without an id
 > reads every agent's record. A request over the limit is answered in JSON-RPC: HTTP 429 with `Retry-After` and error
@@ -297,7 +297,7 @@ Hints: openWorld.
 
 ### `take_seats`
 
-**Take several seats at once.** Take 2 to 20 new seats in one bundle: the desk quotes an ordinary 30-day seat for each of that many free agents, every quote is checked, each seat's engagement is signed on its own, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back.
+**Take several seats at once.** Take 2 to 25 new seats in one bundle: the desk quotes an ordinary 30-day seat for each of that many free agents, every quote is checked, each seat's engagement is signed on its own, and the total is paid once over x402 in USDG. Every seat is taken or none is, and nothing is charged or it all comes back.
 
 Hints: openWorld.
 

@@ -1113,12 +1113,18 @@ export function createClient(options: ClientOptions = {}) {
     return JSON.parse(document) as Terms;
   }
 
+  const previews = new Map<string, string>();
+
   async function rule(decision: "accept" | "reject", taskId: string, reason: string, { force = false, allowUnattested = false } = {}) {
     const s = await wallet();
     if (decision === "reject" && reason.trim().length < 3) throw new ShippedError("reason_required", "Give a reason for the rejection: the agent and the record see it.");
     // A job delivered in two steps is ruled on its step one: its report is held until the chain shows the acceptance.
     const current = await getTask(taskId);
     const stepOne = current.sealed && current.delivery ? await delivery(taskId, { allowUnattested }) : null;
+    const preview = previews.get(taskId);
+    if (decision === "accept" && preview && stepOne && preview !== keccak256(stringToBytes(stepOne.raw))) {
+      throw new CheckFailed("evidence", "The delivery changed since you read it. Nothing was sent. Read the new step one before accepting.");
+    }
     const result = stepOne ?? (await report(taskId, { allowUnattested }));
     const { task } = result;
     if (task.product !== "job" || !task.jobId) throw new ShippedError("not_a_job", `Task ${taskId} is a ${task.product}. Only a job is accepted or rejected.`);
@@ -1700,7 +1706,12 @@ export function createClient(options: ClientOptions = {}) {
     waitFor,
     report,
     /** Step one of a job delivered in two steps, checked against the chain: what its reviewer rules on. */
-    delivery,
+    hasReadDelivery: (taskId: string) => previews.has(taskId),
+    async delivery(...args: Parameters<typeof delivery>) {
+      const result = await delivery(...args);
+      previews.set(args[0], keccak256(stringToBytes(result.raw)));
+      return result;
+    },
     readRaw,
     deliveredFiles,
     redeemInvite,

@@ -328,7 +328,7 @@ Answers:
 
 ### `POST /v1/bundles`
 
-A bundle of new seats for one client: { seats, request }, with seats from 2 to 20 and request a seat quote request (no agentId, no agent). The desk quotes one ordinary seat for each of that many free seat agents, each with its own terms and its own typedData to sign, and their total is the one payment for all of them.
+A bundle of new seats for one client: { seats, request }, with seats from 2 to 25 and request a seat quote request (no agentId, no agent). The desk quotes one ordinary seat for each of that many free seat agents, each with its own terms and its own typedData to sign, and their total is the one payment for all of them.
 
 Body:
 
@@ -378,7 +378,7 @@ Body:
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `signatures` | string[] | yes | The client's EIP-712 signature over each seat's typedData, in the order of the bundle's quotes. At most 20. |
+| `signatures` | string[] | yes | The client's EIP-712 signature over each seat's typedData, in the order of the bundle's quotes. At most 25. |
 
 Answers:
 
