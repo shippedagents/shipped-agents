@@ -242,6 +242,20 @@ test("a session's messages pay nothing unless the signed session names what they
   assert.deepEqual(allowed(signed), { left: d.config.seats.spendCap, why: null }, "a signed message pays from the seat's own allowance");
 });
 
+test("retrying the last message on a full seat queue still identifies the accepted task", async () => {
+  const { client, agentId } = await seat();
+  const { token } = (await open(client)).body;
+  const send = (key: string) => call(`/v1/seats/${agentId}/messages`, token, { method: "POST", body: { text: "Check the partner inbox.", key } });
+  for (let i = 1; i < 5; i++) assert.equal((await send(`summary-${i}`)).status, 202);
+  const fifth = await send("summary-5");
+  assert.equal(fifth.status, 202);
+  assert.equal((await send("summary-6")).status, 429);
+  const retry = await send("summary-5");
+  assert.deepEqual([retry.status, retry.body?.error, retry.body?.taskId], [409, "replayed", fifth.body?.taskId]);
+  assert.deepEqual((await call("/v1/sessions/end", token, { method: "POST" })).body, { ended: true, stopped: 5 });
+  assert.equal((await send("summary-5")).status, 401);
+});
+
 test("a seat holds at most five messages a session sent that have not started, and every one of them is stopped when the session ends or runs its hours", async () => {
   const { client, agentId } = await seat();
   const second = await seat(client);

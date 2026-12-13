@@ -83,6 +83,11 @@ test("the instructions name the enclave only when the desk runs in one", async (
   assert.match(dev, /^Shipped Agents hires out AI agents\. This desk runs in development mode, not in an enclave/);
   assert.doesNotMatch(dev, /inside an Intel TDX enclave/);
   assert.match(dev, /There are three products/);
+  assert.doesNotMatch(dev, /attested report|real money/);
+  const scripted = (await connected({ runtime: "scripted" })).getInstructions() ?? "";
+  assert.match(scripted, /canned/);
+  assert.match(scripted, /POST \/v1\/bundles.*caps\.allSeats.*POST \/v1\/sessions.*GET \/v1\/seats/);
+  assert.doesNotMatch(scripted, /attested report|real money/);
   const unknown = (await connected({ runtime: null })).getInstructions() ?? "";
   assert.match(unknown, /^Shipped Agents hires out AI agents\. Where an agent runs is in its runtime evidence, which verify_agent checks\. There are three products/);
 });
@@ -297,12 +302,12 @@ test("over stdio it says how the desk runs, as the desk's config says, and claim
   } finally {
     await unreachable.close();
   }
-  const desk = createServer((req, res) => void res.writeHead(req.url === "/v1/config" ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify({ runtime: "dev" })));
+  const desk = createServer((req, res) => void res.writeHead(req.url === "/v1/config" ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify({ runtime: "dev", work: "scripted" })));
   await new Promise<void>((resolve) => desk.listen(0, "127.0.0.1", resolve));
   try {
     const dev = await stdio({ SHIPPED_AGENTS_URL: `http://127.0.0.1:${(desk.address() as AddressInfo).port}` });
     try {
-      assert.match(dev.getInstructions() ?? "", /^Shipped Agents hires out AI agents\. This desk runs in development mode, not in an enclave/);
+      assert.match(dev.getInstructions() ?? "", /Its work is canned/);
     } finally {
       await dev.close();
     }

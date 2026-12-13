@@ -429,7 +429,7 @@ export const sendGas = (estimate: bigint) => (estimate * 5n) / 4n;
  * before the broadcast, so a crash mid-broadcast still leaves a record to check. Throws `SendError("rejected")` only
  * when the node refused it and then said it does not have it; any other failed broadcast is `unknown`.
  */
-export async function submit(writes: WalletClient, account: LocalAccount, tx: { to: Address; data?: Hex; value?: bigint; gas?: bigint }, onSigned?: (hash: Hash, nonce: number) => void): Promise<Hash> {
+export async function submit(writes: WalletClient, account: LocalAccount, tx: { to: Address; data?: Hex; value?: bigint; gas?: bigint; type?: "legacy"; gasPrice?: bigint }, onSigned?: (hash: Hash, nonce: number) => void): Promise<Hash> {
   queued(account);
   const chain = writes.chain;
   if (!chain) throw new Error("The wallet client has no chain.");

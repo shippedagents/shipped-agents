@@ -124,7 +124,7 @@ function settingsOf(): Setting[] {
 }
 
 function readByCode(): Map<string, string[]> {
-  const patterns = [/\benv\.([A-Z][A-Z0-9_]+)/g, /\benv\[["']([A-Z][A-Z0-9_]+)["']\]/g, /\(env, ["']([A-Z][A-Z0-9_]+)["']/g, /process\.env\.([A-Z][A-Z0-9_]+)/g, /env\[`([A-Z][A-Z0-9_]+_)\$\{/g, /["']((?:SA|SHIPPED_AGENTS)_[A-Z0-9_]+)["']/g];
+  const patterns = [/(?:\benv|\(config\.env \?\? process\.env\))\.([A-Z][A-Z0-9_]+)/g, /\benv\[["']([A-Z][A-Z0-9_]+)["']\]/g, /\(env, ["']([A-Z][A-Z0-9_]+)["']/g, /process\.env\.([A-Z][A-Z0-9_]+)/g, /env\[`([A-Z][A-Z0-9_]+_)\$\{/g, /["']((?:SA|SHIPPED_AGENTS)_[A-Z0-9_]+)["']/g];
   const found = new Map<string, string[]>();
   for (const file of [...files("src", /\.tsx?$/), ...files("ops", /\.ts$/), ...files("test", /\.ts$/)]) {
     if (file === join("ops", "docs-reference.ts")) continue;
@@ -226,6 +226,8 @@ const ROUTES: Record<string, string> = {
   "src/catalog.ts": "`/v1/catalog`",
   "src/desk.ts": "`/v1/quotes` (quote, accept, pay), `/v1/ops`",
   "src/email.ts": "`POST /v1/inbound/email`",
+  "src/board/chain.ts": "`POST /v1/ops/board`",
+  "src/board/worker.ts": "`POST /v1/ops/board`",
   "src/featured.ts": "`POST /v1/ops/featured`",
   "src/hires.ts": "`GET /v1/hires`",
   "src/hiring.ts": "`/v1/tasks`",

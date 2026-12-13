@@ -9,6 +9,8 @@ import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./accounts.ts";
 import { saveBackup } from "./backup.ts";
 import { sameDesk } from "./client/checks.ts";
+import { readBoardFile } from "./board/file.ts";
+import { boardRequest, type BoardWorker } from "./board/worker.ts";
 import type { AgentPool } from "./agents.ts";
 import type { Attention } from "./alerts.ts";
 import { USDG, type Chains } from "./chain.ts";
@@ -56,6 +58,7 @@ export const usageQuery = z.strictObject({ from: z.coerce.number().int().nonnega
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface OpsDeps {
+  board?: BoardWorker;
   config: Config;
   chains: Chains;
   store: Store;
@@ -104,7 +107,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ board, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -130,6 +133,12 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
   };
   app.use("*", gate);
   const body = (c: Context) => c.req.text();
+
+  app.post("/board", async (c) => {
+    if (!board) throw new DeskError(404, "unavailable", "No external board is enabled.");
+    c.header("Cache-Control", "no-store");
+    return c.json(await board.run(bodyOf(boardRequest, await body(c))));
+  });
 
   app.get("/tasks", (c) => {
     const q = parse(taskQuery, c.req.query());
@@ -192,11 +201,13 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
   });
 
   app.post("/agents/:id/retire", async (c) => {
+    if (board && board.agentId === c.req.param("id")) throw new DeskError(409, "board_hold", "This agent is assigned to the board.");
     const { reason } = bodyOf(reasonBody, await body(c));
     return c.json(await desk.retire(c.req.param("id"), reason));
   });
 
   app.post("/agents/:id/rotate", async (c) => {
+    if (board && board.agentId === c.req.param("id")) throw new DeskError(409, "board_hold", "This agent is assigned to the board.");
     const { reason } = bodyOf(reasonBody, await body(c));
     const agent = /^\d+$/.test(c.req.param("id")) ? pool.get(c.req.param("id")) : null;
     if (!agent) throw new DeskError(404, "not_found", "No agent has that id.");
@@ -282,6 +293,7 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
   });
 
   app.post("/agents/:id/attest", async (c) => {
+    if (board && board.agentId === c.req.param("id")) throw new DeskError(409, "board_hold", "This agent is assigned to the board.");
     const agent = /^\d+$/.test(c.req.param("id")) ? pool.get(c.req.param("id")) : null;
     if (!agent) throw new DeskError(404, "not_found", "No agent has that id.");
     if (agent.row.status === "retired") throw new DeskError(409, "retired", "A retired agent is not attested again.");
@@ -363,6 +375,7 @@ export function opsRoutes({ config, chains, store, desk, till, pool, books, auth
   });
   app.post("/resume", async (c) => {
     bodyOf(z.strictObject({}), await body(c));
+    if (board) throw new DeskError(409, "board_hold", "Release the board worker before resuming the desk.");
     const was = paused().resume();
     if (was) log.info("ops: desk resumed: it takes new work again", { pausedSince: was.since, reason: was.reason });
     return c.json({ paused: null, resumed: was });
@@ -433,6 +446,7 @@ Commands:
   fail <taskId> <reason>
   refund <taskId> <reason>
   agents
+  board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
   retire <agentId> <reason>
   attest <agentId>
   funding [--batch <file>]
@@ -488,6 +502,18 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   };
   const reason = () => args.slice(1).join(" ");
   const routes: Record<string, () => [string, string, unknown?] | null> = {
+    board: () => {
+      if (rest.length !== 2 || !args[1]) return null;
+      try {
+        const input = readBoardFile(args[1], 65_536);
+        const request = boardRequest.parse(JSON.parse(input));
+        if (request.action !== args[0]) return null;
+        return ["POST", "/v1/ops/board", request];
+      } catch {
+        err("Supply a valid board request file matching the named action.");
+        return null;
+      }
+    },
     status: () => ["GET", "/v1/ops/status"],
     pause: () => (args.length ? ["POST", "/v1/ops/pause", { reason: args.join(" ") }] : null),
     resume: () => ["POST", "/v1/ops/resume", {}],
@@ -553,10 +579,13 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const [method, path, payload] = route;
   const archive = command === "restore" ? args[0]! : null;
   const reach = (url: string, init?: RequestInit) =>
-    fetcher(url, init).catch((error: unknown) => {
+    fetcher(url, command === "board" ? { ...init, redirect: "error" } : init).catch((error: unknown) => {
       throw new Error(`The desk at ${base} could not be reached: ${(error as Error).message.slice(0, 200)}`);
     });
   try {
+    if (command === "board" && (!base.startsWith("https://") || base !== new URL(base).origin || base !== env.SHIPPED_AGENTS_PUBLIC_URL)) {
+      throw new Error("Pin SHIPPED_AGENTS_PUBLIC_URL to the exact HTTPS origin for board requests.");
+    }
     const settings = await reach(`${base}/v1/config`);
     const config = (await settings.json().catch(() => null)) as { publicUrl?: string; treasury?: string | null } | null;
     const desk = config?.publicUrl;

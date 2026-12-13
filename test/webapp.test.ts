@@ -105,6 +105,19 @@ test("the workroom's parts are a module of their own that imports nothing, which
   assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /workroom/, "the page does not ask for it");
 });
 
+test("the dashboard and team checkout load together by name and hash when the seats page opens", () => {
+  const team = first.files.find((f) => /^team\.[A-Z0-9]+\.js$/.test(f.path))!;
+  const text = readFileSync(join(first.out, team.path), "utf8");
+  const app = readFileSync(join(first.out, first.entry.js), "utf8");
+  for (const words of ["Choose team skills", "Open a team session"]) {
+    assert.ok(text.includes(words));
+    assert.ok(!app.includes(words));
+  }
+  assert.doesNotMatch(text, /\bimport\s*[({"'*]|\bfrom\s*["']/);
+  assert.ok(app.includes(`/web/${team.path}`) && app.includes(`sha384-${createHash("sha384").update(readFileSync(join(first.out, team.path))).digest("base64")}`));
+  assert.ok(!readFileSync(join(first.out, "index.html"), "utf8").includes(team.path));
+});
+
 test("the skill checker is a module of its own that imports nothing, which the app knows by name and hash and the page does not ask for", () => {
   const checker = first.files.find((f) => /^checker\.[A-Z0-9]+\.js$/.test(f.path))!;
   assert.ok(checker, "the checker module is a file of its own");
@@ -137,8 +150,8 @@ test("the run check is a module of its own that imports nothing, which the app k
   assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /run-check/, "the page does not ask for it");
 });
 
-test("the figure, workroom, checker and run check modules call nothing the page's policy refuses", () => {
-  for (const name of [/^figure3d\.[A-Z0-9]+\.js$/, /^workroom\.[A-Z0-9]+\.js$/, /^checker\.[A-Z0-9]+\.js$/, /^run-check\.[A-Z0-9]+\.js$/]) {
+test("the figure, workroom, team, checker and run check modules call nothing the page's policy refuses", () => {
+  for (const name of [/^figure3d\.[A-Z0-9]+\.js$/, /^team\.[A-Z0-9]+\.js$/, /^workroom\.[A-Z0-9]+\.js$/, /^checker\.[A-Z0-9]+\.js$/, /^run-check\.[A-Z0-9]+\.js$/]) {
     const file = first.files.find((f) => name.test(f.path))!;
     const text = readFileSync(join(first.out, file.path), "utf8");
     for (const call of ["eval(", "new Function", "innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "importScripts", "new Worker", "createObjectURL", "fetch(", "XMLHttpRequest", "WebSocket", "sendBeacon"]) assert.ok(!text.includes(call), `${file.path}: ${call}`);

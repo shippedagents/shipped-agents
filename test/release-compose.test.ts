@@ -137,8 +137,9 @@ test("the release settings are every name the desk reads but SA_DEV, the shell's
 });
 
 test("every setting the desk does not start without is passed by the documented deploys or named in the release file", () => {
-  const environment = measuredEnvironment(renderCompose(template, release), SERVICE)!;
-  const secrets = [...environment].filter(([, value]) => value.startsWith("${")).map(([name]) => name);
+  const composeFile = renderCompose(template, release);
+  const environment = measuredEnvironment(composeFile, SERVICE)!;
+  const secrets = [...composeFile.matchAll(/\$\{([A-Z0-9_]+)/g)].map((m) => m[1]!).sort();
   const filled: Record<string, string> = { SA_ANTHROPIC_API_KEY: "sk-test", SA_RPC_URL: "https://rpc.example", SA_RPC_URL_8453: "https://base.example" };
   const env: Record<string, string> = Object.fromEntries([...environment].map(([name, value]) => [name, value.startsWith("${") ? (filled[name] ?? "") : value]));
   const starts = (e: Record<string, string>) => {
@@ -156,19 +157,21 @@ test("every setting the desk does not start without is passed by the documented 
   });
   assert.ok(["SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS", "SA_OPERATORS", "SA_PUBLIC_URL", "SA_PRICE_RUN", "SA_INVITE_ONLY"].every((name) => required.includes(name)), `the desk's own refusals are found: ${required.join(", ")}`);
   const page = readFileSync(join(root, "docs", "release.md"), "utf8");
-  // Phala replaces a CVM's encrypted variables as a set, so each release's prepare passes every one again, as the first
-  // deploy does, and neither runs without the blocked-wallet list the release built.
-  const commands = {
-    "first deploy": /```sh\n\s*(phala deploy -c deploy\/releases\/<release>\/docker-compose\.yml -n shipped-agents[\s\S]*?)```/,
-    "release's prepare": /```sh\n(phala deploy --cvm-id <id> -c deploy\/releases\/<release>\/docker-compose\.yml[\s\S]*?)```/,
-  };
-  for (const [which, pattern] of Object.entries(commands)) {
-    const command = pattern.exec(page)![1]!;
-    const passed = new Set([...command.matchAll(/-e ([A-Z0-9_]+)=/g)].map((m) => m[1]!));
-    for (const name of secrets) assert.ok(passed.has(name), `the compose reads ${name}, and the documented ${which} does not pass it`);
-    assert.match(command, /-e SA_BLOCKED_WALLETS="\$\{blocked:\?\}"/, `the documented ${which} runs without the blocked-wallet list`);
-    assert.match(command, /--prepare-only\s*$/, which);
-  }
+  // Initial creation lists the allowed names in an API request. Only an upgrade uses the CLI's prepare flag.
+  const first = page.slice(page.indexOf("2. **First CVM"), page.indexOf("3. **DNS for"));
+  assert.match(first, /POST \/cvms` without a commit token/);
+  const names = /compose_file\.allowed_envs`[^\n]*\n\s*```json\n([\s\S]*?)```/.exec(first);
+  assert.ok(names, "the first deploy needs an explicit allow-list");
+  assert.deepEqual(JSON.parse(names[1]!).sort(), secrets);
+  assert.match(first, /SA_BLOCKED_WALLETS="\$\{blocked:\?\}"/);
+  assert.match(first, /commit once with `POST \/cvms`/);
+
+  const upgrade = /```sh\n(phala deploy --cvm-id <id> -c deploy\/releases\/<release>\/docker-compose\.yml[\s\S]*?)```/.exec(page);
+  assert.ok(upgrade, "expected a prepare command for an existing CVM");
+  const command = upgrade[1]!;
+  assert.deepEqual([...command.matchAll(/-e ([A-Z0-9_]+)=/g)].map((m) => m[1]!).sort(), secrets);
+  assert.match(command, /-e SA_BLOCKED_WALLETS="\$\{blocked:\?\}"/);
+  assert.match(command, /--prepare-only\s*$/);
   const example = JSON.parse(readFileSync(join(root, "deploy", "release.example.json"), "utf8")) as Release;
   const compose = page.slice(page.indexOf("### Write the release compose"));
   // The template writes some settings itself, such as the proxies the desk trusts: no release file names those.

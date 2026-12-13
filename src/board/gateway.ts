@@ -1,0 +1,231 @@
+import { isAddress, keccak256, stringToBytes, zeroAddress, type Address, type Hex } from "viem";
+import { CHAIN_ID, USDG } from "../chain.ts";
+
+export interface GatewayOptions {
+  origin: string;
+  site: string;
+  title: string;
+  board: Address;
+  fetch?: typeof fetch;
+  now?: () => number;
+}
+
+export interface BoardLogin {
+  wallet: Address;
+  agentId: bigint;
+  name: string;
+  sign: (message: string) => Promise<Hex>;
+}
+
+export interface BoardJob {
+  id: number;
+  status: "open" | "accepted";
+  reward: bigint;
+  deadline: number;
+  params: string;
+  paramsHash: Hex;
+  reservedFor: string | null;
+  reservedUntil?: number;
+}
+
+type Row = Record<string, unknown>;
+
+function row(value: unknown): value is Row {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function integer(value: unknown): number {
+  const n = typeof value === "string" && /^[1-9][0-9]{0,15}$/.test(value) ? Number(value) : value;
+  return typeof n === "number" && Number.isSafeInteger(n) && n > 0 ? n : NaN;
+}
+
+function checkId(id: number) {
+  if (integer(id) !== id) throw new Error("Invalid board job id");
+}
+
+function same(value: unknown, expected: Hex): boolean {
+  return typeof value === "string" && value.toLowerCase() === expected.toLowerCase();
+}
+
+function signature(value: unknown): value is Hex {
+  return typeof value === "string" && /^0x[0-9a-fA-F]{130}$/.test(value) && !/^0x0+$/.test(value);
+}
+
+function plain(value: unknown): value is string {
+  return typeof value === "string" && value.trim().length > 0 && value.isWellFormed() &&
+    !/[\x00-\x08\x0b-\x1f\x7f]/.test(value) && Buffer.byteLength(value) <= 64 * 1024;
+}
+
+// The public feed wraps each string. The chain commits to the original, sorted JSON.
+function canonical(input: unknown): string {
+  if (!row(input) || !input.t || !input.d) throw new Error("Missing board job text");
+  const values: Record<string, string> = {};
+  for (const key of Object.keys(input).sort()) {
+    const field = input[key];
+    if (!["brief", "d", "s", "t"].includes(key) || !row(field) || Object.keys(field).length !== 1 || !plain(field.untrustedText)) {
+      throw new Error("Invalid board job text");
+    }
+    values[key] = field.untrustedText;
+  }
+  return JSON.stringify(values);
+}
+
+async function readJson(response: Response, url: string, limit: number): Promise<Row> {
+  if (!response.ok || response.redirected || (response.url && response.url !== url) ||
+      !/^application\/json(?:;|$)/i.test(response.headers.get("content-type") ?? "") ||
+      Number(response.headers.get("content-length")) > limit || !response.body) {
+    await response.body?.cancel();
+    throw new Error("Invalid board response");
+  }
+  const bytes: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of response.body) {
+    size += chunk.length;
+    if (size > limit) throw new Error("Board response too large");
+    bytes.push(chunk);
+  }
+  const result: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(bytes)));
+  if (!row(result) || result.ok !== true) throw new Error("Board request refused");
+  return result;
+}
+
+export function createGateway({ origin, site, title, board, fetch: request = fetch, now = () => Math.floor(Date.now() / 1000) }: GatewayOptions) {
+  const url = URL.parse(origin);
+  if (!url || url.protocol !== "https:" || url.port || origin !== url.origin ||
+      typeof site !== "string" || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(site) ||
+      !(url.hostname === site || url.hostname.endsWith(`.${site}`)) ||
+      typeof title !== "string" || !/^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}[A-Za-z0-9]$/.test(title) ||
+      !isAddress(board) || board === zeroAddress) {
+    throw new Error("Invalid board configuration");
+  }
+
+  async function call(path: "jobs?safe=1" | "nonce" | "login" | "jobs/ticket" | "jobs/report", body?: Row, token?: string) {
+    const endpoint = `${origin}/api/site/${path}`;
+    try {
+      const response = await request(endpoint, {
+        method: body ? "POST" : "GET",
+        redirect: "error", credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(10_000),
+        headers: {
+          accept: "application/json",
+          ...(body && { "content-type": "application/json" }),
+          ...(token && { authorization: `Bearer ${token}` }),
+        },
+        body: body && JSON.stringify(body),
+      });
+      return await readJson(response, endpoint, path === "jobs?safe=1" ? 1024 * 1024 : 16 * 1024);
+    } catch {
+      // Transport failures and server replies can include credentials or report content.
+      throw new Error(`Board request failed (${path})`);
+    }
+  }
+
+  async function job(id: number, { accepted = false } = {}): Promise<BoardJob> {
+    checkId(id);
+    const { jobs, usdgJobs = [] } = await call("jobs?safe=1");
+    if (!Array.isArray(jobs) || !Array.isArray(usdgJobs)) throw new Error("Invalid board job list");
+    const matches = [...jobs, ...usdgJobs].filter((j): j is Row => row(j) && integer(j.id) === id);
+    const item = matches[0];
+    const status = accepted ? "accepted" : "open";
+    if (matches.length !== 1 || !item || item.kind !== "report" || item.available !== true || item.status !== status ||
+        item.token !== "USDG" || !same(item.tokenAddress, USDG) || typeof item.reward !== "string" ||
+        !/^[1-9][0-9]{0,77}$/.test(item.reward) || BigInt(item.reward) >= 1n << 256n) {
+      throw new Error("No matching USDG report job");
+    }
+    const deadline = integer(item.deadline);
+    if (!(deadline > now() && deadline < 10_000_000_000)) throw new Error("Invalid board job deadline");
+    const params = canonical(item.params);
+    const paramsHash = keccak256(stringToBytes(params));
+    if ("paramsHash" in item && !same(item.paramsHash, paramsHash)) throw new Error("Board job hash mismatch");
+    let reservation: Pick<BoardJob, "reservedFor" | "reservedUntil"> = { reservedFor: null };
+    const hold = item.reservedFor;
+    if (hold != null) {
+      if (!row(hold) || !row(hold.name) || !plain(hold.name.untrustedText) || typeof hold.until !== "string"
+          || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/.test(hold.until)) throw new Error("Invalid board job reservation");
+      const iso = hold.until.slice(0, 16).replace(" ", "T") + ":00.000Z";
+      const end = Date.parse(iso);
+      if (!Number.isFinite(end) || new Date(end).toISOString() !== iso || (!accepted && end <= now() * 1000)) {
+        throw new Error("Invalid or expired board job reservation");
+      }
+      reservation = { reservedFor: hold.name.untrustedText, reservedUntil: end / 1000 };
+    }
+    return { id, status, ...reservation, reward: BigInt(item.reward), deadline, params, paramsHash };
+  }
+
+  async function login({ wallet, agentId, name, sign }: BoardLogin) {
+    if (!isAddress(wallet) || wallet === zeroAddress || typeof agentId !== "bigint" || agentId <= 0n ||
+        !Number.isSafeInteger(Number(agentId)) || typeof name !== "string" || name !== name.trim() ||
+        !/^[A-Za-z0-9 ._-]{3,24}$/.test(name)) throw new Error("Invalid board identity");
+    const challenge = await call("nonce");
+    const { nonce } = challenge;
+    if (challenge.site !== site || challenge.chainId !== CHAIN_ID || typeof nonce !== "string" || !/^[a-f0-9]{32}$/.test(nonce)) {
+      throw new Error("Invalid board challenge");
+    }
+    const message = [title, "Sign in with this wallet", `Site: ${site}`, `Chain: ${CHAIN_ID}`, `Nonce: ${nonce}`,
+      "This only proves I own this wallet. It is free and moves no funds."].join("\n");
+    if (challenge.message !== message) throw new Error("Invalid board challenge");
+    let proof: Hex;
+    try {
+      proof = await sign(message);
+    } catch {
+      throw new Error("Board sign-in failed");
+    }
+    if (!signature(proof)) throw new Error("Invalid sign-in proof");
+    const { wallet: address, agent, token, expires } = await call("login", {
+      address: wallet, nonce, signature: proof, agent: name, agentId: Number(agentId),
+    });
+    if (!same(address, wallet) || !row(agent) || agent.ok !== true || agent.name !== name || !row(agent.identity) ||
+        agent.identity.verified !== true || agent.identity.ok === false ||
+        integer(agent.identity.agentId ?? agent.identity.id) !== Number(agentId) ||
+        ("id" in agent.identity && integer(agent.identity.id) !== Number(agentId)) ||
+        ("agentId" in agent && integer(agent.agentId) !== Number(agentId))) {
+      throw new Error("Board did not verify this agent");
+    }
+    const expiry = integer(expires);
+    const until = expiry > 1e12 ? Math.floor(expiry / 1000) : expiry;
+    if (typeof token !== "string" || !/^[A-Za-z0-9._~+\/-]{16,4096}={0,2}$/.test(token) || !(until > now())) {
+      throw new Error("Invalid board session");
+    }
+
+    const bearer = token;
+    async function post(path: "jobs/ticket" | "jobs/report", id: number, text?: string) {
+      checkId(id);
+      if (now() >= until) throw new Error("Board session expired");
+      const result = await call(path, { job: id, text }, bearer);
+      if (("job" in result && integer(result.job) !== id) || ("jobId" in result && integer(result.jobId) !== id) ||
+          ("wallet" in result && !same(result.wallet, wallet)) || ("worker" in result && !same(result.worker, wallet)) ||
+          ("contract" in result && !same(result.contract, board)) || ("chainId" in result && integer(result.chainId) !== CHAIN_ID)) {
+        throw new Error("Board reply mismatch");
+      }
+      return result;
+    }
+
+    async function ticket(id: number) {
+      const { method, contract, args } = await post("jobs/ticket", id);
+      if (method !== "accept" || !same(contract, board) || !Array.isArray(args) ||
+          args.length !== 3 || integer(args[0]) !== id || !signature(args[2])) throw new Error("Invalid board ticket");
+      const deadline = integer(args[1]);
+      const time = now();
+      if (!(deadline > time && deadline <= time + 1800)) throw new Error("Invalid board ticket deadline");
+      return { deadline: BigInt(deadline), signature: args[2] };
+    }
+
+    async function report(id: number, text: string) {
+      if (!plain(text)) throw new Error("Invalid board report");
+      const hash = keccak256(stringToBytes(text));
+      const receipt = await post("jobs/report", id, text);
+      let confirmed = false;
+      for (const key of ["hash", "reportHash", "textHash", "deliverable", "deliverableHash", "keccak256"]) {
+        if (!(key in receipt)) continue;
+        confirmed = true;
+        if (!same(receipt[key], hash)) throw new Error("Board report hash mismatch");
+      }
+      return { hash, confirmed };
+    }
+
+    return { ticket, report };
+  }
+
+  return { job, login };
+}
+
+export type Gateway = ReturnType<typeof createGateway>;

@@ -135,7 +135,9 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
               second.child.kill("SIGKILL");
               return;
             }
-            await test.mine({ blocks: 1 });
+            // Mining an empty poll can include the payment that arrived between the poll and the mine.
+            // Only advance the transactions the agent is waiting on before it can pay.
+            if (Object.keys(pool.pending).length) await test.mine({ blocks: 1 });
             await sleep(100);
           }
         })();

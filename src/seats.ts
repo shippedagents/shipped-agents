@@ -433,13 +433,13 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
         // Another wallet's seat refuses the session before saying anything of its month.
         held(wallet, holding(agentId));
         const { holding: h, period } = current(agentId);
-        const waiting = queued(`${SESSION_KEY}%`, h).length;
-        if (waiting >= SESSION_QUEUE) throw new DeskError(429, "too_many_queued", `${SESSION_QUEUE} messages sent on sessions wait to start on this seat. Send more once one has started, or send this one signed.`, 60);
         // A key of the client's own makes a retried send the same message; without one, each send is a message of its own.
         // The key names the session, never "msg:": a message on a session is not a signed one, so it adds no mail contact.
         const key = `${SESSION_KEY}${hash}:${agentId}:${body.key ?? randomUUID()}`;
         const sent = store.tasks.forQuote(key);
         if (sent) return c.json({ error: "replayed", detail: `A message with that key was already sent. Follow it at ${config.publicUrl}/v1/seats/${agentId}/messages/${sent.id}.`, taskId: sent.id }, 409);
+        const waiting = queued(`${SESSION_KEY}%`, h).length;
+        if (waiting >= SESSION_QUEUE) throw new DeskError(429, "too_many_queued", `${SESSION_QUEUE} messages sent on sessions wait to start on this seat. Send more once one has started, or send this one signed.`, 60);
         const warnings = admit(h, period);
         const { taskId } = enqueue(h, period, key, body.text);
         return c.json({ taskId, status: `${config.publicUrl}/v1/seats/${agentId}/messages/${taskId}`, warnings }, 202);

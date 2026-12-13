@@ -1,0 +1,353 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { readBoardFile } from "../src/board/file.ts";
+import { boardSettings, type BoardChain } from "../src/board/chain.ts";
+import { boardRequest, boardWorker } from "../src/board/worker.ts";
+import type { Gateway } from "../src/board/gateway.ts";
+import { CHAIN_ID } from "../src/chain.ts";
+import { PRICED_MODELS } from "../src/prices.ts";
+import { sealer } from "../src/seal.ts";
+import { opsMain } from "../src/operator.ts";
+
+const digest = (v: string) => keccak256(Buffer.from(v));
+const params = JSON.stringify({ d: "Report the change in completed orders.", t: "Order volume" });
+const paramsHash = digest(params);
+const source = "Sales increased from 2 to 4 units.";
+const text = "Completed orders doubled from two to four.";
+const draft = { action: "draft", job: 1, paramsHash, source } as const;
+const enroll = { action: "enroll" } as const;
+
+function setup(t: TestContext, reservedOnly = false) {
+  const dataDir = mkdtempSync(join(tmpdir(), "board-"));
+  const keys = sealer(new Uint8Array(32).fill(17));
+  t.after(() => { keys.close(); rmSync(dataDir, { recursive: true, force: true }); });
+  const account = privateKeyToAccount(generatePrivateKey());
+  const wallet = account.address;
+  const raw = {
+    reservedOnly, origin: "https://board.example", title: "Test", site: "board.example", name: "Reader",
+    agentId: 7, wallet, poster: "0x" + "12".repeat(20), rewardMicro: 1_000_000, totalMicro: 1_050_000,
+    maxBondMicro: 50_000, gasWei: "10000000", modelNanos: 500_000_000,
+  };
+  const settings = boardSettings(JSON.stringify(raw));
+  const model = PRICED_MODELS[0]!;
+  const state = {
+    now: 1_800_000_000, paused: true, ready: true, verified: true, approved: 0n, calls: [] as string[],
+    held: false, hold: 300, ticketDelay: 0, withdraw: false, reorg: "",
+    failed: "", gas: 10n, reverted: false, other: false, paid: false, kind: "pool",
+  };
+  const row = {
+    block: "101", job: 1, paramsHash, created: state.now, deadline: state.now + 200_000, worker: zeroAddress as Address,
+    status: 0, deliverable: zeroHash as Hash, locked: "0", paused: false, termsMatch: true, houseFunded: false,
+  };
+  const config = {
+    dev: false, operators: [wallet], chainId: CHAIN_ID, inviteOnly: true, paused: true, dataDir,
+    blocked: [], blockedWallets: [], model: { name: model, apiKey: "fixture" },
+  };
+  const ctx = {
+    config,
+    enclave: { mode: "tdx", composeHash: digest("measurement"), sealer: keys,
+      attest: async (hash: Hash) => ({ type: "tdx", quote: hash, attestation: hash }) },
+    pool: {
+      get: () => ({ id: 7n, account, row: { kind: state.kind, status: "idle" } }),
+      ready: () => state.ready,
+    },
+    pause: { state: () => state.paused },
+    store: { tasks: { forAgent: () => [] } },
+  };
+  const chain: BoardChain = {
+    checkChain: async () => {},
+    identity: async () => {
+      if (!state.verified) throw new Error("untrusted response");
+      return digest("evidence");
+    },
+    job: async () => ({ ...row }),
+    funded: async () => { if (state.failed === "funds") throw new Error("funding"); },
+    allowance: async () => state.approved,
+    reverted: async () => state.reverted,
+    send: async (_, call, reserve, signed) => {
+      reserve(state.gas);
+      state.calls.push(call.operation);
+      signed(digest(call.operation));
+      if (state.failed === call.operation) throw new Error("private receipt");
+      switch (call.operation) {
+        case "approve":
+          state.approved = 50_000n;
+          if (state.withdraw) state.held = false;
+          if (state.reorg === "approve") row.created--;
+          break;
+        case "revoke": state.approved = 0n; break;
+        case "accept":
+          state.approved = 0n;
+          Object.assign(row, { status: 1, worker: wallet, locked: "50000" });
+          break;
+        case "deliver":
+          Object.assign(row, { status: 2, deliverable: call.reportHash });
+          break;
+      }
+    },
+  };
+  const gateway: Gateway = {
+    job: async (id) => ({ id, deadline: row.deadline, status: "open", params, paramsHash, reward: 1_000_000n, reservedFor: state.other ? "Another" : state.held ? "Reader" : null, reservedUntil: state.now + state.hold }),
+    login: async () => {
+      state.calls.push("login");
+      return {
+        ticket: async () => {
+          state.calls.push("ticket");
+          state.now += state.ticketDelay;
+          if (state.reorg === "ticket") row.created--;
+          return { deadline: BigInt(state.now + 900), signature: "0x01" as Hex };
+        },
+        report: async (_, value) => {
+          state.calls.push("upload");
+          assert.equal(value, text);
+          return { hash: digest(value), confirmed: false };
+        },
+      };
+    },
+  };
+  const api = { stream: () => ({ finalMessage: async () => {
+    state.calls.push("model");
+    if (state.failed === "model") throw new Error(source);
+    return {
+      model, usage: { input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ status: "complete", text, evidence: source }) }],
+    };
+  } }) };
+  const open = () => boardWorker(ctx as never, settings, chain, gateway, api as never, () => state.now);
+  const { run } = open();
+  async function eligible() {
+    await run(enroll);
+    state.now += 86_400;
+    row.created = state.now;
+  }
+  async function prepare() {
+    await eligible();
+    const result = await run(draft);
+    assert.ok("reviewHash" in result && typeof result.reviewHash === "string");
+    return { job: 1, reviewHash: result.reviewHash };
+  }
+  return { state, config, ctx, row, open, run, eligible, prepare, raw, wallet, dataDir };
+}
+
+test("enroll once, inspect without a ticket, review before bonding, recover after restart and distinguish payment", async (t) => {
+  const { run, open, row, state, dataDir } = setup(t);
+  await run(enroll);
+  await run(enroll);
+  const view = await run({ action: "inspect", job: 1 });
+  assert.equal(Reflect.get(view, "row").paramsHash, paramsHash);
+  await assert.rejects(run(draft), /full day/);
+  state.now += 86_400;
+  const result = await run(draft);
+  assert.equal(Reflect.get(result, "text"), text);
+  const reviewHash = digest(JSON.stringify(Reflect.get(result, "statement")));
+  assert.equal(Reflect.get(result, "proof").quote, reviewHash);
+  assert.ok(!readFileSync(join(dataDir, "board.sealed")).includes(text));
+  assert.deepEqual(state.calls, ["login", "model"]);
+  const accept = { action: "accept", job: 1, reviewHash } as const;
+  await assert.rejects(run({ ...accept, reviewHash: zeroHash }), /digest/);
+  await assert.rejects(run({ ...accept, job: 2 }), /digest/);
+  await assert.rejects(run({ ...accept, action: "deliver" }), /acceptance/);
+  row.houseFunded = true;
+  await assert.rejects(run(accept), /reviewed runtime/);
+  row.houseFunded = false;
+  await open().run(accept);
+  assert.equal(row.status, 1);
+  await assert.rejects(run(accept), /open reports/);
+  row.termsMatch = false;
+  const delivery = await run({ ...accept, action: "deliver" });
+  assert.equal(Reflect.get(delivery, "paymentConfirmed"), false);
+  assert.equal(row.deliverable, digest(text));
+  row.status = 3;
+  const status = await open().run({ action: "status" });
+  assert.equal(Reflect.get(status, "paymentConfirmed"), true);
+  assert.deepEqual(state.calls, ["login", "model", "login", "ticket", "approve", "accept", "login", "upload", "deliver"]);
+});
+
+test("refuse unsafe releases, roles, missing holds, duplicate drafts and concurrent use", async (t) => {
+  const { open, run, state, eligible, config, raw } = setup(t);
+  for (const change of [{ poster: raw.wallet }, { totalMicro: 1 }, { rewardMicro: 777 }, { maxBondMicro: 1 }, { target: raw.wallet }]) {
+    assert.throws(() => boardSettings(JSON.stringify({ ...raw, ...change })));
+  }
+  for (const key of ["dev", "paused", "inviteOnly"] as const) {
+    config[key] = !config[key];
+    assert.throws(open);
+    config[key] = !config[key];
+  }
+  config.operators.push(raw.wallet);
+  assert.throws(open);
+  config.operators.pop();
+  await eligible();
+  state.kind = "seat";
+  await assert.rejects(run(draft), /wallet/);
+  state.kind = "pool";
+  state.other = true;
+  await assert.rejects(run(draft), /reserved/);
+  state.other = false;
+  await assert.rejects(run({ ...draft, paramsHash: zeroHash }), /brief hash/);
+  const results = await Promise.allSettled([run(draft), run(draft)]);
+  assert.deepEqual(results.map(r => r.status), ["fulfilled", "rejected"]);
+  await assert.rejects(open().run(draft), /reservation/);
+  assert.deepEqual(state.calls, ["login", "model"]);
+});
+
+test("failed generation consumes the reservation without echoing private data", async t => {
+  const { open, run, state, eligible } = setup(t);
+  await eligible();
+  state.failed = "model";
+  await assert.rejects(run(draft), /Board operation stopped/);
+  await assert.rejects(open().run(draft), /reservation/);
+  assert.deepEqual(state.calls, ["login", "model"]);
+});
+
+test("a missed acceptance leaves a zero-only revocation path despite stale evidence", async t => {
+  const { open, run, state, prepare, wallet } = setup(t);
+  const pin = await prepare();
+  state.failed = "accept";
+  await assert.rejects(run({ ...pin, action: "accept" }), /stopped/);
+  await assert.rejects(run({ ...pin, action: "accept" }), /existing transactions/);
+  state.ready = state.verified = false;
+  const status = await open().run({ action: "status" });
+  assert.equal(Reflect.get(status, "allowance"), "50000");
+  await assert.rejects(run({ action: "revoke", wallet: zeroAddress }), /wallet/);
+  await run({ action: "revoke", wallet });
+  assert.equal(state.approved, 0n);
+});
+
+test("a failed delivery requires a confirmed revert and never uploads twice", async t => {
+  const { open, run, state, prepare } = setup(t);
+  const pin = await prepare();
+  await run({ ...pin, action: "accept" });
+  state.failed = "deliver";
+  await assert.rejects(run({ ...pin, action: "deliver" }), /stopped/);
+  state.failed = "";
+  await assert.rejects(open().run({ ...pin, action: "deliver" }), /existing delivery/);
+  state.reverted = true;
+  await run({ ...pin, action: "deliver" });
+  assert.equal(state.calls.filter(c => c === "upload").length, 1);
+});
+
+test("recheck funds after drafting and leave gas for recovery", async t => {
+  const { run, state, prepare } = setup(t);
+  const pin = await prepare();
+  state.failed = "funds";
+  await assert.rejects(run({ ...pin, action: "accept" }), /stopped/);
+  assert.deepEqual(state.calls, ["login", "model"]);
+  state.failed = "";
+  state.gas = 9_000_000n;
+  await assert.rejects(run({ ...pin, action: "accept" }), /gas budget/);
+  assert.equal(state.approved, 0n);
+});
+
+test("operator command rejects extra parameters and refuses to sign a different action", async t => {
+  const { dataDir } = setup(t);
+  assert.equal(boardRequest.safeParse({ ...draft, data: "0x" }).success, false);
+  const path = join(dataDir, "input.json");
+  writeFileSync(path, JSON.stringify(draft));
+  let reached = false;
+  const result = await opsMain(["board", "inspect", path], {
+    env: { SA_OPERATOR_KEY: generatePrivateKey() }, fetcher: async () => { reached = true; throw new Error(); }, err: () => {},
+  });
+  assert.equal(result, 2);
+  assert.equal(reached, false);
+});
+
+test("operator inputs use one regular file of bounded size and valid UTF-8", t => {
+  const { dataDir } = setup(t);
+  const path = join(dataDir, "data");
+  const link = join(dataDir, "other");
+  writeFileSync(path, "例");
+  assert.equal(readBoardFile(path, 3), "例");
+  assert.throws(() => readBoardFile(path, 2));
+  assert.throws(() => readBoardFile(dataDir, 3));
+  symlinkSync(path, link);
+  assert.throws(() => readBoardFile(link, 3));
+  writeFileSync(path, Buffer.from([0xff]));
+  assert.throws(() => readBoardFile(path, 3));
+});
+
+test("an unfunded wallet cannot consume the one report reservation", async (t) => {
+  const { state, run, eligible } = setup(t);
+  await eligible();
+  state.failed = "funds";
+  await assert.rejects(run(draft), /Board operation stopped/);
+  assert.ok(!state.calls.includes("model"));
+  state.failed = "";
+  assert.ok("reviewHash" in await run(draft));
+});
+
+test("reserved jobs must be posted after the enrollment wait, even when acceptance happens later", async (t) => {
+  const { state, run, eligible, row } = setup(t, true);
+  await eligible();
+  state.held = true;
+  row.deadline = state.now + 72 * 3600;
+  row.created = state.now - 1;
+  await assert.rejects(run(draft), /enrollment wait/);
+  row.created = state.now + 1;
+  await assert.rejects(run(draft), /enrollment wait/);
+  assert.deepEqual(state.calls, ["login"]);
+
+  row.created = state.now;
+  const report = await run(draft);
+  assert.ok("reviewHash" in report && typeof report.reviewHash === "string");
+  row.created--;
+  await assert.rejects(run({ action: "accept", job: 1, reviewHash: report.reviewHash }), /enrollment wait/);
+  assert.deepEqual(state.calls, ["login", "model"]);
+});
+
+test("a reserved job must still belong to this agent before model use and bond approval", async (t) => {
+  const { state, run, eligible, row } = setup(t, true);
+  await eligible();
+  await assert.rejects(run(draft), /reservation/);
+  state.held = true;
+  await assert.rejects(run(draft), /48 hours/);
+  row.deadline = state.now + 72 * 3600;
+  state.hold = 120;
+  await assert.rejects(run(draft), /reservation/);
+  assert.ok(!state.calls.includes("model"));
+  state.hold = 300;
+  const report = await run(draft);
+  assert.ok("reviewHash" in report && typeof report.reviewHash === "string");
+  const accept = { action: "accept", job: 1, reviewHash: report.reviewHash } as const;
+  state.held = false;
+  await assert.rejects(run(accept), /reservation/);
+  state.held = true;
+  state.ticketDelay = 181;
+  await assert.rejects(run(accept), /reservation/);
+  assert.ok(!state.calls.includes("approve"));
+  assert.equal(state.approved, 0n);
+});
+
+test("a change in posting time stops the next signature before and after approval", async (t) => {
+  const { state, run, row, prepare } = setup(t, true);
+  state.held = true;
+  row.deadline = state.now + 4 * 86_400;
+  const report = await prepare();
+  state.reorg = "ticket";
+  await assert.rejects(run({ action: "accept", ...report }), /before approving/);
+  assert.equal(state.approved, 0n);
+  assert.ok(!state.calls.includes("approve"));
+
+  row.created++;
+  state.reorg = "approve";
+  await assert.rejects(run({ action: "accept", ...report }), /Revoke the allowance/);
+  assert.equal(state.approved, 50_000n);
+  assert.ok(!state.calls.includes("accept"));
+});
+
+test("withdrawal during approval stops acceptance and leaves a revocable allowance", async (t) => {
+  const { state, run, row, prepare, wallet } = setup(t, true);
+  state.held = true;
+  row.deadline = state.now + 4 * 86_400;
+  const report = await prepare();
+  state.withdraw = true;
+  await assert.rejects(run({ action: "accept", ...report }), /Revoke the allowance/);
+  assert.equal(state.approved, 50_000n);
+  assert.ok(!state.calls.includes("accept"));
+  await run({ action: "revoke", wallet });
+  assert.equal(state.approved, 0n);
+});

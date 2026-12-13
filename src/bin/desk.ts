@@ -77,14 +77,14 @@ export async function openDesk(config: Config, { webDir = "web/dist", logger, sc
       record = openRecord({ db: store.db, books, key: commitKey(config.dataDir, enclave.sealer), agents: () => store.agents.list().map((a) => a.agent_id), enclave, chainId: config.chainId, identity: () => registry.identity(), skills: { head: seatSkills.chainHead, export: seatSkills.chainExport }, log: (message, fields) => log.error(message, fields), outcome: (agentId, error) => alerts.checkpoint(agentId, error) });
       site = pages({ config, agentReady: desk.agentReady, reads: chains.reads, chains: chains.registry, store, index: registry, recordOf: shippedRecords(), books, record, excluded: () => excluded(), products: () => catalog.products(), listing: (id) => catalog.get(id), skills: skillRecord(seatSkills), desk: deskAccount.address });
       // The agent, product and export routes come from `mountRecord` below, so the API's plain agent routes stay off.
-      return createCards({ config, store });
+      return createCards({ config, store, scripted: Boolean(scripted) });
     },
     hooks: () => ({ delivered: async (task) => void (await record?.afterDelivery(task.agent_id)) }),
   });
 
   const { app, store, deskAccount, till, keys, chains } = booted;
   const hiring = deskHiring({ config, store, desk: booted.desk, payments: till.forTask });
-  mountMcp(app, { hiring, verify: deskVerifier(config), publicUrl: config.publicUrl, runtime: config.dev ? "dev" : "tdx" });
+  mountMcp(app, { hiring, verify: deskVerifier(config), publicUrl: config.publicUrl, runtime: scripted ? "scripted" : config.dev ? "dev" : "tdx" });
   mountA2a(app, { hiring, publicUrl: config.publicUrl });
   const web = mountWebapp(app, { dir: webDir, rpc: webRpc(config), publicUrl: config.publicUrl });
 

@@ -536,6 +536,7 @@ Commands:
   fail <taskId> <reason>
   refund <taskId> <reason>
   agents
+  board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
   retire <agentId> <reason>
   attest <agentId>
   funding [--batch <file>]

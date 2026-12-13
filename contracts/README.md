@@ -11,7 +11,8 @@ upgrade path and no payable function. The interface in `src/IEngagementRegistry.
 enforces are the ones below and in the tests; the extension has not been submitted as an ERC yet, so the interface
 may still change.
 
-The registry is not deployed on any mainnet.
+The Engagement Registry is live on Robinhood Chain mainnet (chain 4663) from block 134773061.
+Its address is `0x496c356d9a266cd0b9234dd18350e04a7b64bfad`.
 
 ## Interface
 

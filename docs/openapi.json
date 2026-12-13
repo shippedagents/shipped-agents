@@ -481,6 +481,50 @@
                       "type": "boolean",
                       "description": "False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."
                     },
+                    "team": {
+                      "description": "Bulk hire, per-seat and wallet-wide usage caps, and messaging on one wallet session. Each seat needs its own engagement signature. One payment covers the bundle.",
+                      "type": "object",
+                      "properties": {
+                        "bundleMax": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "The most new seats allowed per bundle. Below two, bundles are unavailable. This is a limit, not a count of available seats. A quote also requires enough free agents."
+                        },
+                        "hire": {
+                          "type": "string"
+                        },
+                        "caps": {
+                          "type": "string"
+                        },
+                        "dashboard": {
+                          "type": "string"
+                        },
+                        "bundles": {
+                          "type": "string"
+                        },
+                        "sessions": {
+                          "type": "string"
+                        },
+                        "seats": {
+                          "type": "string"
+                        },
+                        "sessionHoursMax": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "bundleMax",
+                        "dashboard",
+                        "bundles",
+                        "sessions",
+                        "seats",
+                        "sessionHoursMax"
+                      ],
+                      "additionalProperties": false
+                    },
                     "work": {
                       "type": "string",
                       "enum": [
@@ -7611,7 +7655,7 @@
     },
     "/v1/bundles": {
       "post": {
-        "summary": "A bundle of new seats for one client: { seats, request }, with seats from 2 to 25 and request a seat quote request (no agentId, no agent). The desk quotes one ordinary seat for each of that many free seat agents, each with its own terms and its own typedData to sign, and their total is the one payment for all of them.",
+        "summary": "Hire a team in one bundle. The protocol allows 2 to 25 seats. Check team.bundleMax in GET /v1/config when present. Below two, the desk declines new bundles. Availability can be lower. Set request.caps.model and request.caps.spend per seat and request.caps.allSeats across every seat the wallet holds. The desk picks free agents. Check each seat's terms and sign its typedData, then pay the total once.",
         "tags": [
           "hire"
         ],
@@ -7629,10 +7673,117 @@
                   },
                   "request": {
                     "type": "object",
-                    "propertyNames": {
-                      "type": "string"
+                    "properties": {
+                      "product": {
+                        "type": "string",
+                        "const": "seat"
+                      },
+                      "client": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{40}$"
+                      },
+                      "brief": {
+                        "type": "string",
+                        "minLength": 20,
+                        "maxLength": 1500
+                      },
+                      "skills": {
+                        "default": [],
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "maxLength": 64
+                        }
+                      },
+                      "visibility": {
+                        "type": "string",
+                        "enum": [
+                          "public",
+                          "parties"
+                        ]
+                      },
+                      "ownPayees": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^0x[0-9a-fA-F]{40}$"
+                        }
+                      },
+                      "uploads": {
+                        "default": [],
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "name": {
+                              "type": "string",
+                              "maxLength": 64,
+                              "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                            },
+                            "hash": {
+                              "type": "string",
+                              "pattern": "^0x[0-9a-fA-F]{64}$"
+                            }
+                          },
+                          "required": [
+                            "name",
+                            "hash"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "caps": {
+                        "description": "Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms' private part carries the caps that apply, yours or the desk's, so your signature covers them and the public terms do not show them. A renewal keeps the seat's caps unless it names new ones.",
+                        "type": "object",
+                        "properties": {
+                          "model": {
+                            "description": "The most this seat's model use may come to in a month, at most the desk's seats.modelCap.",
+                            "type": "string",
+                            "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                          },
+                          "spend": {
+                            "description": "The most this seat's spending may come to in a month, at most the desk's seats.spendCap.",
+                            "type": "string",
+                            "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                          },
+                          "allSeats": {
+                            "description": "The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month. It is the wallet's: it replaces the one it set before and holds until it sets another.",
+                            "type": "string",
+                            "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "figure": {
+                        "description": "The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture.",
+                        "type": "object",
+                        "properties": {
+                          "seed": {
+                            "type": "string",
+                            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+                          },
+                          "version": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 65535
+                          }
+                        },
+                        "required": [
+                          "seed",
+                          "version"
+                        ],
+                        "additionalProperties": false
+                      }
                     },
-                    "additionalProperties": {}
+                    "required": [
+                      "product",
+                      "client",
+                      "brief"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -11946,6 +12097,11 @@
         "tags": [
           "seats"
         ],
+        "security": [
+          {
+            "session": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Whether a session was ended, and how many of its messages were stopped before they started.",
@@ -12920,6 +13076,11 @@
         "tags": [
           "seats"
         ],
+        "security": [
+          {
+            "seatSession": []
+          }
+        ],
         "parameters": [
           {
             "name": "agentId",
@@ -13161,6 +13322,12 @@
         "security": [
           {
             "seat": []
+          },
+          {
+            "seatSession": []
+          },
+          {
+            "session": []
           }
         ],
         "parameters": [
@@ -13171,22 +13338,6 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
-            }
-          },
-          {
-            "name": "X-Seat-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Client-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -13647,9 +13798,15 @@
     },
     "/v1/seats/{agentId}/messages": {
       "post": {
-        "summary": "Instruct a seat you hold. Sign the seat message over sha256 of the text, or send { text } with an optional key of your own on a session over your seats in X-Client-Session: the same key on the same seat is the same message, and at most 5 a session sent wait to start on one seat.",
+        "summary": "Instruct a seat you hold. Send { text, key? } with X-Client-Session to skip signing each message, or omit the header and sign the seat message over sha256 of the text. Reuse a key only to retry the same send on the same seat and session. A seat can have five messages from sessions waiting to start.",
         "tags": [
           "seats"
+        ],
+        "security": [
+          {
+            "session": []
+          },
+          {}
         ],
         "parameters": [
           {
@@ -13659,14 +13816,6 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
-            }
-          },
-          {
-            "name": "X-Client-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           }
         ],
@@ -13699,7 +13848,8 @@
                       "at",
                       "signature"
                     ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "With a wallet signature in the body"
                   },
                   {
                     "type": "object",
@@ -13717,7 +13867,8 @@
                     "required": [
                       "text"
                     ],
-                    "additionalProperties": false
+                    "additionalProperties": false,
+                    "description": "With X-Client-Session"
                   }
                 ]
               }
@@ -13766,7 +13917,17 @@
             }
           },
           "401": {
-            "description": "Not the holder's signature, or the signed time is off.",
+            "description": "The signature is invalid or stale, or the session is unknown, expired or ended.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The session's wallet does not hold this seat.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13835,7 +13996,7 @@
             }
           },
           "429": {
-            "description": "Five messages sessions sent already wait to start on this seat (too_many_queued), or this address made too many requests. Wait for Retry-After seconds.",
+            "description": "This seat already has five messages from sessions waiting to start (too_many_queued), or this address made too many requests. Wait for Retry-After seconds.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13874,6 +14035,12 @@
         "security": [
           {
             "seat": []
+          },
+          {
+            "seatSession": []
+          },
+          {
+            "session": []
           }
         ],
         "parameters": [
@@ -13924,22 +14091,6 @@
           {
             "name": "signature",
             "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Seat-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Client-Session",
-            "in": "header",
             "required": false,
             "schema": {
               "type": "string"
@@ -14188,6 +14339,12 @@
         "security": [
           {
             "seat": []
+          },
+          {
+            "seatSession": []
+          },
+          {
+            "session": []
           }
         ],
         "parameters": [
@@ -14208,22 +14365,6 @@
               "type": "string",
               "format": "uuid",
               "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            }
-          },
-          {
-            "name": "X-Seat-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Client-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -14449,6 +14590,12 @@
         "security": [
           {
             "seat": []
+          },
+          {
+            "seatSession": []
+          },
+          {
+            "session": []
           }
         ],
         "parameters": [
@@ -14459,22 +14606,6 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
-            }
-          },
-          {
-            "name": "X-Seat-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Client-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -14825,6 +14956,12 @@
         "security": [
           {
             "seat": []
+          },
+          {
+            "seatSession": []
+          },
+          {
+            "session": []
           }
         ],
         "parameters": [
@@ -14835,22 +14972,6 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
-            }
-          },
-          {
-            "name": "X-Seat-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Client-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -15572,6 +15693,12 @@
         "security": [
           {
             "seat": []
+          },
+          {
+            "seatSession": []
+          },
+          {
+            "session": []
           }
         ],
         "parameters": [
@@ -15582,22 +15709,6 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
-            }
-          },
-          {
-            "name": "X-Seat-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Client-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -18063,6 +18174,12 @@
         "security": [
           {
             "seat": []
+          },
+          {
+            "seatSession": []
+          },
+          {
+            "session": []
           }
         ],
         "parameters": [
@@ -18073,22 +18190,6 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
-            }
-          },
-          {
-            "name": "X-Seat-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Client-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -19123,6 +19224,12 @@
         "security": [
           {
             "seat": []
+          },
+          {
+            "seatSession": []
+          },
+          {
+            "session": []
           }
         ],
         "parameters": [
@@ -19133,22 +19240,6 @@
             "schema": {
               "type": "string",
               "pattern": "^\\d+$"
-            }
-          },
-          {
-            "name": "X-Seat-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "X-Client-Session",
-            "in": "header",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {
@@ -23784,6 +23875,16 @@
               }
             }
           },
+          "409": {
+            "description": "The desk has a dedicated board worker.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "413": {
             "description": "The body is over the size this route reads.",
             "content": {
@@ -23909,6 +24010,16 @@
           },
           "404": {
             "description": "No operator is set on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The desk has a dedicated board worker.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25704,6 +25815,280 @@
         }
       }
     },
+    "/v1/ops/board": {
+      "post": {
+        "summary": "Operate one external report job on a dedicated paused desk. Review the report before approving acceptance and delivery separately.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "status"
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "enroll"
+                      }
+                    },
+                    "required": [
+                      "action"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "revoke"
+                      },
+                      "wallet": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-fA-F]{40}$"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "wallet"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "inspect"
+                      },
+                      "job": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "job"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "draft"
+                      },
+                      "job": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "paramsHash": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-f]{64}$"
+                      },
+                      "source": {
+                        "type": "string",
+                        "maxLength": 12000
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "job",
+                      "paramsHash",
+                      "source"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "accept",
+                          "deliver"
+                        ]
+                      },
+                      "job": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "reviewHash": {
+                        "type": "string",
+                        "pattern": "^0x[0-9a-f]{64}$"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "job",
+                      "reviewHash"
+                    ],
+                    "additionalProperties": false
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Board state, a private report for review or confirmed action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {},
+                  "description": "Operator view. Shapes may grow; fields are not removed."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request must be JSON matching the selected board action.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No board is configured.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Check the board state, terms or allowance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/ops/pause": {
       "post": {
         "summary": "Pause the desk: no new quote, job accept or paid hire is taken, each answered 503 paused; work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal. Kept across restarts. The reason goes to the log, the alert and the status, never to clients.",
@@ -25932,6 +26317,16 @@
           },
           "404": {
             "description": "No operator is set on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The desk has a dedicated board worker.",
             "content": {
               "application/json": {
                 "schema": {
@@ -27258,6 +27653,12 @@
         "in": "header",
         "name": "X-Wallet-Signature",
         "description": "personal_sign by the client or reviewer over \"Shipped Agents\\nRead task {id}\\nDesk {publicUrl}\\nAt {unix seconds}\", with X-Wallet and X-Wallet-At. publicUrl is the desk's, from /v1/config."
+      },
+      "seatSession": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Seat-Session",
+        "description": "A read session on one seat from POST /v1/seats/{agentId}/sessions. It reads lists for up to eight hours. It cannot send messages or read note text."
       },
       "session": {
         "type": "apiKey",

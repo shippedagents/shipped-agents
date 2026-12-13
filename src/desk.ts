@@ -23,7 +23,7 @@ import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { bundlePartId, exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
-import { bundleRequest, bundleSeat, openBundles } from "./bundles.ts";
+import { bundleLimit, bundleRequest, bundleSeat, openBundles } from "./bundles.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { hasDelivery } from "./runs.ts";
 import { sent, workerSettings } from "./worker.ts";
@@ -586,6 +586,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const seat = bundleSeat(parsed.data.request);
     if ("error" in seat) throw new DeskError(400, "bad_request", seat.error!);
     const { seats } = parsed.data;
+    const limit = bundleLimit(config.maxSeats);
+    if (seats > limit) throw new DeskError(409, "not_enough_seats", limit < 2 ? "This desk does not offer bundles right now." : `This desk allows at most ${limit} seats in a bundle. Ask for fewer seats.`);
     store.quotes.expire();
     // The agents with the fewest open quotes on them, as a seat quoted alone gets.
     const free = store.agents

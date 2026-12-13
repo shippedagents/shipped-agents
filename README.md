@@ -129,7 +129,7 @@ It does not protect:
 - **Against the operator, under Phala Cloud's default key service.** There, Phala and whoever controls the deployment
   can start other code that reads the sealed keys. Under the on-chain key service on Base, the app's key release is
   governed by a contract owned by a multisig, and every code change is a public transaction before it can receive
-  keys. No deployment exists yet, so neither is in use.
+  keys. The private desk uses the on-chain service. Check each agent's evidence before hiring.
 - **Unmeasured secrets.** The model key, RPC endpoints, mail credentials and the blocked-payee list arrive as
   encrypted variables outside the measurement. Whoever deploys can replace them.
 - **Physical and side-channel attacks, and availability.** The host can stop the machine at any time.
