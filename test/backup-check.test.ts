@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -35,7 +35,7 @@ async function fixture(t: TestContext) {
     rmSync(scratch, { recursive: true, force: true });
   });
   const keys = keystore(dataDir, enclave.sealer);
-  const accounts = { db: store.db, desk: keys.create("desk").address, till: keys.create("till").address };
+  const accounts = { dataDir, db: store.db, desk: keys.create("desk").address, till: keys.create("till").address };
   store.agents.add({ agent_id: "14", wallet: keys.create("agent").address, key_name: "agent", kind: "pool", status: "idle" });
   store.pending.add("pending", keys.create("pending").address, "seat");
   const key = generatePrivateKey();
@@ -105,6 +105,62 @@ test("a stale pending registration or interrupted rotation cannot pass on wallet
   await assert.rejects(check(await request(before)), { code: "bad_backup" });
   store.db.exec("create table wallet_rotations (agent_id text); insert into wallet_rotations values ('15')");
   await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+});
+
+test("the sealed enrollment, claim and paid journal must still match when the quote arrives", async (t) => {
+  const { snapshot, request, check, dataDir, scratch, enclave } = await fixture(t);
+  const identity = join(dataDir, "board-identity.sealed");
+  const journal = join(dataDir, "board.sealed");
+  const receipt = (claimed: boolean) => enclave.sealer.seal(Buffer.from(JSON.stringify({ enrolled: 42, claimed })), "board/identity/v1/test");
+  const job = (id: number) => enclave.sealer.seal(Buffer.from(JSON.stringify({ job: id })), "board/test");
+
+  const before = await snapshot();
+  writeFileSync(identity, receipt(false));
+  await assert.rejects(check(await request(before)), { code: "bad_backup" });
+  const enrolled = await snapshot();
+  await check(await request(enrolled));
+  const claimed = receipt(true);
+  writeFileSync(identity, claimed);
+  await assert.rejects(check(await request(enrolled)), { code: "bad_backup" });
+  const withoutJob = await snapshot();
+  writeFileSync(journal, job(1));
+  await assert.rejects(check(await request(withoutJob)), { code: "bad_backup" });
+  const paid = await snapshot();
+  await check(await request(paid));
+  const updated = job(2);
+  writeFileSync(journal, updated);
+  await assert.rejects(check(await request(paid)), { code: "bad_backup" });
+  assert.deepEqual(readFileSync(identity), claimed);
+  assert.deepEqual(readFileSync(journal), updated);
+  rmSync(journal);
+  await assert.rejects(check(await request(paid)), { code: "bad_backup" });
+
+  const attest = enclave.attest;
+  enclave.attest = async (...args) => {
+    writeFileSync(journal, updated);
+    return attest(...args);
+  };
+  await assert.rejects(check(await request(withoutJob)), { code: "bad_backup" });
+  assert.deepEqual(readdirSync(scratch), []);
+});
+
+test("rejects links, empty files and oversized board files, even for matching bytes", async (t) => {
+  const { snapshot, request, check, dataDir, scratch } = await fixture(t);
+  const path = join(dataDir, "board-identity.sealed");
+  const copy = join(dataDir, "copy");
+  writeFileSync(path, "example");
+  const original = await snapshot();
+  rmSync(path);
+  writeFileSync(copy, "example");
+  symlinkSync(copy, path);
+  await assert.rejects(check(await request(original)), { code: "bad_backup" });
+  assert.equal(readFileSync(copy, "utf8"), "example");
+  rmSync(path);
+  for (const size of [0, 1024 * 1024 + 1]) {
+    writeFileSync(path, Buffer.alloc(size));
+    await assert.rejects(check(await request(await snapshot())), { code: "bad_backup" });
+  }
+  assert.deepEqual(readdirSync(scratch), []);
 });
 
 test("refuses unsigned, oversized, encoded, concurrent and unattested checks", async (t) => {

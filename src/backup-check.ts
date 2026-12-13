@@ -1,6 +1,7 @@
-import { closeSync, constants, fstatSync, mkdtempSync, readSync, openSync, rmSync, statfsSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, mkdtempSync, openSync, readSync, rmSync, statfsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 import { canonical } from "@shippedcalls/sdk";
 import { bytesToHex, hexToBytes, type Hex } from "viem";
 import { z } from "zod";
@@ -31,12 +32,11 @@ export const backupReceipt = z.strictObject({
 const tooLarge = () => new DeskError(413, "too_large", "A restore check takes up to 16 MiB.");
 const invalid = () => new DeskError(400, "bad_backup", "The archive, store or wallet checks failed. Take a fresh backup and check again.");
 
-/** Check framing locally before signing or sending a file. The enclave authenticates its contents. */
-export async function readBackup(path: string) {
+function readBounded(path: string, maxBytes: number) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const stat = fstatSync(fd);
-    if (!stat.isFile() || stat.size > limit.bytes) throw tooLarge();
+    if (!stat.isFile() || stat.size > maxBytes) throw tooLarge();
     const bytes = Buffer.alloc(stat.size + 1);
     let at = 0;
     while (at < bytes.length) {
@@ -44,24 +44,29 @@ export async function readBackup(path: string) {
       if (!n) break;
       at += n;
     }
-    if (at !== stat.size) throw invalid();
-    const sealed = bytes.subarray(0, at);
-    let prefix = "";
-    let i = 0;
-    let ended = false;
-    for await (const blob of backupBlobs([sealed])) {
-      const { label } = header(blob);
-      if (!i) prefix = /^(shipped-agents\/backup\/v2 [a-f0-9]{32}) 0 start$/.exec(label)?.[1] ?? "";
-      if (ended || !prefix) throw invalid();
-      ended = label === `${prefix} ${i} end`;
-      if (!ended && label !== `${prefix} ${i} ${i ? "file" : "start"}`) throw invalid();
-      i++;
-    }
-    if (!ended || i < 3) throw invalid();
-    return sealed;
+    if (!at || at !== stat.size) throw invalid();
+    return bytes.subarray(0, at);
   } finally {
     closeSync(fd);
   }
+}
+
+/** Check framing locally before signing or sending a file. The enclave authenticates its contents. */
+export async function readBackup(path: string) {
+  const sealed = readBounded(path, limit.bytes);
+  let prefix = "";
+  let i = 0;
+  let ended = false;
+  for await (const blob of backupBlobs([sealed])) {
+    const { label } = header(blob);
+    if (!i) prefix = /^(shipped-agents\/backup\/v2 [a-f0-9]{32}) 0 start$/.exec(label)?.[1] ?? "";
+    if (ended || !prefix) throw invalid();
+    ended = label === `${prefix} ${i} end`;
+    if (!ended && label !== `${prefix} ${i} ${i ? "file" : "start"}`) throw invalid();
+    i++;
+  }
+  if (!ended || i < 3) throw invalid();
+  return sealed;
 }
 
 async function upload(body: ReadableStream<Uint8Array>, digest: string) {
@@ -97,7 +102,23 @@ function scratch() {
   return "/tmp";
 }
 
+function boardFiles(dir: string) {
+  try {
+    if (!lstatSync(dir).isDirectory()) throw invalid();
+    return ["board-identity.sealed", "board.sealed"].map((name) => {
+      const path = join(dir, name);
+      const stat = lstatSync(path, { throwIfNoEntry: false });
+      if (!stat) return null;
+      if (!stat.isFile()) throw invalid();
+      return readBounded(path, 1024 * 1024);
+    });
+  } catch {
+    throw invalid();
+  }
+}
+
 interface Wallets {
+  dataDir: string;
   desk: string;
   till: string;
   cards?: string;
@@ -136,7 +157,7 @@ function inspect(dir: string, enclave: Enclave, wallets: Wallets) {
   }
 }
 
-/** Only the extracted copy is opened. Starting a paused desk here would still run settlement and registration. */
+/** The live desk is read only. Starting a paused desk here would still run settlement and registration. */
 export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Wallets, log: Logger, temporary = scratch) {
   let busy = false;
   return async (request: Request) => {
@@ -155,9 +176,11 @@ export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Walle
     try {
       const bytes = await upload(body, digest);
       const dir = mkdtempSync(join(temporary(), "restore-check-"));
-      let receipt;
+      let receipt, board;
       try {
         const { at, files } = await restoreBackup([bytes], dir, enclave, silent, undefined, limit);
+        board = boardFiles(dir);
+        if (!isDeepStrictEqual(board, boardFiles(wallets.dataDir))) throw invalid();
         receipt = statement.parse({ format: "shipped-agents/backup-check/v1", sha256: digest, nonce: headers.get("x-wallet-nonce"), backupAt: at, files: files.length, wallets: inspect(dir, enclave, wallets) });
       } catch {
         throw invalid();
@@ -165,6 +188,8 @@ export function backupCheck(auth: OperatorAuth, enclave: Enclave, wallets: Walle
         rmSync(dir, { recursive: true, force: true });
       }
       const proof = await enclave.attest(sha256Hex(canonical(receipt)), "backup");
+      // An enrollment or job can advance while the quote is being issued.
+      if (!isDeepStrictEqual(board, boardFiles(wallets.dataDir))) throw invalid();
       return backupReceipt.parse({ statement: receipt, proof });
     } catch (error) {
       if (error instanceof DeskError) throw error;

@@ -1371,6 +1371,8 @@ The operator signs the archive's SHA-256, path, time and a fresh nonce. This che
 a local wallet signature only. The running enclave opens the archive in a new private directory
 on memory-backed storage, checks SQLite integrity and foreign keys and matches the restored
 wallets against the desk, till, configured card wallet, agents and pending registrations.
+Both `board-identity.sealed` and `board.sealed` must match the running desk byte for byte,
+including whether each exists. Each must be a nonempty regular file of at most 1 MiB if present.
 The check removes the copy before requesting its quote. It starts no worker and sends no
 transaction. Keep the receipt with the archive. The CLI checks the digest and nonce, replays
 the measured events, compares the release pins and checks Intel's collateral before reporting
@@ -1379,7 +1381,8 @@ success. A failed check leaves the original desk running.
 The desk accepts one check at a time. Send the original sealed bytes within 90 seconds.
 The archive and restored files each have a 16 MiB limit, with up to 1,024 files and
 16 path components per file. The enclave needs at least 48 MiB free in `/tmp` on tmpfs.
-Take a fresh backup after a wallet or roster change. An isolated check proves the copy opens
+Take a fresh backup after enrollment, claiming the enrollment receipt, a board job update,
+key resealing or a wallet or roster change. An isolated check proves the copy opens
 on this release. A replacement machine still needs approval to use the same app keys.
 
 ### Scheduled backups
