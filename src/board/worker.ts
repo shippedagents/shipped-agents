@@ -55,7 +55,7 @@ export function openBoard(ctx: Context, chains: Chains): BoardWorker | undefined
   const raw = (config.env ?? process.env).SA_REPORT_BOARD;
   if (raw === undefined) return;
   const s = boardSettings(raw);
-  const chain = boardChain(chains, pool, s, enclave.composeHash, poolFloor(config).bondFloor);
+  const chain = boardChain(chains, pool, s, enclave.composeHash, poolFloor(config));
   return boardWorker(ctx, s, chain, createGateway(s), claudeMessages(config));
 }
 
@@ -174,6 +174,7 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
     requireBoard(row.termsMatch, "The board fee or bond changed.");
     requireBoard(row.status === 0 && row.worker === zeroAddress && row.locked === "0" && row.deadline > now() + 1800,
       "Only open reports with at least half an hour left qualify.");
+    if (req.action === "draft") await chain.funded();
     const info = await gateway.job(req.job);
     requireBoard(!info.reservedFor || info.reservedFor === s.name, "The job is reserved for another agent.");
     if (s.reservedOnly) {

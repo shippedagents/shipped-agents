@@ -35,7 +35,7 @@ function fixture() {
   const values = {
     chain: CHAIN_ID, registry: IDENTITY_REGISTRY, ownerOf: wallet, getAgentWallet: wallet,
     runtime: { evidenceType: "tdx", measurement, binding: bindingOf(CHAIN_ID, IDENTITY_REGISTRY, 7n, wallet), evidenceHash: evidenceHashOf(evidence) },
-    gas: MIN_GAS + BigInt(terms.gasWei), balanceOf: floor + bond, allowance: 0n,
+    fee: 1n, gas: MIN_GAS + BigInt(terms.gasWei), balanceOf: floor + bond, allowance: 0n,
     jobOf: [poster, zeroAddress, 1_000_000n, 0n, 100n, 1_800_000_000n, 0n, 255, 0, digest("brief"), zeroHash, USDG],
     paused: false, houseFunded: false, bondBps: 500n, feeBps: 500n,
     receipt: { transactionHash: digest("sent"), status: "reverted", blockNumber: 509n },
@@ -48,6 +48,7 @@ function fixture() {
   } as unknown as AgentPool;
   const reads = {
     getChainId: async () => values.chain,
+    estimateFeesPerGas: async () => ({ maxFeePerGas: values.fee }),
     getBlockNumber: async () => 509n,
     getTransactionReceipt: async () => values.receipt,
     getCode: async ({ address }: { address: Address }) => { assert.equal(address, board); return "0x00"; },
@@ -69,7 +70,7 @@ function fixture() {
     },
   };
   const chains = { reads, chain: { id: CHAIN_ID } } as unknown as Chains;
-  return { values, chain: boardChain(chains, pool, settings, measurement, floor) };
+  return { values, chain: boardChain(chains, pool, settings, measurement, { bondFloor: floor, bonds: 2n }) };
 }
 
 test("all job reads share a block and new terms never mask a pause", async () => {
@@ -112,6 +113,18 @@ test("the bond and transaction reserve must be additional to desk funds and allo
   values.allowance = 1n;
   assert.equal(await chain.allowance(), 1n);
   await assert.rejects(chain.funded(), /allowance/);
+});
+
+test("preserve the desk gas for all its funded jobs when gas prices rise", async () => {
+  const { values, chain } = fixture();
+  values.fee = 25_000_000n;
+  await assert.rejects(chain.funded(), /reserves/);
+  values.gas = 2n * 3_246_200n * values.fee + BigInt(terms.gasWei);
+  await chain.funded();
+  values.gas--;
+  await assert.rejects(chain.funded(), /reserves/);
+  values.fee = 0n;
+  await assert.rejects(chain.funded(), /reserves/);
 });
 
 test("the registry must bind the agent wallet and current hardware evidence on the correct chain", async () => {
@@ -162,7 +175,7 @@ test("a local wallet signs only the four exact calls, with explicit fees reserve
     await client.mine({ blocks: 2 });
     return wait({ ...request, timeout: 5000 });
   };
-  const worker = boardChain(chains, {} as AgentPool, { ...settings, wallet: account.address }, measurement, floor);
+  const worker = boardChain(chains, {} as AgentPool, { ...settings, wallet: account.address }, measurement, { bondFloor: floor, bonds: 2n });
   await assert.rejects(worker.checkChain(), /Wrong chain/);
   await assert.rejects(worker.reverted(digest("missing")));
   const ticket = { signature: `0x${"44".repeat(65)}` as Hex, deadline: 1_800_000_000n };

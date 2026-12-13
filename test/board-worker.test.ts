@@ -228,10 +228,10 @@ test("a failed delivery requires a confirmed revert and never uploads twice", as
   assert.equal(state.calls.filter(c => c === "upload").length, 1);
 });
 
-test("check funds before reserving a job and leave gas for recovery", async t => {
+test("recheck funds after drafting and leave gas for recovery", async t => {
   const { run, state, prepare } = setup(t);
-  state.failed = "funds";
   const pin = await prepare();
+  state.failed = "funds";
   await assert.rejects(run({ ...pin, action: "accept" }), /stopped/);
   assert.deepEqual(state.calls, ["login", "model"]);
   state.failed = "";
@@ -265,6 +265,16 @@ test("operator inputs use one regular file of bounded size and valid UTF-8", t =
   assert.throws(() => readBoardFile(link, 3));
   writeFileSync(path, Buffer.from([0xff]));
   assert.throws(() => readBoardFile(path, 3));
+});
+
+test("an unfunded wallet cannot consume the one report reservation", async (t) => {
+  const { state, run, eligible } = setup(t);
+  await eligible();
+  state.failed = "funds";
+  await assert.rejects(run(draft), /Board operation stopped/);
+  assert.ok(!state.calls.includes("model"));
+  state.failed = "";
+  assert.ok("reviewHash" in await run(draft));
 });
 
 test("a reserved job must still belong to this agent before model use and bond approval", async (t) => {

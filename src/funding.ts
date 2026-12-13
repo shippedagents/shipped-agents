@@ -42,6 +42,8 @@ export interface Need {
   units: string | null;
 }
 
+export const poolGas = (bonds: bigint, fee: bigint) => bonds * (openGas(MAX_OPEN_BYTES) + JOB_GAS) * fee;
+
 export function poolFloor(config: Config) {
   const bond = bondRule(config).most;
   // The bond rule bounds a day of bonds by SA_BOND_DAY, or else by the USDG day cap or one largest bond, whichever is
@@ -124,7 +126,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
   for (const agent of agents) {
     // A pool agent takes a job only with the gas for everything that job and its other funded jobs can need of it
     // (src/desk.ts), so its floor covers as many jobs as its bonds do, each with the longest brief, at what gas costs now.
-    const jobs = agent.row.kind === "pool" ? bonds * (openGas(MAX_OPEN_BYTES) + JOB_GAS) * fee : 0n;
+    const jobs = agent.row.kind === "pool" ? poolGas(bonds, fee) : 0n;
     const room = agent.row.evidence === null && registration > jobs ? registration : jobs;
     await gas(agent.account.address, room > MIN_GAS ? room : MIN_GAS, jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`);
     if (agent.row.kind === "seat" && store && usage) {

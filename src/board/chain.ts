@@ -2,7 +2,8 @@ import { encodeFunctionData, erc20Abi, getAddress, isAddressEqual, keccak256, pa
 import { z } from "zod";
 import { CHAIN_ID, IDENTITY_REGISTRY, sendGas, submit, USDG, type Chains } from "../chain.ts";
 import { bindingOf, identityAbi } from "../registry.ts";
-import { MIN_GAS, type Agent, type AgentPool } from "../agents.ts";
+import { poolGas, type poolFloor } from "../funding.ts";
+import { gasFee, MIN_GAS, type Agent, type AgentPool } from "../agents.ts";
 import { evidenceHashOf } from "../evidence.ts";
 import { DeskError } from "../errors.ts";
 import { createGateway } from "./gateway.ts";
@@ -63,7 +64,7 @@ function transaction(call: Call, bond: bigint) {
   }
 }
 
-export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: bigint) {
+export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">) {
   const { reads } = chains;
   const wallet = s.wallet;
   const id = BigInt(s.agentId);
@@ -114,11 +115,13 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
   }
 
   async function funded() {
-    const [balance, gas, approved] = await Promise.all([
+    const [balance, gas, approved, fee] = await Promise.all([
       reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
-      reads.getBalance({ address: wallet }), allowance(),
+      reads.getBalance({ address: wallet }), allowance(), gasFee(reads),
     ]);
-    requireBoard(balance >= floor + bond && gas >= MIN_GAS + BigInt(s.gasWei), "Fund the pilot separately above the desk reserves.");
+    const jobs = poolGas(floor.bonds, fee);
+    const deskGas = jobs > MIN_GAS ? jobs : MIN_GAS;
+    requireBoard(fee > 0n && balance >= floor.bondFloor + bond && gas >= deskGas + BigInt(s.gasWei), "Fund the pilot separately above the desk reserves.");
     requireBoard(approved === 0n, "The board already has an allowance. Check the last receipt.");
   }
 
