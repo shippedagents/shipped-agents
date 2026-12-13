@@ -78,6 +78,7 @@ test("all job reads share a block and new terms never mask a pause", async () =>
   const job = await chain.job(41);
   assert.equal(job.block, "509");
   assert.equal(job.paramsHash, digest("brief"));
+  assert.equal(job.created, 100);
   assert.equal(job.deadline, 1_800_000_000);
   assert.equal(job.termsMatch, true);
   assert.equal(job.paused, false);
@@ -94,7 +95,7 @@ test("all job reads share a block and new terms never mask a pause", async () =>
 });
 
 test("wrong poster, reward, deadline, kind, brief or token cannot become an approved report", async () => {
-  for (const [index, value] of [[0, wallet], [2, 1n], [5, 2n ** 54n], [7, 0], [9, zeroHash], [11, wallet]] as const) {
+  for (const [index, value] of [[0, wallet], [2, 1n], [4, 0n], [4, 1_800_000_000n], [5, 2n ** 54n], [7, 0], [9, zeroHash], [11, wallet]] as const) {
     const { values, chain } = fixture();
     values.jobOf[index] = value;
     await assert.rejects(chain.job(41), /terms differ/);

@@ -107,11 +107,12 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
       reads.readContract({ ...read, functionName: "feeBps" }),
       reads.readContract({ ...read, functionName: "houseFunded", args: [s.poster] }),
     ]);
-    const [poster, worker, reward, locked, , deadline, , kind, status, paramsHash, deliverable, token] = row;
+    const [poster, worker, reward, locked, created, deadline, , kind, status, paramsHash, deliverable, token] = row;
     requireBoard(isAddressEqual(poster, s.poster) && isAddressEqual(token, USDG) && reward === BigInt(s.rewardMicro)
-      && kind === 255 && paramsHash !== zeroHash && Number.isSafeInteger(Number(deadline)), "Job terms differ from the approved report.");
-    return { block: String(blockNumber), job: jobId, paramsHash, deadline: Number(deadline), worker, status, deliverable, locked: String(locked),
-      paused, houseFunded, termsMatch: bondBps === 500n && feeBps === 500n };
+      && kind === 255 && paramsHash !== zeroHash && created > 0n && created < deadline
+      && Number.isSafeInteger(Number(deadline)), "Job terms differ from the approved report.");
+    return { block: String(blockNumber), job: jobId, paramsHash, created: Number(created), deadline: Number(deadline),
+      worker, status, deliverable, locked: String(locked), paused, houseFunded, termsMatch: bondBps === 500n && feeBps === 500n };
   }
 
   async function funded() {

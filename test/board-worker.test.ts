@@ -37,11 +37,11 @@ function setup(t: TestContext, reservedOnly = false) {
   const model = PRICED_MODELS[0]!;
   const state = {
     now: 1_800_000_000, paused: true, ready: true, verified: true, approved: 0n, calls: [] as string[],
-    held: false, hold: 300, ticketDelay: 0, withdraw: false,
+    held: false, hold: 300, ticketDelay: 0, withdraw: false, reorg: false,
     failed: "", gas: 10n, reverted: false, other: false, paid: false, kind: "pool",
   };
   const row = {
-    block: "101", job: 1, paramsHash, deadline: state.now + 200_000, worker: zeroAddress as Address,
+    block: "101", job: 1, paramsHash, created: state.now, deadline: state.now + 200_000, worker: zeroAddress as Address,
     status: 0, deliverable: zeroHash as Hash, locked: "0", paused: false, termsMatch: true, houseFunded: false,
   };
   const config = {
@@ -78,6 +78,7 @@ function setup(t: TestContext, reservedOnly = false) {
         case "approve":
           state.approved = 50_000n;
           if (state.withdraw) state.held = false;
+          if (state.reorg) row.created--;
           break;
         case "revoke": state.approved = 0n; break;
         case "accept":
@@ -121,6 +122,7 @@ function setup(t: TestContext, reservedOnly = false) {
   async function eligible() {
     await run(enroll);
     state.now += 86_400;
+    row.created = state.now;
   }
   async function prepare() {
     await eligible();
@@ -277,6 +279,25 @@ test("an unfunded wallet cannot consume the one report reservation", async (t) =
   assert.ok("reviewHash" in await run(draft));
 });
 
+test("reserved jobs must be posted after the enrollment wait, even when acceptance happens later", async (t) => {
+  const { state, run, eligible, row } = setup(t, true);
+  await eligible();
+  state.held = true;
+  row.deadline = state.now + 72 * 3600;
+  row.created = state.now - 1;
+  await assert.rejects(run(draft), /enrollment wait/);
+  row.created = state.now + 1;
+  await assert.rejects(run(draft), /enrollment wait/);
+  assert.deepEqual(state.calls, ["login"]);
+
+  row.created = state.now;
+  const report = await run(draft);
+  assert.ok("reviewHash" in report && typeof report.reviewHash === "string");
+  row.created--;
+  await assert.rejects(run({ action: "accept", job: 1, reviewHash: report.reviewHash }), /enrollment wait/);
+  assert.deepEqual(state.calls, ["login", "model"]);
+});
+
 test("a reserved job must still belong to this agent before model use and bond approval", async (t) => {
   const { state, run, eligible, row } = setup(t, true);
   await eligible();
@@ -298,6 +319,17 @@ test("a reserved job must still belong to this agent before model use and bond a
   await assert.rejects(run(accept), /reservation/);
   assert.ok(!state.calls.includes("approve"));
   assert.equal(state.approved, 0n);
+});
+
+test("a change in posting time during approval stops acceptance", async (t) => {
+  const { state, run, row, prepare } = setup(t, true);
+  state.held = true;
+  row.deadline = state.now + 4 * 86_400;
+  const report = await prepare();
+  state.reorg = true;
+  await assert.rejects(run({ action: "accept", ...report }), /Revoke the allowance/);
+  assert.equal(state.approved, 50_000n);
+  assert.ok(!state.calls.includes("accept"));
 });
 
 test("withdrawal during approval stops acceptance and leaves a revocable allowance", async (t) => {

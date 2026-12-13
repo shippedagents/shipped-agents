@@ -187,6 +187,9 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
     const fields = JSON.parse(info.params) as Record<string, string>;
     if (req.action === "inspect") return { row, untrusted: fields, eligibleAt, settings: s, model, reserve: Number(reserve) };
     requireBoard(eligibleAt && now() >= eligibleAt, "Wait a full day after verified enrollment for a dollar job.");
+    if (s.reservedOnly) {
+      requireBoard(row.created >= eligibleAt && row.created <= now(), "The reserved job must be posted after the enrollment wait.");
+    }
 
     if (req.action === "draft") {
       requireBoard(!journal.reservation && req.paramsHash === row.paramsHash, "Check the brief hash and the one-report reservation.");
@@ -231,7 +234,8 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
     const latest = await chain.job(req.job);
     requireBoard(!latest.paused && latest.termsMatch && latest.houseFunded === row.houseFunded && latest.paramsHash === row.paramsHash
       && latest.status === 0 && latest.worker === zeroAddress && latest.locked === "0" && latest.deliverable === zeroHash
-      && latest.deadline === row.deadline && await reservationCurrent() && ticket.deadline > BigInt(now() + 30),
+      && latest.created === row.created && latest.deadline === row.deadline
+      && await reservationCurrent() && ticket.deadline > BigInt(now() + 30),
       "Terms or reservation changed. Revoke the allowance.");
     await send({ operation: "accept", job: req.job, ticket });
     const result = await chain.job(req.job);
