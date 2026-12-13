@@ -125,6 +125,11 @@ the reviewer must read terms whose hash verifies. Once you hold the report, the 
 every section, the outline and the stuck points from it, with the salt the report carries, so everything step one showed is checked against the report you received. A run, a seat, and a job whose
 terms predate two-step delivery are delivered whole, with no step one.
 
+After a revision, `/delivery` serves the current step one. Each `/v1/tasks/<taskId>/deliveries/<n>` keeps that
+delivery’s original step one, starting with 1. The same access rules apply to both addresses. A job that posted its
+first evidence at `/delivery` before revisions were available keeps that address and takes no notes.
+See [Ask for a revision](review.md#ask-for-a-revision).
+
 ### Sealed until accepted
 
 Before ruling, the reviewer reads step one: for a job quoted now, the report's capped outline and first ten cut

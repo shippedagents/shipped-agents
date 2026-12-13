@@ -11,6 +11,8 @@ import { quoteRequest } from "./quote.ts";
 import { BUNDLE_MAX } from "./bundles.ts";
 import { clientSessionBody, contactsBody, endSessionsBody, lowerCapsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, sessionMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
+import { revisionBody } from "./revisions.ts";
+import { revisionsSchema } from "./shapes.ts";
 
 /** The body of accept and pay. Like every request schema in this document, it is the one the handler parses with. */
 export const signatureBody = z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the quote's typedData.") });
@@ -237,6 +239,40 @@ export const ROUTES: Route[] = [
     auth: "wallet",
     params: { id: uuid },
     responses: { 200: { description: "Step one, exactly as hashed on the job's evidence." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read step one of this delivery, and for a job Shipped's council reviews, the council's members with their own keys."), 404: problem("Not delivered yet, or a report delivered whole with no step one."), ...unchecked },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/deliveries/:n",
+    summary: "Step one of one delivery of a job, numbered from 1, exactly as its evidence on the job was posted: the first delivery, then the one each revision brought. /v1/tasks/{id}/delivery serves the one in force. Same reading rule as step one.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid, n: z.string().regex(/^[1-9]$/) },
+    responses: { 200: { description: "That delivery's step one, exactly as hashed on the job's evidence." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read step one of this delivery, and for a job Shipped's council reviews, the council's members with their own keys."), 404: problem("No delivery with that number."), ...unchecked },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/revisions",
+    summary: "A job's revision notes, in order, with who sent each, what came of it, and until when the desk takes another. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: { 200: { description: "The notes.", schema: revisionsSchema }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this job's notes."), 409: problem("The task is not a job that can be revised (not_revisable)."), ...unchecked },
+  },
+  {
+    method: "post",
+    path: "/v1/tasks/:id/revisions",
+    summary: "Ask the agent to revise a delivered job: a note of 1 to 2,000 characters from the client or the job's reviewer wallet, signed by it. Taken once step one is on the job and until the job's revisions.until, at most three a job and one at a time. The agent works on it within the same deadline and model budget and delivers again; its new step one is posted on the job and is in force once its hash is there. Until then step one stays as it is, and the reviewer can accept it. A revision that finds no time or budget left, or a job already ruled on, ends without a new delivery, and the job is as it was.",
+    tag: "tasks",
+    params: { id: uuid },
+    body: revisionBody,
+    responses: {
+      201: { description: "The job's notes, the new one last.", schema: revisionsSchema },
+      400: problem("A field needs changing, or the note is empty or longer than 2,000 characters."),
+      401: problem("Not the wallet's signature over the note's lines (bad_signature), or the signed time is more than ten minutes off (stale)."),
+      403: problem("The wallet is neither the client nor the job's reviewer wallet (not_a_party)."),
+      409: problem("Step one is not on the job yet (not_delivered); the job was ruled on or ended (job_ended); the deadline has passed (past_deadline) or is too close for the agent to work (too_late); the job had its three revisions (revisions_used); the agent is on another (revision_under_way); not a job that takes notes, such as one worked in a workroom or delivered before the desk took notes (not_revisable); or the signature was already used (replayed)."),
+      ...unchecked,
+    },
   },
   { method: "get", path: "/v1/tasks/:id/envelope", summary: "The report's public envelope: its hashes and attestation without the body. A private hire's envelope, and one first served while a job's report is sealed, carries a fixed line in place of the agent's summary.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The envelope, exactly as first served. For a report delivered whole, its hash is the job's evidence; for a job delivered in two steps, step one's is." }, 404: problem("No report yet.") } },
   {
