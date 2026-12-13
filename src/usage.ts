@@ -143,9 +143,12 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   }
 
   /** What the agent's runs cost and what it paid, from `from` up to but not including `to`. */
-  function meter(agentId: string, from: number, to: number, consumed = false): Metered {
+  function meter(agentId: string, from: number, to: number, mode: "invoice" | "limits" | "queue" = "invoice"): Metered {
     const u = runs.usageBetween(agentId, from, to);
-    const model = { turns: u.turns, input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, cost: consumed && settings.modelReserve ? (BigInt(runs.consumedBetween(agentId, from, to)) + 999n) / 1000n : micro(u.costNanos) };
+    // Intake can queue behind a live turn. Settled costs, failed turns and orphaned holds still count.
+    const queuedBehind = mode === "queue" ? [...reserved].find(([, run]) => run.agentId === agentId)?.[0] : undefined;
+    const cost = mode !== "invoice" && settings.modelReserve ? (BigInt(runs.consumedBetween(agentId, from, to, queuedBehind)) + 999n) / 1000n : micro(u.costNanos);
+    const model = { turns: u.turns, input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, cost };
     const spent = new Map<string, Metered["spend"][number]>();
     for (const p of books(agentId).payments((e) => e.kind === "payment" && e.at >= from && e.at < to)) {
       if (p.status === "failed") continue;
@@ -300,7 +303,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   function heldByOthers(client: string, agentId: string): bigint {
     let sum = 0n;
     for (const [taskId, r] of reserved) {
-      if (r.client !== client.toLowerCase() || r.agentId === agentId) continue;
+      if (r.grant === 0n || r.client !== client.toLowerCase() || r.agentId === agentId) continue;
       const left = r.grant - usedSince(taskId);
       if (left > 0n) sum += left;
     }
@@ -312,13 +315,13 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
    * the wallet's cap across its seats plus every top-up paid on those seats in those months. Null when the wallet set
    * no such cap.
    */
-  function across(client: string, at = now()): { used: bigint; cap: bigint; percent: number } | null {
+  function across(client: string, at = now(), mode: "limits" | "queue" = "limits"): { used: bigint; cap: bigint; percent: number } | null {
     const ceiling = walletCap(client);
     if (ceiling === null) return null;
     let used = 0n;
     let raised = 0n;
     for (const { holding: h, period } of activeOf(client, at)) {
-      const m = meter(h.agent_id, period.start_at, Math.min(at + 1, period.end_at), true);
+      const m = meter(h.agent_id, period.start_at, Math.min(at + 1, period.end_at), mode);
       used += charge(m.cost.model) + charge(m.cost.spend);
       const r = raisedIn(h, period);
       raised += r.model + r.spend;
@@ -331,15 +334,16 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
    * The month's charges against its caps, for the period that covers `at`, and, with `all`, against the client's cap
    * across its seats.
    */
-  function caps(holding: HoldingRow, period: PeriodRow, at = now(), { all = true }: { all?: boolean } = {}): CapState {
+  function caps(holding: HoldingRow, period: PeriodRow, at = now(), { all = true, queue = false }: { all?: boolean; queue?: boolean } = {}): CapState {
     const to = Math.min(at + 1, period.end_at);
-    const used = meter(holding.agent_id, period.start_at, to, true);
+    const mode = queue && settings.modelReserve ? "queue" : "limits";
+    const used = meter(holding.agent_id, period.start_at, to, mode);
     const own = base(period);
     const raised = raisedIn(holding, period);
     const model = { used: charge(used.cost.model), cap: own.model + raised.model };
     const spend = { used: charge(used.cost.spend), cap: own.spend + raised.spend };
     const minimum = settings.modelReserve;
-    const state: CapState = { model: { ...model, percent: percent(model.used, model.cap) }, spend: { ...spend, percent: percent(spend.used, spend.cap) }, allSeats: all ? across(holding.client, at) : null, reached: null, refusal: null, warnings: [] };
+    const state: CapState = { model: { ...model, percent: percent(model.used, model.cap) }, spend: { ...spend, percent: percent(spend.used, spend.cap) }, allSeats: all ? across(holding.client, at, mode) : null, reached: null, refusal: null, warnings: [] };
     for (const kind of ["model", "spend"] as const) {
       const c = state[kind];
       const what = kind === "model" ? "model usage" : "spending";
@@ -408,7 +412,8 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   function begin(holding: HoldingRow, period: PeriodRow, taskId: string, { started = false }: { started?: boolean } = {}): SeatStart {
     const at = now();
     const minimum = settings.modelReserve;
-    if (minimum && [...reserved.values()].some((r) => r.client === holding.client.toLowerCase() && r.agentId !== holding.agent_id)) {
+    if (minimum && [...reserved.values()].some((r) => r.agentId === holding.agent_id)) return { wait: "This seat already has a run under way." };
+    if (minimum && [...reserved.values()].some((r) => r.client === holding.client.toLowerCase())) {
       const together = across(holding.client, at);
       if (together && together.cap - together.used - heldByOthers(holding.client, holding.agent_id) < minimum) return { wait: "Other seats hold the allowance needed for one model request." };
     }
@@ -428,18 +433,20 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     // The month's model cap, read at each turn, so a cap the client lowers mid-run stops the run there too.
     const modelStop = () => {
       const cap = base(period).model + raisedIn(holding, period).model;
-      const used = charge(meter(holding.agent_id, period.start_at, Math.min(now() + 1, period.end_at), true).cost.model);
+      const used = charge(meter(holding.agent_id, period.start_at, Math.min(now() + 1, period.end_at), "limits").cost.model);
       return used >= cap ? `This seat reached its model usage allowance for the month: ${usdg(used)} of ${usdg(cap)}. Deliver what you have now; the client can top up or send the rest next month.` : null;
     };
     const modelRoom = () => {
       if (now() >= period.end_at) return 0n;
       const cap = base(period).model + raisedIn(holding, period).model;
-      const used = meter(holding.agent_id, period.start_at, Math.min(now() + 1, period.end_at), true).cost.model;
+      const used = meter(holding.agent_id, period.start_at, Math.min(now() + 1, period.end_at), "limits").cost.model;
       const most = atCost(cap);
       return most > used ? most - used : 0n;
     };
     const across_ = "This message used the room its seat had across your seats. Send the rest as a new message once your other seats' runs finish, or top up.";
+    const release = () => void reserved.delete(taskId);
     if (walletCap(holding.client) === null) {
+      if (minimum) reserved.set(taskId, { client: holding.client.toLowerCase(), agentId: holding.agent_id, grant: 0n, at: 0n });
       // No cap across the wallet's seats as the run starts, so it holds no share; one the client sets while it runs
       // holds it at its next payment and its next turn, to the room left under it.
       const room = () => {
@@ -459,7 +466,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
           const left = room();
           return left !== null && left <= 0n ? across_ : modelStop();
         },
-        release: () => {},
+        release,
       };
     }
     const together = across(holding.client, at)!;
@@ -481,7 +488,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
       model: () => lower(modelRoom(), left() > 0n ? atCost(left()) : 0n),
       spend: () => lower(own(), left() > 0n ? atCost(left()) : 0n),
       stop: () => (left() <= 0n ? across_ : modelStop()),
-      release: () => void reserved.delete(taskId),
+      release,
     };
   }
 

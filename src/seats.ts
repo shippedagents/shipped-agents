@@ -226,7 +226,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
   /** Refuses new work at a usage cap, with what to do about it; otherwise returns the warnings to pass on. */
   function admit(h: HoldingRow, period: PeriodRow): string[] {
-    const caps = usage.caps(h, period);
+    const caps = usage.caps(h, period, undefined, { queue: true });
     if (caps.reached) throw new DeskError(409, "usage_cap", `${caps.refusal ?? "This seat reached its allowance for the month."} Top up with POST ${config.publicUrl}/v1/seats/${h.agent_id}/topups.`);
     return caps.warnings;
   }
@@ -298,7 +298,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
         let taskId: string | null = null;
         if (!period) outcome = "paused";
         else if (previous?.state === "working") outcome = "busy";
-        else if (usage.caps(h, period, at).reached) outcome = "cap";
+        else if (usage.caps(h, period, at, { queue: true }).reached) outcome = "cap";
         else taskId = enqueue(h, period, `sched:${s.id}:${due}`, `Scheduled instruction, due ${dateOf(due)} UTC:\n\n${s.text}`).taskId;
         store.tx(() => {
           record(outcome, taskId);

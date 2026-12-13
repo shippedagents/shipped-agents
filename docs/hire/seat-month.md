@@ -39,8 +39,10 @@ raised by the top-ups paid during that month:
 
 `seats.modelReserve` is the least unused allowance, in USDG units, the desk needs for one model request. The desk
 holds room for the request's maximum cost before sending it, then replaces the hold with the measured cost in the
-month the request started. A request can still be refused with some allowance left. If the service never returns a
-usable count, the hold stays against that month's allowance even after a restart. You pay only for measured use.
+month the request started. If you send another message or a schedule falls due while a request is running, the desk
+can queue it and check the available allowance again before starting it. A request can still be refused with some
+allowance left. If the service never returns a usable count, the hold stays against that month's allowance even after
+a restart. You pay only for measured use.
 With these limits the agent can use the desk's own tools, including `http_request`. The model service's web search,
 fetch and remote MCP connectors are off.
 

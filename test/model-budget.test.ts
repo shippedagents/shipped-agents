@@ -108,3 +108,45 @@ test("a response after renewal settles only against the month that held its requ
   assert.equal(reopened.usageBetween(seat.id, 2_000, 3_000).costNanos, 0);
   grant.release();
 });
+
+test("intake can queue behind a live turn without sharing its room, even without a wallet cap", (t) => {
+  for (const allSeats of [undefined, "8000000"]) {
+    const d = setup(t, allSeats);
+    const seat = d.seats[0]!;
+    const grant = seat.begin() as SeatGrant;
+    const settle = d.runs.reserve(seat.task, seat.id, bound, 1_000);
+    const queued = "later-" + seat.id;
+    assert.equal(d.usage.caps(seat.holding, seat.period).reached, "model");
+    assert.equal(d.usage.caps(seat.holding, seat.period, 1_000, { queue: true }).reached, null);
+    assert.ok("wait" in d.usage.begin(seat.holding, seat.period, queued));
+    assert.equal(grant.model!(), 2_836_160n);
+    if (allSeats) {
+      const other = d.seats[1]!;
+      assert.equal(d.usage.caps(other.holding, other.period).reached, "allSeats");
+      assert.equal(d.usage.caps(other.holding, other.period, 1_000, { queue: true }).reached, null);
+      assert.ok("wait" in other.begin());
+    }
+    settle(1, cost(100_000_000));
+    grant.release();
+    const next = d.usage.begin(seat.holding, seat.period, queued) as SeatGrant;
+    assert.equal(next.model!(), 7_900_000n);
+    next.release();
+  }
+});
+
+test("a lost response, an estimate or a settled turn that exhausts room still blocks queued work", (t) => {
+  for (const outcome of ["lost", "estimated", "measured"]) {
+    const d = setup(t, "8000000");
+    const seat = d.seats[0]!;
+    const grant = seat.begin() as SeatGrant;
+    const settle = d.runs.reserve(seat.task, seat.id, bound, 1_000);
+    if (outcome !== "lost") settle(1, { ...cost(3_000_000_000), estimated: outcome === "estimated" ? true : undefined });
+    grant.release();
+    assert.equal(d.usage.caps(seat.holding, seat.period, 1_000, { queue: true }).reached, "model");
+    const other = d.seats[1]!;
+    assert.equal(d.usage.caps(other.holding, other.period, 1_000, { queue: true }).reached, "allSeats");
+    assert.ok("refused" in other.begin());
+    assert.ok("refused" in d.usage.begin(seat.holding, seat.period, "later"));
+    assert.equal(d.usage.meter(seat.id, 900, 2_000).cost.model, outcome === "measured" ? 3_000_000n : 0n);
+  }
+});

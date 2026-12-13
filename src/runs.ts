@@ -336,7 +336,11 @@ export function openUsage(db: DatabaseSync) {
     },
     consumedFor: (taskId: string) => consumed(total("task_id = ?", taskId)) + reserved("task_id = ?", taskId) + (db.prepare("select coalesce(sum(cost_nanos), 0) as cost from check_usage where task_id = ?").get(taskId) as { cost: number }).cost,
     /** Cap consumption includes failed-use estimates and unfinished requests; invoice usage remains measured only. */
-    consumedBetween: (agentId: string, from: number, to: number) => consumed(total("agent_id = ? and at >= ? and at < ?", agentId, from, to)) + reserved("agent_id = ? and at >= ? and at < ?", agentId, from, to),
+    consumedBetween(agentId: string, from: number, to: number, queuedBehind?: string) {
+      const window = "agent_id = ? and at >= ? and at < ?";
+      const held = queuedBehind ? reserved(window + " and task_id <> ?", agentId, from, to, queuedBehind) : reserved(window, agentId, from, to);
+      return consumed(total(window, agentId, from, to)) + held;
+    },
     record,
     usageFor: (taskId: string) => total("task_id = ?", taskId),
     /**
