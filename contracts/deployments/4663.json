@@ -1,0 +1,12 @@
+{
+  "chainId": 4663,
+  "address": "0x496c356d9a266cd0b9234dd18350e04a7b64bfad",
+  "identityRegistry": "0x8004A169FB4a3325136EB29fA0ceB6D2e539a432",
+  "deployer": "0x816C84ad97881b24eA7865a45FeB25c332bFb91a",
+  "tx": "0x3623d48619ea129e43073688bbaaecf817894f62b0146c54f0ac77d36cd9d253",
+  "block": "134773061",
+  "codeHash": "0x518d1124248fe4168d410381463a0dd3584276fc09e1cb2093a62ab7a25c26f2",
+  "compiler": "0.8.28+commit.7893614a",
+  "evmVersion": "prague",
+  "local": false
+}
