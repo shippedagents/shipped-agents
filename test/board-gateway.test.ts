@@ -166,3 +166,55 @@ test("preserves reservations across both lists and refuses ambiguous holds", asy
   await assert.rejects(setup({ ...page, jobs: [job] }).gateway.job(7), /job/);
   await assert.rejects(setup({ ...page, usdgJobs: [{ ...held, reservedFor: {} }] }).gateway.job(7), /reservation/);
 });
+
+const publicAgent = { name, label: "AGENT" };
+const bureau = {
+  ok: true, found: true, id: 12, generated: time, ownerHash: keccak256(wallet), hasAgentWallet: true,
+  tokyo: { declared: true, agent: publicAgent },
+};
+
+test("an abbreviated sign-in needs a fresh public declaration binding the registry owner and name", async () => {
+  for (const fields of [{}, { identity: { ok: true, id: "12" } }, { identity: { verified: true } }]) {
+    const reply = { ...login, expires: new Date((time + 3600) * 1000).toISOString(), agent: { ok: true, name, ...fields } };
+    const { gateway, calls } = setup(challenge, reply, bureau, ticket);
+    const session = await gateway.login(credentials);
+    assert.deepEqual(await session.ticket(7), { deadline: BigInt(time + 1800), signature });
+    assert.equal(calls[2]?.url, options.origin + "/api/site/bureau?id=12");
+    assert.equal(calls[2]?.method, "GET");
+    assert.equal(calls[2]?.headers.get("authorization"), null);
+    assert.equal(calls[3]?.headers.get("authorization"), "Bearer " + token);
+  }
+});
+
+test("a public declaration never overrides contrary sign-in details", async () => {
+  for (const conflict of [{ id: 13 }, { agentId: 13 }, { address: board }, { ownerHash: keccak256(board) },
+    { verified: false }, { chainId: 1 }, { agentWallet: board }, { error: token }]) {
+    const { gateway, calls } = setup(challenge, { ...login, ...conflict }, bureau);
+    await assert.rejects(gateway.login(credentials), /verify the signed wallet/);
+    assert.equal(calls.length, 2);
+  }
+  for (const identity of [null, false, { chainId: 1 }, { verified: false }, { id: 13 }, { agentId: "13" }, { erc8004: 14 },
+    { ok: false }, { wallet: board }, { name: "Other" }, { error: token }]) {
+    const { gateway, calls } = setup(challenge, { ...login, agent: { ...agent, identity } }, bureau);
+    await assert.rejects(gateway.login(credentials), /verify the sign-in identity/);
+    assert.equal(calls.length, 2);
+  }
+});
+
+test("missing, stale and mismatched public declarations cannot issue a session", async () => {
+  for (const change of [{ ok: false }, { verified: false }, { error: token }, { found: false }, { id: 13 }, { generated: time - 121 }, { generated: time + 121 },
+    { generated: null }, { ownerHash: keccak256(stringToBytes(wallet)) }, { hasAgentWallet: false }, { tokyo: null },
+    { tokyo: { declared: false, agent: publicAgent } }, ...[{ label: "CITIZEN" }, { name: "Other" }, { address: board }]
+      .map(fields => ({ tokyo: { declared: true, agent: { ...publicAgent, ...fields } } }))]) {
+    const { gateway } = setup(challenge, { ...login, agent: { ok: true, name } }, { ...bureau, ...change });
+    await assert.rejects(gateway.login(credentials), /verify the public board declaration/);
+  }
+  for (const expires of [999999999999, 1000000000000, time + 8 * 86400, "2030-02-31T12:00:00Z", "2030-03-01 11:00", "2020-03-01T10:00:00.000Z"]) {
+    await assert.rejects(setup(challenge, { ...login, expires }).gateway.login(credentials), /session expiry/);
+  }
+});
+
+test("board sessions support a seven-day expiry in epoch milliseconds", async () => {
+  const { gateway } = setup(challenge, { ...login, expires: (time + 7 * 86400) * 1000 });
+  assert.equal(JSON.stringify(await gateway.login(credentials)), "{}");
+});
