@@ -364,7 +364,7 @@ test("a job whose step one shows the outline is told to give headings that name 
   worker.start({ every: 20 });
   await until(() => prompts.size === 2);
   await worker.stop();
-  assert.match(STEP_ONE_NOTE, /its top-level headings, the first 12 of them, .* Deeper headings are not shown\. It also reads your stuck list: the first 10 points, each cut to 25 words, with addresses left out\. So give each top-level section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most 8 words; a longer heading is cut\. A stuck point states what blocked you, never what you found\./);
+  assert.match(STEP_ONE_NOTE, /headings at the first heading level used, the first 12 of them, .* Other heading levels are counted into their section and not shown\. It also reads your stuck list: the first 10 points, each cut to 25 words, with addresses left out\. So give each top-level section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most 8 words; a longer heading is cut\. A stuck point states what blocked you, never what you found\./);
   assert.ok(prompts.get("1 job quoted under v2")!.includes(STEP_ONE_NOTE), "told before the brief");
   assert.ok(!prompts.get("2 job quoted before v2")!.includes(STEP_ONE_NOTE), "a job quoted before v2 is told what it was told then");
 });
