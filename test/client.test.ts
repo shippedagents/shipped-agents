@@ -294,6 +294,33 @@ test("each catalog skill in a quote must be at the version the public catalog li
   assert.equal((await client.hireJob(jobOf(signer.address, { skills: ["tide-prices"] }))).task.state, "awaiting_funds", "and the catalog as quoted is signed for");
 });
 
+test("a seat bundle needs a pin for every requested catalog skill on every seat before confirmation", async () => {
+  for (const [what, skills, missing, valid] of [
+    ["neither seat pins the skill", ["tide-prices"], [1, 2], false],
+    ["only the first seat pins the skill", ["tide-prices"], [2], false],
+    ["both seats pin the skill", ["tide-prices"], [], true],
+    ["older terms without a catalog and no skills requested", [], [1, 2], true],
+  ] as const) {
+    const { desk, client, signer } = setup({ confirm: () => false });
+    const request = { ...seatOf(signer.address), skills: [...skills] };
+    desk.tamper.view = (v, q) => {
+      const agentId = String(desk.quotes.size);
+      const terms = { ...v.terms, agentId };
+      if (missing.some((i) => i === desk.quotes.size)) delete terms.catalog;
+      q.document = canonical(terms);
+      const termsHash = keccak256(stringToBytes(q.document));
+      q.termsHash = termsHash;
+      return { ...v, terms, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, agentId, termsHash } } };
+    };
+    const quotes = [await client.quote(request), await client.quote(request)];
+    const total = quotes.reduce((sum, q) => sum + BigInt(q.terms.price.amount), 0n).toString();
+    desk.tamper.intercept = (r) => r.url.endsWith("/v1/bundles") ? Response.json({ bundleId: "team", total, quotes }) : null;
+    const error = await client.takeSeats(request, 2).then(() => null, (e: unknown) => e);
+    assert.ok(valid ? error instanceof Declined : error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
+    assert.equal(signer.signed.length, 0, what);
+  }
+});
+
 /** Serves every quote in v1 terms, title and brief in the open, as a desk from before v2 did. Returns the quote it served last. */
 function servesV1(desk: ReturnType<typeof fakeDesk>) {
   const last: { quote?: import("../src/quote.ts").Quote } = {};

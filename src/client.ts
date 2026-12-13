@@ -682,6 +682,7 @@ export function createClient(options: ClientOptions = {}) {
       f = one.f;
       // Every seat must pin the files the buyer read, even if a listing changed during checkout.
       const pins = view.terms.catalog ?? [];
+      if (pins.length !== (request.skills?.length ?? 0)) throw new CheckFailed("request", "Each seat must name a version and hash for every requested catalog skill. Nothing was signed.");
       if (pins.length !== expectedSkills.length || expectedSkills.some((skill, i) => {
         const pin = pins[i];
         return !pin || pin.id !== skill.id || pin.version !== skill.version || pin.hash.toLowerCase() !== skill.hash.toLowerCase();
