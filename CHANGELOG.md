@@ -8,6 +8,13 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A featured report: `GET /v1/featured` serves the one report an operator names with `ops feature <taskId>`, for
+  Shipped Agents' home page to show as an example: what was asked, what came back, what it cost, the report's page and
+  the command that checks it. Only a public job its reviewer accepted, or a public commissioned run, with its report
+  released, can be named. The desk makes every check `npm run cli -- report` makes, through its own API, and serves the
+  report only while each one passes and none is left unchecked; otherwise it answers `404` and nothing stands in its
+  place. `ops featured` says whether it is shown and why not, and `ops unfeature` takes it down.
+
 - A report is checked against the release that made it, not the desk's current one. `runtime` matches the quote with
   the agent's current runtime or, after a release, with an earlier runtime the desk serves at
   `/agents/<agentId>/runtimes.json` and the transaction that recorded it confirms on the Engagement Registry. The new
