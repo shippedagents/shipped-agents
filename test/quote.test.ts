@@ -141,6 +141,10 @@ test("a seat's caps go into its private part: the desk's unless the client asks 
   }
   for (const caps of [{ model: "1.1234567" }, { model: "-1" }, { total: "5" }, { model: 5 }]) assert.equal(quoteRequest.safeParse({ product: "seat", client, brief: "Answer our partner inbox and keep notes on every thread.", caps }).success, false, JSON.stringify(caps));
 
+  const bounded = { ...desk, modelReserve: 5_081_920n };
+  assert.throws(() => seatCaps({ model: "5" }, bounded), /at least 5.08192 USDG/);
+  assert.throws(() => seatCaps({ allSeats: "5.081919" }, bounded), /at least 5.08192 USDG/);
+  assert.equal(seatCaps({ model: "5.08192", spend: "0.01" }, bounded).spend, "10000");
   const carried = { model: "10000000", spend: "60000000", allSeats: "90000000" };
   assert.deepEqual(seatCaps(undefined, desk, carried), { model: "10000000", spend: desk.spendCap.toString(), allSeats: null }, "a carried cap above the desk's now is lowered to it, and the wallet's cap across seats is not carried");
   assert.deepEqual(seatCaps({ spend: "2", allSeats: "80" }, desk, carried), { model: "10000000", spend: "2000000", allSeats: "80000000" }, "a renewal changes only the caps it names");

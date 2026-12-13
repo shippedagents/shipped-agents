@@ -81,6 +81,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   const recorded = new Map<string, Hash>();
   /** Agents whose attestation has failed on every pass since `since`, with the last error. */
   const failing = new Map<string, { since: number; error: string }>();
+  const seatRoom = () => config.maxSeats === null ? Infinity : Math.max(0, config.maxSeats - store.agents.list().filter((r) => r.kind === "seat" && r.status !== "retired").length);
 
   function load(row: AgentRow): Agent {
     const hit = cache.get(row.agent_id);
@@ -251,10 +252,13 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     /** Agents whose attestation keeps failing: since when, and the last error. */
     failing: () => [...failing].map(([agentId, { since, error }]) => ({ agentId, since, error })),
     /** Wallets waiting for gas from the treasury, as { wallet, kind }. */
-    waiting: () => store.pending.list().map((p) => ({ wallet: p.wallet as Address, kind: p.kind })),
+    waiting: () => {
+      let seats = seatRoom();
+      return store.pending.list().filter((p) => p.kind !== "seat" || seats-- > 0).map((p) => ({ wallet: p.wallet as Address, kind: p.kind }));
+    },
     /**
-     * Keeps one pool agent and `idleSeats` free seat agents. A wallet without gas waits; it is reported by `waiting`
-     * and picked up on a later call once the treasury has funded it.
+     * Keeps one pool agent and up to `idleSeats` free seat agents, within the total seat ceiling. A wallet without gas
+     * waits; it is reported by `waiting` and picked up on a later call once the treasury has funded it.
      */
     async keep(): Promise<void> {
       for (const row of store.agents.list()) {
@@ -272,7 +276,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
       }
       const wanted: AgentKind[] = [];
       if (!store.agents.list().some((r) => r.kind === "pool" && r.status !== "retired")) wanted.push("pool");
-      for (let i = store.agents.idle("seat").length; i < config.idleSeats; i++) wanted.push("seat");
+      const seats = Math.min(config.idleSeats - store.agents.idle("seat").length, seatRoom());
+      for (let i = 0; i < seats; i++) wanted.push("seat");
       const seen = new Set<string>();
       for (const kind of wanted) {
         const pending = store.pending.list().find((p) => p.kind === kind && !seen.has(p.key_name)) ?? pendingWallet(kind);

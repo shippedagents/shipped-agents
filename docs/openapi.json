@@ -534,6 +534,11 @@
                           "type": "string",
                           "pattern": "^\\d+$",
                           "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        },
+                        "modelReserve": {
+                          "description": "The least allowance left under a seat's model cap and any cap across seats to start one model request, including the handling fee. Only metered use is billed.",
+                          "type": "string",
+                          "pattern": "^\\d+$"
                         }
                       },
                       "required": [

@@ -257,7 +257,7 @@ export const configSchema = z.strictObject({
   buy: z.boolean().describe("Whether this desk's agents can buy prepaid cards while they work: a card seller is set."),
   workroom: z.boolean().optional().describe("Whether this desk offers workrooms: a job or run with workroom: true, the client's files and a job's acceptance checks. A desk without them refuses such a quote."),
   workroomArchiveMax: z.number().int().optional().describe("On a desk that offers workrooms, the most one delivery's files may be, in bytes. A job's acceptance checks run after its work and before its deadline: the sum of their timeouts, a minute to open their workroom and a second a MiB of the client's files and of this, which moves the job's fund-by time that much earlier."),
-  seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units }),
+  seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units, modelReserve: units.optional().describe("The least allowance left under a seat's model cap and any cap across seats to start one model request, including the handling fee. Only metered use is billed.") }),
   till: text.describe("The wallet x402 payments are made to. A run's payment moves to the desk when the report is delivered. A seat's fee for the month moves to the desk in steps as the month passes. If the run fails or the seat does not open, the payment goes back to the wallet that paid; if a seat ends early, the unused part of its fee does."),
 });
 

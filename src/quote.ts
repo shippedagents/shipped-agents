@@ -218,7 +218,7 @@ export interface SeatCaps {
  * desk's. A cap above the desk's is refused when asked for, and lowered to the desk's when carried over. The cap
  * across seats is the wallet's: a quote carries one only when asked, and the one the wallet set last holds otherwise.
  */
-export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; spendCap: bigint }, carried: SeatCaps | null = null): SeatCaps {
+export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; spendCap: bigint; modelReserve?: bigint }, carried: SeatCaps | null = null): SeatCaps {
   const ceiling = { model: desk.modelCap, spend: desk.spendCap };
   const of = (kind: "model" | "spend" | "allSeats") => (asked?.[kind] === undefined ? null : usdgToUnits(asked[kind]!, `caps.${kind}`));
   const cap = (kind: "model" | "spend") => {
@@ -231,7 +231,10 @@ export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; 
   };
   const all = of("allSeats");
   if (all === 0n) throw new QuoteError("bad_caps", "A cap across your seats is more than 0 USDG.");
-  return { model: cap("model"), spend: cap("spend"), allSeats: all !== null ? all.toString() : null };
+  const model = cap("model");
+  const minimum = desk.modelReserve;
+  if (minimum && (BigInt(model) < minimum || (all !== null && all < minimum))) throw new QuoteError("bad_caps", `A model request needs at least ${usdg(minimum)} left under both the model cap and any cap across seats. Choose caps that cover one request.`);
+  return { model, spend: cap("spend"), allSeats: all !== null ? all.toString() : null };
 }
 
 /** A file the client brings to a workroom: its name in /in, its size in bytes and its sha256. */

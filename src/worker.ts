@@ -371,15 +371,15 @@ export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unm
  * told when that is not the seat's own allowance, why it must wrap up once its room is used, and what to give back when
  * it ends. `started` is whether its run has begun (`runBegun`).
  */
-export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
+export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; model?: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
 export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
 export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
   const now = clock;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
-  const memory = openMemory(store.db, enclave.sealer, { summarize: driver.summarize, settings: memorySettings(config.env) });
   const model = modelSettings(config.env);
+  const memory = openMemory(store.db, enclave.sealer, { summarize: config.taskCostNanos === null ? driver.summarize : undefined, settings: memorySettings(config.env) });
   const baseOf = (task: TaskRow) => (task.parent ? store.tasks.get(task.parent)! : task);
   const termsOf = (task: TaskRow): Terms => termsOfRow(store.quotes.get(baseOf(task).quote_id)!);
   const holdingOf = (task: TaskRow): Holding => ({ agentId: task.agent_id, client: task.client });
@@ -789,7 +789,23 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // to deliver come that much earlier.
     const checked = reportChecked(task, terms);
     const reserve = checked ? checksReserve(reportChecks) : 0;
-    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline, ...(checked ? { finalAt: deliverBy(cutoff, reportChecks) } : {}) };
+    const remaining = () => {
+      const taskRoom = Math.max(0, config.taskCostNanos! - usage.consumedFor(task.id));
+      if (terms.product !== "seat") return taskRoom;
+      const gate = gates.get(task.id);
+      const seatRoom = gate && "model" in gate && gate.model ? Number(gate.model() * 1000n) : 0;
+      return Math.min(taskRoom, seatRoom);
+    };
+    const budget = config.taskCostNanos === null ? undefined : {
+      remaining,
+      reserve(cost: number) {
+        const at = now();
+        if (remaining() < cost) return null;
+        const settle = usage.reserve(task.id, task.agent_id, cost, at);
+        return (turn: number, used: TurnUsage) => store.tx(() => settle(turn, used));
+      },
+    };
+    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline, ...(budget ? { budget } : {}), ...(checked ? { finalAt: deliverBy(cutoff, reportChecks) } : {}) };
   }
 
   async function work(task: TaskRow, agent: Agent) {
@@ -829,6 +845,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const reportChecked = (task: TaskRow, terms: Terms) => terms.product === "run" && checkReports && !roomyOf(task, terms);
   // A report read before it is taken keeps back the time of two readings; the count can be set for tests.
   const reportChecks = { readings: reportReadings ?? (settings.reading.on ? MAX_READINGS : 0), rewrite: true, edit: settings.edit.on };
+  if (config.taskCostNanos !== null && (settings.reading.on || settings.edit.on)) throw new Error("SA_TASK_MODEL_CAP requires SA_REPORT_READING and SA_REPORT_EDIT to be 0: those model calls do not yet reserve their cost.");
   if (settings.reading.on && !reader) throw new Error("SA_REPORT_READING is 1, and the desk has no model to read reports with.");
   // The longest run has to leave the least work and the checks' reserve, so no checked run is told to wrap up at once.
   if (checkReports && settings.maxSeconds < shortestRun(reportChecks)) throw new Error(`SA_TASK_MAX_SECONDS is ${settings.maxSeconds}, and with report checks on a commissioned run needs at least ${shortestRun(reportChecks)}: ${MIN_RUN} seconds to work and ${checksReserve(reportChecks)} to check its report before it is taken.`);
@@ -1292,7 +1309,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, round ? { ...next, revision: round.n } : next) },
       limits: gate && "stop" in gate ? { ...limits, stop: gate.stop } : limits,
       signal: AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : [])]),
-      onTurn: (turn, _message, used) => usage.record(task.id, agent.row.agent_id, turn, used),
+      onTurn: limits.budget ? undefined : (turn, _message, used) => usage.record(task.id, agent.row.agent_id, turn, used, now()),
       log: (line, level) => log(`task ${task.id}: ${line}`, level),
       onState: (next) => {
         state = next;
@@ -1307,6 +1324,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const reasons: Record<string, string> = {
       deadline: "The run reached its cutoff before a delivery.",
       budget: "The run used its model budget and did not deliver when asked to.",
+      allowance: "The next model request could not fit safely within the remaining allowance. Some allowance may remain; no further model request was made.",
       end_turn: "The model stopped without delivering.",
       delivered: "The run ended without a delivery.",
       unmetered: unmeasured(task, "unmetered"),

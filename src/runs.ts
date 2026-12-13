@@ -1,8 +1,9 @@
 import type { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { keccak256, stringToBytes, type Hash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import type { BetaMessageParam, BetaToolUnion } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import type { TurnUsage } from "./prices.ts";
+import { SEARCH_NANOS, type TurnUsage } from "./prices.ts";
 import type { Sealer } from "./seal.ts";
 import type { TaskRow } from "./store.ts";
 import type { Connector } from "./skills/connectors.ts";
@@ -21,6 +22,11 @@ create table if not exists run_usage (
   primary key (task_id, turn)
 );
 create index if not exists run_usage_agent on run_usage(agent_id, at);
+create table if not exists model_reservations (
+  id text primary key, task_id text not null, agent_id text not null, at integer not null, cost_nanos integer not null
+);
+create index if not exists model_reservations_task on model_reservations(task_id);
+create index if not exists model_reservations_agent on model_reservations(agent_id, at);
 create table if not exists interim_evidence (
   task_id text not null, n integer not null, call text not null, document text not null, hash text not null,
   uri text not null, tx text, at integer not null, primary key (task_id, n)
@@ -311,10 +317,27 @@ export function openUsage(db: DatabaseSync) {
     const r = db.prepare(`select count(*) as turns, coalesce(sum(input), 0) as input, coalesce(sum(output), 0) as output, coalesce(sum(cache_read), 0) as cache_read, coalesce(sum(cache_write_5m + cache_write_1h), 0) as cache_write, coalesce(sum(web_searches), 0) as web_searches, coalesce(sum(web_fetches), 0) as web_fetches, coalesce(sum(cost_nanos), 0) as cost from run_usage where ${where}`).get(...args) as Record<string, number>;
     return { turns: r.turns!, input: r.input!, output: r.output!, cacheRead: r.cache_read!, cacheWrite: r.cache_write!, webSearches: r.web_searches!, webFetches: r.web_fetches!, costUsd: dollars(r.cost!), costNanos: r.cost! };
   };
+  function record(taskId: string, agentId: string, turn: number, usage: TurnUsage, at = now()) {
+    return db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos, estimated) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos, usage.estimated ? 1 : 0).changes;
+  }
+  const reserved = (where: string, ...args: (string | number)[]) => (db.prepare(`select coalesce(sum(cost_nanos), 0) as cost from model_reservations where ${where}`).get(...args) as { cost: number }).cost;
+  const consumed = (u: UsageTotal) => u.costNanos + u.webSearches * SEARCH_NANOS;
   return {
-    record(taskId: string, agentId: string, turn: number, usage: TurnUsage, at = now()) {
-      db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos, estimated) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos, usage.estimated ? 1 : 0);
+    /** A request that never returns keeps its allowance, including after a restart; it is never a customer charge. */
+    reserve(taskId: string, agentId: string, costNanos: number, at = now()) {
+      if (!Number.isSafeInteger(costNanos) || costNanos <= 0) throw new Error("A model reservation is a positive whole number of nanodollars.");
+      const id = randomUUID();
+      db.prepare("insert into model_reservations (id, task_id, agent_id, at, cost_nanos) values (?, ?, ?, ?, ?)").run(id, taskId, agentId, at, costNanos);
+      // Settle in the month that granted the request, even if the response crosses a renewal.
+      return (turn: number, used: TurnUsage) => {
+        if (!record(taskId, agentId, turn, used, at)) throw new Error("The reserved turn was already metered.");
+        if (!db.prepare("delete from model_reservations where id = ?").run(id).changes) throw new Error("The model reservation was already settled.");
+      };
     },
+    consumedFor: (taskId: string) => consumed(total("task_id = ?", taskId)) + reserved("task_id = ?", taskId) + (db.prepare("select coalesce(sum(cost_nanos), 0) as cost from check_usage where task_id = ?").get(taskId) as { cost: number }).cost,
+    /** Cap consumption includes failed-use estimates and unfinished requests; invoice usage remains measured only. */
+    consumedBetween: (agentId: string, from: number, to: number) => consumed(total("agent_id = ? and at >= ? and at < ?", agentId, from, to)) + reserved("agent_id = ? and at >= ? and at < ?", agentId, from, to),
+    record,
     usageFor: (taskId: string) => total("task_id = ?", taskId),
     /**
      * What a reading of a report used, beside the run's own turns: the operator's costs count it, the run's token

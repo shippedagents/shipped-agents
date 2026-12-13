@@ -6,7 +6,7 @@ import type { Config } from "./config.ts";
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
 import type { Note } from "./log.ts";
-import { contextOf, past, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
+import { boundedUsage, boundedUsageOf, contextOf, MIN_OUTPUT, past, priceOf, STANDARD_REQUEST, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
 import type { ToolSpec } from "./tools.ts";
 import type { Transcript } from "./transcript.ts";
@@ -26,6 +26,14 @@ export interface RunLimits {
   deadline: number | null;
   /** Asked after every turn: a reason the run must deliver now, such as a seat's allowance used up, or null. */
   stop?: () => string | null;
+  budget?: ModelBudget;
+}
+
+export interface ModelBudget {
+  /** Nanodollars left after measured use and all outstanding requests. */
+  remaining: () => number;
+  /** Holds one request before it starts; only a recorded response releases it. */
+  reserve: (costNanos: number) => ((turn: number, used: TurnUsage) => void) | null;
 }
 
 export interface Checkpoint {
@@ -79,7 +87,7 @@ export interface Run {
  */
 export interface Outcome {
   text: string;
-  stop: "delivered" | "end_turn" | "budget" | "deadline" | "aborted" | "refusal" | "unmetered" | "unreadable";
+  stop: "delivered" | "end_turn" | "budget" | "allowance" | "deadline" | "aborted" | "refusal" | "unmetered" | "unreadable";
   refusal: string | null;
 }
 
@@ -91,7 +99,7 @@ export interface Driver {
 
 /** The part of the SDK the loop uses, so tests and the scripted driver can stand in for the API. */
 export interface MessagesApi {
-  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal }) => { finalMessage: () => Promise<BetaMessage> };
+  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal; maxRetries?: number }) => { finalMessage: () => Promise<BetaMessage> };
 }
 
 export interface ModelSettings {
@@ -170,6 +178,7 @@ const ENDINGS: Record<Outcome["stop"], string> = {
   delivered: "The agent delivered the result.",
   end_turn: "The model stopped without delivering, after it was asked to deliver.",
   budget: "The task used its model budget, and the model did not deliver when asked.",
+  allowance: "The next model request could not fit safely within the remaining allowance. Some allowance may remain; no further model request was made.",
   deadline: "The run reached its cutoff before a delivery.",
   aborted: "The runtime stopped. The run resumes from its checkpoint.",
   refusal: "The model declined to continue.",
@@ -217,9 +226,11 @@ export const toolsFor = (specs: ToolSpec[], research: boolean): BetaToolUnion[] 
  */
 function freeze(run: Run, meter: boolean): FrozenRequest {
   const resolve = run.mcp?.resolve ?? (() => null);
-  const mcp = (run.mcp?.connectors ?? []).filter((c) => c.ready && (c.secret === null || resolve(c.skill, c.secret) !== null));
-  const tools = toolsFor(run.tools, run.research);
-  return meter ? { system: `${run.system}\n\n${METER_NOTE}`, tools, mcp: mcp.map((c) => ({ ...c })), meter } : { system: run.system, tools, mcp: mcp.map((c) => ({ ...c })) };
+  const bounded = run.limits?.budget !== undefined;
+  const mcp = bounded ? [] : (run.mcp?.connectors ?? []).filter((c) => c.ready && (c.secret === null || resolve(c.skill, c.secret) !== null));
+  const tools = toolsFor(run.tools, run.research && !bounded);
+  const system = `${run.system}${bounded ? "\n\nThis task uses the desk's local tools only. Server web search, server fetch and remote MCP are unavailable under its allowance. Use http_request for web addresses and report any work you cannot complete with the available tools." : ""}`;
+  return meter ? { system: `${system}\n\n${METER_NOTE}`, tools, mcp: mcp.map((c) => ({ ...c })), meter } : { system, tools, mcp: mcp.map((c) => ({ ...c })) };
 }
 
 const fresh = (run: Run, now: number, meter: boolean): RunState => ({ version: 1, messages: [{ role: "user", content: run.prompt }], started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: now, request: freeze(run, meter), dropped: [] });
@@ -282,6 +293,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     const reply = (output: unknown, isError: boolean, tool: string) => ({ content: bounded(scrub(JSON.stringify(output), tool) as string), isError });
     const specs = new Map(run.tools.map((spec) => [spec.name, spec]));
     const limits = run.limits;
+    const budget = limits?.budget;
     const state = run.checkpoint?.load() ?? fresh(run, now(), settings.meter === true);
     // A saved count that is not a whole number, such as the null JSON keeps for a NaN, stops the run before the model is
     // asked again: counting on from 0 would let it run past its limits. Counts an older checkpoint lacks start at 0.
@@ -295,6 +307,10 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     state.request ??= freeze(run, settings.meter === true);
     state.dropped ??= [];
     const frozen = state.request;
+    if (budget && (frozen.mcp.length > 0 || frozen.tools.some((tool) => "type" in tool && tool.type !== "custom"))) {
+      run.log?.("the saved request uses server tools and cannot resume under a bounded model allowance", "error");
+      return { text: "", stop: "allowance", refusal: null };
+    }
     const save = () => {
       run.checkpoint?.save(state);
       run.onState?.(state);
@@ -343,14 +359,31 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       if (final()) state.finalTurns++;
 
       const params = request();
+      let settle: ReturnType<ModelBudget["reserve"]> = null;
+      let bound: TurnUsage | null = null;
+      if (budget) {
+        const price = priceOf(settings.model);
+        const minimum = boundedUsage(settings.model, MIN_OUTPUT);
+        const room = budget.remaining();
+        if (!price || !Number.isSafeInteger(room) || room < minimum.costNanos) return { text: "", stop: "allowance", refusal: null };
+        const input = minimum.costNanos - MIN_OUTPUT * price.output * 1000;
+        params.max_tokens = Math.min(params.max_tokens, 128_000, Math.floor((room - input) / (price.output * 1000)));
+        bound = boundedUsage(settings.model, params.max_tokens);
+        settle = budget.reserve(bound.costNanos);
+        if (!settle) return { text: "", stop: "allowance", refusal: null };
+      }
       const signals = [run.signal, limits ? AbortSignal.timeout(Math.max(1, limits.cutoff - at) * 1000) : undefined].filter((s): s is AbortSignal => s !== undefined);
       let message: BetaMessage;
       try {
-        message = await api.stream(params, { signal: signals.length ? AbortSignal.any(signals) : undefined }).finalMessage();
+        message = await api.stream(params, { signal: signals.length ? AbortSignal.any(signals) : undefined, ...(budget ? { maxRetries: 0 } : {}) }).finalMessage();
         parseFailures = 0;
       } catch (error) {
         if (run.signal?.aborted) return { text: "", stop: "aborted", refusal: null };
         if (limits && now() >= limits.cutoff) return { text: "", stop: "deadline", refusal: null };
+        if (budget) {
+          run.log?.("The model request ended without a usable response. Its allowance remains reserved.", "error");
+          return { text: "", stop: "unmetered", refusal: null };
+        }
         const server = failedServer(error);
         if (server) {
           drop(server, "the connection to it failed");
@@ -365,13 +398,13 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       let used: TurnUsage;
       let unmetered: Unmetered | null = null;
       try {
-        used = usageOf(message, settings.model, run.log);
+        used = bound ? boundedUsageOf(message, settings.model, params.max_tokens, run.log) : usageOf(message, settings.model, run.log);
         state.context = contextOf(message);
       } catch (error) {
         if (!(error instanceof Unmetered)) throw error;
         // Charged a bound on what the request could use before the run stops, so every total that reads it stays one.
         unmetered = error;
-        used = worstUsage(message, settings.model, params, settings.compactAt);
+        used = bound ?? worstUsage(message, settings.model, params, settings.compactAt);
       }
       state.input += used.input + used.cacheRead + used.write5m + used.write1h;
       state.output += used.output;
@@ -379,9 +412,11 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       state.costNanos = (state.costNanos ?? 0) + used.costNanos;
       // Thinking blocks are signed and go back byte for byte; everything else loses any secret value it carries.
       const content = message.content.map((b) => (b.type === "thinking" || b.type === "redacted_thinking" ? b : (scrub(b) as BetaContentBlock)));
-      state.messages.push({ role: "assistant", content: content as BetaMessageParam["content"] } as BetaMessageParam);
+      // A resumed run executes pending tools from the checkpoint. An unmetered response must never queue one.
+      if (!unmetered) state.messages.push({ role: "assistant", content: content as BetaMessageParam["content"] } as BetaMessageParam);
       state.truncated = message.stop_reason === "max_tokens";
       save();
+      settle?.(state.turns, used);
       run.onTurn?.(state.turns, message, used);
       logBlocks(message, content);
       if (unmetered) {
@@ -477,9 +512,11 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
         output_config: { effort: settings.effort },
         cache_control: { type: "ephemeral" },
-        context_management: { edits: [{ type: "compact_20260112", trigger: { type: "input_tokens", value: settings.compactAt }, instructions: COMPACTION }] },
-        betas: [...BETAS, ...mcp.betas],
-        fallbacks: "default",
+        ...(budget ? { ...STANDARD_REQUEST, betas: ["thinking-binding-controls-2026-08-01"] } : {
+          context_management: { edits: [{ type: "compact_20260112" as const, trigger: { type: "input_tokens" as const, value: settings.compactAt }, instructions: COMPACTION }] },
+          betas: [...BETAS, ...mcp.betas],
+          fallbacks: "default" as const,
+        }),
       };
     }
 

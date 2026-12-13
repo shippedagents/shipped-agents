@@ -310,6 +310,7 @@ export function capProblems(build: Pick<Build, "product" | "caps">, config: Pick
     const units = unitsOf(typed);
     if (units === null) errors[CAP_FIELDS[kind]] = "Give an amount in USDG, such as 20 or 12.5.";
     else if (units === 0n) errors[CAP_FIELDS[kind]] = kind === "allSeats" ? "Give an amount above 0, or leave it empty for no cap across your seats." : "Give an amount above 0, or leave it empty for the desk's cap.";
+    else if (kind !== "spend" && units < BigInt(config.seats.modelReserve ?? 0)) errors[CAP_FIELDS[kind]] = `One model request needs at least ${usdg(config.seats.modelReserve)} available.`;
     else if (kind !== "allSeats" && units > desk[kind]) errors[CAP_FIELDS[kind]] = `The desk's cap is ${usdg(desk[kind])}. Yours can be that or lower.`;
   }
   return errors;

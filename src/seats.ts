@@ -26,7 +26,7 @@ const FRESH = 600;
 export { SESSION_KEY, sessionOf };
 
 /** A seat gate's answer as the worker takes it: a grant counts in dollars at 18 decimals there, not USDG units. */
-export const forWorker = (start: SeatStart): RunStart => ("spend" in start ? { left: () => start.spend() * 10n ** BigInt(DOLLAR_DECIMALS - 6), why: () => start.why?.() ?? null, stop: start.stop, release: start.release } : start);
+export const forWorker = (start: SeatStart): RunStart => ("spend" in start ? { left: () => start.spend() * 10n ** BigInt(DOLLAR_DECIMALS - 6), model: start.model, why: () => start.why?.() ?? null, stop: start.stop, release: start.release } : start);
 /**
  * Messages sent on sessions that may wait to start on one seat: enough for a batch a person sends in one sitting, and
  * all a stolen token could line up on a seat before its holder ends the session, which stops every one of them.
@@ -718,12 +718,13 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const to = Math.min(at + 1, p.ended_at ?? p.end_at, p.end_at);
       const used = usage.meter(h.agent_id, p.start_at, Math.max(p.start_at, to));
       const caps = usage.caps(h, p, Math.max(p.start_at, Math.min(at, p.end_at - 1)), { all: false });
+      const measured = usage.charge(used.cost.model);
       return {
         taskId: p.task_id,
         start: p.start_at,
         end: p.end_at,
         endedAt: p.ended_at,
-        model: { turns: used.model.turns, inputTokens: used.model.input + used.model.cacheRead + used.model.cacheWrite, outputTokens: used.model.output, cost: used.cost.model.toString(), charge: caps.model.used.toString(), cap: caps.model.cap.toString(), percent: caps.model.percent },
+        model: { turns: used.model.turns, inputTokens: used.model.input + used.model.cacheRead + used.model.cacheWrite, outputTokens: used.model.output, cost: used.cost.model.toString(), charge: measured.toString(), cap: caps.model.cap.toString(), percent: usage.percent(measured, caps.model.cap) },
         spend: { items: used.spend.map((s) => ({ ...s, amount: s.amount.toString(), cost: s.cost === null ? null : s.cost.toString() })), cost: used.cost.spend.toString(), charge: caps.spend.used.toString(), cap: caps.spend.cap.toString(), percent: caps.spend.percent },
       };
     });

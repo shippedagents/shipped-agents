@@ -10,7 +10,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import { loopDriver, METER_NOTE, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { verifyLines } from "../src/lines.ts";
-import { past, Unmetered, usageOf, worstUsage, type TurnUsage } from "../src/prices.ts";
+import { boundedUsage, past, Unmetered, usageOf, worstUsage, type TurnUsage } from "../src/prices.ts";
 import type { RunState } from "../src/runs.ts";
 import { redactor } from "../src/secrets.ts";
 import type { Connector } from "../src/skills/connectors.ts";
@@ -28,7 +28,7 @@ const temp = () => {
 
 type Reply = Partial<BetaMessage> & { content: unknown[] };
 const settings = { model: "claude-opus-5-5", effort: "high" as const, maxTokens: 64_000, compactAt: 150_000 };
-const usage = (input = 100, output = 50) => ({ input_tokens: input, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null });
+const usage = (input = 100, output = 50) => ({ input_tokens: input, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null }) as BetaMessage["usage"];
 const message = (reply: Reply): BetaMessage => ({ id: "msg", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: usage(), ...reply }) as unknown as BetaMessage;
 const use = (id: string, name: string, input: unknown = {}) => ({ type: "tool_use", id, name, input }) as never;
 const text = (t: string) => ({ type: "text", text: t, citations: null }) as never;
@@ -82,6 +82,67 @@ function setup(replies: Parameters<typeof stub>[0], extra: { limits?: RunLimits;
 
 const systemTexts = (params: MessageCreateParamsBase) => params.messages.filter((m) => m.role === "system").map((m) => String(m.content));
 const limits = (over: Partial<RunLimits> = {}): RunLimits => ({ turns: 40, inputTokens: 1_000_000, outputTokens: 100_000, startedAt: 1_000, cutoff: 10_000, wrapUpAt: 8_200, deadline: null, ...over });
+
+function allowance(cap = 8_000_000_000) {
+  let spent = 0;
+  let held = 0;
+  return {
+    budget: {
+      remaining: () => cap - spent - held,
+      reserve(cost: number) {
+        if (cost > cap - spent - held) return null;
+        held += cost;
+        return () => { held -= cost; };
+      },
+    },
+    record: (_turn: number, _message: BetaMessage, used: TurnUsage) => { spent += used.costNanos; },
+    held: () => held,
+  };
+}
+
+test("a bounded six-turn task keeps local HTTP, reconciles each call and disables provider-side work", async () => {
+  const calls: Reply[] = Array.from({ length: 5 }, (_, i) => ({ content: [use(`h${i}`, "http_request", { url: "https://example.com" })], usage: usage(40_000, 1_000), stop_reason: "tool_use" }));
+  calls.push({ content: [use("done", "deliver", { summary: "Done." })], usage: usage(40_000, 1_000), stop_reason: "tool_use" });
+  const room = allowance();
+  const run = setup(calls, { limits: limits({ budget: room.budget }), now: () => 2_000, research: true });
+  const stream = run.api.stream;
+  run.api.stream = (params, options) => {
+    assert.equal(options?.maxRetries, 0);
+    assert.ok(room.held() > 0, "the request is held before the API receives it");
+    return stream(params, options);
+  };
+  assert.equal((await run.go({ onTurn: room.record })).stop, "delivered");
+  assert.equal(run.requests.length, 6);
+  assert.equal(room.held(), 0);
+  assert.equal(room.budget.remaining(), 6_920_000_000);
+  for (const request of run.requests) {
+    assert.equal(request.fallbacks, undefined);
+    assert.equal(request.service_tier, "standard_only");
+    assert.equal(request.inference_geo, "global");
+    assert.equal(request.context_management, undefined);
+    assert.equal(request.mcp_servers, undefined);
+    assert.deepEqual(request.betas, ["thinking-binding-controls-2026-08-01"]);
+    assert.ok(request.tools?.some((tool) => "name" in tool && tool.name === "http_request"));
+    assert.ok(request.tools?.every((tool) => !("type" in tool)));
+  }
+});
+
+test("a bounded request shrinks output to fit and stops before an unreserved delivery turn", async () => {
+  const room = allowance(boundedUsage(settings.model, 4_096).costNanos);
+  const run = setup([{ content: [use("h", "http_request", { url: "https://example.com" })], usage: usage(1_000, 1_000), stop_reason: "tool_use" }], { limits: limits({ budget: room.budget }), now: () => 2_000 });
+  assert.equal((await run.go({ onTurn: room.record })).stop, "allowance");
+  assert.equal(run.requests.length, 1);
+  assert.equal(run.requests[0]!.max_tokens, 4_096);
+  assert.ok(room.budget.remaining() > 0, "the refusal never claims the allowance was fully spent");
+});
+
+test("a failed bounded request keeps its hold and is never retried implicitly", async () => {
+  const room = allowance(24_000_000_000);
+  const run = setup([() => Promise.reject(new Error("stream interrupted"))], { limits: limits({ budget: room.budget }), now: () => 2_000 });
+  assert.equal((await run.go({ onTurn: room.record })).stop, "unmetered");
+  assert.equal(run.requests.length, 1);
+  assert.equal(room.held(), boundedUsage(settings.model, settings.maxTokens).costNanos);
+});
 
 test("requests carry adaptive thinking, explicit effort, fallbacks, compaction and caching, and no forced tool choice", async () => {
   const run = setup([{ content: [use("t1", "deliver", { summary: "done" })], stop_reason: "tool_use" }], { research: true });

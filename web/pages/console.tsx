@@ -1161,6 +1161,7 @@ function SeatCaps({ build, update, locked, err, markup }: StepProps & { markup: 
       <p>
         The seat's model use and spending are billed with your next renewal{markup > 0 ? `, at cost plus a handling fee of ${markup / 100}%` : ", at cost"}. Caps bound that bill. The desk's are {usdg(config.seats.modelCap)} of model use and {usdg(config.seats.spendCap)} of spending a month; set lower ones here, and they go into the terms you sign.
       </p>
+      {config.seats.modelReserve && <p>Each model request needs at least {usdg(config.seats.modelReserve)} left under both the model cap and any shared cap. The desk holds room for the request and bills only measured use. With less left, work stops.</p>}
       <fieldset disabled={locked} class="stack-sm">
         <legend class="visually-hidden">Caps of your own</legend>
         {field("model", "c-cap-model", "Model use a month", `Empty: the desk's ${usdg(config.seats.modelCap)}.`, err("capModel"))}

@@ -5,6 +5,7 @@ import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
+import { boundedUsage, MIN_OUTPUT } from "./prices.ts";
 import { deskName } from "./signing.ts";
 
 /** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
@@ -64,6 +65,9 @@ export interface Config {
   /** Where a wallet that is not invited is sent to ask for access, in the refusal and /v1/config. */
   requestAccessUrl: string;
   idleSeats: number;
+  /** Total non-retired seat agents, or null when the desk has no provisioning ceiling. */
+  maxSeats: number | null;
+  taskCostNanos: number | null;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
@@ -114,6 +118,8 @@ export interface SeatSettings {
   markupBps: number;
   /** What a seat may use in a month before new messages are refused until a top-up: model cost and the agent's spend. */
   modelCap: bigint;
+  /** Minimum unused allowance to start one bounded request, including the handling fee. */
+  modelReserve?: bigint;
   spendCap: bigint;
   /** The share of an allowance at which the client is warned, in percent. */
   warnAt: number;
@@ -402,6 +408,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const priced = prices(env, dev);
   const bondShare = bondBps(env);
   const config: Config = {
+    taskCostNanos: env.SA_TASK_MODEL_CAP === undefined ? null : Number(usdg(env, "SA_TASK_MODEL_CAP", "0") * 1000n),
     dataDir,
     dev,
     host,
@@ -428,6 +435,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     requestAccessUrl,
     // Each idle seat agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
+    maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
     buy: env.SA_CARD_SELLER !== undefined,
@@ -456,6 +464,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       schedules: { max: int(env, "SA_SEAT_SCHEDULES", 5), perDay: int(env, "SA_SEAT_RUNS_PER_DAY", 12, 1), gap: int(env, "SA_SEAT_SCHEDULE_GAP", 3_600, 60), late: int(env, "SA_SEAT_SCHEDULE_LATE", 1_800, 60) },
     },
   };
+  if (config.taskCostNanos !== null) {
+    const minimum = boundedUsage(config.model.name, MIN_OUTPUT).costNanos;
+    if (!Number.isSafeInteger(config.taskCostNanos) || config.taskCostNanos < minimum) throw new Error("SA_TASK_MODEL_CAP must cover at least one model request and fit the meter's range.");
+    if (env.SA_REPORT_READING === "1" || env.SA_REPORT_EDIT === "1") throw new Error("SA_TASK_MODEL_CAP requires SA_REPORT_READING and SA_REPORT_EDIT to be 0.");
+    const units = (BigInt(minimum) + 999n) / 1000n;
+    config.seats.modelReserve = units + (units * BigInt(config.seats.markupBps) + 9_999n) / 10_000n;
+    if (config.seats.modelReserve > config.seats.modelCap) throw new Error("SA_SEAT_MODEL_CAP does not cover one model request including the handling fee.");
+  }
   return Object.defineProperty(config, "env", { value: env, enumerable: false });
 }
 
@@ -497,6 +513,6 @@ export function publicView(config: Config) {
     // As src/email.ts's providerFrom: mail runs only with all four.
     email: Boolean(config.email.provider && config.email.apiKey && config.email.webhookSecret && config.email.domain),
     buy: config.buy,
-    seats: { grace: config.seats.grace, renewWindow: config.seats.renewWindow, markupBps: config.seats.markupBps, modelCap: config.seats.modelCap.toString(), spendCap: config.seats.spendCap.toString() },
+    seats: { grace: config.seats.grace, renewWindow: config.seats.renewWindow, markupBps: config.seats.markupBps, modelCap: config.seats.modelCap.toString(), spendCap: config.seats.spendCap.toString(), ...(config.seats.modelReserve ? { modelReserve: config.seats.modelReserve.toString() } : {}) },
   };
 }

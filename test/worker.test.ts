@@ -2641,6 +2641,29 @@ test("a job whose pinned catalog skill did not load does no work: the agent give
   assert.deepEqual(conceded, [`21: ${task.error!.slice(0, 200)}`]);
 });
 
+test("a session message takes the seat grant and settles its bounded turn exactly once", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7");
+  const env = { SA_TASK_MODEL_CAP: "12", SA_SEAT_MODEL_CAP: "8", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" };
+  const id = send("Draft a reply.", "session:token:1");
+  const { requests, driver } = stub([deliverReply]);
+  let room = 5_081_920n;
+  const { worker } = workerIn(w, driver, { env, seatGate: () => ({ model: () => room, left: () => 0n, stop: () => null, release: () => {} }) });
+  await worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.equal(requests[0]!.max_tokens, 4_096, "only the smallest request fits the seat grant");
+  const usage = openUsage(w.store.db);
+  assert.equal(usage.consumedFor(id), 8_800_000);
+  assert.equal(usage.usageFor(id).turns, 1);
+  room--;
+  const refused = send("Draft another.", "session:token:2");
+  await worker.tick();
+  assert.equal(w.store.tasks.get(refused)!.state, "failed");
+  assert.equal(requests.length, 1);
+  assert.equal(usage.consumedFor(refused), 0);
+});
+
 test("a seat message is held to its seat's caps as it starts: refused at a cap with its words, held back while others hold the room, and its room given back when it ends", async () => {
   const w = await world();
   agentIn(w, "7");

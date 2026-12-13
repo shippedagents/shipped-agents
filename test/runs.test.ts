@@ -46,6 +46,21 @@ test("a turn charged at an estimate counts in a task's and an agent's totals, an
   assert.equal(usage.usageFor("t1").costNanos, 9_400, "the operator's accounts read the estimate");
   assert.equal(usage.usageForAgent("7", 0).costNanos, 9_400);
   assert.deepEqual([usage.usageBetween("7", 0, 200).turns, usage.usageBetween("7", 0, 200).costNanos], [1, 400], "a seat's bill reads the measured turn alone");
+  assert.equal(usage.consumedBetween("7", 0, 200), 9_400, "failed-use estimates still consume the allowance");
+});
+
+test("an unfinished request survives reopening the meter and is never added to an invoice", () => {
+  const db = new DatabaseSync(":memory:");
+  const usage = openUsage(db);
+  const settle = usage.reserve("task", "7", 5_163_840_000, 100);
+  assert.equal(openUsage(db).consumedFor("task"), 5_163_840_000);
+  assert.equal(usage.consumedBetween("7", 100, 101), 5_163_840_000);
+  assert.equal(usage.usageBetween("7", 0, 200).costNanos, 0);
+  settle(1, { ...turn(120_000_000), webSearches: 2 });
+  assert.throws(() => settle(1, turn(1)), /already metered/);
+  assert.equal(usage.consumedFor("task"), 140_000_000, "the reservation is replaced by actual token and search costs");
+  assert.equal(usage.usageBetween("7", 0, 200).costNanos, 120_000_000, "the existing token-only invoice remains measured");
+  db.close();
 });
 
 test("forget removes a task's sealed checkpoint, delivery and evidence, and nothing of other tasks", () => {
