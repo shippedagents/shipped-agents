@@ -37,7 +37,7 @@ function setup(t: TestContext, reservedOnly = false) {
   const model = PRICED_MODELS[0]!;
   const state = {
     now: 1_800_000_000, paused: true, ready: true, verified: true, approved: 0n, calls: [] as string[],
-    held: false, hold: 300, ticketDelay: 0, withdraw: false, reorg: false,
+    held: false, hold: 300, ticketDelay: 0, withdraw: false, reorg: "",
     failed: "", gas: 10n, reverted: false, other: false, paid: false, kind: "pool",
   };
   const row = {
@@ -78,7 +78,7 @@ function setup(t: TestContext, reservedOnly = false) {
         case "approve":
           state.approved = 50_000n;
           if (state.withdraw) state.held = false;
-          if (state.reorg) row.created--;
+          if (state.reorg === "approve") row.created--;
           break;
         case "revoke": state.approved = 0n; break;
         case "accept":
@@ -99,6 +99,7 @@ function setup(t: TestContext, reservedOnly = false) {
         ticket: async () => {
           state.calls.push("ticket");
           state.now += state.ticketDelay;
+          if (state.reorg === "ticket") row.created--;
           return { deadline: BigInt(state.now + 900), signature: "0x01" as Hex };
         },
         report: async (_, value) => {
@@ -321,12 +322,18 @@ test("a reserved job must still belong to this agent before model use and bond a
   assert.equal(state.approved, 0n);
 });
 
-test("a change in posting time during approval stops acceptance", async (t) => {
+test("a change in posting time stops the next signature before and after approval", async (t) => {
   const { state, run, row, prepare } = setup(t, true);
   state.held = true;
   row.deadline = state.now + 4 * 86_400;
   const report = await prepare();
-  state.reorg = true;
+  state.reorg = "ticket";
+  await assert.rejects(run({ action: "accept", ...report }), /before approving/);
+  assert.equal(state.approved, 0n);
+  assert.ok(!state.calls.includes("approve"));
+
+  row.created++;
+  state.reorg = "approve";
   await assert.rejects(run({ action: "accept", ...report }), /Revoke the allowance/);
   assert.equal(state.approved, 50_000n);
   assert.ok(!state.calls.includes("accept"));

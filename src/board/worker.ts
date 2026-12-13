@@ -226,16 +226,18 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
         && (latest.reservedUntil ?? 0) > now() + 120 && latest.deadline === row.deadline
         && row.deadline > now() + 48 * 3600 && latest.paramsHash === row.paramsHash && latest.reward === info.reward;
     };
-    requireBoard(await reservationCurrent() && ticket.deadline > BigInt(now() + 120),
-      "Check the reservation and ticket before approving the bond.");
+    const jobCurrent = async () => {
+      const latest = await chain.job(req.job);
+      return !latest.paused && latest.termsMatch && latest.houseFunded === row.houseFunded && latest.paramsHash === row.paramsHash
+        && latest.status === 0 && latest.worker === zeroAddress && latest.locked === "0" && latest.deliverable === zeroHash
+        && latest.created === row.created && latest.deadline === row.deadline;
+    };
+    requireBoard(await jobCurrent() && await reservationCurrent() && ticket.deadline > BigInt(now() + 120),
+      "Check the job, reservation and ticket before approving the bond.");
     await send({ operation: "approve" });
     requireBoard(await chain.allowance() === BigInt(bond) && ticket.deadline > BigInt(now() + 30),
       "Check the bond allowance and ticket expiry. Revoke any residual approval.");
-    const latest = await chain.job(req.job);
-    requireBoard(!latest.paused && latest.termsMatch && latest.houseFunded === row.houseFunded && latest.paramsHash === row.paramsHash
-      && latest.status === 0 && latest.worker === zeroAddress && latest.locked === "0" && latest.deliverable === zeroHash
-      && latest.created === row.created && latest.deadline === row.deadline
-      && await reservationCurrent() && ticket.deadline > BigInt(now() + 30),
+    requireBoard(await jobCurrent() && await reservationCurrent() && ticket.deadline > BigInt(now() + 30),
       "Terms or reservation changed. Revoke the allowance.");
     await send({ operation: "accept", job: req.job, ticket });
     const result = await chain.job(req.job);
