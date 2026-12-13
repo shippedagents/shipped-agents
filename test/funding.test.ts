@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { AgentPool } from "../src/agents.ts";
+import { BUNDLE_MAX } from "../src/bundles.ts";
 import { USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { fundingNeeds } from "../src/funding.ts";
@@ -63,6 +64,40 @@ test("the desk's gas floor follows what gas costs now, and never drops below 0.0
   assert.equal(await deskNeed(20_000_000n), "0.0001", "at 0.02 gwei, as before");
   assert.equal(await deskNeed(1_000_000n), "0.0001", "the floor holds when gas is cheaper");
   assert.equal(await deskNeed(1_000_000_000n), "0.005", "at 1 gwei it keeps twenty-five sends' worth");
+});
+
+test("registration and one advertised bundle fit the gas floors, and funded balances need no more", async () => {
+  const config = loadConfig({ ...DEV_PRICES, SA_LIMITS: JSON.stringify({ quoteIp: { burst: 40, perMinute: 1 } }) });
+  const queued = Array.from({ length: BUNDLE_MAX + 3 }, () => ({ wallet: privateKeyToAccount(generatePrivateKey()).address, kind: "seat" }));
+  const idle = queued.map(({ wallet }, i) => ({ id: BigInt(i + 1), account: { address: wallet }, row: { kind: "seat", status: "idle", evidence: "registered" } }));
+  let pending = queued;
+  let agents: typeof idle = [];
+  const pool = { waiting: () => pending, all: () => agents } as unknown as AgentPool;
+  const balances = new Map<string, bigint>();
+  let fee = 1_000_000_000n;
+  const chains = { reads: { getBalance: async ({ address }: { address: string }) => balances.get(address) ?? 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: fee }) } } as unknown as Chains;
+  const needs = () => fundingNeeds({ config, chains, pool, desk });
+  const listed = await needs();
+  const opening = BigInt(BUNDLE_MAX) * 375_000n + 200_000n;
+  const evidence = BigInt(BUNDLE_MAX + 1) * 200_000n;
+  assert.equal(listed[0]!.units, ((opening + evidence) * fee).toString(), "no more than one batch and the pool");
+  assert.equal(listed[1]!.units, "400000000000000", "registration, agent URI and provider");
+  for (const need of listed) balances.set(need.address, BigInt(need.units!));
+  assert.deepEqual(await needs(), []);
+  balances.set(desk, balances.get(desk)! - 1n);
+  assert.equal((await needs())[0]!.units, "1", "only the shortfall is requested");
+  balances.clear();
+  pending = [];
+  agents = idle;
+  assert.equal((await needs())[0]!.units, (opening * fee).toString(), "registered seats need no registration or initial evidence");
+  for (const agent of agents) agent.row.status = "active";
+  assert.equal((await needs())[0]!.units, "5000000000000000", "hired seats need no fresh engagement");
+  agents = [];
+  pending = queued.slice(0, 5);
+  fee = 24_900_000n;
+  const small = await needs();
+  assert.equal(small[0]!.amount, "0.0001245");
+  assert.equal(small[1]!.amount, "0.00005", "the usual floor already covers registration at this fee");
 });
 
 test("a chain that cannot be read lists its needs with no amount, and the other chains' needs still show", async () => {
