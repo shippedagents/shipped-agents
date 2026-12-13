@@ -24,7 +24,7 @@ Prices, caps and addresses the desk works with, and the till x402 payments go to
 
 Answers:
 
-- `200` The public configuration. Fields: `chainId`, `publicUrl`, `runtime`, `engagementRegistry`, `revenueWallet`, `treasury`, `prices`, `workerBondBps`, `minWorkSeconds`, `fundByGrace`, `reviewWindow`, `council`, `caps`, `model`, `paused`, `inviteOnly`, `requestAccessUrl`, `takesWork`, `work`, `email`, `buy`, `workroom`, `workroomArchiveMax`, `seats`, `till`.
+- `200` The public configuration. Fields: `chainId`, `publicUrl`, `runtime`, `engagementRegistry`, `revenueWallet`, `treasury`, `prices`, `workerBondBps`, `minWorkSeconds`, `fundByGrace`, `reviewWindow`, `council`, `caps`, `model`, `paused`, `inviteOnly`, `requestAccessUrl`, `takesWork`, `team`, `work`, `email`, `buy`, `workroom`, `workroomArchiveMax`, `seats`, `till`.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.

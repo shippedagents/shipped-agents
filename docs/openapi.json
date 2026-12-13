@@ -481,6 +481,50 @@
                       "type": "boolean",
                       "description": "False when this desk has no model key: it answers quotes, but it cannot review a brief, so it accepts no job and takes no payment."
                     },
+                    "team": {
+                      "description": "Bulk hire, per-seat and wallet-wide usage caps, and messaging on one wallet session. Each seat needs its own engagement signature. One payment covers the bundle.",
+                      "type": "object",
+                      "properties": {
+                        "bundleMax": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "The most new seats allowed per bundle. Below two, bundles are unavailable. This is a limit, not a count of available seats. A quote also requires enough free agents."
+                        },
+                        "hire": {
+                          "type": "string"
+                        },
+                        "caps": {
+                          "type": "string"
+                        },
+                        "dashboard": {
+                          "type": "string"
+                        },
+                        "bundles": {
+                          "type": "string"
+                        },
+                        "sessions": {
+                          "type": "string"
+                        },
+                        "seats": {
+                          "type": "string"
+                        },
+                        "sessionHoursMax": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "bundleMax",
+                        "dashboard",
+                        "bundles",
+                        "sessions",
+                        "seats",
+                        "sessionHoursMax"
+                      ],
+                      "additionalProperties": false
+                    },
                     "work": {
                       "type": "string",
                       "enum": [

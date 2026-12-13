@@ -6,6 +6,9 @@ import { CHECK_SECONDS_MAX, CHECKS_MAX, EVIDENCE, INPUT_BYTES_MAX, INPUT_FILES_M
  * only these. src/shapes.ts re-exports them.
  */
 
+/** The protocol limit per bundle. A desk may publish a smaller limit. */
+export const BUNDLE_MAX = 25;
+
 const text = z.string();
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
 const units = z.string().regex(/^\d+$/).describe("USDG in base units: 6 decimals, so 1 USDG is 1000000.");

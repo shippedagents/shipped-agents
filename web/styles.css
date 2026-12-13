@@ -99,7 +99,12 @@ a:hover { text-decoration-thickness: 1.5px; text-decoration-color: currentColor;
 .nav-gap { width: 1px; height: 20px; background: var(--line-strong); margin: 0 10px; }
 .header-actions { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 .header-actions .menu-button { display: none; }
-.mobile-nav { display: none; }
+.mobile-nav, .team-shortcuts { display: none; }
+:is(#take-seats, #take-allSeats, #fleet-open) { scroll-margin-top: 186px; }
+.team-shortcuts { gap: 20px; font-size: 14px; align-items: center; min-height: 36px; }
+.team-overview { display: flex; flex-wrap: wrap; gap: 10px 24px; align-items: center; }
+.team-overview a, .team-shortcuts a { display: inline-flex; align-items: center; min-height: 44px; white-space: nowrap; }
+.team-info { max-width: 72ch; }
 @media (max-width: 520px) {
   .header-row { gap: 10px; }
   .header-row .sa-sub { display: none; }
@@ -116,7 +121,8 @@ a:hover { text-decoration-thickness: 1.5px; text-decoration-color: currentColor;
   .header-row .sa-word { font-size: 19px; }
   .header-actions .btn-sm { padding: 0 10px; font-size: 13px; }
 }
-@media (max-width: 1040px) {
+@media (max-width: 1260px) {
+  .team-shortcuts { display: flex; }
   .header-nav, .header-actions .work-link { display: none; }
   .header-actions .menu-button { display: inline-flex; }
   .mobile-nav[data-open="true"] { display: block; border-top: 1px solid var(--line); padding: 8px 0 16px; }

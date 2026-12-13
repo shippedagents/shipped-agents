@@ -431,7 +431,12 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
           <header class="page-head">
             <span class="caps">Build sheet</span>
             <h1 tabIndex={-1}>{title}</h1>
-            <p class="lede">Fill in the six steps in any order. The last one gets the desk's quote and shows exactly what your wallet will sign.</p>
+            <p class="lede">
+              Fill in six steps in any order. Review your quote before signing.
+              {!build.renew && !locked && (!config.team || config.team.bundleMax >= 2) && (
+                <> <A href={href.seats()}>Hire a team</A> for shared limits and one payment.</>
+              )}
+            </p>
             <p class="field-hint copy">
               <Copy text={`${location.origin}${link}`} label="Copy the link to this build" /> The link holds the engagement, the skills, the terms and the picture of the order. Your brief stays in this browser.
             </p>

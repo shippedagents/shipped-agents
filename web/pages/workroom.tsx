@@ -1,10 +1,9 @@
-import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { deferred, type ModuleFile } from "./later.tsx";
 import { useApp } from "../app.tsx";
 import type { Build } from "../console.ts";
 import { plural, short } from "../format.ts";
 import type { Shown } from "../types.ts";
-import { Button, described, Loading, Notice, type LabelField } from "../ui.tsx";
+import { described, type LabelField } from "../ui.tsx";
 import { fileLine, namesOf, type InputFile } from "../workroom.ts";
 import { EVIDENCE } from "../../src/workroom/wording.ts";
 import * as host from "./workroom-host.ts";
@@ -13,60 +12,9 @@ import * as host from "./workroom-host.ts";
 // The rest, the files and checks fields, the files picked again after a reload, and the report's and step one's
 // workroom sections, is a module of its own (./workroom-parts.tsx) this page loads the first time it shows one.
 
-/** The workroom module the build placed beside the app, by name and sha384 (`ops/build-web.ts`); null in the audit build. */
-declare const WORKROOM: { src: string; integrity: string } | null;
-// Named once, so the build writes the module's name and hash into the app once.
-const MODULE = WORKROOM;
-
+declare const WORKROOM: ModuleFile;
 type Parts = typeof import("./workroom-parts.tsx");
-
-let parts: Parts | null = null;
-let loading: Promise<Parts> | null = null;
-
-/**
- * The workroom module, fetched once per page and checked against its sha384 by a module preload, then handed the app's
- * own modules it takes its imports from.
- */
-function loadParts(): Promise<Parts> {
-  loading ??= (async () => {
-    if (!MODULE) throw new Error("This build has no workroom module.");
-    const preload = document.createElement("link");
-    preload.rel = "modulepreload";
-    preload.integrity = MODULE.integrity;
-    preload.href = MODULE.src;
-    document.head.append(preload);
-    const loaded = (await import(MODULE.src)) as Parts & { bindHost: (modules: typeof host) => void };
-    loaded.bindHost(host);
-    return (parts = loaded);
-  })();
-  return loading;
-}
-
-/** One of the workroom module's parts, shown once the module is in: a status line until then. */
-function Later({ what, children }: { what: string; children: (parts: Parts) => ComponentChildren }) {
-  const [loaded, setLoaded] = useState(parts);
-  const [failed, setFailed] = useState(false);
-  useEffect(() => {
-    if (loaded) return;
-    let live = true;
-    loadParts().then(
-      (p) => live && setLoaded(p),
-      () => live && setFailed(true),
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
-  if (loaded) return <>{children(loaded)}</>;
-  if (failed) {
-    return (
-      <Notice tone="ink" role="alert" title="This part of the page did not load" actions={<Button onClick={() => location.reload()}>Reload the page</Button>}>
-        <p>Check your connection, then reload the page to try again.</p>
-      </Notice>
-    );
-  }
-  return <Loading what={what} />;
-}
+const Later = deferred<Parts>(WORKROOM, host);
 
 /** What a workroom is, in one paragraph, wherever the client chooses one. */
 const WHAT = "The agent works in a shell with no network, from the files you bring. It reads them in /in and delivers what it leaves in /work/out. Web search and web fetch are off for the whole hire.";

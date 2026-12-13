@@ -623,13 +623,104 @@ it("a seat's own caps: refused in the page above the desk's, shown on review bef
   await context.close();
 });
 
+it("Your seats: a desk with fewer than two seats still opens the dashboard", async () => {
+  const { page, context, problems } = await world.open();
+  const prior = world.config.maxSeats;
+  try {
+    for (const limit of [0, 1]) {
+      world.config.maxSeats = limit;
+      await page.goto(`${DESK}/seats`);
+      await heading(page, "Your seats");
+      await page.getByText("Bulk hire is unavailable", { exact: false }).waitFor();
+      assert.equal(await page.locator("#take-count, #take-allSeats").count(), 0);
+      assert.equal(await page.getByRole("link", { name: "Hire a single seat" }).count(), limit);
+      await page.locator("#fleet-open").getByRole("button", { name: "Connect wallet" }).waitFor();
+    }
+    assert.deepEqual(problems, []);
+  } finally {
+    world.config.maxSeats = prior;
+    await context.close();
+  }
+});
+
+it("Your seats: a pause or a missing invitation blocks checkout and keeps the dashboard", async () => {
+  for (const paused of [true, false]) {
+    const wallet = await world.wallet();
+    const { page, context, problems } = await world.open({ wallet });
+    if (paused) {
+      const config = await (await world.request("/v1/config")).json() as Record<string, unknown>;
+      await page.route(`${DESK}/v1/config`, (route) => route.fulfill({ json: { ...config, paused: true } }));
+    } else await inviteOnly(page);
+    await page.goto(`${DESK}/seats`);
+    await page.locator("#fleet-open").getByRole("button", { name: "Connect wallet" }).click();
+    await pickWallet(page);
+    await page.getByText(paused ? /paused new hires/ : /not on the invite list yet/).waitFor();
+    await page.getByLabel("What every seat works on", { exact: true }).fill("Check daily prices against our partner feeds.");
+    assert.ok(await page.getByRole("button", { name: "Sign 2 engagements and pay" }).isDisabled());
+    assert.ok(await page.getByRole("button", { name: "Sign and open your seats" }).isEnabled());
+    assert.deepEqual(wallet.calls.filter((method) => /sign/i.test(method)), []);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
+it("Your seats: the skill files must hash to the listing before the team can sign", async () => {
+  const name = "wrong-team-files";
+  await listProduct(world, name);
+  const client = await world.wallet();
+  const { page, context, problems } = await world.open({ wallet: client });
+  await page.route(`${DESK}/v1/catalog/${name}/bundle?*`, async (route) => {
+    const raw = await world.fetcher()(new Request(route.request().url()));
+    const files = await raw.json() as { files: { path: string; content: string }[] };
+    const skill = files.files.find((f) => f.path === "SKILL.md")!;
+    skill.content = Buffer.from(Buffer.from(skill.content, "base64").toString() + "\nChanged after review.\n").toString("base64");
+    await route.fulfill({ json: files });
+  });
+  await page.goto(`${DESK}/seats#take-allSeats`);
+  await page.locator("#fleet-open").getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(page);
+  await page.getByRole("button", { name: "Choose team skills" }).click();
+  await page.locator(`#c-skill-${name}`).click();
+  await page.getByText(/do not match the catalog/).waitFor();
+  await page.locator("#take-brief").fill("Read and compare the daily market prices.");
+  assert.ok(await page.getByRole("button", { name: "Sign 2 engagements and pay" }).isDisabled());
+  assert.deepEqual(client.calls.filter((method) => /sign/i.test(method)), []);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("Your seats: a catalog change after a team chooses a skill stops the entire bundle before any signature", async () => {
+  const name = "team-prices";
+  const { owner } = await listProduct(world, name);
+  for (let i = 0; i < 2; i++) await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 20_000_000n });
+  const { page, problems, context } = await world.open({ wallet: client });
+  await page.goto(`${DESK}/hire#product=seat`);
+  await page.getByRole("link", { name: "Hire a team" }).click();
+  await heading(page, "Your seats");
+  await page.locator("#fleet-open").getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(page);
+  await page.getByRole("button", { name: "Sign 2 engagements and pay" }).waitFor();
+  await page.getByRole("button", { name: "Choose team skills" }).click();
+  await page.locator(`#c-skill-${name}`).click();
+  await page.getByText("What the chosen skills let the agent do").waitFor();
+  await page.getByLabel("What every seat works on", { exact: true }).fill("Check daily prices against our partner feeds.");
+  await listProduct(world, name, undefined, { owner, version: "1.1.0" });
+  await page.getByRole("button", { name: "Sign 2 engagements and pay" }).click();
+  await page.getByText(/The catalog skills changed/).waitFor();
+  assert.deepEqual(client.calls.filter((method) => /sign/i.test(method)), []);
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("Your seats: several seats at once, with how many times the wallet signs said before it signs, one engagement each and one payment", async () => {
   for (let i = 0; i < 3; i++) await world.addAgent("seat");
   const client = await world.wallet({ usdgUnits: 20_000_000n });
   const left = await world.balance(client.account.address);
+  await listProduct(world, "all-seats-prices");
   const { page, problems, context } = await world.open({ wallet: client });
   await page.goto(`${DESK}/seats`);
-  await page.getByRole("heading", { name: "Take several seats at once" }).waitFor({ timeout: 20_000 });
+  await page.getByRole("heading", { name: "Bulk hire" }).waitFor({ timeout: 20_000 });
   await page.locator("main").getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(page);
   await page.getByRole("button", { name: "Sign 2 engagements and pay" }).waitFor({ timeout: 20_000 });
@@ -647,7 +738,11 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   await page.getByLabel("Model use per seat").fill("1.5");
   await page.getByLabel("Spending per seat").fill("0.5");
   await page.getByText(/Up to 1.5 USDG for model use and 0.5 USDG for purchases per seat.*use up to 4 USDG together.*wallet limit of 4 USDG/).waitFor();
+  await page.getByRole("button", { name: "Choose team skills" }).click();
+  await page.locator("#c-skill-all-seats-prices").click();
+  await page.getByText("What the chosen skills let the agent do").waitFor();
   const total = world.config.prices.seat * 3n;
+  await page.getByText(`First month for these seats, up to ${Number(total) / 1e6 + 4} USDG.`).waitFor();
   await page.getByText(`Your wallet asks you to sign 4 times: once for each of the 3 seats' engagements, then once for one payment of ${Number(total) / 1e6} USDG for all of them.`).waitFor();
   await page.getByRole("button", { name: "Sign 3 engagements and pay" }).click();
   await page.getByText(/^3 seats paid: seat \d+, seat \d+, seat \d+\. Each starts once its engagement is recorded\.$/).waitFor({ timeout: 30_000 });
@@ -660,6 +755,12 @@ it("Your seats: several seats at once, with how many times the wallet signs said
     assert.deepEqual([month.model.cap, month.spend.cap, month.allSeats?.cap], [1_500_000n, 500_000n, 4_000_000n]);
   }
   // Read again once each has started: the rows taken above were read while some engagements were still opening.
+  await page.getByText("All 3 new seats are ready for messages.").waitFor();
+  assert.equal(client.calls.filter((method) => method === "eth_signTypedData_v4").length, 4);
+  for (const task of tasks) {
+    const listed = JSON.parse(world.store.quotes.get(task.quote_id)!.terms);
+    assert.deepEqual(listed.skills, ["all-seats-prices"]);
+  }
   assert.equal(new Set(tasks.map((t) => world.store.tasks.get(t.id)!.engagement_id)).size, 3, "an engagement of its own for each seat");
   assert.equal(await world.balance(client.account.address), left - total, "one payment for the three");
   assert.deepEqual(problems, []);
