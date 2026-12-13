@@ -31,7 +31,7 @@ type Request = z.infer<typeof boardRequest>;
 type Report = {
   text: string;
   statement: {
-    format: string; chainId: number; board: string; job: number; poster: string; agentId: number; wallet: string;
+    format: string; chainId: number; board: string; job: number; poster: string; houseFunded: boolean; agentId: number; wallet: string;
     measurement: Hash; evidenceHash: Hash; paramsHash: Hash; deadline: number; rewardMicro: number; bondMicro: number;
     feeMicro: number; totalMicro: number; sourceHash: Hash; reportHash: Hash; model: string; costNanos: number;
   };
@@ -190,7 +190,7 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
       save(journal);
       const { text, costNanos } = await writeReport({ brief, source: req.source, api, model, budgetNanos: reserve });
       const statement = {
-        format: "shipped-agents/board/v1", chainId: CHAIN_ID, board: s.board, job: req.job, poster: s.poster,
+        format: "shipped-agents/board/v1", chainId: CHAIN_ID, board: s.board, job: req.job, poster: s.poster, houseFunded: row.houseFunded,
         agentId: s.agentId, wallet: s.wallet, measurement: enclave.composeHash, evidenceHash, paramsHash: row.paramsHash,
         deadline: row.deadline, rewardMicro: s.rewardMicro, bondMicro: bond, feeMicro: bond, totalMicro: s.rewardMicro + bond,
         sourceHash: digest(req.source), reportHash: digest(text), model, costNanos: Number(costNanos),
@@ -203,7 +203,7 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
       return journal.report;
     }
 
-    requireBoard(report && same() && report.statement.evidenceHash === evidenceHash && journal.transactions.length === 0,
+    requireBoard(report && same() && row.houseFunded === report.statement.houseFunded && report.statement.evidenceHash === evidenceHash && journal.transactions.length === 0,
       "Check the reviewed runtime and any existing transactions.");
     await chain.funded();
     const session = await login();
@@ -214,7 +214,7 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
     requireBoard(await chain.allowance() === BigInt(bond) && ticket.deadline > BigInt(now() + 30),
       "Check the bond allowance and ticket expiry. Revoke any residual approval.");
     const latest = await chain.job(req.job);
-    requireBoard(!latest.paused && latest.termsMatch && latest.paramsHash === row.paramsHash && latest.status === 0
+    requireBoard(!latest.paused && latest.termsMatch && latest.houseFunded === row.houseFunded && latest.paramsHash === row.paramsHash && latest.status === 0
       && latest.deadline === row.deadline && ticket.deadline > BigInt(now() + 30), "Terms changed. Revoke the allowance.");
     await send({ operation: "accept", job: req.job, ticket });
     const result = await chain.job(req.job);

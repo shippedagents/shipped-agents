@@ -41,7 +41,7 @@ function setup(t: TestContext) {
   };
   const row = {
     block: "101", job: 1, paramsHash, deadline: state.now + 200_000, worker: zeroAddress as Address,
-    status: 0, deliverable: zeroHash as Hash, locked: "0", paused: false, termsMatch: true,
+    status: 0, deliverable: zeroHash as Hash, locked: "0", paused: false, termsMatch: true, houseFunded: false,
   };
   const config = {
     dev: false, operators: [wallet], chainId: CHAIN_ID, inviteOnly: true, paused: true, dataDir,
@@ -144,6 +144,9 @@ test("enroll once, inspect without a ticket, review before bonding, recover afte
   await assert.rejects(run({ ...accept, reviewHash: zeroHash }), /digest/);
   await assert.rejects(run({ ...accept, job: 2 }), /digest/);
   await assert.rejects(run({ ...accept, action: "deliver" }), /acceptance/);
+  row.houseFunded = true;
+  await assert.rejects(run(accept), /reviewed runtime/);
+  row.houseFunded = false;
   await open().run(accept);
   assert.equal(row.status, 1);
   await assert.rejects(run(accept), /open reports/);

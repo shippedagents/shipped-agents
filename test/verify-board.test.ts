@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { test } from "node:test";
-import { keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
+import { bytesToHex, keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { verifyBoard } from "../ops/verify-board.ts";
 import { board, codeHash } from "../src/board/chain.ts";
 import { CHAIN_ID, IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
-import { evidenceHashOf } from "../src/evidence.ts";
+import { evidenceHashOf, parseQuote, type EvidenceDocument } from "../src/evidence.ts";
 import { bindingOf } from "../src/registry.ts";
 import { tdxEvidence } from "./fixtures/tdx.ts";
 import { tdxAttest } from "./record-world.ts";
@@ -22,7 +22,7 @@ const source = "Raw data\n";
 const text = "Report with non-ASCII text. 例\n";
 const inputs = { measurement, registry, evidence, source };
 const statement = {
-  job: 17, format: "shipped-agents/board/v1", chainId: CHAIN_ID, board, poster, agentId: 14, wallet,
+  job: 17, format: "shipped-agents/board/v1", chainId: CHAIN_ID, board, poster, houseFunded: false, agentId: 14, wallet,
   measurement, evidenceHash, paramsHash: digest("job"), deadline: 1800000000, rewardMicro: 1000000,
   bondMicro: 50000, feeMicro: 50000, totalMicro: 1050000, sourceHash: digest(source), reportHash: digest(text),
   model: "example", costNanos: 100,
@@ -33,7 +33,7 @@ const file = { text, statement, proof, reviewHash };
 const raw = JSON.stringify(file, null, 2);
 const runtime = ["tdx", measurement, evidenceHash, binding, 101n] as const;
 const row = [poster, wallet, 1000000n, 50000n, 100n, 1800000000n, 102n, 255, 2, statement.paramsHash, statement.reportHash, USDG] as const;
-const state = { blockNumber: 23n, boardCode: codeHash, owner: wallet, registered: wallet, identityRegistry: IDENTITY_REGISTRY, binding, runtime, row } as const;
+const state = { canAccept: true, houseFunded: false, blockNumber: 23n, boardCode: codeHash, owner: wallet, registered: wallet, identityRegistry: IDENTITY_REGISTRY, binding, runtime, row } as const;
 const read = async (address: Address, agent: bigint, job: bigint) => {
   assert.deepEqual([address, agent, job], [registry, 14n, 17n]);
   return state;
@@ -47,7 +47,7 @@ test("verify the signed statement in file order, both quotes and the exact deliv
   });
   assert.deepEqual(checked, [JSON.parse(evidence).quote, proof.quote]);
   assert.ok(result.unresolved.includes("app_pinned"));
-  assert.deepEqual(result, { unresolved: result.unresolved, verified: false, quoteAndJobMatch: true, job: 17, block: "23", status: "delivered", reportHash: statement.reportHash, reviewHash, sourceChecked: true });
+  assert.deepEqual(result, { encryptedInputs: true, houseFundedAtReview: false, houseFundedNow: false, unresolved: result.unresolved, verified: false, quoteAndJobMatch: true, job: 17, block: "23", status: "delivered", reportHash: statement.reportHash, reviewHash, sourceChecked: true });
 });
 
 test("distinguish payment from delivery and disclose an unchecked source", async () => {
@@ -119,6 +119,23 @@ test("independently check the open job before a bond without treating it as deli
   assert.equal(result.status, "draft");
   assert.equal(result.quoteAndJobMatch, true);
   assert.equal(result.verified, false);
+  await assert.rejects(verifyBoard(raw, draft, { read: async () => ({ ...open, canAccept: false }), verify }), /no longer open/);
   await assert.rejects(verifyBoard(raw, draft, { read, verify }), /no longer open/);
   await assert.rejects(verifyBoard(raw, inputs, { read: async () => open, verify }), /delivery/);
+});
+
+test("approved hardware pins allow the expected encrypted inputs and reject a different app", async () => {
+  const doc = JSON.parse(evidence) as EvidenceDocument;
+  const quote = parseQuote(doc.quote!);
+  const kms = doc.eventLog.find(e => e.event === "key-provider")!;
+  const provider = JSON.parse(Buffer.from(kms.event_payload, "hex").toString("utf8"));
+  const pins = {
+    appIds: [doc.appId], kmsIds: ["0x" + provider.id], osImages: [doc.osImageHash],
+    boot: [{ mrtd: bytesToHex(quote.mrTd), rtmr0: bytesToHex(quote.rtmrs[0]!), rtmr1: bytesToHex(quote.rtmrs[1]!), rtmr2: bytesToHex(quote.rtmrs[2]!) }],
+  };
+  const result = await verifyBoard(raw, { ...inputs, pins }, { read, verify });
+  assert.equal(result.verified, true);
+  assert.equal(result.encryptedInputs, true);
+  assert.deepEqual(result.unresolved, []);
+  await assert.rejects(verifyBoard(raw, { ...inputs, pins: { ...pins, appIds: [poster] } }, { read, verify }));
 });

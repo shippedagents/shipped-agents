@@ -11,6 +11,7 @@ export const board = getAddress("0x77d33320f782be4d84c7931f102d99228beff5c4");
 export const codeHash = "0xefcc2ee1e1ed2c646fd98f3b03505e6eb31155b7c9ac2f4b308ff99ba5a6eee0";
 export const abi = parseAbi([
   "function jobOf(uint256) view returns (address,address,uint256,uint256,uint64,uint64,uint64,uint8,uint8,bytes32,bytes32,address)",
+  "function houseFunded(address) view returns (bool)",
   "function paused() view returns (bool)",
   "function bondBps() view returns (uint256)",
   "function feeBps() view returns (uint256)",
@@ -97,17 +98,18 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
   async function job(jobId: number) {
     const blockNumber = await reads.getBlockNumber({ cacheTime: 0 });
     const read = { address: board, abi, blockNumber } as const;
-    const [row, paused, bondBps, feeBps] = await Promise.all([
+    const [row, paused, bondBps, feeBps, houseFunded] = await Promise.all([
       reads.readContract({ ...read, functionName: "jobOf", args: [BigInt(jobId)] }),
       reads.readContract({ ...read, functionName: "paused" }),
       reads.readContract({ ...read, functionName: "bondBps" }),
       reads.readContract({ ...read, functionName: "feeBps" }),
+      reads.readContract({ ...read, functionName: "houseFunded", args: [s.poster] }),
     ]);
     const [poster, worker, reward, locked, , deadline, , kind, status, paramsHash, deliverable, token] = row;
     requireBoard(isAddressEqual(poster, s.poster) && isAddressEqual(token, USDG) && reward === BigInt(s.rewardMicro)
       && kind === 255 && paramsHash !== zeroHash && Number.isSafeInteger(Number(deadline)), "Job terms differ from the approved report.");
     return { block: String(blockNumber), job: jobId, paramsHash, deadline: Number(deadline), worker, status, deliverable, locked: String(locked),
-      paused, termsMatch: bondBps === 500n && feeBps === 500n };
+      paused, houseFunded, termsMatch: bondBps === 500n && feeBps === 500n };
   }
 
   async function funded() {

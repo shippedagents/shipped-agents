@@ -37,7 +37,7 @@ function fixture() {
     runtime: { evidenceType: "tdx", measurement, binding: bindingOf(CHAIN_ID, IDENTITY_REGISTRY, 7n, wallet), evidenceHash: evidenceHashOf(evidence) },
     gas: MIN_GAS + BigInt(terms.gasWei), balanceOf: floor + bond, allowance: 0n,
     jobOf: [poster, zeroAddress, 1_000_000n, 0n, 100n, 1_800_000_000n, 0n, 255, 0, digest("brief"), zeroHash, USDG],
-    paused: false, bondBps: 500n, feeBps: 500n,
+    paused: false, houseFunded: false, bondBps: 500n, feeBps: 500n,
     receipt: { transactionHash: digest("sent"), status: "reverted", blockNumber: 509n },
   };
   const pool = {
@@ -62,6 +62,7 @@ function fixture() {
       } else {
         assert.equal(address, board);
         assert.equal(blockNumber, 509n);
+        if (functionName === "houseFunded") assert.deepEqual(args, [poster]);
         if (functionName === "jobOf") assert.deepEqual(args, [41n]);
       }
       return values[functionName];
@@ -79,6 +80,9 @@ test("all job reads share a block and new terms never mask a pause", async () =>
   assert.equal(job.deadline, 1_800_000_000);
   assert.equal(job.termsMatch, true);
   assert.equal(job.paused, false);
+  assert.equal(job.houseFunded, false);
+  values.houseFunded = true;
+  assert.equal((await chain.job(41)).houseFunded, true);
   values.paused = true;
   assert.equal((await chain.job(41)).paused, true);
   values.bondBps++;

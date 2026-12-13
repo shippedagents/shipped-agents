@@ -22,7 +22,7 @@ const receipt = z.strictObject({
   reviewHash: hash,
   statement: z.strictObject({
     format: z.literal("shipped-agents/board/v1"), chainId: z.literal(CHAIN_ID), board: address,
-    job: positive, poster: address, agentId: positive, wallet: address, measurement: hash, evidenceHash: hash,
+    job: positive, poster: address, houseFunded: z.boolean(), agentId: positive, wallet: address, measurement: hash, evidenceHash: hash,
     paramsHash: hash, deadline: positive, rewardMicro: positive, bondMicro: positive, feeMicro: positive, totalMicro: positive,
     sourceHash: hash, reportHash: hash, model: z.string().min(1).max(256), costNanos: positive,
   }),
@@ -50,7 +50,18 @@ async function snapshot(registry: Address, agentId: bigint, job: bigint) {
     reads.readContract({ ...engagement, functionName: "bindingOf", args: [agentId] }),
     reads.readContract({ address: board, abi, blockNumber, functionName: "jobOf", args: [job] }),
   ]);
-  return { blockNumber, boardCode: code && keccak256(code), owner, registered, identityRegistry, binding, runtime, row };
+  const bound = { address: board, abi, blockNumber } as const;
+  const [houseFunded, paused, bondBps, feeBps, block] = await Promise.all([
+    reads.readContract({ ...bound, functionName: "houseFunded", args: [row[0]] }),
+    reads.readContract({ ...bound, functionName: "paused" }),
+    reads.readContract({ ...bound, functionName: "bondBps" }),
+    reads.readContract({ ...bound, functionName: "feeBps" }),
+    reads.getBlock({ blockNumber }),
+  ]);
+  const time = Math.floor(Date.now() / 1000);
+  const canAccept = !paused && bondBps === 500n && feeBps === 500n
+    && Math.abs(Number(block.timestamp) - time) <= 120 && row[5] > BigInt(time + 1800);
+  return { blockNumber, houseFunded, canAccept, boardCode: code && keccak256(code), owner, registered, identityRegistry, binding, runtime, row };
 }
 
 interface Inputs {
@@ -108,7 +119,7 @@ export async function verifyBoard(raw: string, inputs: Inputs, { read = snapshot
     kind === 255 && reward === BigInt(s.rewardMicro) && deadline === BigInt(s.deadline) && params === s.paramsHash,
     "The job differs from the statement.");
   if (inputs.draft) {
-    requireCheck(status === 0 && worker === zeroAddress && locked === 0n && delivered === zeroHash,
+    requireCheck(chain.canAccept && chain.houseFunded === s.houseFunded && status === 0 && worker === zeroAddress && locked === 0n && delivered === zeroHash,
       "This job is no longer open for the draft.");
   } else {
     requireCheck(isAddressEqual(worker, s.wallet) && delivered === s.reportHash && (status === 2 || status === 3),
@@ -118,8 +129,11 @@ export async function verifyBoard(raw: string, inputs: Inputs, { read = snapshot
 
   const verdicts = await Promise.all([verify(doc.quote), verify(proof.quote)]);
   requireCheck(verdicts.every(v => v.ok === true), "Hardware quote verification failed.");
+  // settings_measured already refused any unmeasured input outside the allowed secret settings.
+  const unresolved = open.filter(c => c.name !== "envs").map(c => c.name);
   return {
-    verified: open.length === 0, quoteAndJobMatch: true, unresolved: open.map(c => c.name),
+    verified: unresolved.length === 0, quoteAndJobMatch: true, unresolved, encryptedInputs: open.some(c => c.name === "envs"),
+    houseFundedAtReview: s.houseFunded, houseFundedNow: chain.houseFunded,
     job: s.job, block: String(chain.blockNumber), status: inputs.draft ? "draft" : status === 2 ? "delivered" : "paid",
     reportHash: s.reportHash, reviewHash, sourceChecked: inputs.source !== undefined,
   };
