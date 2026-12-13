@@ -9,7 +9,7 @@ Anyone can check the evidence from public data with `npm run cli --
 verify agent <agentId>` from a checkout of the repository. [Runtime evidence, field by field](verify/evidence.md)
 lists every check on it, and [Releasing the enclave](release.md) gives the release procedure.
 
-A test desk has run on TDX hardware. The private instance still needs its own key release and evidence checks.
+The private desk received keys under the Base policy and published [agent evidence](verify/agent.md) on Intel TDX.
 See [Status](status.md) for hiring availability and [The simulator](#the-simulator) for local tests.
 
 ## Terms

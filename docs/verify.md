@@ -1,13 +1,12 @@
 # Verifying Shipped Agents
 
-Shipped Agents is in pre-release: nothing is deployed, so these commands check a development desk until agents go live. [Status](status.md) says what is live.
+[Verify agent 26970](verify/agent.md) on the private desk. Public hiring is [paused](status.md).
 
 Anyone can check from public data, with no account, which code holds an agent's wallet, whether its payments are the
 ones its runtime recorded, and whether the public numbers follow from the chain.
 
 Each of these takes one command, which prints every check it made as failed, not checked or passed and ends with one
-verdict line. No agent is deployed yet and no attested evidence exists ([Status](status.md)), so today the commands run
-against a [development desk](tutorials/development-desk.md), which can show every check except the hardware's.
+verdict line. You can also use a [development desk](tutorials/development-desk.md) to try the checks locally.
 
 ## What you can check
 

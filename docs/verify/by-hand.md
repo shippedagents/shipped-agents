@@ -10,8 +10,7 @@ decodes.
 
 The desk steps ran against a [scripted development desk](../tutorials/development-desk.md#start-a-scripted-desk) on a
 local fork of Robinhood Chain (fork 8641, desk 8642), the one [verify ledger](ledger.md#run-it) reads, whose agent
-26704 had done three jobs and two commissioned runs. No desk is deployed yet ([Status](../status.md)), and a
-development desk has no TDX quotes, so the quote steps ran on the evidence recorded from dstack's simulator that the
+26704 had done three jobs and two commissioned runs. A development desk has no TDX quotes, so the quote steps ran on the evidence recorded from dstack's simulator that the
 repository keeps in [test/fixtures/dstack](../../test/fixtures/dstack). Each loop prints nothing when every check
 holds.
 

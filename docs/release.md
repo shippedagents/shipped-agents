@@ -4,8 +4,12 @@ A release puts a new image of the desk into the one Phala Cloud CVM that runs ev
 digest, the compose file that names it is measured by dstack and approved on chain before the CVM may receive its keys,
 and every agent then records fresh evidence for the new code.
 
-The first private instance was requested with hiring paused and invitations required. The provider accepted
-the request. Key release and runtime evidence still need verification. See [Status](status.md).
+The r1 private desk started on 13 December 2026 with hiring paused and invitations required.
+[Verify agent 26970](verify/agent.md) against the r1 measurements. See [Status](status.md).
+
+The r1 compose records `gateway.dstack-prod9.phala.network`. The Base deployment uses the provider's
+`gateway.dstack-base-prod9.phala.network` CNAME and a binding for `desk.shippedagents.com`.
+Keep the measured r1 file unchanged. Check the domain binding, DNS and TLS after every restart.
 
 Terms are defined in [The enclave](enclave.md#terms). Two more:
 

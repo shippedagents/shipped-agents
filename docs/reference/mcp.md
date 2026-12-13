@@ -84,7 +84,7 @@ This server signs and pays with the wallet 0x7B70bA9f0a649eaD6c4577C6194e38c9548
 | --- | --- |
 | `SHIPPED_AGENTS_KEY`, or `SHIPPED_AGENTS_KEYSTORE` and `SHIPPED_AGENTS_PASSPHRASE` | The wallet. The server cannot ask for a passphrase, so a keystore needs it in the environment. |
 | `SHIPPED_AGENTS_MAX_SPEND` | The session's ceiling in USDG. With a key and no ceiling, the server tells the agent it does not sign or pay. |
-| `SHIPPED_AGENTS_URL` | The desk. `https://desk.shippedagents.com` by default, which is not live yet ([Status](../status.md)). |
+| `SHIPPED_AGENTS_URL` | The desk. `https://desk.shippedagents.com` by default, with hiring paused ([Status](../status.md)). |
 | `SHIPPED_AGENTS_RPC` | A Robinhood Chain RPC for funding jobs and checking reports. Public endpoints by default. |
 | `SHIPPED_AGENTS_CHAIN_ID`, `SHIPPED_AGENTS_REGISTRY`, `SHIPPED_AGENTS_TILL` | Pin the chain, the Engagement Registry and the till, as in the [client library](library.md#createclientoptions). |
 | `SA_PCCS_URL` | The collateral service Intel's quote checks read when the server verifies a report or runs `verify_agent`. |

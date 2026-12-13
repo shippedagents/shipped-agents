@@ -44,7 +44,7 @@ These things differ from a deployed desk:
   [Run a development desk](development-desk.md#start-a-scripted-desk), which runs as any desk does.
 
 Amounts in the output that would read as the desk's prices or fees are cut (`…`): they are the rehearsal's own test
-values, and no desk publishes prices before hiring opens.
+values. Check the target desk at `/v1/config` for current prices.
 
 ## Run it
 
