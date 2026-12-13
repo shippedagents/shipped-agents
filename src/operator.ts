@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createReadStream, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createReadStream, renameSync, writeFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
 import { erc20Abi, formatEther, formatUnits, getAddress, isAddress, isAddressEqual, type Address } from "viem";
@@ -9,6 +9,7 @@ import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
 import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./accounts.ts";
 import { saveBackup } from "./backup.ts";
 import { sameDesk } from "./client/checks.ts";
+import { readBoardFile } from "./board/file.ts";
 import { boardRequest, type BoardWorker } from "./board/worker.ts";
 import type { AgentPool } from "./agents.ts";
 import type { Attention } from "./alerts.ts";
@@ -504,8 +505,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     board: () => {
       if (rest.length !== 2 || !args[1]) return null;
       try {
-        const input = readFileSync(args[1], "utf8");
-        if (Buffer.byteLength(input) > 65_536) return null;
+        const input = readBoardFile(args[1], 65_536);
         const request = boardRequest.parse(JSON.parse(input));
         if (request.action !== args[0]) return null;
         return ["POST", "/v1/ops/board", request];

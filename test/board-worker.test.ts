@@ -1,10 +1,11 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { readBoardFile } from "../src/board/file.ts";
 import { boardSettings, type BoardChain } from "../src/board/chain.ts";
 import { boardRequest, boardWorker } from "../src/board/worker.ts";
 import type { Gateway } from "../src/board/gateway.ts";
@@ -242,4 +243,18 @@ test("operator command rejects extra parameters and refuses to sign a different 
   });
   assert.equal(result, 2);
   assert.equal(reached, false);
+});
+
+test("operator inputs use one regular file of bounded size and valid UTF-8", t => {
+  const { dataDir } = setup(t);
+  const path = join(dataDir, "data");
+  const link = join(dataDir, "other");
+  writeFileSync(path, "例");
+  assert.equal(readBoardFile(path, 3), "例");
+  assert.throws(() => readBoardFile(path, 2));
+  assert.throws(() => readBoardFile(dataDir, 3));
+  symlinkSync(path, link);
+  assert.throws(() => readBoardFile(link, 3));
+  writeFileSync(path, Buffer.from([0xff]));
+  assert.throws(() => readBoardFile(path, 3));
 });

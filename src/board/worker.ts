@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isAddressEqual, keccak256, stringToBytes, zeroAddress, zeroHash, type Hash } from "viem";
 import { z } from "zod";
@@ -73,9 +73,16 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
   }
   const path = join(config.dataDir, "board.sealed");
   const label = "board/" + digest(JSON.stringify(s));
-  const read = (): Journal => existsSync(path)
-    ? JSON.parse(enclave.sealer.open(readFileSync(path), label).toString())
-    : { transactions: [] };
+  function read(): Journal {
+    let sealed: Buffer;
+    try {
+      sealed = readFileSync(path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { transactions: [] };
+      throw error;
+    }
+    return JSON.parse(enclave.sealer.open(sealed, label).toString());
+  }
   const save = (journal: Journal) => writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify(journal)), label));
   const bond = s.rewardMicro / 20;
   let busy = false;

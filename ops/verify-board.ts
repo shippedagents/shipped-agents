@@ -1,4 +1,4 @@
-import { readFileSync, statSync } from "node:fs";
+import { readBoardFile } from "../src/board/file.ts";
 import { isDeepStrictEqual, parseArgs } from "node:util";
 import { RPC_URLS } from "@shippedcalls/sdk";
 import { createPublicClient, fallback, getAddress, hexToBytes, http, isAddressEqual, keccak256, stringToBytes, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
@@ -125,11 +125,7 @@ export async function verifyBoard(raw: string, inputs: Inputs, { read = snapshot
   };
 }
 
-function read(path: string) {
-  const stat = statSync(path);
-  requireCheck(stat.isFile() && stat.size <= 4 * 1024 * 1024, "Expected a regular file up to 4 MiB.");
-  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(readFileSync(path));
-}
+const read = (path: string) => readBoardFile(path, 4 * 1024 * 1024);
 
 if (import.meta.main) {
   try {
