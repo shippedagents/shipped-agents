@@ -1,3 +1,4 @@
+import { openBoard } from "./board/worker.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { createAdaptorServer, type ServerType } from "@hono/node-server";
@@ -365,7 +366,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites },
+    ops: { board: openBoard({ config, enclave, pool, store, pause }, chains), pool, books, funding, wallets, gas, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

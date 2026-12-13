@@ -42,6 +42,20 @@ export interface Need {
   units: string | null;
 }
 
+export function poolFloor(config: Config) {
+  const bond = bondRule(config).most;
+  // The bond rule bounds a day of bonds by SA_BOND_DAY, or else by the USDG day cap or one largest bond, whichever is
+  // more, so the floor holds bonds on as many of the largest jobs as the agent may bond in a day. A bond is not a
+  // purchase, so on a large job one bond can take all of that: the floor then also keeps one task's purchases beside
+  // the bond, so the work does not wait for the treasury once the bond is in.
+  const cap = config.caps.find((c) => c.chainId === config.chainId && c.asset === USDG);
+  const day = dayOfBonds(bond, cap?.perDay ?? 0n, config.bondDay);
+  const bonds = bond > 0n && day / bond > 1n ? day / bond : 1n;
+  const withWork = bond + (cap?.perJob ?? 0n);
+  const bondFloor = bond * bonds >= withWork ? bond * bonds : withWork;
+  return { bondFloor, bonds, bond, cap };
+}
+
 /**
  * The least each wallet needs to do its next piece of work: gas for the desk and every agent, and for the pool agent
  * the worker bonds on as many of the largest jobs the desk will quote as it may bond in a day, and never less than one
@@ -106,16 +120,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
   await homeGas(desk, deskGas > DESK_MIN_GAS ? deskGas : DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
   const registration = REGISTRATION_GAS * fee;
   for (const { wallet, kind } of waiting) await homeGas(wallet, registration > MIN_GAS ? registration : MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
-  const bond = bondRule(config).most;
-  // The bond rule bounds a day of bonds by SA_BOND_DAY, or else by the USDG day cap or one largest bond, whichever is
-  // more, so the floor holds bonds on as many of the largest jobs as the agent may bond in a day. A bond is not a
-  // purchase, so on a large job one bond can take all of that: the floor then also keeps one task's purchases beside
-  // the bond, so the work does not wait for the treasury once the bond is in.
-  const cap = config.caps.find((c) => c.chainId === config.chainId && c.asset === USDG);
-  const day = dayOfBonds(bond, cap?.perDay ?? 0n, config.bondDay);
-  const bonds = bond > 0n && day / bond > 1n ? day / bond : 1n;
-  const withWork = bond + (cap?.perJob ?? 0n);
-  const bondFloor = bond * bonds >= withWork ? bond * bonds : withWork;
+  const { bondFloor, bonds, bond, cap } = poolFloor(config);
   for (const agent of agents) {
     // A pool agent takes a job only with the gas for everything that job and its other funded jobs can need of it
     // (src/desk.ts), so its floor covers as many jobs as its bonds do, each with the longest brief, at what gas costs now.

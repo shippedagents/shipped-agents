@@ -2132,6 +2132,7 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
+- `409` The desk has a dedicated board worker.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -2156,6 +2157,7 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
+- `409` The desk has a dedicated board worker.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
@@ -2484,6 +2486,75 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
+### `POST /v1/ops/board`
+
+Operate one external report job on a dedicated paused desk. Review the report before approving acceptance and delivery separately.
+
+Signed: **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+With `action` "status":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "status" | yes |  |
+
+With `action` "enroll":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "enroll" | yes |  |
+
+With `action` "revoke":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "revoke" | yes |  |
+| `wallet` | address | yes |  |
+
+With `action` "inspect":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "inspect" | yes |  |
+| `job` | integer | yes |  |
+
+With `action` "draft":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "draft" | yes |  |
+| `job` | integer | yes |  |
+| `paramsHash` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `source` | string | yes | At most 12,000 characters. |
+
+One of:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "accept" \| "deliver" | yes |  |
+| `job` | integer | yes |  |
+| `reviewHash` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+
+Answers:
+
+- `200` Board state, a private report for review or confirmed action.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No board is configured.
+- `409` Check the board state, terms or allowance.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
 ### `POST /v1/ops/pause`
 
 Pause the desk: no new quote, job accept or paid hire is taken, each answered 503 paused; work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal. Kept across restarts. The reason goes to the log, the alert and the status, never to clients.
@@ -2532,6 +2603,7 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
+- `409` The desk has a dedicated board worker.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.

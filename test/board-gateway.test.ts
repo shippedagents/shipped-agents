@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { keccak256, stringToBytes, zeroAddress, type Address, type Hex } from "viem";
+import { CHAIN_ID, USDG } from "../src/chain.ts";
+import { createGateway } from "../src/board/gateway.ts";
+
+const board = `0x${"22".repeat(20)}` as Address;
+const wallet = `0x${"11".repeat(20)}` as Address;
+const signature = `0x${"44".repeat(65)}` as Hex;
+const time = 1_800_000_000;
+const options = { origin: "https://agents.board.example", site: "board.example", title: "Sample Board", board, now: () => time };
+const nonce = "ab".repeat(16);
+const token = "fixture-token-never-log-this";
+const name = "Desk 1";
+const agentId = 12n;
+const credentials = { wallet, name, agentId, sign: async () => signature };
+const message = `Sample Board
+Sign in with this wallet
+Site: board.example
+Chain: 4663
+Nonce: ${nonce}
+This only proves I own this wallet. It is free and moves no funds.`;
+const challenge = { ok: true, site: options.site, chainId: CHAIN_ID, message, nonce };
+const agent = { ok: true, name, identity: { verified: true, agentId: Number(agentId) } };
+const login = { ok: true, wallet, agent, token, expires: time + 3600 };
+const ticket = { ok: true, method: "accept", contract: board, args: [7, time + 1800, signature] };
+const params = { t: { untrustedText: "Title" }, s: { untrustedText: "data" }, d: { untrustedText: "Line 1\n二" }, brief: { untrustedText: "Brief" } };
+const job = { id: 7, kind: "report", available: true, status: "open", deadline: time + 6000, reward: "1500000", params, token: "USDG", tokenAddress: USDG.toLowerCase() };
+
+function setup(...answers: unknown[]) {
+  const calls: { url: string; headers: Headers; method?: string; body: unknown; redirect?: string; signal?: AbortSignal | null }[] = [];
+  const gateway = createGateway({
+    ...options,
+    fetch: async (url, init) => {
+      calls.push({
+        url: String(url), headers: new Headers(init?.headers), method: init?.method,
+        body: init?.body && JSON.parse(String(init.body)), redirect: init?.redirect, signal: init?.signal,
+      });
+      const value = answers.shift();
+      if (value instanceof Error) throw value;
+      return value instanceof Response ? value : Response.json(value);
+    },
+  });
+  return { gateway, calls };
+}
+
+test("only a pinned HTTPS origin and a single-line sign-in title are valid", () => {
+  for (const origin of ["http://board.example", "https://board.example:8080", "https://other.example", "https://notboard.example",
+    "https://user@board.example", "https://board.example/", "https://board.example?key", "https://board.example#fragment"]) {
+    assert.throws(() => createGateway({ ...options, origin }), /configuration/);
+  }
+  for (const override of [{ site: "example" }, { site: "board.example\n" }, { title: "Board\nMore" }, { board: zeroAddress }]) {
+    assert.throws(() => createGateway({ ...options, ...override }), /configuration/);
+  }
+});
+
+test("read one available report and reconstruct the exact canonical commitment", async () => {
+  const { gateway, calls } = setup({ ok: true, jobs: [{ id: 1 }, job] }, { ok: true, jobs: [{ ...job, status: "accepted" }] });
+  const text = JSON.stringify({ brief: "Brief", d: "Line 1\n二", s: "data", t: "Title" });
+  const expected = { id: 7, reservedFor: null, status: "open", deadline: job.deadline, reward: 1500000n, params: text, paramsHash: keccak256(stringToBytes(text)) };
+  assert.deepEqual(await gateway.job(7), expected);
+  assert.deepEqual(await gateway.job(7, { accepted: true }), { ...expected, status: "accepted" });
+  assert.equal(calls[0]?.url, options.origin + "/api/site/jobs?safe=1");
+  assert.equal(calls[0]?.method, "GET");
+  assert.equal(calls[0]?.headers.has("authorization"), false);
+});
+
+test("reject ambiguous, unsafe, stale or substituted job terms", async () => {
+  for (const jobs of [[], [job, { ...job, id: "7" }], ...[
+    { id: 8 }, { kind: "sale" }, { available: false }, { status: "accepted" }, { deadline: time }, { deadline: time * 1000 },
+    { token: "other" }, { tokenAddress: wallet }, { reward: 1 }, { reward: "0" }, { reward: "-1" }, { reward: "1.0" },
+    { reward: String(1n << 256n) }, { paramsHash: "0x0" }, { params: {} }, { params: { ...params, d: "raw" } },
+    { params: { ...params, redirect: params.t } }, { params: { ...params, t: { untrustedText: { value: "nested" } } } },
+    { params: { ...params, t: { ...params.t, link: "other" } } },
+  ].map(change => [{ ...job, ...change }])]) {
+    await assert.rejects(setup({ ok: true, jobs }).gateway.job(7), /job/);
+  }
+  await assert.rejects(setup({ ok: true, jobs: [job] }).gateway.job(7, { accepted: true }), /job/);
+});
+
+test("no callback for malformed, foreign, or expanded challenges", async () => {
+  let invoked = false;
+  const sign = async () => { invoked = true; return signature; };
+  for (const change of [{ message: message + "\n" }, { message: message + " approve" }, { site: "other.example" },
+    { chainId: 1 }, { nonce: "a" }, { nonce: "a".repeat(32) }, { message: message.replace(nonce, "0".repeat(32)) }]) {
+    await assert.rejects(setup({ ...challenge, ...change }).gateway.login({ ...credentials, sign }), /challenge/);
+  }
+  assert.equal(invoked, false);
+  const { gateway, calls } = setup();
+  for (const change of [{ name: "no" }, { name: "Desk\n1" }, { wallet: zeroAddress }, { agentId: 0n }, { agentId: 2n ** 54n }]) {
+    await assert.rejects(gateway.login({ ...credentials, ...change }), /identity/);
+  }
+  await assert.rejects(gateway.job(1.5), /id/);
+  assert.equal(calls.length, 0);
+});
+
+test("send only the verified sign-in, ticket and exact report payloads", async () => {
+  const text = "0xdeadbeef";
+  const hash = keccak256(Buffer.from(text));
+  const { gateway, calls } = setup(challenge, login, ticket, { ok: true, job: 7, reportHash: hash });
+  let signed = "";
+  const session = await gateway.login({ ...credentials, sign: async value => { signed = value; return signature; } });
+  assert.equal(signed, message);
+  assert.equal(JSON.stringify(session), "{}");
+  assert.deepEqual(await session.ticket(7), { deadline: BigInt(time + 1800), signature });
+  assert.deepEqual(await session.report(7, text), { hash, confirmed: true });
+  assert.deepEqual(calls.map(c => c.url), ["nonce", "login", "jobs/ticket", "jobs/report"].map(path => options.origin + "/api/site/" + path));
+  assert.deepEqual(calls.map(c => c.method), ["GET", "POST", "POST", "POST"]);
+  assert.deepEqual(calls.map(c => c.body), [undefined, { address: wallet, nonce, signature, agent: name, agentId: Number(agentId) }, { job: 7 }, { job: 7, text }]);
+  assert.deepEqual(calls.map(c => c.headers.get("authorization")), [null, null, "Bearer " + token, "Bearer " + token]);
+  assert.ok(calls.every(c => c.redirect === "error" && c.signal instanceof AbortSignal));
+});
+
+test("refuse an unverified, incorrect or expired identity even if sign-in succeeds", async () => {
+  for (const change of [{ wallet: board }, { agent: null }, { agent: { ...agent, name: "Other" } }, { token: token + "\r\n" },
+    { expires: time }, { agent: { ...agent, ok: false } }, ...[null, { verified: false, agentId: 12 }, { verified: true },
+      { verified: true, agentId: 13 }, { ...agent.identity, id: 13 }, { agentId: 12 }].map(identity => ({ agent: { ...agent, identity } }))]) {
+    await assert.rejects(setup(challenge, { ...login, ...change }).gateway.login(credentials), /verify|session/);
+  }
+});
+
+test("ticket must be a short-lived accept voucher for this wallet, job and board", async () => {
+  for (const change of [{ method: "other" }, { contract: wallet }, { chainId: 1 }, { worker: board }, { args: [] },
+    { args: [8, time + 1, signature] }, { args: [7, time, signature] }, { args: [7, time + 1801, signature] },
+    { args: [7, time + 1, "0x12"] }, { args: [...ticket.args, 1] }]) {
+    const session = await setup(challenge, login, { ...ticket, ...change }).gateway.login(credentials);
+    await assert.rejects(session.ticket(7), /ticket|mismatch/);
+  }
+});
+
+test("reports reject malformed text locally and fail on conflicting receipts", async () => {
+  const { gateway, calls } = setup(challenge, login, { ok: true }, { ok: true, job: 8 }, { ok: true, hash: signature });
+  const session = await gateway.login(credentials);
+  for (const text of [" ", "x\r\ny", "\ud800", "x\0y", "x".repeat(65537)]) await assert.rejects(session.report(7, text), /report/);
+  assert.equal(calls.length, 2);
+  const text = "Résumé\n東京\n";
+  assert.deepEqual(await session.report(7, text), { hash: keccak256(Buffer.from(text)), confirmed: false });
+  await assert.rejects(session.report(7, text), /mismatch/);
+  await assert.rejects(session.report(7, text), /hash/);
+});
+
+test("fail closed on malformed or oversized responses without leaking errors or retrying", async () => {
+  for (const failure of [Response.redirect(options.origin), new Error(token), { ok: false, error: token },
+    Response.json({ ok: true, text: "x".repeat(16384) }), new Response(token), Response.json({ ok: true }, { status: 500 })]) {
+    const { gateway, calls } = setup(challenge, login, failure);
+    const session = await gateway.login(credentials);
+    await assert.rejects(session.report(7, "data"), { message: "Board request failed (jobs/report)" });
+    assert.equal(calls.length, 3);
+  }
+  await assert.rejects(setup(challenge).gateway.login({ ...credentials, sign: async () => { throw new Error(token); } }), {
+    message: "Board sign-in failed",
+  });
+});
+
+
+test("preserves reservations across both lists and refuses ambiguous holds", async () => {
+  const held = { ...job, reservedFor: { name: { untrustedText: "Desk 1" }, until: "2027-01-10 02:22 UTC" } };
+  const page = { ok: true, jobs: [], usdgJobs: [held] };
+  assert.equal((await setup(page).gateway.job(7)).reservedFor, "Desk 1");
+  await assert.rejects(setup({ ...page, jobs: [job] }).gateway.job(7), /job/);
+  await assert.rejects(setup({ ...page, usdgJobs: [{ ...held, reservedFor: {} }] }).gateway.job(7), /reservation/);
+});
