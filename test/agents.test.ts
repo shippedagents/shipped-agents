@@ -66,6 +66,7 @@ test("evidence stored without its hash on chain is recorded again, and one agent
     assert.equal((await reader.runtimeOf(agentId))?.evidenceHash, evidenceHashOf(row.evidence!));
   }
 
+  assert.equal(pool.ready(second!), true);
   const original = pool.deskWrites.setRuntime;
   pool.deskWrites.setRuntime = async () => { throw new Error("Runtime submission failed."); };
   try {
@@ -81,6 +82,7 @@ test("evidence stored without its hash on chain is recorded again, and one agent
   const doc = JSON.parse(second!.evidence!) as EvidenceDocument;
   const unrecorded = serialize({ ...doc, createdAt: doc.createdAt - 60 });
   store.agents.setEvidence(second!.agent_id, unrecorded);
+  assert.equal(pool.pick("seat"), null, "an altered document must be recorded before a seat is offered");
   // The first agent's renewal fails every pass: the wallet on record is not the one the registry binds.
   store.agents.setEvidence(first!.agent_id, JSON.stringify({ ...JSON.parse(first!.evidence!), createdAt: 1 }));
   store.db.prepare("update agents set wallet = ? where agent_id = ?").run("0x000000000000000000000000000000000000dEaD", first!.agent_id);
@@ -88,6 +90,8 @@ test("evidence stored without its hash on chain is recorded again, and one agent
   lines.length = 0;
   await pool.keep();
   assert.deepEqual(lines.filter((l) => l.level === "error").map((l) => [l.msg, l.agent]), [["pool: agent not attested", first!.agent_id]]);
+  assert.equal(pool.pick("pool"), null, "old evidence cannot keep an agent available after renewal failed");
+  assert.equal(pool.pick("seat")?.row.agent_id, second!.agent_id, "a confirmed renewal restores availability");
   const renewed = store.agents.get(second!.agent_id)!.evidence!;
   assert.notEqual(renewed, unrecorded, "the agent was attested again");
   assert.equal((await reader.runtimeOf(BigInt(second!.agent_id)))?.evidenceHash, evidenceHashOf(renewed), "the registry holds the hash of what is served");

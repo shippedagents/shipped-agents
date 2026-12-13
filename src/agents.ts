@@ -59,8 +59,8 @@ export const REATTEST_AFTER = 20 * 86_400;
  */
 export function staleEvidence(evidence: string, composeHash: string, now = Math.floor(Date.now() / 1000)): boolean {
   const doc = JSON.parse(evidence) as { createdAt: number; composeHash?: string };
-  if (doc.createdAt < now - REATTEST_AFTER) return true;
-  return doc.composeHash !== undefined && doc.composeHash.toLowerCase() !== composeHash.toLowerCase();
+  if (!Number.isSafeInteger(doc.createdAt) || doc.createdAt < now - REATTEST_AFTER) return true;
+  return doc.composeHash?.toLowerCase() !== composeHash.toLowerCase();
 }
 
 export const registrationUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/registration.json`;
@@ -77,8 +77,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   const reader = readRegistry(chains.reads, registry);
   const deskWrites = writeRegistry(sender(chains.reads, chains.writer(desk), desk), registry);
   const cache = new Map<string, Agent>();
-  /** The evidence hash the registry is known to hold for each agent, so the chain is read once per document. */
-  const recorded = new Map<string, Hash>();
+  /** The exact documents checked against the registry since boot. A roster read need not hash every quote again. */
+  const recorded = new Map<string, string>();
   /** Agents whose attestation has failed on every pass since `since`, with the last error. */
   const failing = new Map<string, { since: number; error: string }>();
   const seatRoom = () => config.maxSeats === null ? Infinity : Math.max(0, config.maxSeats - store.agents.list().filter((r) => r.kind === "seat" && r.status !== "retired").length);
@@ -101,21 +101,24 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     if (binding !== expected) throw new Error(`The registry's binding for agent ${agentId} is not the one computed for ${wallet}.`);
     const served = await enclave.evidence({ chainId: config.chainId, identityRegistry: IDENTITY_REGISTRY, agentId, agentWallet: wallet, binding });
     const hash = evidenceHashOf(served);
+    // A lost receipt leaves it uncertain which document the registry holds.
+    recorded.delete(agentId.toString());
     const receipt = await spending({ purpose: "evidence", agentId: agentId.toString() }, () => deskWrites.setRuntime(agentId, enclave.mode, enclave.composeHash, evidenceUri(config, agentId), hash));
     store.tx(() => {
       store.agents.setEvidence(agentId.toString(), served);
       store.agents.recordRuntime({ agent_id: agentId.toString(), evidence_hash: hash, measurement: enclave.composeHash, evidence: served, tx: receipt.transactionHash, block: Number(receipt.blockNumber) });
     });
-    recorded.set(agentId.toString(), hash);
+    recorded.set(agentId.toString(), served);
+    failing.delete(agentId.toString());
     return hash;
   }
 
   /** Whether the registry holds the hash of the evidence the desk serves: a failed `setRuntime` leaves it without. */
   async function onChain(agentId: string, evidence: string) {
-    const hash = evidenceHashOf(evidence);
-    if (recorded.get(agentId) === hash) return true;
-    if ((await reader.runtimeOf(BigInt(agentId)))?.evidenceHash.toLowerCase() !== hash.toLowerCase()) return false;
-    recorded.set(agentId, hash);
+    if (recorded.get(agentId) === evidence) return true;
+    const runtime = await reader.runtimeOf(BigInt(agentId));
+    if (runtime?.evidenceHash.toLowerCase() !== evidenceHashOf(evidence).toLowerCase() || runtime.measurement.toLowerCase() !== enclave.composeHash.toLowerCase()) return false;
+    recorded.set(agentId, evidence);
     return true;
   }
 
@@ -195,6 +198,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
 
   const rotating = (agentId: string) => store.db.prepare("select 1 from wallet_rotations where agent_id = ?").get(agentId) !== undefined;
 
+  const ready = (row: AgentRow) => row.evidence !== null && recorded.get(row.agent_id) === row.evidence && !failing.has(row.agent_id) && !staleEvidence(row.evidence, enclave.composeHash) && !rotating(row.agent_id);
+
   /**
    * Moves an agent to a fresh enclave key (src/wallets.ts). The successor's name is recorded before anything moves, so
    * a rotation cut short finishes with the same key when it is asked for again. Refused while the agent has work in
@@ -230,6 +235,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     reader,
     deskWrites,
     attest,
+    ready,
     rotate,
     /** Whether the agent's wallet is being rotated, which keeps it from new work. */
     rotating,
@@ -246,8 +252,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
      * An agent is named only once `finish` has recorded its evidence, the last step after it names the desk its provider.
      */
     pick(kind: AgentKind): Agent | null {
-      const rows = (kind === "pool" ? store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired") : store.agents.idle("seat")).filter((r) => r.evidence !== null && !rotating(r.agent_id));
-      return rows[0] ? load(rows[0]) : null;
+      const row = (kind === "pool" ? store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired") : store.agents.idle("seat")).find(ready);
+      return row ? load(row) : null;
     },
     /** Agents whose attestation keeps failing: since when, and the last error. */
     failing: () => [...failing].map(([agentId, { since, error }]) => ({ agentId, since, error })),

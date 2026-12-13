@@ -34,17 +34,15 @@ export interface RosterEntry {
   };
 }
 
-/**
- * Whether an agent can take `product` now. Only once its registration has finished, which its evidence marks: until then
- * the registry may not name the desk as its provider yet, and an engagement with it is refused on chain.
- */
-export const freeFor = (row: Pick<AgentRow, "kind" | "status" | "evidence">, product: "job" | "run" | "seat") => row.evidence !== null && (TAKES[row.kind] as readonly string[]).includes(product) && (row.kind === "seat" ? row.status === "idle" : row.status !== "retired");
+export type AgentReady = (row: AgentRow) => boolean;
+
+export const freeFor = (row: AgentRow, product: "job" | "run" | "seat", ready: AgentReady) => (TAKES[row.kind] as readonly string[]).includes(product) && (row.kind === "seat" ? row.status === "idle" : row.status !== "retired") && ready(row);
 
 /** A seat agent a client holds or is paying for: what it loads is that client's, so the roster shows none of it. */
 export const held = (row: Pick<AgentRow, "kind" | "status">) => row.kind === "seat" && row.status !== "idle";
 
 /** Every agent of the desk but those retired, by id. */
-export function roster({ store, skills }: { store: Store; skills: (agentId: string) => SkillRecord }): RosterEntry[] {
+export function roster({ store, skills, ready }: { store: Store; ready: AgentReady; skills: (agentId: string) => SkillRecord }): RosterEntry[] {
   const count = (sql: string, agentId: string) => (store.db.prepare(sql).get(agentId) as { n: number }).n;
   return store.agents
     .list()
@@ -53,7 +51,7 @@ export function roster({ store, skills }: { store: Store; skills: (agentId: stri
       agentId: row.agent_id,
       name: agentName(row.agent_id),
       takes: TAKES[row.kind],
-      free: freeFor(row, TAKES[row.kind][0]),
+      free: freeFor(row, TAKES[row.kind][0], ready),
       skills: held(row) ? [] : skills(row.agent_id).current.map((s) => ({ name: s.name, source: s.source, version: s.version })),
       record: {
         since: row.created_at,

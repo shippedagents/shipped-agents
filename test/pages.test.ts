@@ -64,7 +64,7 @@ const verifyQuote = async (): Promise<QuoteVerdict> => {
 };
 
 const build = (extra: Partial<PagesOptions> = {}) =>
-  pages({ config, reads: w.reads, store, index, recordOf, books: ledgers, record, products: () => products, listing: (id) => (id === "shop" ? listing : null), skills: (id) => (id === ids.tdx ? skills : { current: [], history: [] }), desk: w.accounts.desk.address, excluded: () => [{ address: shippedClient, role: "operator" }], verifyQuote, fetchEvidence: async (url) => otherDocs.get(url) ?? Promise.reject(new Error("down")), ...extra });
+  pages({ config, agentReady: (row) => row.evidence !== null, reads: w.reads, store, index, recordOf, books: ledgers, record, products: () => products, listing: (id) => (id === "shop" ? listing : null), skills: (id) => (id === ids.tdx ? skills : { current: [], history: [] }), desk: w.accounts.desk.address, excluded: () => [{ address: shippedClient, role: "operator" }], verifyQuote, fetchEvidence: async (url) => otherDocs.get(url) ?? Promise.reject(new Error("down")), ...extra });
 const text = (html: string) => html.replace(/<style>[\s\S]*?<\/style>/, "").replace(/<[^>]+>/g, " ").replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&").replace(/\s+/g, " ");
 
 const fixturePins = () => pinsFor(store.agents.get(ids.tdx)!.evidence!);
@@ -303,6 +303,8 @@ test("the index opens on this desk's own agents: each one's name, what it takes,
   assert.ok(page.includes(`Shipped Agent ${ids.tdx} A monthly seat Free now shop , pay 0 seat months`), "a seat agent, its skills and its months");
   assert.match(page, /0 jobs accepted, 0 jobs refunded, 0 runs delivered/);
   assert.ok(page.includes("This list as JSON"));
+  const stale = text(await build({ agentReady: () => false }).agentsIndex());
+  assert.ok(stale.includes(`Shipped Agent ${ids.tdx} A monthly seat Not taking work shop , pay`), "an idle seat while its runtime is being verified belongs to no client");
   store.agents.setStatus(ids.tdx, "active");
   try {
     const held = text(await build().agentsIndex());

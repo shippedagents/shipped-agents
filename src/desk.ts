@@ -36,7 +36,7 @@ export { DeskError };
 export const RENEWAL_CAPS = "This renewal quote carries the caps the request sent, or the desk's: your seat's own caps travel only with the read proof of the wallet that holds it, in X-Wallet headers. Send them in caps, or ask again with the proof.";
 
 /** What the desk uses of the agent pool; tests stand in for it with the real registry and plain accounts. */
-export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "deskWrites" | "attest"> & Partial<Pick<AgentPool, "rotating">>;
+export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "deskWrites" | "attest" | "ready">;
 
 /**
  * A paid quote needs this long left: its engagement is opened with the client's signature after the payment settles,
@@ -228,8 +228,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (request.agent !== undefined) {
       if (request.product === "seat" && request.agentId) throw new DeskError(400, "bad_request", "A renewal keeps its seat's agent. Leave agent out.");
       const chosen = pool.get(request.agent);
-      if (chosen && freeFor(chosen.row, request.product) && !pool.rotating?.(request.agent)) return chosen;
-      const free = store.agents.list().filter((row) => freeFor(row, request.product) && !pool.rotating?.(row.agent_id)).map((row) => row.agent_id);
+      if (chosen && freeFor(chosen.row, request.product, pool.ready)) return chosen;
+      const free = store.agents.list().filter((row) => freeFor(row, request.product, pool.ready)).map((row) => row.agent_id);
       const which = free.length ? ` Free for a ${request.product} now: ${free.join(", ")}.` : ` No agent is free for a ${request.product} now. Ask again in a few minutes.`;
       throw new DeskError(409, "agent_unavailable", `${chosen ? `Agent ${request.agent} is not free for a ${request.product} now.` : `This desk has no agent ${request.agent}.`}${which} Nothing was signed.`, free.length ? null : 300);
     }
@@ -237,12 +237,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const agent = pool.get(request.agentId);
       if (!agent || agent.row.kind !== "seat") throw new DeskError(404, "no_seat", "This wallet does not hold that seat, so it cannot renew it.");
       renewable(request.agentId, request.client);
-      // A renewal names the agent's wallet, which a rotation is moving.
-      if (pool.rotating?.(request.agentId)) throw new DeskError(503, "no_agent", "This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then.", 300);
+      if (!pool.ready(agent.row)) throw new DeskError(503, "no_agent", "This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then.", 300);
       return agent;
     }
     if (request.product === "seat") {
-      const rows = store.agents.idle("seat").filter((row) => freeFor(row, "seat") && !pool.rotating?.(row.agent_id)).map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length })).sort((a, b) => a.open - b.open);
+      const rows = store.agents.idle("seat").filter((row) => freeFor(row, "seat", pool.ready)).map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length })).sort((a, b) => a.open - b.open);
       const agent = rows[0] ? pool.get(rows[0].row.agent_id) : null;
       if (!agent) throw new DeskError(503, "no_agent", "No seat is free right now. Ask again in a few minutes.", 300);
       return agent;
@@ -359,7 +358,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
 
   function usable(agentId: string): Agent {
     const agent = pool.get(agentId);
-    if (!agent || agent.row.status === "retired") throw new DeskError(503, "agent_unavailable", "The agent on this quote no longer takes work. Ask for a new quote.");
+    if (!agent || agent.row.status === "retired" || !pool.ready(agent.row)) throw new DeskError(503, "agent_unavailable", "The agent on this quote no longer takes work. Ask for a new quote.");
     return agent;
   }
 
@@ -464,6 +463,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
+      usable(row.agent_id);
       canFund(row.client, BigInt(terms.price.amount), wallet);
       // The bond meets the policy's bond rule when it is posted, so it is checked now, with the bonds still promised to
       // the agent's other accepted jobs, and a client is never asked to fund a job its agent cannot bond. A day of
@@ -555,6 +555,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const seat = row.product === "seat" && !renewing;
     store.tx(() => {
       if (!store.quotes.accept(quoteId)) throw new DeskError(409, "quote_used", "That quote has already been used. Nothing was charged. Ask for a new one.");
+      usable(row.agent_id);
       if (seat && !store.agents.swap(row.agent_id, "idle", "reserved")) throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
       const stale = renewing ? renewalFits(row) : null;
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
@@ -589,7 +590,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // The agents with the fewest open quotes on them, as a seat quoted alone gets.
     const free = store.agents
       .idle("seat")
-      .filter((r) => freeFor(r, "seat") && !pool.rotating?.(r.agent_id))
+      .filter((r) => freeFor(r, "seat", pool.ready))
       .map((row) => ({ row, open: store.quotes.openFor(row.agent_id).length }))
       .sort((a, b) => a.open - b.open)
       .map((r) => r.row);
@@ -659,6 +660,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       takeUp(rows[0]!.client);
       for (const [n, row] of rows.entries()) {
         if (!store.quotes.accept(row.id)) throw new DeskError(409, "quote_used", "A seat of this bundle was already taken. Nothing was charged. Ask for a new bundle.");
+        usable(row.agent_id);
         if (!store.agents.swap(row.agent_id, "idle", "reserved")) throw new DeskError(409, "seat_taken", `Another client took seat ${row.agent_id} of this bundle first, so none was taken. Nothing was charged. Ask for a new bundle.`);
         store.tasks.add({ id: ids[n]!, product: "seat", quote_id: row.id, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: bundlePartId(payment, n), signature: signatures[n]!, parent: null, brief: null, state: "paying" });
       }
@@ -1230,7 +1232,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, quote, quoteBundle, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, agentReady: pool.ready, quote, quoteBundle, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

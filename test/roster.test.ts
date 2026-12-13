@@ -96,6 +96,26 @@ test("an agent whose registration has not finished is not free and is quoted to 
   assert.deepEqual([bundle.status, ((await bundle.json()) as { error: string }).error], [409, "not_enough_seats"], "a bundle counts only finished agents");
 });
 
+test("a failed runtime refresh withdraws the seat and any unspent quote until it is verified", async () => {
+  const seat = await d.addAgent("seat");
+  const client = await d.client();
+  const request = { product: "seat", client: client.address, brief, agent: seat };
+  const q = await d.quote(request);
+  const signature = await d.sign(client, q);
+  const offered = async () => (await roster()).find((a) => a.agentId === seat)!.free;
+  assert.equal(await offered(), true);
+  d.unverified.add(seat);
+  assert.equal(await offered(), false);
+  assert.equal((await refusal(request)).error, "agent_unavailable");
+  const bundle = await d.post("/v1/bundles", { seats: 2, request: { product: "seat", client: client.address, brief } });
+  assert.equal(((await bundle.json()) as { error: string }).error, "not_enough_seats");
+  await assert.rejects(d.desk.payable(q.quoteId, signature), { code: "agent_unavailable" });
+  assert.equal(d.store.tasks.forQuote(q.quoteId) ?? null, null);
+  d.unverified.delete(seat);
+  assert.equal(await offered(), true);
+  assert.equal(await d.desk.payable(q.quoteId, signature), null);
+});
+
 async function listProduct(id: string) {
   const owner = privateKeyToAccount(generatePrivateKey());
   const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });

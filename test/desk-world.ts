@@ -147,18 +147,19 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     const row = store.agents.get(id);
     return row ? ({ id: BigInt(row.agent_id), row, account: accounts.get(id)!, shipped: { jobs: jobs.get(id) ?? {} } } as unknown as Agent) : null;
   };
-  /** Agents a test marks as rotating their wallet, as the agent pool's `rotating` reports them. */
   const rotating = new Set<string>();
+  const unverified = new Set<string>();
+  const ready: Pool["ready"] = (row) => row.evidence !== null && !rotating.has(row.agent_id) && !unverified.has(row.agent_id);
   const pool: Pool = {
     registry: w.registry,
     reader: w.reader,
     deskWrites: w.deskWrites,
     get: (id) => agentOf(id.toString()),
     pick: (kind) => {
-      const row = store.agents.list().find((r) => r.kind === kind && r.status !== "retired" && !rotating.has(r.agent_id));
+      const row = store.agents.list().find((r) => r.kind === kind && r.status !== "retired" && ready(r));
       return row ? agentOf(row.agent_id) : null;
     },
-    rotating: (id) => rotating.has(id),
+    ready,
     attest: async () => `0x${"ab".repeat(32)}` as Hash,
   };
   const books = openBooks(join(dataDir, "ledgers"));
@@ -284,6 +285,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     featured,
     w,
     rotating,
+    unverified,
     chains,
     config,
     store,
