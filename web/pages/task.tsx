@@ -25,8 +25,8 @@ const PAYMENT: Record<string, string> = {
   void: "Not used",
 };
 
-/** A task worth following: still under way, or a delivered job that waits for its ruling. */
-const following = (t: Pick<TaskView, "state" | "product">) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state) || (t.product === "job" && t.state === "delivered");
+/** A paid job can still be waiting for its report to be released. */
+const following = (t: Pick<TaskView, "state" | "product" | "sealed">) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state) || (t.product === "job" && (t.state === "delivered" || (t.state === "paid" && Boolean(t.sealed))));
 
 export const txLink = (chainId: number, hash: string) => (chainId === 4663 ? `${EXPLORER}/tx/${hash}` : null);
 

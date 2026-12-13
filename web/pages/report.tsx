@@ -368,7 +368,20 @@ export function ReportPage({ taskId }: { taskId: string }) {
   usePage(result?.report?.deliverable.heading ?? "Report");
 
   useEffect(() => {
-    anon.task(taskId).then(setTask, setError);
+    const controller = new AbortController();
+    const { signal } = controller;
+    anon.waitFor(taskId, {
+      signal,
+      until: (next) => {
+        if (signal.aborted) return true;
+        setTask(next);
+        if (!next.sealed) setSealed(null);
+        return next.state !== "paid" || !next.sealed;
+      },
+    }).catch((e: unknown) => {
+      if (!signal.aborted) setError(e);
+    });
+    return () => controller.abort();
   }, [taskId]);
 
   const read = async () => {
