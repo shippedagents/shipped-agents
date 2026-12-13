@@ -13,13 +13,13 @@ import { exchangesOf } from "./exchanges.ts";
 import type { Line, Step } from "./lines.ts";
 import type { MessagesApi } from "./model.ts";
 import { chargedAt, usageOf, type TurnUsage } from "./prices.ts";
-import { holdToRecord, saidAgain, type Problem, type SaidAgain } from "./runcheck.ts";
+import { holdToRecord, paidWords, saidAgain, sentencesOf, type PaidWord, type Problem, type SaidAgain } from "./runcheck.ts";
 import type { RunDelivery } from "./runpart.ts";
 import { maskerFor, requestList, type ReportEdit } from "./runreport.ts";
 
 type Lines = readonly (Step | Line)[];
 
-export const EDITOR = `You edit a report about a product before it goes to the product's team. Its facts have been checked against the record of the run, and you change how it reads. The one exception: where a part gives a request's payment terms a network, price or scheme that the desk's part does not list for that request, take out the words that claim it. The team has never heard of the sender: after one reading they should know what was tried, what happened and where it stopped.
+export const EDITOR = `You edit a report about a product before it goes to the product's team. Its facts have been checked against the record of the run, and you change how it reads. The team has never heard of the sender: after one reading they should know what was tried, what happened and where it stopped.
 
 What you may change: the summary, and the text of each finding. Each finding's title, the requests it rests on and the passages it quotes stay as they are, and so does the desk's part of the report, which you are given only so you know the result.
 
@@ -28,11 +28,13 @@ Make it read plainly:
 - Take out what is about the sender's brief or request, or the run's own wallet, tools or instructions, the reason the run did not or could not pay among them (the desk's part gives that reason): the whole clause it is in, or the whole sentence when nothing else in it is about the product. Keep what the rest says about the product.
 - The summary may not state as fact what a finding marks as a guess.
 - Say each thing once: leave out a sentence that repeats another part, and delete each sentence the desk lists as said again in its finding.
+- Where the desk lists a word that says a payment was made though the record shows none settled, put "asked" in its place where that reads right, or delete its clause.
 - Leave out a summary sentence about a problem that no finding in the report gives. Keep what the summary says was tried and what came of it.
 - Keep the summary to two sentences and 60 words at most.
 
 How you may change it:
 - Delete words and sentences, and put a part's sentences in another order, as you need. Delete a whole clause, never part of one: what is left may not say anything the delivered text did not.
+- Keep a sentence containing "only", "every", "all", "no", "none" or "just" exactly as it is, or delete the whole sentence. When deleting one, keep the part's other sentences as they are; they may still move. Never add one of these words to a sentence that did not have it.
 - Replace words only to take out a claim the record does not show or a sentence about the sender, and then only with words that part already has or the desk's part shows. Otherwise keep each sentence's own words.
 - One more replacement: where a reader cannot place an "it", "they" or "this", or a sentence has no subject, you may put in a noun phrase copied word for word from the same part, its title or its text. "If it takes the first offer" may become "If the client takes the first offer" only when that part says "the client". Never a noun phrase the part does not have.
 - Add nothing: no fact, number, name, quote, page, endpoint, price, cause or claim that the same part does not already give. Every number, name, quoted passage and code span you keep is copied exactly from that part.
@@ -77,10 +79,11 @@ const partsOf = (delivery: { summary: string; run: RunDelivery }) => ({
 });
 
 /** One edit call's request: the rules, the desk's part for the result, the parts, and the rule a last try broke. */
-export function editRequest({ model, lines, delivery, deletions = [], broke }: { model: string; lines: Lines; delivery: { summary: string; run: RunDelivery }; deletions?: readonly SaidAgain[]; broke?: string }) {
+export function editRequest({ model, lines, delivery, deletions = [], unpaid = [], broke }: { model: string; lines: Lines; delivery: { summary: string; run: RunDelivery }; deletions?: readonly SaidAgain[]; unpaid?: readonly PaidWord[]; broke?: string }) {
   const desk = `The desk's part of the report, for the result only (do not edit it; take nothing from it but the result):\n\n${requestList(lines, delivery.run.result)}\n\nThe result as the run gave it: ${delivery.run.result.reached}.`;
   const parts = `The parts to edit:\n${JSON.stringify(partsOf(delivery), null, 2)}`;
   const toDelete = deletions.length ? [{ type: "text" as const, text: `Sentences the desk found said again, each copied exactly from its finding. Delete each one:\n${deletions.map((d) => `- finding ${d.finding} (${d.of} says it): ${JSON.stringify(d.sentence)}`).join("\n")}` }] : [];
+  const notPaid = unpaid.length ? [{ type: "text" as const, text: `Words that say a payment was made, where the record shows none settled. In each sentence, put "asked" in the word's place where that reads right, or delete its clause:\n${unpaid.map((u) => `- ${u.part}, "${u.word}": ${JSON.stringify(u.sentence)}`).join("\n")}` }] : [];
   const again = broke ? [{ type: "text" as const, text: `Your last edit broke this rule of the desk's, so it was not kept: ${broke} Edit the parts again as they are above, keeping to it.` }] : [];
   // Two bytes of UTF-8 a token, counted high: the parts are kept whole, the desk's part is cut to what is left.
   const room = (EDIT_INPUT - 1_500) * 2 - Buffer.byteLength(EDITOR + parts, "utf8");
@@ -90,7 +93,7 @@ export function editRequest({ model, lines, delivery, deletions = [], broke }: {
     system: EDITOR,
     thinking: { type: "adaptive" as const },
     output_config: { effort: EDIT_EFFORT, format: FORMAT },
-    messages: [{ role: "user" as const, content: [{ type: "text" as const, text: cut(desk, Math.max(2_000, room)) }, { type: "text" as const, text: parts }, ...toDelete, ...again] }],
+    messages: [{ role: "user" as const, content: [{ type: "text" as const, text: cut(desk, Math.max(2_000, room)) }, { type: "text" as const, text: parts }, ...toDelete, ...notPaid, ...again] }],
   };
 }
 
@@ -138,6 +141,27 @@ export function broughtIn(before: string, after: string, record: Set<string>): s
   return [...facts.map((t) => `the fact ${JSON.stringify(t)}`), ...words.map((w) => `the word "${w}"`)];
 }
 
+/** Words that set how far a claim reaches. */
+const QUANTIFIERS = /\b(?:only|every|all|no|none|just)\b/i;
+
+/**
+ * Keep quantified sentences intact: punctuation and word overlap cannot establish where their scope ends.
+ * Match unchanged sentences once each before checking the rest, so reordering or deleting a whole sentence is safe.
+ * Deletion alongside another sentence's rewrite is ambiguous and keeps the delivered text.
+ */
+export function quantifiedCuts(before: string, after: string): string[] {
+  const sentences = (text: string) => sentencesOf(text).map((sentence) => ({ sentence, quantified: QUANTIFIERS.test(sentence) }));
+  const edited = sentences(after);
+  const removed = sentences(before).filter((sentence) => {
+    const at = edited.findIndex((e) => e.sentence === sentence.sentence);
+    if (at < 0) return true;
+    edited.splice(at, 1);
+    return false;
+  });
+  if (!edited.length) return [];
+  return [...removed, ...edited].filter((s) => s.quantified).map((s) => JSON.stringify(s.sentence));
+}
+
 const key = (p: Problem) => `${p.rule} ${p.part}: ${p.text}`;
 
 /**
@@ -153,6 +177,9 @@ export async function editReport({ delivery, lines, model, call }: { delivery: {
   const record = recordWords(lines);
   const delivered = new Set(holdToRecord(masked, lines).map(key));
   const deletions = saidAgain(masked.run, lines);
+  const unpaid = paidWords(masked, lines);
+  // "asked" is the 402's word for what it wanted: the word that may take the place of a payment the record does not show.
+  if (unpaid.length) record.add("asked");
   const note = (after: ReportEdit["after"], kept: boolean, why: string | null, tries: number): ReportEdit => ({ model, before, after, kept, why, tries });
   const notKept = (after: ReportEdit["after"], why: string, tries: number) => ({ ...delivery, run: { ...delivery.run, edit: note(after, false, why, tries) } });
   // An edit that holds but left a sentence it was to delete: kept if one more try does not hold.
@@ -162,7 +189,7 @@ export async function editReport({ delivery, lines, model, call }: { delivery: {
   for (let tries = 1; tries <= EDIT_CALLS; tries += 1) {
     let edited: Edited;
     try {
-      edited = await call(editRequest({ model, lines, delivery: masked, deletions, ...(broke ? { broke } : {}) }));
+      edited = await call(editRequest({ model, lines, delivery: masked, deletions, unpaid, ...(broke ? { broke } : {}) }));
     } catch (e) {
       return held ?? notKept(after, `The edit did not come back: ${(e as Error).message}`, tries);
     }
@@ -172,16 +199,19 @@ export async function editReport({ delivery, lines, model, call }: { delivery: {
     if (numbers !== before.findings.map((_, i) => i + 1).join(",")) return held ?? notKept(after, `The edit gave back findings ${numbers || "none"}, not each of the report's.`, tries);
     const brought = [...(own ? broughtIn(before.summary, after.summary, record).map((b) => `the summary, ${b}`) : []), ...before.findings.flatMap((t, i) => broughtIn(`${masked.run.findings[i]!.title}\n${t}`, after!.findings[i]!, record).map((b) => `finding ${i + 1}, ${b}`))];
     if (brought.length) return held ?? notKept(after, `The edit brought in what neither the report nor its record has: ${brought.join("; ")}.`, tries);
+    const narrowed = [...(own ? quantifiedCuts(before.summary, after.summary).map((c) => `the summary, ${c}`) : []), ...before.findings.flatMap((t, i) => quantifiedCuts(t, after!.findings[i]!).map((c) => `finding ${i + 1}, ${c}`))];
+    if (narrowed.length) return held ?? notKept(after, `The edit changed a sentence containing a quantifier: ${narrowed.join("; ")}.`, tries);
     const run = { ...delivery.run, findings: delivery.run.findings.map((f, i) => ({ ...f, text: after!.findings[i]! })) };
     const result = { summary: after.summary, run };
     const found = holdToRecord(result, lines).filter((p) => !delivered.has(key(p)));
     const left = deletions.filter((d) => after!.findings[d.finding - 1]!.includes(d.sentence));
-    if (!found.length && !left.length) return { ...result, run: { ...run, edit: note(after, true, null, tries) } };
+    const stillPaid = paidWords({ summary: own ? after.summary : "", run: { findings: after.findings.map((text) => ({ text })) as never } }, lines);
+    if (!found.length && !left.length && !stillPaid.length) return { ...result, run: { ...run, edit: note(after, true, null, tries) } };
     if (!found.length) held = { ...result, run: { ...run, edit: note(after, true, null, tries) } };
     // A summary over the rules' length, or a sentence left that was to go, gets one more try with the rule stated; any
     // other rule broken keeps the delivered text.
     if (tries < EDIT_CALLS && found.every((p) => p.rule === "S1")) {
-      broke = [...found.map((p) => p.text), ...(left.length ? [`It kept sentences it was to delete: ${left.map((d) => `finding ${d.finding}, "${d.sentence}"`).join("; ")}.`] : [])].join(" ");
+      broke = [...found.map((p) => p.text), ...(left.length ? [`It kept sentences it was to delete: ${left.map((d) => `finding ${d.finding}, "${d.sentence}"`).join("; ")}.`] : []), ...(stillPaid.length ? [`It kept words that say a payment was made: ${stillPaid.map((u) => `${u.part}, "${u.word}"`).join("; ")}.`] : [])].join(" ");
       continue;
     }
     return held ?? notKept(after, `The code rules found in the edit what they had not found in the report: ${found.map((p) => p.text).join(" ")}`, tries);

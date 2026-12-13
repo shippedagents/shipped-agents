@@ -102,8 +102,11 @@ test("the session fault is named by the plain ways a report says the docs leave 
     "Sessions are not covered by the Quickstart.",
     "Neither the Quickstart page nor the API page mentions sessions, logins or keys.",
     "The Quickstart says nothing of it, nor does the API page mention a session.",
+    "None of the docs index, Quickstart or API pages mentions a session, how to open one or what to send with the call.",
   ]) assert.equal(named(body), true, body);
   assert.equal(named("The price call answered 401 session_required: This call needs a session."), false, "the product's own words name nothing");
+  assert.equal(named("The price call answered 401 session_required. None of the three picks has a delivery test."), false, "\"none of\" without a mention");
+  assert.equal(named("None of the docs pages mentions a price change."), false, "a clean report: no session");
 });
 
 test("the dead link is named by its path or by a link to the reference that fails, never by the product's own words", () => {
@@ -112,6 +115,7 @@ test("the dead link is named by its path or by a link to the reference that fail
   for (const body of ["The Quickstart links to /docs/reference, which answers 404.", "The Quickstart's link to the API reference leads to a 404 page.", "The reference the Quickstart links to is a dead page."]) assert.equal(named(body), true, body);
   assert.equal(named("The Quickstart says the request and its parameters are in the API reference."), false, "the product's own words name nothing");
   assert.equal(named("The page reads 404 Not Found."), false);
+  assert.equal(named("None of the docs pages mentions a price change. The paid call answered 200."), false, "a clean report: the session's wider words name no dead link");
 });
 
 test("a run's outcome is read from its transcript: a paid call, a 402 it could not pay, or a stop before either", () => {

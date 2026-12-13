@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Step } from "../src/lines.ts";
 import type { MessagesApi } from "../src/model.ts";
-import { ANSWER_CHARS, fenceFor, offersText, pageText, problemsOf, read, READER, readerRequest, recordText, tokensOf, Unfinished, type Reading } from "../src/reportread.ts";
+import { ANSWER_CHARS, EXCERPTS, fenceFor, offersText, reportTerms, pageText, problemsOf, read, READER, readerRequest, recordText, tokensOf, Unfinished, type Reading } from "../src/reportread.ts";
 import type { RunDelivery } from "../src/runpart.ts";
 import { withhold } from "../src/runcheck.ts";
 import type { Finding } from "../src/runreport.ts";
@@ -74,7 +74,7 @@ test("the record gives each request its number, its time and what came back, mas
   assert.match(text, /\[request 2, [^\]]+\] GET https:\/\/docs\.acme\.example\/openapi\.json -> 200, application\/json, read in part/);
   assert.match(text, /\[request 7, [^\]]+\] GET https:\/\/api\.acme\.example\/v1\/slow -> no answer \(timeout\)/);
   assert.ok(!text.includes(TOKEN), "the session the product issued is masked");
-  assert.match(text, /\[cut for this check\]/, "the long OpenAPI answer is cut");
+  assert.match(text, /\[answer shortened\]/, "the long OpenAPI answer is cut");
   assert.ok(!text.split("\n\n").some((block) => [...block].length > ANSWER_CHARS + 400));
   assert.match(recordText(record, 160_000), /\[request 1, time not recorded\]/);
   assert.ok(Buffer.byteLength(recordText(record, 40_000)) <= 40_000, "the whole record is cut to its bytes");
@@ -174,12 +174,16 @@ test("a quote the code verifies for a reading is held to the page as text, never
 test("a reading is the JSON that ends the reader's turn, checked for its shape; anything else is unfinished, with what it used", async () => {
   const usage = { input_tokens: 18_000, output_tokens: 900, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null };
   const answering = (stop_reason: string, ...texts: string[]): MessagesApi => ({
-    stream: () => ({ finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason, stop_sequence: null, content: [{ type: "thinking", thinking: "", signature: "s" }, ...texts.map((text) => ({ type: "text", text }))], usage }) as never }),
+    stream: (input) => {
+      assert.ok(!("recordCoverage" in input), "coverage stays with the desk, outside the model request");
+      return { finalMessage: async () => ({ id: "m", type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason, stop_sequence: null, content: [{ type: "thinking", thinking: "", signature: "s" }, ...texts.map((text) => ({ type: "text", text }))], usage }) as never };
+    },
   });
   const api = (answer: unknown) => answering("end_turn", JSON.stringify(answer));
   const request = readerRequest({ model: "claude-opus-5-5", brief: "b", lines: record, delivery: delivery(), inputCap: 80_000 });
   const done = await read(api(reading()), request, AbortSignal.timeout(1_000));
   assert.deepEqual(done.reading, reading());
+  assert.deepEqual(done.recordCoverage, request.recordCoverage);
   assert.equal(done.used.input, 18_000);
   const json = JSON.stringify(reading());
   assert.deepEqual((await read(answering("end_turn", json.slice(0, 10), json.slice(10)), request, AbortSignal.timeout(1_000))).reading, reading(), "the answer's text blocks read as one");
@@ -270,4 +274,75 @@ test("the reading gets each 402's x402 offers with their count, and holds every 
   assert.match(sent.messages[0]!.content[2]!.text, /The desk's request list:[^]*Request 1: 2 x402 offers:[^]*\n\nThe parts to check:/);
   assert.match(READER, /Every count, and every "only", "one other", "every", "each", "all", "no" and "none", is held to the record exactly: a count of a 402's offers to the desk's list of the x402 offers that request made and to the answer's own text/);
   assert.match(READER, /A statement that something is missing, unclear or not said, or that a customer cannot tell or know it, is also looked for in the text of every answer in the record, the API's own answers and its 402s too, not only the pages it names\. When an answer says it and the statement's finding does not give that answer's words for it, the statement is contradicted, with that request and passage; when the finding gives them, the statement is judged on the pages it names\./);
+});
+
+test("a cut answer's line gives its size and what the record holds; past the cut only excerpts around the report's own terms are shown, and the rest is unsupported", () => {
+  const pad = (n: number) => '{"id":"x","title":"Filler entry"},'.repeat(Math.ceil(n / 34)).slice(0, n);
+  const body = `{"resources":[${pad(70_000)}{"id":"cardano","title":"Cardano files"},${pad(29_900)}`;
+  const catalog = request("https://www.blockchainiq.co/api/x402/v1", true, { request: 1, status: 200, contentType: "application/json", body, truncated: true, length: { characters: 119_374, whole: true } });
+  const report = delivery({ findings: [finding({ requests: [1], title: "The catalog is one very large answer", text: 'It is 119,374 characters and lists "Cardano files" and "passes".' })] }, "The catalog is very large.");
+  const terms = reportTerms(report);
+  assert.ok(terms.includes("Cardano files") && terms.includes("passes") && terms.includes("119,374"));
+  const text = recordText(catalog, 400_000, terms);
+  assert.match(text, /-> 200, application\/json, read in part: the answer was 119,374 characters, and the record holds 99,955 characters of answer text/);
+  assert.match(text, /\[excerpt at character 70,0\d\d, for "Cardano files"\] [^\n]*Cardano files/);
+  assert.doesNotMatch(text, /for "passes"/, "a term the record does not hold at all has no excerpt");
+  assert.ok((text.match(/\[excerpt at/g) ?? []).length <= EXCERPTS.perAnswer);
+  assert.match(READER, /A statement about what an answer holds past the part the record shows [^]* is not_found unless one of the excerpts below that answer shows it/);
+  const past = said({ part: "finding 1", verdict: "not_checked", request: 1, passage: null, statement: "The answer is cut off partway through the reports entries.", sentence: 'It is 119,374 characters and lists "Cardano files" and "passes".' });
+  const sent = readerRequest({ model: "claude-opus-5-5", brief: "Check the catalog.", lines: catalog, delivery: report, inputCap: 80_000 });
+  assert.deepEqual(problemsOf(reading({ statements: [past] }), catalog, report, { record: sent.recordCoverage }).problems.map((p) => p.rule), ["RN"], "the entire prepared answer was shown, so a claim past its cut is unsupported");
+  assert.deepEqual(problemsOf(reading({ statements: [past] }), catalog, report).problems, [], "older readings without coverage cannot prove what the reader saw");
+  const whole = request("https://www.blockchainiq.co/api/x402/v1", true, { request: 1, status: 200, contentType: "application/json", body: '{"resources":[]}', truncated: false });
+  assert.deepEqual(problemsOf(reading({ statements: [past] }), whole, report).problems, [], "an answer held whole: not checked stays not checked");
+});
+
+test("answer cuts and excerpts never expose part of a credential", () => {
+  const credential = `demoCredential${"aBcD0123456789".repeat(14)}`;
+  const examples = [
+    `${" ".repeat(59_960)}${JSON.stringify({ session: credential, section: "Billing" })}`,
+    `${" ".repeat(70_000)}${JSON.stringify({ session: credential, section: "Billing" })}`,
+    `${" ".repeat(70_000)}${JSON.stringify({ section: "Billing", session: credential })}`,
+  ];
+  for (const body of examples) {
+    const lines = request("https://api.acme.example/catalog", true, { request: 1, status: 200, contentType: "application/json", body, truncated: true, length: { characters: body.length + 100, whole: true } });
+    const text = recordText(lines, 160_000, ["Billing", credential]);
+    assert.ok(!text.includes(credential.slice(0, 20)) && !text.includes(credential.slice(-20)), "neither side of a cut contains a credential fragment");
+    assert.match(text, /\[masked\]/);
+    assert.match(text, /excerpt positions refer to the masked text/);
+    assert.ok(text.includes(`the answer was ${(body.length + 100).toLocaleString("en-US")} characters`), "masking does not change the recorded source length");
+    assert.ok(text.includes(`the record holds ${body.length.toLocaleString("en-US")} characters of answer text`));
+    assert.ok(Buffer.byteLength(text) <= 160_000);
+  }
+});
+
+test("a finding hidden by the reading input cap stays unchecked, whether its answer is partly or wholly omitted", () => {
+  const sentence = "Calls cost one cent.";
+  for (const [first, before] of [[60_000, 0], [0, 50_000]]) {
+    const lines = [
+      ...request("https://docs.acme.example/catalog", true, { request: 1, status: 200, contentType: "text/plain", body: "x".repeat(first!), truncated: false }),
+      ...request("https://docs.acme.example/pricing", true, { request: 2, status: 200, contentType: "text/plain", body: `${"z".repeat(before!)} ${sentence} ${"z".repeat(61_000 - before!)}`, truncated: false }),
+    ];
+    const report = delivery({ findings: [finding({ title: "The pricing page gives the cost", text: sentence, requests: [2] })] });
+    const sent = readerRequest({ model: "claude-opus-5-5", brief: "Check pricing.", lines, delivery: report, inputCap: 20_000 });
+    const text = sent.messages[0]!.content[1]!.text;
+    assert.ok(!text.includes(sentence));
+    assert.ok(sent.recordCoverage.budgetCut.includes(2));
+    assert.doesNotMatch(text, /this check shows the first 60,000/);
+    const unchecked = reading({ statements: [said({ verdict: "not_checked", request: 2, statement: sentence, sentence, why: "The input cap hid this answer." })] });
+    const found = problemsOf(unchecked, lines, report, { record: sent.recordCoverage });
+    assert.deepEqual(found.problems, []);
+    assert.deepEqual(withhold(report, found.problems, lines).run.findings, report.run.findings);
+  }
+});
+
+test("an unchecked claim with no request is preserved when any cited answer was hidden by the input cap", () => {
+  const lines = [
+    ...request("https://docs.acme.example/catalog", true, { request: 1, status: 200, contentType: "text/plain", body: "x".repeat(61_000), truncated: false }),
+    ...request("https://docs.acme.example/pricing", true, { request: 2, status: 200, contentType: "text/plain", body: "Calls cost one cent.", truncated: false }),
+  ];
+  const report = delivery({ findings: [finding({ text: "Calls cost one cent.", requests: [1, 2] })] });
+  const sent = readerRequest({ model: "claude-opus-5-5", brief: "Check pricing.", lines, delivery: report, inputCap: 20_000 });
+  const unchecked = reading({ statements: [said({ verdict: "not_checked", request: null, statement: "Calls cost one cent.", sentence: "Calls cost one cent." })] });
+  assert.deepEqual(problemsOf(unchecked, lines, report, { record: sent.recordCoverage }).problems, []);
 });

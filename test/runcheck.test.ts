@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { Step } from "../src/lines.ts";
-import { holdToRecord, LISTED, saidAgain, sendBack, THRESHOLDS, withhold, type Problem } from "../src/runcheck.ts";
+import { holdToRecord, LISTED, paidWords, saidAgain, sendBack, THRESHOLDS, withhold, type Problem } from "../src/runcheck.ts";
 import { runReportOf, type RunDelivery } from "../src/runpart.ts";
 import type { Finding } from "../src/runreport.ts";
 import { offer, record, request } from "./runreport.fixture.ts";
@@ -511,4 +511,43 @@ test("a finding's sentence is said again when most of its content words are in i
   assert.deepEqual(saidAgain({ findings: [twice], stops: [] }, lines).map((d) => d.of), ["sentence 1"]);
   assert.deepEqual(saidAgain({ findings: [f("A session is needed", "A session is needed.")], stops: [] }, lines), [], "under four content words, nothing is held to repeat");
   assert.deepEqual(holdToRecord({ summary: "The price call answered 401.", run: { result: { reached: "no", requests: [] }, stops: [{ request: 1, finding: 1 }], findings: [cedar] } }, lines).filter((p) => p.text.includes("said again")), [], "not one of the rules a report is held to");
+});
+
+test("a word that says a payment was made is flagged only where the record shows no payment settled", () => {
+  const summary = "The Search endpoint answered 402 asking 0.0252 USDC on Base or Solana, and the run stopped there without a paid search result. The homepage's Web Search price does not match the price llms.txt lists or the price charged, and llms.txt gives no request or response schema for the endpoint.";
+  const unpaid = request("https://api.acme.example/search", true, { request: 1, status: 402, contentType: "application/json", body: "", truncated: false });
+  const flagged = paidWords({ summary, run: { findings: [{ title: "t", text: "The team bought nothing.", requests: [1], support: [], detour: false, guess: false }] } }, unpaid);
+  assert.deepEqual(flagged.map((f) => [f.part, f.word]), [["the summary", "charged"]]);
+  assert.match(flagged[0]!.sentence, /^The homepage's Web Search price does not match the price llms\.txt lists or the price charged/);
+  assert.deepEqual(paidWords({ summary, run: { findings: [] } }, record).filter((f) => f.part === "the summary").length, record.some((l) => (l as { output?: { paid?: { status?: string } } }).output?.paid?.status === "settled") ? 0 : 1, "a settled payment in the record: nothing to flag");
+});
+
+test("payment wording keeps denials, product terms and time spent, while correcting money the run says it spent", () => {
+  const lines = request("https://api.acme.example/call", true, { request: 1, status: 402, contentType: "application/json", body: '{"price":"0.01","currency":"USDC"}', truncated: false });
+  const flags = (text: string) => paidWords({ summary: text, run: { findings: [] } }, lines).map((f) => f.word);
+  for (const text of [
+    "The endpoint never charged a fee.",
+    "The endpoint charged nothing for the request.",
+    "The run did not pay for the request and bought nothing.",
+    "The docs say a failed call was charged nothing.",
+    "The Pricing page says the service charged per call.",
+    "Customers are charged per call.",
+    "The Pricing page lists the price charged per request.",
+    "The endpoint would have charged for another call.",
+    "If the request succeeded the endpoint charged a fee.",
+    "If the request succeeded, the endpoint charged a fee.",
+    "Unless the trial applied, the endpoint charged a fee.",
+    "The docs said the service charged per call.",
+    "The endpoint charged neither account.",
+    "The endpoint never charged the price charged by its competitor.",
+    "The endpoint would, on success, have charged a fee.",
+    "The fee was not, under the trial terms, charged.",
+    "No payment was charged, and the price charged would have been one cent.",
+    "The service spent five seconds generating its answer.",
+    'The answer says "charged" beside the price.',
+  ]) assert.deepEqual(flags(text), [], text);
+  assert.deepEqual(flags("The run spent 0.01 USDC on the call."), ["spent"]);
+  assert.deepEqual(flags("The endpoint charged a fee."), ["charged"]);
+  assert.deepEqual(flags("The homepage price does not match the price llms.txt lists or the price charged."), ["charged"]);
+  assert.deepEqual(flags("The first request was not paid for, but the run spent 0.01 USDC on the next."), [], "mixed payment claims are left unchanged");
 });
