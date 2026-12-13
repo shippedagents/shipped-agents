@@ -395,8 +395,11 @@ export function problemsOf(reading: Reading, lines: Lines, delivery: { summary: 
     // A contradiction removes a sentence only on a passage of four words or more, not inside the sentence's own quote,
     // when the sentence holds no quote the code verified in that same request; otherwise it goes back, then is recorded.
     const sure = (passage: string) => {
-      if (!at || passage.trim().split(/\s+/).length < 4) return false;
-      const quotes = [...at.text.matchAll(/"([^"\n]{3,})"|`([^`\n]{2,})`/g)].map((m) => m[1] ?? m[2]!);
+      if (passage.trim().split(/\s+/).filter((word) => fold(word)).length < 4) return false;
+      // A contradicted summary is replaced in full, so require the exact sentence the reader was given.
+      const sentence = part === "summary" ? sentencesOf(delivery.summary).find((text) => text === s.sentence.trim().replace(/\s+/g, " ")) : at?.text;
+      if (!sentence) return false;
+      const quotes = [...sentence.matchAll(/"([^"\n]{3,})"|\u201c([^\u201d\n]{3,})\u201d|`([^`\n]{2,})`/g)].map((m) => (m[1] ?? m[2] ?? m[3])!);
       const own = byRequest.get(s.request!);
       return !quotes.some((q) => fold(q).includes(fold(passage)) || (own !== undefined && fold(holds(own)).includes(fold(q))));
     };

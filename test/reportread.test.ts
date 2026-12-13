@@ -254,6 +254,42 @@ test("a contradiction removes a sentence only on a passage of four words or more
   assert.equal(problemsOf(reading({ statements: [said({ verdict: "contradicted", request: 13, passage: "Never retry a settled call", sentence: "The Payments page lets a client retry any call." })] }), priced, plain).problems[0]?.keep, false);
 });
 
+test("a verified contradiction of a summary sentence makes the desk use the record after the send-back", () => {
+  const sentence = "Each result gives instructions for making the call.";
+  const passage = "Two results lack call instructions";
+  const lines = [...record, ...request("https://docs.acme.example/results", true, {
+    request: 13, status: 200, contentType: "text/html", truncated: false,
+    body: `<p>Five results. ${passage}.</p><div hidden>All results lack call instructions.</div>`,
+  })];
+  const claim = said({ part: "summary", verdict: "contradicted", request: 13, sentence, statement: sentence, passage });
+  const check = (over: Partial<typeof claim> = {}, summary = `The search returned five results. ${sentence}`) => {
+    const report = delivery({}, summary);
+    const { problems } = problemsOf(reading({ statements: [{ ...claim, ...over }] }), lines, report);
+    return { problem: problems[0], run: withhold(report, problems, lines).run };
+  };
+  const { problem, run } = check();
+  assert.equal(problem?.rule, "RC");
+  assert.equal(problem?.keep, false);
+  assert.equal(run.summaryFromRecord, true);
+  assert.deepEqual(run.findings, delivery().run.findings);
+  assert.deepEqual(run.dropped, ["The desk wrote the summary from the record: A reading found that request 13 says otherwise."]);
+
+  assert.equal(check({ request: 1 }).problem, undefined);
+  assert.equal(check({ passage: "All results lack call instructions" }).problem, undefined);
+  assert.equal(check({ passage: "No results were returned" }).problem, undefined);
+  assert.equal(check({ passage: "lack call instructions" }).problem?.keep, true);
+  assert.equal(check({ passage: 'lack " call instructions' }).problem?.keep, true, "quote marks cannot supply the fourth word");
+  assert.equal(check({ sentence: "Each result lacks instructions for making the call." }).problem?.keep, true);
+  assert.equal(check({ sentence: "Each result gives instructions" }).problem?.keep, true);
+  for (const quote of ['"Five results"', "“Five results”", "`Five results`"]) {
+    const quoted = "The page says " + quote + " and gives instructions for each.";
+    assert.equal(check({ sentence: quoted }, quoted).run.summaryFromRecord, undefined);
+  }
+  const adjacent = 'The page says "Five results". ' + sentence;
+  assert.equal(check({}, adjacent).run.summaryFromRecord, true, "only a quote in the contradicted sentence protects it");
+  assert.equal(check({ verdict: "wider" }).problem?.keep, true);
+});
+
 test("when a sentence goes, a title that rested on it takes the finding with it", () => {
   const run = delivery({ findings: [finding({ title: "Retries keep their payment signature", text: "A retry must keep its payment signature in `PAYMENT-SIGNATURE`. The Overview page gives the base URL https://api.acme.example.", requests: [1] })] });
   const gone = withhold(run, [{ rule: "RN", part: "finding 1", finding: 1, text: "…", why: "A reading found nothing that shows it.", sentence: { in: "text", at: 0 }, keep: false }], record);
