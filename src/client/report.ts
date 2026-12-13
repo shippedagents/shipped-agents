@@ -1,6 +1,6 @@
 import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAddress, hexToBytes, isAddress, keccak256, parseAbiItem, stringToBytes, TransactionNotFoundError, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { canonical, DEEDS } from "@shippedcalls/sdk";
-import { checkDelivery } from "../delivery.ts";
+import { checkDelivery, type DeliveryFormat } from "../delivery.ts";
 import { PRIVATE_SUMMARY, SEALED_SUMMARY, type Deliverable, type Envelope } from "../envelope.ts";
 import { verifyLines, type Line } from "../lines.ts";
 import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
@@ -87,8 +87,13 @@ export interface Expected {
   task: Pick<TaskView, "id" | "product" | "agentId" | "client" | "jobId" | "engagementId">;
   /** The quote's terms hash, when the caller holds the quote. */
   termsHash?: string;
-  /** Step one exactly as served, for a job delivered in two steps: the report must hold every count it shows. */
+  /** Step one exactly as served, for a job delivered in two steps: the report must hold everything it shows. */
   delivery?: string | null;
+  /**
+   * The step-one format the job's terms name, as the client read them by their hash. Without it, or with terms that
+   * could not be read, the report is not checked against step one; with terms that do not hash, the check fails.
+   */
+  stepOne?: DeliveryFormat | { failed: string } | { unread: string };
 }
 
 /**
@@ -190,8 +195,12 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
   add("task", mismatched.length === 0, mismatched.length ? `The report is not this task's. It names another ${mismatched.join(", ")}.` : `The report is task ${t.id}'s, for client ${t.client} and agent ${t.agentId}.`);
   if (expected.termsHash) add("terms", same(d.termsHash, expected.termsHash), same(d.termsHash, expected.termsHash) ? "The report is made under the terms you signed." : "The report names terms other than the ones you signed.");
   if (expected.delivery) {
-    const problems = checkDelivery(expected.delivery, raw);
-    add("delivery", problems.length === 0, problems.length ? `The report differs from step one: ${problems.join(" ")}` : "The report is the one step one binds, and holds every count step one showed, section by section.");
+    const format = expected.stepOne;
+    if (typeof format === "string") {
+      const problems = checkDelivery(expected.delivery, raw, format);
+      add("delivery", problems.length === 0, problems.length ? `The report differs from step one: ${problems.join(" ")}` : "The report is the one step one binds, and holds everything step one showed, section by section.");
+    } else if (format && "failed" in format) add("delivery", false, `The report was not checked against step one: ${format.failed}`);
+    else notChecked.push({ name: "delivery", detail: `The report was not checked against step one, since the job's terms name its format and ${format ? format.unread : "they were not read."}` });
   }
   return { checks, notChecked, report, envelope };
 }

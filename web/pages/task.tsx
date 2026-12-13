@@ -2,6 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { EXPLORER } from "@shippedcalls/sdk";
 import type { TaskView } from "../../src/client.ts";
 import { endingLine } from "../../src/client/endings.ts";
+import { DELIVERY_V2 } from "../../src/delivery.ts";
 import { shown, type Shown, type Terms } from "../types.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
@@ -474,7 +475,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
       </h2>
       <p class="muted">
         {task.delivery
-          ? "You are this job's reviewer. Read step one first: the report is sealed until you accept, and step one counts each part of it. Your wallet then signs a read request, so the page can check step one again, and sends the ruling as a transaction, which needs a little ETH for gas."
+          ? `You are this job's reviewer. Read step one first: the report is sealed until you accept, and step one ${terms.stepOne === DELIVERY_V2 ? "shows its outline, where the agent got stuck, and a count of each part" : "counts each part of it"}. Your wallet then signs a read request, so the page can check step one again, and sends the ruling as a transaction, which needs a little ETH for gas.`
           : "You are this job's reviewer. Read the report first. Your wallet then signs a read request, so the page can check the report again, and sends the ruling as a transaction, which needs a little ETH for gas."}
       </p>
       <dl class="terms">

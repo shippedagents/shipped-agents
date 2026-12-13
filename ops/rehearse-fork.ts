@@ -43,7 +43,7 @@ import { brokenAt, type PublicEntry } from "../src/checkpoints.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { accountsOf, periodOf } from "../src/accounts.ts";
 import { loadConfig } from "../src/config.ts";
-import { checkDelivery } from "../src/delivery.ts";
+import { checkDelivery, DELIVERY_V2 } from "../src/delivery.ts";
 import { checkReport, SEALED_SUMMARY } from "../src/envelope.ts";
 import { readEntries } from "../src/ledger.ts";
 import type { Logger } from "../src/log.ts";
@@ -433,7 +433,7 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.equal(party.status, 200);
       const read = await party.text();
       assert.deepEqual(checkReport(read, envelope), [], "the report the client read is the one the envelope describes");
-      assert.deepEqual(checkDelivery(stepOne, read), [], "and holds every count step one showed");
+      assert.deepEqual(checkDelivery(stepOne, read, DELIVERY_V2), [], "and holds everything step one showed");
       const settled = await deed(jobId);
       assert.deepEqual([settled.status, settled.ruling], [SETTLED, RULING.accepted]);
       assert.equal(await owed(agentAddress), 0n, "the agent collected everything it was owed");

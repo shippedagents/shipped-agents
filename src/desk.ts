@@ -6,7 +6,7 @@ import { gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.t
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
-import { deliveryOf } from "./delivery.ts";
+import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -1207,7 +1207,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     evidenceFor(task, report) {
       const terms = termsOf(task);
       if (twoStep(terms)) {
-        const delivery = canonical(deliveryOf(report, terms.deadline ?? null));
+        const delivery = canonical(deliveryOf(report, terms.deadline ?? null, terms.stepOne ?? DELIVERY_V1));
         store.tasks.update(task.id, { delivery });
         return { uri: `${config.publicUrl}/v1/tasks/${task.id}/delivery`, hash: keccak256(stringToBytes(delivery)) };
       }

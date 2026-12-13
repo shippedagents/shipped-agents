@@ -83,7 +83,7 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
    * the files it delivered. With `run`, a run's findings report: the requests go into the work log, and the body and
    * the stuck list are the desk's rendering of them and the run part. Returns the report and its envelope.
    */
-  async function deliver(taskId: string, { payments = [], body = "# Result\n\nThe work, in full.", summary = "The work is done, with sources.", files, run }: { payments?: Payment[]; body?: string; summary?: string; files?: Uint8Array; run?: { requests: Step[]; part: RunPart } } = {}) {
+  async function deliver(taskId: string, { payments = [], body = "# Result\n\nThe work, in full.", summary = "The work is done, with sources.", stuck = [], files, run }: { payments?: Payment[]; body?: string; summary?: string; stuck?: string[]; files?: Uint8Array; run?: { requests: Step[]; part: RunPart } } = {}) {
     const task = d.store.tasks.get(taskId)!;
     const quote = d.store.quotes.get(task.quote_id)!;
     const terms = termsOf(quote);
@@ -94,7 +94,7 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
     const named = files && { size: files.byteLength, sha256: createHash("sha256").update(files).digest("hex"), entries: 1, skipped: 0 };
     if (named) tx.add({ type: "archive", instance: "room-1", ...named });
     const workroom = named ? { workroom: { record: RECORD, reported: REPORTED, files: named, filesNote: null } } : {};
-    const rendered = run ? { ...renderRun(tx.lines(), payments, run.part), run: run.part } : { body, stuck: [] };
+    const rendered = run ? { ...renderRun(tx.lines(), payments, run.part), run: run.part } : { body, stuck };
     const deliverable = { format: "shipped-agents/deliverable/v1", heading: `Delivered for ${task.client}`, taskId, product: task.product, agentId: task.agent_id, agentWallet: terms.agentWallet, client: task.client, engagementId: task.engagement_id, jobId: task.job_id, termsHash: quote.terms_hash, summary, payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: Math.floor(Date.now() / 1000), ...rendered, ...workroom };
     const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
     tx.add({ type: "deliver", deliverable: deliverableHash });

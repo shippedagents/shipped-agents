@@ -9,7 +9,7 @@ import { loadDesk } from "../web/desk.ts";
 import { problemOf, walletCode } from "../web/errors.ts";
 import { date, dateTime, span, usdg } from "../web/format.ts";
 import { addresses, checkJob, checkRun, councilShort, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
-import { foreign, inline, parse, safeHref, type Block } from "../web/markdown.ts";
+import { foreign, inline, parse, safeHref, type Block } from "../src/markdown.ts";
 import { APP_PATHS, href, match } from "../web/routes.ts";
 import { posix as shim } from "../web/shims/path.ts";
 import { createHash as shimHash } from "../web/shims/crypto.ts";

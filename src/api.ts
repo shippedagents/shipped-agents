@@ -23,6 +23,7 @@ import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
 import { messageFromJson, privateHire, publicTermsOf, type PrivateTerms } from "./quote.ts";
+import { DELIVERY_V2 } from "./delivery.ts";
 import { sealedWhy } from "./release.ts";
 import { engagementTypedData } from "./registry.ts";
 import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, SHUTTING_DOWN, type Limiter } from "./limits.ts";
@@ -566,12 +567,12 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (why) throw new DeskError(403, "sealed", why);
   }
 
-  /** Serves what only a task's parties may read when its terms say so: the report and the agent's interim evidence. */
-  async function forParties(c: Context, task: TaskRow, body: string, what?: string, council = false) {
+  /** A v2 preview quotes the agent, so even a public job's preview stays private until release. */
+  async function forParties(c: Context, task: TaskRow, body: string, what?: string, stepOne = false) {
     const terms = desk.termsOf(task);
-    const restricted = terms.visibility === "parties";
+    const restricted = terms.visibility === "parties" || (stepOne && terms.stepOne === DELIVERY_V2 && sealedWhy(task, terms, config.publicUrl) !== null);
     // Shipped's council rules on step one: its members read it with their own keys, and nothing more.
-    const member = council && terms.review?.reviewer === "council" ? (councilMember ?? onCouncil) : undefined;
+    const member = stepOne && terms.review?.reviewer === "council" ? (councilMember ?? onCouncil) : undefined;
     if (restricted) await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), ...(what ? { what } : {}), ...(member ? { member } : {}) });
     return c.body(body, 200, { "content-type": "application/json; charset=utf-8", "cache-control": restricted ? "private, no-store" : "public, max-age=300", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
   }
@@ -619,7 +620,6 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return forParties(c, task, document);
   });
 
-  // Step one of a job delivered in two steps: what the reviewer rules on, under the report's reading rule.
   app.get("/v1/tasks/:id/delivery", async (c) => {
     const task = taskOf(c);
     if (!task.delivery) throw new DeskError(404, "not_delivered", task.report ? "This task's report is delivered whole, with no step one. Read the report." : "Step one is not ready yet. Follow the task until it is delivered.");
