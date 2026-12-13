@@ -1,8 +1,8 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { isAddressEqual, keccak256, stringToBytes, zeroAddress, zeroHash, type Hash } from "viem";
 import { z } from "zod";
-import type { AgentPool } from "../agents.ts";
+import type { Agent, AgentPool } from "../agents.ts";
 import { CHAIN_ID, type Chains } from "../chain.ts";
 import type { Config } from "../config.ts";
 import type { Enclave } from "../enclave.ts";
@@ -12,7 +12,7 @@ import { claudeMessages, type MessagesApi } from "../model.ts";
 import type { Pause } from "../pause.ts";
 import { writeAtomic } from "../seal.ts";
 import { LIVE, type Store } from "../store.ts";
-import { boardChain, boardSettings, requireBoard, type BoardChain, type BoardSettings, type Call, type Operation } from "./chain.ts";
+import { boardChain, boardIdentity, boardSettings, requireBoard, type BoardChain, type BoardIdentity, type BoardSettings, type Call, type Operation } from "./chain.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { reportReserve, validateReportInput, writeReport } from "./write.ts";
 
@@ -55,44 +55,128 @@ export function openBoard(ctx: Context, chains: Chains): BoardWorker | undefined
   const raw = (config.env ?? process.env).SA_REPORT_BOARD;
   if (raw === undefined) return;
   const s = boardSettings(raw);
+  if ("mode" in s) return enrollmentWorker(ctx, s, boardIdentity(chains, pool, s, enclave.composeHash), createGateway(s).login);
   const chain = boardChain(chains, pool, s, enclave.composeHash, poolFloor(config));
   return boardWorker(ctx, s, chain, createGateway(s), claudeMessages(config));
 }
 
-export function boardWorker({ config, enclave, pool, store, pause }: Context, s: BoardSettings, chain: BoardChain,
-  gateway: Gateway, api: MessagesApi, now = () => Math.floor(Date.now() / 1000)): BoardWorker {
-  const agentId = String(s.agentId);
-  const model = config.model.name;
-  const reserve = reportReserve(model);
+function exclusive(agentId: string, run: BoardWorker["run"]): BoardWorker {
+  let busy = false;
+  return {
+    agentId,
+    async run(req) {
+      requireBoard(!busy, "Another board operation is in progress.");
+      busy = true;
+      try {
+        return await run(boardRequest.parse(req));
+      } catch (error) {
+        if (error instanceof DeskError) throw error;
+        throw new DeskError(409, "board_hold", "Board operation stopped. Check status and any outstanding allowance before proceeding.");
+      } finally {
+        busy = false;
+      }
+    },
+  };
+}
+
+function checkRelease({ config, enclave }: Context, s: BoardSettings | BoardIdentity) {
   requireBoard(!config.dev && config.operators.length === 1 && config.inviteOnly && config.paused && config.chainId === CHAIN_ID
-    && enclave.mode === "tdx" && enclave.composeHash !== zeroHash && config.model.apiKey && reserve <= BigInt(s.modelNanos),
-    "Board work needs a single operator and a paused invite-only measured desk with one metered report in budget.");
-  for (const address of [s.wallet, s.poster, s.board]) {
+    && enclave.mode === "tdx" && enclave.composeHash !== zeroHash,
+    "The board needs a single operator and a paused invite-only measured desk.");
+  for (const address of [s.wallet, s.board, ...("poster" in s ? [s.poster] : [])]) {
     requireBoard(config.blockedWallets && config.blocked && ![...config.blockedWallets, ...config.blocked].some((w) => isAddressEqual(w, address)),
       "Check the board wallet policy.");
   }
+}
+
+function boardAgent(pool: AgentPool, s: BoardSettings | BoardIdentity) {
+  const agentId = String(s.agentId);
+  const agent = pool.get(agentId);
+  requireBoard(agent && agent.id === BigInt(agentId) && isAddressEqual(agent.account.address, s.wallet)
+    && agent.row.kind === "pool", "Check the dedicated board wallet.");
+  return agent;
+}
+
+function idleAgent({ pool, pause, store }: Context, agent: Agent) {
+  requireBoard(agent.row.status === "idle" && pool.ready(agent.row) && pause.state()
+    && !store.tasks.forAgent(String(agent.id)).some((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null)),
+    "The desk must stay paused with the dedicated pool wallet ready and idle.");
+}
+
+const receiptSchema = z.strictObject({ enrolled: z.int().positive(), claimed: z.boolean() });
+
+function identityReceipt({ config, enclave }: Context, s: BoardSettings | BoardIdentity, now: () => number) {
+  const path = join(config.dataDir, "board-identity.sealed");
+  const { agentId, wallet, board, name, origin, site, title } = s;
+  const label = "board/identity/v1/" + digest(JSON.stringify({ chainId: CHAIN_ID, agentId, wallet, board, name, origin, site, title }));
+  return {
+    read() {
+      if (!lstatSync(path, { throwIfNoEntry: false })) return null;
+      const receipt = receiptSchema.parse(JSON.parse(enclave.sealer.open(readFileSync(path), label).toString()));
+      requireBoard(!receipt.claimed && receipt.enrolled <= now(), "Check the enrollment receipt and its terms journal.");
+      return receipt.enrolled;
+    },
+    save(enrolled: number, claimed: boolean) {
+      const row = receiptSchema.parse({ enrolled, claimed });
+      writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify(row)), label));
+    },
+  };
+}
+
+export function enrollmentWorker(ctx: Context, s: BoardIdentity, chain: ReturnType<typeof boardIdentity>, login: Gateway["login"],
+  now = () => Math.floor(Date.now() / 1000)): BoardWorker {
+  checkRelease(ctx, s);
+  const agentId = String(s.agentId);
+  const receipt = identityReceipt(ctx, s, now);
+  return exclusive(agentId, async (req) => {
+    requireBoard(req.action === "status" || req.action === "enroll", "This release permits only board status and enrollment.");
+    requireBoard(!lstatSync(join(ctx.config.dataDir, "board.sealed"), { throwIfNoEntry: false }), "An existing board journal needs its original release.");
+    const agent = boardAgent(ctx.pool, s);
+    await chain.checkChain();
+    let enrolled = receipt.read();
+    const verified = await chain.identity(agent).then(() => true, () => false);
+    if (req.action === "enroll") {
+      requireBoard(verified, "Check the board wallet and measured runtime.");
+      idleAgent(ctx, agent);
+      if (enrolled === null) {
+        await login({ wallet: s.wallet, agentId: agent.id, name: s.name, sign: (message) => agent.account.signMessage({ message }) });
+        enrolled = now();
+        receipt.save(enrolled, false);
+      }
+    }
+    return { mode: s.mode, agentId, wallet: s.wallet, name: s.name, verified, enrolled, eligibleAt: enrolled === null ? null : enrolled + 86_400 };
+  });
+}
+
+export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
+  gateway: Gateway, api: MessagesApi, now = () => Math.floor(Date.now() / 1000)): BoardWorker {
+  checkRelease(ctx, s);
+  const { config, enclave, pool } = ctx;
+  const agentId = String(s.agentId);
+  const model = config.model.name;
+  const reserve = reportReserve(model);
+  requireBoard(config.model.apiKey && reserve <= BigInt(s.modelNanos), "Board work needs one metered report in budget.");
   const path = join(config.dataDir, "board.sealed");
   const label = "board/" + digest(JSON.stringify(s));
-  function read(): Journal {
+  function read(): Journal | null {
     let sealed: Buffer;
     try {
       sealed = readFileSync(path);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { transactions: [] };
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" && !lstatSync(path, { throwIfNoEntry: false })) return null;
       throw error;
     }
     return JSON.parse(enclave.sealer.open(sealed, label).toString());
   }
   const save = (journal: Journal) => writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify(journal)), label));
   const bond = s.rewardMicro / 20;
-  let busy = false;
+  const receipt = identityReceipt(ctx, s, now);
 
   async function run(req: Request) {
-    const journal = read();
+    const existing = read();
+    const journal: Journal = existing ?? { transactions: [] };
     const eligibleAt = journal.enrolled ? journal.enrolled + 86_400 : null;
-    const agent = pool.get(agentId);
-    requireBoard(agent && agent.id === BigInt(agentId) && isAddressEqual(agent.account.address, s.wallet)
-      && agent.row.kind === "pool", "Check the dedicated board wallet.");
+    const agent = boardAgent(pool, s);
     await chain.checkChain();
     if (req.action === "status") {
       const row = journal.reservation ? await chain.job(journal.reservation.job).catch(() => null) : null;
@@ -125,16 +209,17 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
       return { revoked: true, transactions: journal.transactions };
     }
 
-    requireBoard(agent.row.status === "idle" && pool.ready(agent.row) && pause.state()
-      && !store.tasks.forAgent(agentId).some((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null)),
-      "The desk must stay paused with the dedicated pool wallet ready and idle.");
+    idleAgent(ctx, agent);
     const evidenceHash = await chain.identity(agent);
     const login = () => gateway.login({ wallet: s.wallet, agentId: agent.id, name: s.name, sign: (message) => agent.account.signMessage({ message }) });
     if (req.action === "enroll") {
       if (!eligibleAt) {
-        await login();
-        journal.enrolled = now();
+        // An existing journal always wins, including after an interrupted or failed job.
+        const enrolled = existing ? null : receipt.read();
+        if (enrolled === null) await login();
+        journal.enrolled = enrolled ?? now();
         save(journal);
+        if (enrolled !== null) receipt.save(enrolled, true);
       }
       return { agentId, wallet: s.wallet, eligibleAt: journal.enrolled! + 86_400 };
     }
@@ -246,19 +331,5 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
     return { row: result, transactions: journal.transactions };
   }
 
-  return {
-    agentId,
-    async run(req) {
-      requireBoard(!busy, "Another board operation is in progress.");
-      busy = true;
-      try {
-        return await run(boardRequest.parse(req));
-      } catch (error) {
-        if (error instanceof DeskError) throw error;
-        throw new DeskError(409, "board_hold", "Board operation stopped. Check status and any outstanding allowance before proceeding.");
-      } finally {
-        busy = false;
-      }
-    },
-  };
+  return exclusive(agentId, run);
 }

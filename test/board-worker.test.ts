@@ -1,13 +1,13 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { readBoardFile } from "../src/board/file.ts";
 import { boardSettings, type BoardChain } from "../src/board/chain.ts";
-import { boardRequest, boardWorker } from "../src/board/worker.ts";
+import { boardRequest, boardWorker, enrollmentWorker, openBoard } from "../src/board/worker.ts";
 import type { Gateway } from "../src/board/gateway.ts";
 import { CHAIN_ID } from "../src/chain.ts";
 import { PRICED_MODELS } from "../src/prices.ts";
@@ -33,7 +33,6 @@ function setup(t: TestContext, reservedOnly = false) {
     agentId: 7, wallet, poster: "0x" + "12".repeat(20), rewardMicro: 1_000_000, totalMicro: 1_050_000,
     maxBondMicro: 50_000, gasWei: "10000000", modelNanos: 500_000_000,
   };
-  const settings = boardSettings(JSON.stringify(raw));
   const model = PRICED_MODELS[0]!;
   const state = {
     now: 1_800_000_000, paused: true, ready: true, verified: true, approved: 0n, calls: [] as string[],
@@ -118,7 +117,18 @@ function setup(t: TestContext, reservedOnly = false) {
       stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ status: "complete", text, evidence: source }) }],
     };
   } }) };
-  const open = () => boardWorker(ctx as never, settings, chain, gateway, api as never, () => state.now);
+  const { origin, site, title, name, agentId } = raw;
+  const identity = { mode: "identity", origin, site, title, name, agentId, wallet };
+  const enrollment = (change = {}, login = gateway.login) => {
+    const s = boardSettings(JSON.stringify({ ...identity, ...change }));
+    assert.ok("mode" in s);
+    return enrollmentWorker(ctx as never, s, { checkChain: chain.checkChain, identity: chain.identity }, login, () => state.now);
+  };
+  const open = (change = {}) => {
+    const s = boardSettings(JSON.stringify({ ...raw, ...change }));
+    assert.ok(!("mode" in s));
+    return boardWorker(ctx as never, s, chain, gateway, api as never, () => state.now);
+  };
   const { run } = open();
   async function eligible() {
     await run(enroll);
@@ -131,8 +141,100 @@ function setup(t: TestContext, reservedOnly = false) {
     assert.ok("reviewHash" in result && typeof result.reviewHash === "string");
     return { job: 1, reviewHash: result.reviewHash };
   }
-  return { state, config, ctx, row, open, run, eligible, prepare, raw, wallet, dataDir };
+  return { state, config, ctx, row, open, run, eligible, prepare, raw, wallet, dataDir, identity, enrollment };
 }
+
+test("identity-only releases have no terms, model, contract writes or job actions", async (t) => {
+  const { identity, config, ctx, raw, state, dataDir } = setup(t);
+  for (const change of [{ mode: "report" }, { mode: undefined }, { origin: "http://board.example" }, { name: " Reader" },
+    { poster: raw.poster }, { reservedOnly: true }, { modelNanos: raw.modelNanos }, { rewardMicro: 20 }, { ...raw }]) {
+    assert.throws(() => boardSettings(JSON.stringify({ ...identity, ...change })));
+  }
+  Object.assign(config, { env: { SA_REPORT_BOARD: JSON.stringify(identity) }, model: undefined });
+  const worker = openBoard(ctx as never, { reads: {} } as never)!;
+  assert.equal(worker.agentId, String(identity.agentId));
+  for (const req of [
+    { action: "revoke", wallet: raw.wallet }, { action: "inspect", job: 1 }, draft,
+    { action: "accept", job: 1, reviewHash: zeroHash }, { action: "deliver", job: 1, reviewHash: zeroHash },
+  ] as const) await assert.rejects(worker.run(req), /only board status and enrollment/);
+  await assert.rejects(worker.run({ action: "enroll", job: 1 } as never), /stopped/);
+  assert.deepEqual(state.calls, []);
+  assert.equal(existsSync(join(dataDir, "board.sealed")), false);
+});
+
+test("enrollment requires the measured, unblocked and idle pool wallet and successful board login", async (t) => {
+  const { enrollment, config, state, wallet, dataDir, ctx } = setup(t);
+  const standby = enrollment();
+  const status = await standby.run({ action: "status" });
+  assert.equal(Reflect.get(status, "eligibleAt"), null);
+  assert.equal("settings" in status || "model" in status || "transactions" in status, false);
+  for (const delta of [{ dev: true }, { chainId: 1 }, { paused: false }, { inviteOnly: false }, { operators: [] },
+    { blockedWallets: [wallet] }, { blocked: [wallet] }]) {
+    const restore = { ...config };
+    Object.assign(config, delta);
+    assert.throws(() => enrollment());
+    Object.assign(config, restore);
+  }
+  ctx.enclave.mode = "dev";
+  assert.throws(() => enrollment());
+  ctx.enclave.mode = "tdx";
+  for (const key of ["verified", "ready", "paused"] as const) {
+    state[key] = false;
+    await assert.rejects(standby.run(enroll), { code: "board_hold" });
+    state[key] = true;
+  }
+  await assert.rejects(enrollment({ agentId: 8 }).run(enroll), /wallet/);
+  await assert.rejects(enrollment({}, async () => { throw new Error("private login error"); }).run(enroll), /stopped/);
+  assert.equal(existsSync(join(dataDir, "board-identity.sealed")), false);
+  assert.deepEqual(state.calls, []);
+});
+
+test("a sealed identity carries its exact original enrollment into one terms journal, with the full waiting period", async (t) => {
+  const { enrollment, open, state, wallet, row, dataDir } = setup(t, true);
+  const original = state.now;
+  const worker = enrollment();
+  const result = await Promise.allSettled([worker.run(enroll), worker.run(enroll)]);
+  assert.deepEqual(result.map(r => r.status), ["fulfilled", "rejected"]);
+  assert.equal(existsSync(join(dataDir, "board.sealed")), false);
+  state.now += 86_399;
+  assert.deepEqual(await enrollment().run(enroll), {
+    mode: "identity", agentId: "7", wallet, name: "Reader", verified: true, enrolled: original, eligibleAt: original + 86_400,
+  });
+  for (const change of [{ title: "Other" }, { origin: "https://new.board.example" }, { name: "Other" }]) {
+    await assert.rejects(enrollment(change).run(enroll), /stopped/);
+    await assert.rejects(open(change).run(enroll), /stopped/);
+  }
+  assert.equal(Reflect.get(await open().run(enroll), "eligibleAt"), original + 86_400);
+  assert.deepEqual(state.calls, ["login"]);
+  state.held = true;
+  row.deadline = state.now + 200_000;
+  await assert.rejects(open().run(draft), /full day/);
+  state.now++;
+  await assert.rejects(open().run(draft), /enrollment wait/);
+  row.created = state.now;
+  await open().run(draft);
+  await assert.rejects(enrollment().run(enroll), /existing board journal/);
+  await assert.rejects(open({ poster: "0x" + "34".repeat(20) }).run(enroll), /stopped/);
+  await assert.rejects(open().run(draft), /reservation/);
+  assert.deepEqual(state.calls, ["login", "model"]);
+  rmSync(join(dataDir, "board.sealed"));
+  await assert.rejects(enrollment().run(enroll), /receipt/);
+  await assert.rejects(open().run(enroll), /receipt/);
+});
+
+test("neither a broken receipt nor an unreadable job journal starts a new enrollment", async (t) => {
+  const { run, enrollment, state, dataDir } = setup(t);
+  const path = join(dataDir, "board-identity.sealed");
+  writeFileSync(path, "invalid");
+  await assert.rejects(run(enroll), /stopped/);
+  await assert.rejects(enrollment().run(enroll), /stopped/);
+  rmSync(path);
+  await enrollment().run(enroll);
+  writeFileSync(join(dataDir, "board.sealed"), "invalid");
+  await assert.rejects(run(enroll), /stopped/);
+  await assert.rejects(enrollment().run(enroll), /existing board journal/);
+  assert.deepEqual(state.calls, ["login"]);
+});
 
 test("enroll once, inspect without a ticket, review before bonding, recover after restart and distinguish payment", async (t) => {
   const { run, open, row, state, dataDir } = setup(t);

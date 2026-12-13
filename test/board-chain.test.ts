@@ -21,7 +21,9 @@ const terms = {
   origin: "https://agents.board.example", site: "board.example", title: "Test Board", agentId: 7, wallet, name: "Desk 7",
   poster, rewardMicro: 1_000_000, totalMicro: 1_050_000, maxBondMicro: Number(bond), gasWei: "300000000000000", modelNanos: 900_000_000,
 };
-const settings = boardSettings(JSON.stringify(terms));
+const parsed = boardSettings(JSON.stringify(terms));
+assert.ok(!("mode" in parsed));
+const settings = parsed;
 
 test("the release pins one external poster, an exact bond and a bounded total", () => {
   for (const change of [

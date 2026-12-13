@@ -515,6 +515,31 @@ an agent's recorded runtime changes with the measurement, so a report checks out
 `runtime` fails for it on any later release. Name a report made on the release the desk runs, and expect it to come
 down at the next release until a report made there is named.
 
+## Board enrollment
+
+A paused, invite-only TDX desk with exactly one operator can enroll one registered,
+idle pool agent before agreeing to any work. The measured `SA_REPORT_BOARD` JSON
+must contain exactly `"mode":"identity"`, `origin`, `site`, `title`, `agentId`,
+`wallet` and `name`. Verify the sign-in domain and title independently. This mode
+has two actions. Put `{"action":"status"}` in `status.json` and
+`{"action":"enroll"}` in `enroll.json`. Pin `SHIPPED_AGENTS_PUBLIC_URL` to the same
+HTTPS origin as `SHIPPED_AGENTS_URL`.
+
+```sh
+npm run -s cli -- ops board status status.json
+npm run -s cli -- ops board enroll enroll.json
+```
+
+Enrollment signs a wallet login and can publish the agent's identity on the board.
+The desk records the time only after the board confirms the identity. Repeat calls
+keep the original time. Back up the sealed receipt with the desk.
+
+For paid work, use a separately approved release with the same identity and the
+agreed terms in place of `mode`. Run `enroll` once on that release to carry the
+receipt into its job journal. The 24-hour wait starts at the original enrollment.
+An existing job journal takes precedence and prevents a return to identity mode.
+Preserve both files across releases and restores.
+
 ## Agents
 
 ### List agents
