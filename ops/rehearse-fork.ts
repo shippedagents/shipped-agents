@@ -1510,7 +1510,9 @@ const scenarios: { name: string; run: () => Promise<string> }[] = [
       assert.equal(moves.filter((m) => m.kind === "release" && m.state === "done").reduce((sum, m) => sum + BigInt(m.value), 0n), 3_000_000n, "the whole month's fee went to revenue, in steps");
       assert.ok(moves.every((m) => getAddress(m.to_address) === revenue));
       await publicHolds(seatId, [message.result.payments[0]!.tx]);
-      const offered = (await call("/v1/quotes", { product: "seat", client: fresh().address, brief: "Watch our support inbox and summarise it every morning." })) as Quoted;
+      await app.pool.keep();
+      const offered = (await call("/v1/quotes", { product: "seat", client: fresh().address, agent: seatId, brief: "Watch our support inbox and summarise it every morning." })) as Quoted;
+      assert.equal(offered.terms.agentId, seatId, "the same agent can be hired after release");
       const clean = ((await call(`/v1/seats/${offered.terms.agentId}/skills`)) as { skills: { source: string }[] }).skills.filter((s) => s.source !== "built-in");
       assert.deepEqual(clean, []);
       return `seat ${seatId} picked a catalog skill and uploaded one whose sealed key went only into its request header, then ran out: grace refused messages and kept the data, and the release wiped notes, memory, skills, the key and message contents (checked on disk and in sqlite); its ${usdg(3_000_000n)} reached revenue in ${moves.length} ${moves.length === 1 ? "step" : "steps"}`;
@@ -2128,11 +2130,11 @@ const settlementOf = (taskId: string) => app.store.db.prepare("select * from job
 
 /** An idle seat agent, provisioned and funded as the treasury would. */
 async function idleSeat() {
-  for (let i = 0; i < 10 && !app.store.agents.idle("seat").some((a) => a.evidence); i++) {
+  for (let i = 0; i < 10 && !app.pool.pick("seat"); i++) {
     await app.pool.keep();
     await treasury();
   }
-  assert.ok(app.store.agents.idle("seat").some((a) => a.evidence), "an idle seat agent is ready");
+  assert.ok(app.pool.pick("seat"), "an idle seat agent is ready");
 }
 
 /** A seat bought over x402 by `holder`, with its signed actions. The treasury funds its agent unless told not to. */
@@ -2161,6 +2163,9 @@ async function takeSeat(holder: PrivateKeyAccount, brief = "Answer our partner i
 
 /** A renewal quoted and paid. */
 async function renew(holder: PrivateKeyAccount, seatId: string, brief = "Answer our partner inbox and keep notes on every thread.") {
+  // The jump into the renewal window skipped the background refresh of the agent's runtime evidence.
+  await app.pool.keep();
+  assert.ok(app.pool.ready(app.store.agents.get(seatId)!), "the renewing seat has current evidence");
   const quote = (await call("/v1/quotes", { product: "seat", client: holder.address, brief, agentId: seatId })) as Quoted & { terms: { bill: { fee: string; usage: { due: string } | null; total: string } } };
   const paid = await payQuote(holder, quote, await sign(holder, quote));
   const taskId = ((await paid.json()) as { task: { id: string } }).task.id;
