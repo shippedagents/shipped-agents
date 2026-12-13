@@ -34,7 +34,7 @@ wallet needs no ETH.
 | `ownPayees` | Up to 20 addresses your own products are paid at, other than your wallet, so payments there are labelled Commissioned ([Earned and Commissioned](../products/labels.md)). |
 | `visibility` | `parties` (the default): the brief and each message's report are readable by you alone, on a signature. `public`: anyone with the link reads them. |
 | `agent` | The seat agent you choose, by its id, from `/v1/agents`. Without it the desk picks one ([Which agent you get](#which-agent-you-get-and-when-the-month-runs)). |
-| `caps` | Optional caps of your own on the month's usage, in USDG: `model` and `spend`, each more than 0 and at most the desk's `seats.modelCap` and `seats.spendCap`, and `allSeats`, across every seat your wallet holds. Usage is billed on your next renewal, so these bound that bill. A cap that is not one is refused with `bad_caps`. A `public` seat publishes its caps with its terms ([Your own caps](seat-month.md#your-own-caps)). |
+| `caps` | Optional caps of your own on the month's usage, in USDG: `model` and `spend`, each more than 0 and at most the desk's `seats.modelCap` and `seats.spendCap`, and `allSeats`, across every seat your wallet holds. Usage is billed on your next renewal, so these bound that bill. If the desk publishes `seats.modelReserve`, your `model` and `allSeats` caps must each cover it. The desk refuses an invalid cap with `bad_caps`. A `public` seat publishes its caps with its terms ([Your own caps](seat-month.md#your-own-caps)). |
 
 The brief is part of what you sign: the terms carry its hash, and the desk holds it. Each message runs from that message, the seat's memory of your earlier
 exchanges, its notes and its skills; the brief itself is not repeated to the agent with
@@ -144,7 +144,7 @@ first month is 30 days plus whatever was left of that hour.
 A wallet that needs more than one seat can take them in one bundle: one quote for each seat, one engagement signed for
 each, and one payment for all of them.
 
-- **The quote.** `POST /v1/bundles` with `{ seats, request }`, where `seats` is 2 to 20 and `request` is a seat quote
+- **The quote.** `POST /v1/bundles` with `{ seats, request }`, where `seats` is 2 to 25 and `request` is a seat quote
   request as above, without `agentId` or `agent`. The desk quotes an ordinary seat for each of that many free agents,
   each with its own terms and its own `typedData`, and answers with the bundle's `total`, which is exactly the sum of
   its quotes. A desk with fewer seats free than asked answers 409 `not_enough_seats`, saying how many it has.
@@ -170,7 +170,10 @@ each, and one payment for all of them.
 
 #### Web app
 
-On **Your seats**, under **Take several seats at once**, choose how many and what every seat works on. The page says
+On **Your seats**, under **Take several seats at once**, choose how many and what every seat works on.
+Set model and purchase limits for each seat and a combined limit across the wallet. Each seat starts with the same
+limits. You can lower them individually later. The form shows the usage billed at renewal separately from the fee
+paid today. A new combined limit replaces the one for every seat the wallet holds here. The page says
 how many times your wallet will ask you to sign before you start: once for each seat, then once for the payment.
 
 #### CLI

@@ -115,6 +115,7 @@ Hire
   status       Show a task's state and what to do next.
   list         List your hires on this desk: jobs, runs and seats.
   report       Read a task's report and verify it.
+  revise       Ask the agent to revise a delivered job, as its client or reviewer wallet.
   accept       Accept a delivered job, as its reviewer wallet.
   reject       Reject a delivered job, as its reviewer wallet. The client is refunded.
   withdraw     Withdraw a refund Shipped's registry holds for your wallet.
@@ -316,6 +317,25 @@ Example:
   npm run cli -- report 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b --out report.json
 ```
 
+### `revise`
+
+```text
+Usage: npm run cli -- revise <taskId> <note> | --file <path> | -
+       npm run cli -- revise <taskId> --list
+
+Sends the agent a note on step one of a delivered job, signed by your wallet: the client's or the job's reviewer
+wallet. The agent works on it before the deadline, within the same price and budget, and delivers again. Step one stays
+as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a
+time, until shortly before its deadline: status shows until when. Signs a message; sends no transaction and moves no
+money.
+
+  --file <path>         Read the note from a file, or - for standard input. At most 2,000 characters.
+  --list                Print the job's notes and what came of each, read with your wallet when the job is private.
+
+Example:
+  npm run cli -- revise 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b "Give the source for each seller's monthly volume."
+```
+
 ### `accept`
 
 ```text
@@ -504,6 +524,11 @@ Commands:
   uninvite <wallet>            Take a wallet off the list: it gets no new quote, accept or paid hire. Work it already
                                has goes on.
   invites                      Each invited wallet with its note, how it was added and when, and the codes made.
+  feature <taskId>             Show this report on the home page as an example of finished work: a public job its
+                               reviewer accepted, or a public run. It is shown only while every check a reader makes
+                               passes; the answer says how the first run of them went.
+  featured                     The report featured, and how its last check went.
+  unfeature                    Feature no report.
   tasks [--state s] [--product p] [--client 0x…] [--agent id] [--limit n] [--before next]
                                --before takes the next value a page of tasks ends with.
   task <taskId>

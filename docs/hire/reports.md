@@ -64,8 +64,10 @@ curl -s "$DESK/v1/tasks/32df570d-c580-4ae2-ba4d-882893f4078d/envelope" | python3
 ### Step one of a job
 
 A job quoted under the current terms is delivered in two steps. When the agent delivers, the desk writes **step one**
-(`shipped-agents/delivery/v1`) from the stored report and posts its keccak256 on the job as the evidence. Step one is
-what the reviewer rules on:
+from the stored report and posts its keccak256 on the job as the evidence. The job's terms name its format in
+`stepOne`: `shipped-agents/delivery/v2` for a job quoted now. A job quoted before step one carried the outline has no
+`stepOne`, and its step one is `shipped-agents/delivery/v1`: the same document without `outline` and `stuck`. Step one
+is what the reviewer rules on:
 
 - `outcome`: what came of the work, read by the desk from the record and never from the agent's words: `onTime`
   (delivered by the deadline, or null when the terms name none), `settled` (the settled payments, with those used at a block no reorganisation will change whose transaction is not found, summed per asset
@@ -76,21 +78,64 @@ what the reviewer rules on:
 - `counts`: the size of each checklist section, counted by the desk from the report and never stated by the agent:
   `requests` (each request the agent made to the outside, with what came back), `payments`, `stuck` (each place the
   agent got stuck) and `endpoints` (where the requests went, each once, by method and address without the query), and
-  `origins`, how many sites those endpoints are on. Step one names no site and no path: on a brief that asks which
+  `origins`, how many sites those endpoints are on. These counts name no site and no path: on a brief that asks which
   vendors or sources there are, the sites the agent visited are the answer, so they stay in the sealed report;
 - `sections`: the keccak256 of each section's canonical JSON as the report holds it, salted with 32 random bytes the
   sealed report keeps (`salt`), so a short section such as one stuck line cannot be confirmed by hashing guesses;
 - `payments`: each payment with its label, payee, amount and transaction, all public already on the agent's ledger;
-- `report`: the full report's hash as it is served, and the hashes its attestation covers.
+- `report`: the full report's hash as it is served, and the hashes its attestation covers;
+- `outline` (v2): the body's top-level sections in order, read with the Markdown reader the web app renders the body
+  with. The top level is the first heading level the body uses, and a section runs from one such heading to the next.
+  Each line has `heading` (its text without markup) and the section's `words` (outside code blocks, table cells
+  included), `tables`, `links` and `code` (code blocks). Headings at any other level count into their section with
+  everything under them, and their text is never shown. If the first heading is `##`, a later `#` stays inside that
+  section. A heading shows at most eight words or 80 characters, whichever comes first, or 24 characters in scripts
+  written without spaces; `cut` is true when it shows only the start. The outline shows twelve headings at most; the
+  sections after them are one last line with no heading, `more` saying how many, and their size. Text before the first
+  heading is a line with a null `heading`;
+- `stuck` (v2): `{ points, more }`. `points` holds the first ten places the agent got stuck, in report order, each as
+  `{ text, cut }`: at most 25 words or 250 characters, whichever comes first, or 75 characters in scripts written
+  without spaces. Markdown links keep their text; addresses, including bare domains, email addresses and hosts
+  starting with `//`, become `(link)`. `cut` says whether the point was shortened; `more` counts the points left out.
 
-It holds nothing the agent wrote: no summary, no request or answer, no stuck point's text and no payment's purpose. The
-agent's summary is in the report with the rest, sealed with it. Read it at `/v1/tasks/<taskId>/delivery`
-under the report's rule: on a read proof from the client or the reviewer, or by anyone for a public job. Once you hold
-the report, the `delivery` check below recomputes every section from it, so each count step one showed is checked
-against the report you received, with the salt the report carries. A run, a seat, and a job whose terms predate the
-current format are delivered whole, with no step one.
+For heading and stuck-point cuts, words follow Unicode word boundaries through `Intl.Segmenter`, with English as
+its locale. Invisible format characters, including zero-width spaces and joiners, soft hyphens and direction marks,
+become spaces before counting; runs of whitespace become one space. Characters are Unicode code points. Text
+containing Chinese, Japanese, Thai, Lao, Khmer or Myanmar script uses the character limit for scripts without spaces,
+including mixed text. The outline's `words` size is a separate count of whitespace-separated words in its section,
+including table cells and other heading levels, excluding code blocks and the shown heading itself.
+
+The v2 Markdown parser, address removal, word boundaries and cuts are part of the format and are pinned by fixtures.
+Changing how a body or stuck point is read requires a new step-one format, so a report already delivered still checks
+against the step one its reviewer saw.
+
+The outline's headings and the stuck points are the only things step one holds that the agent wrote. The agent's work
+prompt says which headings the reviewer sees and asks for ones that name what a section holds, never what it found.
+The shown headings and stuck points can still contain findings within those limits; their wording is the agent's.
+The rest of the body's text, the summary, every request and answer, the requested addresses and each payment's
+purpose stay in the sealed report.
+
+Read step one at `/v1/tasks/<taskId>/delivery` on a read proof from the client or the reviewer. A v1 step one of a
+public job is open to anyone. A v2 step one quotes the agent, so while the report is sealed it is served to the parties
+alone, public job or not, and is anyone's once a public job's report is released. The library reads the terms by
+hash and verifies those bytes before checking step one's `format`. Missing terms leave `format` not checked;
+terms with the wrong hash or a different format fail it. Acceptance requires a passed format check unless the
+reviewer explicitly overrides it with `force`, which lists the missing check in the confirmation. Even with `force`,
+the reviewer must read terms whose hash verifies. Once you hold the report, the `delivery` check below recomputes
+every section, the outline and the stuck points from it, with the salt the report carries, so everything step one showed is checked against the report you received. A run, a seat, and a job whose
+terms predate two-step delivery are delivered whole, with no step one.
+
+After a revision, `/delivery` serves the current step one. Each `/v1/tasks/<taskId>/deliveries/<n>` keeps that
+delivery’s original step one, starting with 1. The same access rules apply to both addresses. A job that posted its
+first evidence at `/delivery` before revisions were available keeps that address and takes no notes.
+See [Ask for a revision](review.md#ask-for-a-revision).
 
 ### Sealed until accepted
+
+Before ruling, the reviewer reads step one: for a job quoted now, the report's capped outline and first ten cut
+stuck points, beside the counts the desk reads from the record. The rest of what the agent wrote stays sealed until the
+acceptance: the body's text, the summary, every request and answer, and the agent's interim evidence. The client reads
+the same step one.
 
 The desk holds every report and serves it from its own store. It can read the report, and it is the desk that
 releases it.
@@ -224,7 +269,8 @@ Send the signing address, the time and the signature as `X-Wallet`, `X-Wallet-At
 | Check | In the web app | A pass establishes | Made |
 | --- | --- | --- | --- |
 | `envelope` | Matches its public envelope | The report hashes to the envelope's `reportHash`, and matches it in the deliverable hash, both heads, the attestation, every id, the summary (or, for a private hire, the fixed line in its place) and the delivery time. | Always |
-| `delivery` | Holds what step one counted | The report is the one step one binds: it hashes to step one's report hash, holds its deliverable hash, both heads and attestation, and recomputed section by section, each section hashes to the hash step one holds for it and has the count step one showed. The result, the delivery time and the payments match too. | For a job delivered in two steps |
+| `format` | In the format its terms name | Step one uses the format named in terms whose hash verifies; absent `stepOne` means v1. Unavailable terms leave this not checked, and a wrong hash or format fails. | When reading step one |
+| `delivery` | Holds what step one showed | The report is the one step one binds: it hashes to step one's report hash, holds its deliverable hash, both heads and attestation, and recomputed section by section, each section hashes to the hash step one holds for it and has the count step one showed. The result, the delivery time and the payments match too, and for a v2 step one, the body's capped outline and stuck points. | For a job delivered in two steps |
 | `deliverable` | The deliverable is unchanged | The deliverable hashes to its `deliverableHash`: nothing in it changed after it was hashed. | Always |
 | `transcript` | The work log is complete | Every line of the work log chains to the one before it, the last line delivers this deliverable, and the line before it is the head the deliverable names. Nothing was dropped, reordered or edited. | Always |
 | `workroom` | The workroom section matches the work log | The delivered files' size, SHA-256 and entries, and each acceptance check's result, are the ones the work log records for the hire's archive and its checks. | For a workroom hire |
@@ -237,13 +283,19 @@ Send the signing address, the time and the signature as `X-Wallet`, `X-Wallet-At
 | `payments` | Each payment is on chain | Each settled payment on Robinhood Chain is a successful transaction moving that amount from the agent's wallet (for a prepaid card, from the desk's card wallet the payment names) to that payee, and each transfer backs one payment. | When the report lists settled payments on Robinhood Chain |
 | `other_chains` | Payments on other chains | Listed as not checked: payments on other chains (Base) are checked by `npm run cli -- verify ledger <agentId>` against the agent's public ledger. | When the report lists payments on another chain |
 | `enclave` | Made inside the enclave | A TDX quote carries this report's data under the `shipped-agents/deliverable` tag. | Always |
-| `runtime` | Measured as the agent's recorded runtime | The quote's measurements (MRTD and RTMR0 to RTMR3) equal those in the agent's runtime evidence, and that evidence is the one recorded on the Engagement Registry. | For a TDX report |
+| `runtime` | Measured as the agent's recorded runtime | The quote's measurements (MRTD and RTMR0 to RTMR3) equal those of a runtime the agent recorded on the Engagement Registry: its current one, or one before it, which the desk serves at `/agents/<agentId>/runtimes.json` and the transaction that recorded it confirms. A release replaces the agent's current runtime, so a report from an earlier release is held to the runtime that made it. | For a TDX report |
+| `release` | The release was approved when the report was delivered | That runtime's event log replays to the quote's RTMR3, and the compose hash and app id it measured show that the app's contract on Base (dstack's `DstackApp`, at the app id) allowed that compose hash at the app key epoch in force when the report was delivered, read at the last Base block before the delivery time. A release whose approval was removed later still passes, and says so. | For a TDX report, when the client has a Base RPC: the CLI uses Base's public endpoints or `SHIPPED_AGENTS_BASE_RPC`, the library its `base` option. Not checked in a browser. |
 | `intel` | Intel confirms the hardware | Intel's collateral accepts the quote's TCB status. | For a TDX report, in Node. Always not checked in a browser. |
 | `chain` | Read from the chain | Listed as not checked when the client has no RPC for the chain, so the engagement, the evidence and the payments were not read. | When there is no RPC |
 
 A payment still pending when the report was made is listed as a warning, since the chain cannot confirm it yet. What
 `enclave`, `runtime` and `intel` together establish, and the limits of TDX evidence, are in
 [The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not).
+
+The delivery time `release` reads the approval at is the report's own `deliveredAt`, which the same quote attests: the
+release that made the report states it. For a job, its evidence on chain is posted after it. The approval is read
+with historical state (`eth_call` at a past block), which Base's public endpoints serve; an endpoint that keeps recent
+state only leaves `release` not checked, with the error it gave.
 
 The CLI ends with one of three lines. `VERIFIED` means every check ran and passed. `NOT FULLY CHECKED` means no check
 failed but something was not checked, or a failure was allowed with `--allow-unattested`; each line above it says why.
@@ -327,9 +379,9 @@ library, `force: true`; in the web app, the "I read the failed checks and accept
 | --- | --- | --- |
 | `envelope`, `deliverable`, `transcript`, `attestation` | The report served is not the one the agent hashed, logged and attested. | Do not accept it. Save it with `--out` and report the task. |
 | `task`, `terms` | The report belongs to another task, client or set of terms. | Check the task id; do not accept a report made for someone else. |
-| `engagement`, `evidence`, `payments` | The chain disagrees with the report: there is no such engagement, or a transaction the report names is not on chain or does not move what it says. A read that fails (a timeout, a 429, a 503) is not a failure: the check is listed as not checked, "Could not be read from the chain", and `accept` does not need `--force` for it. | Run again with a working `--rpc`. A disagreement that stays means the report cannot be relied on. |
+| `engagement`, `evidence`, `payments` | The chain disagrees with the report: there is no such engagement, or a transaction the report names is not on chain or does not move what it says. A failed read leaves the check unverified. If job evidence could not be read, `accept` stops unless you use `--force`. | Run again with a working `--rpc`. A disagreement that stays means the report cannot be relied on. |
 | `enclave` | The report was made outside an enclave, or its quote carries other data. | On a development desk this is expected. Anywhere else, do not accept it. |
-| `runtime` | The quote was measured differently from the agent's current runtime evidence. | If the agent's software was updated after the delivery, this is expected; [Verifying](../verify.md) checks the agent itself. Otherwise the report came from other code. |
+| `runtime` | The measured runtime differs from the evidence for the release that made the report. | Check the release at delivery. An upgrade since then does not explain a mismatch. See [Verifying](../verify.md). |
 | `intel` | Intel's collateral rejects the quote's TCB status. | Read [The enclave](../enclave.md) on TCB status before accepting. |
 
 ## Save the report exactly as served

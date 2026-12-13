@@ -226,6 +226,9 @@ test("console: the agent chosen goes into the request of any product, never a re
 test("console: a seat's own caps are checked at the Wallet step, sent only when typed, kept with the build and shown as what the seat may use", () => {
   const seat = (caps: Partial<Build["caps"]>): Build => ({ ...emptyBuild(), product: "seat", brief, caps: { model: "", spend: "", allSeats: "", ...caps } });
   assert.deepEqual(problemsOf(seat({}), ctx).wallet, {}, "no caps of its own: the desk's");
+  const bounded = { ...ctx, config: { ...config, seats: { ...config.seats, modelReserve: "5081920" } } };
+  assert.deepEqual(Object.keys(problemsOf(seat({ model: "5", allSeats: "5", spend: "1" }), bounded).wallet), ["capModel", "capAllSeats"]);
+  assert.deepEqual(problemsOf(seat({ model: "5.08192", allSeats: "5.08192", spend: "1" }), bounded).wallet, {});
   const wrong = problemsOf(seat({ model: "50.5", spend: "ten", allSeats: "0" }), ctx).wallet;
   assert.deepEqual(wrong, { capModel: "The desk's cap is 50 USDG. Yours can be that or lower.", capSpend: "Give an amount in USDG, such as 20 or 12.5.", capAllSeats: "Give an amount above 0, or leave it empty for no cap across your seats." });
   assert.equal(problemsOf(seat({ spend: "40.000001" }), ctx).wallet.capSpend, "The desk's cap is 40 USDG. Yours can be that or lower.");

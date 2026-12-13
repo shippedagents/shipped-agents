@@ -5,12 +5,14 @@ import { adviceSchema, draftRequest } from "./briefs.ts";
 import { skillStateSchema } from "./skills/staged.ts";
 import { hiresQuery, hiresSchema } from "./hires.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
-import { acceptedSchema, bundleQuoteSchema, bundleViewSchema, configSchema, contactsSchema, errorSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
+import { acceptedSchema, bundleQuoteSchema, bundleViewSchema, configSchema, contactsSchema, errorSchema, featuredSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, taskQuery, usageQuery } from "./operator.ts";
 import { quoteRequest } from "./quote.ts";
 import { BUNDLE_MAX } from "./bundles.ts";
 import { clientSessionBody, contactsBody, endSessionsBody, lowerCapsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, sessionMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
+import { revisionBody } from "./revisions.ts";
+import { revisionsSchema } from "./shapes.ts";
 
 /** The body of accept and pay. Like every request schema in this document, it is the one the handler parses with. */
 export const signatureBody = z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the quote's typedData.") });
@@ -232,11 +234,45 @@ export const ROUTES: Route[] = [
   {
     method: "get",
     path: "/v1/tasks/:id/delivery",
-    summary: "Step one of a job delivered in two steps (shipped-agents/delivery/v1): an outcome the desk reads from the record (on time, settled payments per asset, paid calls that answered with a success), the delivery time and deadline, each checklist section's count and salted keccak256 and how many sites the requests went to, as the desk took them from the report, no site or path named, each payment with its transaction, and the hashes that bind the full report. Nothing in it is the agent's own words. Its keccak256 is the job's evidence. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
+    summary: "Step one of a job delivered in two steps, what its reviewer rules on: an outcome the desk reads from the record (on time, settled payments per asset, paid calls that answered with a success), the delivery time and deadline, each checklist section's count and salted keccak256 and how many sites the requests went to, as the desk took them from the report, no site or path named, each payment with its transaction, and the hashes that bind the full report. In shipped-agents/delivery/v2, the format a job's terms name in stepOne, it adds the report body's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's words, tables, links and code blocks; other heading levels are counted, never shown) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted; a job quoted before it has shipped-agents/delivery/v1, with neither. Its keccak256 is the job's evidence. A parties job needs the client's or reviewer's signature in X-Wallet headers, and so does a v2 step one while its report is sealed, public job or not.",
     tag: "tasks",
     auth: "wallet",
     params: { id: uuid },
     responses: { 200: { description: "Step one, exactly as hashed on the job's evidence." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read step one of this delivery, and for a job Shipped's council reviews, the council's members with their own keys."), 404: problem("Not delivered yet, or a report delivered whole with no step one."), ...unchecked },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/deliveries/:n",
+    summary: "Step one of one delivery of a job, numbered from 1, exactly as its evidence on the job was posted: the first delivery, then the one each revision brought. /v1/tasks/{id}/delivery serves the one in force. Same reading rule as step one.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid, n: z.string().regex(/^[1-9]$/) },
+    responses: { 200: { description: "That delivery's step one, exactly as hashed on the job's evidence." }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read step one of this delivery, and for a job Shipped's council reviews, the council's members with their own keys."), 404: problem("No delivery with that number."), ...unchecked },
+  },
+  {
+    method: "get",
+    path: "/v1/tasks/:id/revisions",
+    summary: "A job's revision notes, in order, with who sent each, what came of it, and until when the desk takes another. Read like the report: a parties job needs the client's or reviewer's signature in X-Wallet headers.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: { 200: { description: "The notes.", schema: revisionsSchema }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read this job's notes."), 409: problem("The task is not a job that can be revised (not_revisable)."), ...unchecked },
+  },
+  {
+    method: "post",
+    path: "/v1/tasks/:id/revisions",
+    summary: "Ask the agent to revise a delivered job: a note of 1 to 2,000 characters from the client or the job's reviewer wallet, signed by it. Taken once step one is on the job and until the job's revisions.until, at most three a job and one at a time. The agent works on it within the same deadline and model budget and delivers again; its new step one is posted on the job and is in force once its hash is there. Until then step one stays as it is, and the reviewer can accept it. A revision that finds no time or budget left, or a job already ruled on, ends without a new delivery, and the job is as it was.",
+    tag: "tasks",
+    params: { id: uuid },
+    body: revisionBody,
+    responses: {
+      201: { description: "The job's notes, the new one last.", schema: revisionsSchema },
+      400: problem("A field needs changing, or the note is empty or longer than 2,000 characters."),
+      401: problem("Not the wallet's signature over the note's lines (bad_signature), or the signed time is more than ten minutes off (stale)."),
+      403: problem("The wallet is neither the client nor the job's reviewer wallet (not_a_party)."),
+      409: problem("Step one is not on the job yet (not_delivered); the job was ruled on or ended (job_ended); the deadline has passed (past_deadline) or is too close for the agent to work (too_late); the job had its three revisions (revisions_used); the agent is on another (revision_under_way); not a job that takes notes, such as one worked in a workroom or delivered before the desk took notes (not_revisable); or the signature was already used (replayed)."),
+      ...unchecked,
+    },
   },
   { method: "get", path: "/v1/tasks/:id/envelope", summary: "The report's public envelope: its hashes and attestation without the body. A private hire's envelope, and one first served while a job's report is sealed, carries a fixed line in place of the agent's summary.", tag: "tasks", params: { id: uuid }, responses: { 200: { description: "The envelope, exactly as first served. For a report delivered whole, its hash is the job's evidence; for a job delivered in two steps, step one's is." }, 404: problem("No report yet.") } },
   {
@@ -362,6 +398,7 @@ export const ROUTES: Route[] = [
   { method: "post", path: "/v1/seats/:agentId/secrets/list", summary: 'The seat\'s secrets, names and times only. Sign hashJson({ action: "secret.list" }).', tag: "seats", params: { agentId }, body: signedBody, responses: { 200: { description: "Names and times, never values.", schema: z.strictObject({ secrets: z.array(secretInfo) }) }, ...holderAct } },
   { method: "post", path: "/v1/seats/:agentId/secrets/:skill/:name/delete", summary: 'Delete a secret. Sign hashJson({ action: "secret.delete", skill, name }).', tag: "seats", params: { agentId, skill: name, name: secretName }, body: signedBody, responses: { 200: { description: "Deleted.", schema: owned }, ...holderAct } },
   { method: "get", path: "/v1/agents", summary: "The desk's agents a client can choose from when quoting: each one's name, what it takes, whether it is free for that now, the skills it loads and the work its record shows. Name one as agent in a quote request.", tag: "record", responses: { 200: { description: "The agents, by id. Retired agents are left out.", schema: rosterSchema } } },
+  { method: "get", path: "/v1/featured", summary: "The report this desk features as an example of finished work: a public job its reviewer accepted, or a public commissioned run, with what was asked, what came back, what it cost and where to check it. Served only while the report passes every check a reader makes with npm run cli -- report, which the desk runs again every few minutes through its own API; nothing is served in its place.", tag: "record", responses: { 200: { description: "The featured report.", schema: featuredSchema }, 404: problem("No report is featured, or the one named does not pass every check right now.") } },
   { method: "get", path: "/v1/agents/:agentId/skills", summary: "An agent's skill record: what it loads now and every change, with hashes.", tag: "record", params: { agentId }, responses: { 200: { description: "The record.", schema: owned } } },
   { method: "post", path: "/v1/inbound/email", summary: "The mail provider's webhook for seat inboxes: Resend (Svix signatures) or Mailgun.", tag: "seats", auth: "webhook", responses: { 200: { description: "Received. Mail to an address nobody holds is dropped and still acknowledged.", schema: z.strictObject({ ok: z.literal(true), stored: z.number().int(), dropped: z.number().int(), events: z.number().int(), duplicate: z.boolean() }) }, 400: problem("Not an event or message the desk reads."), 401: problem("Not signed by the provider."), 404: problem("No inbox is configured."), 413: problem("The body is over 40 MB, the limit on this webhook."), 502: problem("The message could not be read from the provider, so the provider retries.") } },
   { method: "post", path: "/v1/mail/unsubscribe/:token", summary: "One-click unsubscribe from a seat's mail (RFC 8058). The address is never mailed by that seat again.", tag: "seats", params: { token: z.string().min(16).max(2_048) }, responses: { 200: { description: "Unsubscribed.", schema: z.strictObject({ unsubscribed: z.literal(true) }) }, 404: problem("Not a link this desk sent.") } },
@@ -394,6 +431,9 @@ export const ROUTES: Route[] = [
   { method: "post", path: "/v1/ops/seats/:agentId/release", summary: "Try a stuck release again now.", tag: "operator", auth: "operator", params: { agentId }, responses: { 200: { description: "The seat and its wipe state.", schema: opsAny }, 409: problem("Not being released.") } },
   { method: "get", path: "/v1/ops/usage", summary: "Model cost and spend of every task created in a window, by product.", tag: "operator", auth: "operator", query: usageQuery, responses: { 200: { description: "Usage.", schema: opsAny } } },
   { method: "get", path: "/v1/ops/status", summary: "Whether the desk takes new work, first, then the kinds of what needs a person. paused holds when the pause began and the operator's reason, which no client sees.", tag: "operator", auth: "operator", responses: { 200: { description: "The pause, or null, and the open alerts.", schema: opsAny } } },
+  { method: "get", path: "/v1/ops/featured", summary: "The report featured, since when, and the last run of the checks on it: shown or not, each check passed, failed or not made, and why it is not shown.", tag: "operator", auth: "operator", responses: { 200: { description: "The featured report, or null.", schema: opsAny } } },
+  { method: "post", path: "/v1/ops/featured", summary: "Feature a report: taskId names a public job its reviewer accepted, or a public commissioned run, whose report is released. The checks run before the answer, which says how they went; /v1/featured serves it only while they pass.", tag: "operator", auth: "operator", responses: { 200: { description: "The featured report and the first run of the checks on it.", schema: opsAny }, 400: problem("taskId is missing or is not a task id."), 404: problem("No task has that id."), 409: problem("The task could never be featured: a seat's work, a private report, a sealed report or a job not accepted.") } },
+  { method: "delete", path: "/v1/ops/featured", summary: "Feature no report.", tag: "operator", auth: "operator", responses: { 200: { description: "The report that was featured, or null.", schema: opsAny } } },
   { method: "post", path: "/v1/ops/pause", summary: "Pause the desk: no new quote, job accept or paid hire is taken, each answered 503 paused; work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal. Kept across restarts. The reason goes to the log, the alert and the status, never to clients.", tag: "operator", auth: "operator", body: reasonBody, responses: { 200: { description: "The pause in force.", schema: opsAny }, 400: problem("The reason is missing or too long.") } },
   { method: "post", path: "/v1/ops/resume", summary: "Lift the pause: the desk takes new work again.", tag: "operator", auth: "operator", responses: { 200: { description: "The pause it lifted, or null when the desk was not paused.", schema: opsAny } } },
   { method: "get", path: "/v1/ops/invites", summary: "The invite list: each wallet with its note, how it was added (by an operator, or by a code, named by the code's note) and when; and the codes made, each named by the first 8 hex digits of its hash, with its uses and expiry. No code is ever shown again.", tag: "operator", auth: "operator", responses: { 200: { description: "Whether the desk is invite only, the invited wallets and the codes.", schema: opsAny } } },

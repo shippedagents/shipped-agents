@@ -14,7 +14,7 @@ import { deedsAbi } from "@shippedcalls/sdk";
 import { createTestClient, createWalletClient, decodeFunctionData, defineChain, erc20Abi, formatEther, http, keccak256, parseEther, parseUnits, stringToBytes, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEEDS, USDG } from "../../src/chain.ts";
-import { checkDelivery } from "../../src/delivery.ts";
+import { checkDelivery, DELIVERY_V1 } from "../../src/delivery.ts";
 import { anvilBin, forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../anvil.ts";
 import { main as bond } from "./bond.ts";
 import { main as collect } from "./collect.ts";
@@ -107,7 +107,7 @@ export async function main(args: string[] = process.argv.slice(2)) {
       const stepOne = readFileSync(join(out, "delivery", "step-one.json"), "utf8");
       const [posted] = await reads.getContractEvents({ address: DEEDS, abi: [...deedsAbi, { type: "event", name: "EvidencePosted", inputs: [{ name: "deedId", type: "uint256", indexed: true }, { name: "by", type: "address", indexed: true }, { name: "uri", type: "string", indexed: false }, { name: "contentHash", type: "bytes32", indexed: false }] }] as const, eventName: "EvidencePosted", fromBlock: delivered + 1n }).catch(() => []);
       if (posted) assert.equal((posted.args as { contentHash: Hash }).contentHash, keccak256(stringToBytes(stepOne)));
-      assert.deepEqual(checkDelivery(stepOne, readFileSync(join(out, "delivery", "sealed.json"), "utf8")), []);
+      assert.deepEqual(checkDelivery(stepOne, readFileSync(join(out, "delivery", "sealed.json"), "utf8"), DELIVERY_V1), []);
       await assert.rejects(deliver(["--key", people.worker.file, ...common], p), /on chain already/);
       return { out, job };
     };

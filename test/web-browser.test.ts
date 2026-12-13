@@ -158,14 +158,17 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   assert.deepEqual(jobs.filter((j) => j.op === "fund").map((j) => (j.args[1] as { amount: string }).amount), ["10000000"]);
   assert.ok(client.calls.includes("eth_signTypedData_v4"));
 
-  await world.deliver(id);
+  await world.deliver(id, { stuck: ["The second vendor's prices need an account."] });
   await world.postDelivered(id);
   // Delivered in two steps: until the acceptance is on chain the report is sealed, and the parties read step one.
   await page.getByRole("link", { name: "Read step one" }).click({ timeout: 20_000 });
   await heading(page, "This report is sealed");
   await page.getByRole("button", { name: "Read step one" }).click();
   await page.getByRole("heading", { level: 2, name: "Step one" }).waitFor({ timeout: 20_000 });
-  assert.match((await page.locator("#step-one-head").locator("..").textContent()) ?? "", /The evidence on job \d+ is this step one's hash/);
+  const stepOne = (await page.locator("#step-one-head").locator("..").textContent()) ?? "";
+  assert.match(stepOne, /The evidence on job \d+ is this step one's hash/);
+  assert.match(stepOne, /Outline of the reportResult · 4 words/, "the outline, before the ruling");
+  assert.match(stepOne, /Where the agent got stuckThe second vendor's prices need an account\./);
   assert.doesNotMatch((await page.locator("body").textContent()) ?? "", /The work, in full/, "nothing of the report");
   assert.equal(await page.getByRole("link", { name: "Back to the task to rule on it" }).count(), 0, "only the reviewer is sent back to rule");
   const reviewing = await world.open({ wallet: reviewer });
@@ -175,6 +178,7 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   await reviewing.page.getByRole("button", { name: "Connect wallet" }).click();
   await pickWallet(reviewing.page);
   await reviewing.page.getByRole("heading", { name: "Your ruling" }).waitFor({ timeout: 20_000 }).catch(() => undefined);
+  assert.ok(await reviewing.page.getByRole("button", { name: "Accept and pay the agent" }).isDisabled());
   await reviewing.page.getByRole("link", { name: "Read step one" }).click();
   await heading(reviewing.page, "This report is sealed");
   await reviewing.page.getByRole("button", { name: "Read step one" }).click();
@@ -636,6 +640,13 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   await seatsField.pressSequentially("3");
 
   await page.getByLabel("What every seat works on", { exact: true }).fill("Answer our partner inbox and keep notes on every thread.");
+  const pay = page.getByRole("button", { name: "Sign 3 engagements and pay" });
+  await page.getByLabel("Across all your seats").fill("0");
+  assert.ok(await pay.isDisabled());
+  await page.getByLabel("Across all your seats").fill("4");
+  await page.getByLabel("Model use per seat").fill("1.5");
+  await page.getByLabel("Spending per seat").fill("0.5");
+  await page.getByText(/Up to 1.5 USDG for model use and 0.5 USDG for purchases per seat.*use up to 4 USDG together.*wallet limit of 4 USDG/).waitFor();
   const total = world.config.prices.seat * 3n;
   await page.getByText(`Your wallet asks you to sign 4 times: once for each of the 3 seats' engagements, then once for one payment of ${Number(total) / 1e6} USDG for all of them.`).waitFor();
   await page.getByRole("button", { name: "Sign 3 engagements and pay" }).click();
@@ -643,6 +654,11 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   const tasks = world.store.tasks.inState("paying", "opening", "working").filter((t) => t.client.toLowerCase() === client.account.address.toLowerCase());
   assert.equal(tasks.length, 3);
   for (const t of tasks) await reaches(world, t.id, "working");
+  for (const t of tasks) {
+    const h = world.store.seats.live(t.agent_id)!;
+    const month = world.usage.caps(h, world.holdings.covering(h, Math.floor(Date.now() / 1000))!);
+    assert.deepEqual([month.model.cap, month.spend.cap, month.allSeats?.cap], [1_500_000n, 500_000n, 4_000_000n]);
+  }
   // Read again once each has started: the rows taken above were read while some engagements were still opening.
   assert.equal(new Set(tasks.map((t) => world.store.tasks.get(t.id)!.engagement_id)).size, 3, "an engagement of its own for each seat");
   assert.equal(await world.balance(client.account.address), left - total, "one payment for the three");

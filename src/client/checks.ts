@@ -287,6 +287,8 @@ function checkCaps(caps: SeatCapsView | undefined, request: QuoteInput, facts: F
     if (want !== null && value !== want) fail("caps", set(kind) === null && renewing ? `Your seat's ${what} is capped at ${usdgText(want)} USDG a month, and the renewal quote says ${usdgText(value)} USDG, which you did not ask for. Nothing was signed.` : `You asked for ${what} capped at ${usdgText(want)} USDG a month and the quote says ${usdgText(value)} USDG. Nothing was signed.`);
   }
   const all = caps.allSeats === null ? null : units(caps.allSeats, "caps", "The cap across your seats");
+  const minimum = BigInt(facts.config.seats.modelReserve ?? 0);
+  if (BigInt(caps.model) < minimum || (all !== null && all < minimum)) fail("caps", `The model needs at least ${usdgText(minimum)} USDG left under both caps for one request. Nothing was signed.`);
   const want = set("allSeats");
   if (want !== null ? all !== want : all !== null) fail("caps", want !== null ? `You asked for a cap of ${usdgText(want)} USDG across your seats and the quote ${all === null ? "sets none" : `says ${usdgText(all)} USDG`}. Nothing was signed.` : "The quote sets a cap across your seats, which you did not ask for. Nothing was signed.");
 }

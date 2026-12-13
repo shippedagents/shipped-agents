@@ -166,7 +166,7 @@ before(async () => {
   await record.checkpoint(ids.dev.toString(), "schedule");
   await record.checkpoint(ids.tdx.toString(), "schedule");
 
-  const site = pages({ config, reads: w.reads, store, index, recordOf: shippedRecords({ fetch: (async () => Promise.reject(new Error("off"))) as unknown as typeof fetch }), books: ledgers, record, products: [], desk: w.accounts.desk.address, verifyQuote: async () => ({ ok: true, status: "UpToDate", advisories: [] }) });
+  const site = pages({ config, agentReady: () => false, reads: w.reads, store, index, recordOf: shippedRecords({ fetch: (async () => Promise.reject(new Error("off"))) as unknown as typeof fetch }), books: ledgers, record, products: [], desk: w.accounts.desk.address, verifyQuote: async () => ({ ok: true, status: "UpToDate", advisories: [] }) });
   app = new Hono();
   app.get("/v1/terms/:hash", (c) => {
     if (termsLimit.refuse > 0) {

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { concat, createTestClient, encodeAbiParameters, http, keccak256, numberToHex, pad, stringToBytes, toEventSelector, toHex, zeroHash, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
+import { concat, createTestClient, encodeAbiParameters, http, keccak256, numberToHex, pad, size, stringToBytes, toEventSelector, toFunctionSelector, toHex, zeroHash, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical, DEEDS } from "@shippedcalls/sdk";
 import { USDG } from "../src/chain.ts";
@@ -20,10 +20,15 @@ import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 /**
  * Runtime code for the address of Shipped's job registry that only emits
  * `EvidencePosted(deedId, msg.sender, uri, contentHash)`: the calldata is the job id, then the ABI-encoded uri and
- * hash. Enough for the client to find a job's evidence on chain.
+ * hash, or an ABI postEvidence call. Enough for the client to find a job's evidence on chain.
  */
-const evidenceEmitter = (): Hex =>
-  concat(["0x336000357f", toEventSelector("EvidencePosted(uint256,address,string,bytes32)"), "0x602036038060206000376000a300"]);
+const evidenceEmitter = (): Hex => {
+  const event = toEventSelector("EvidencePosted(uint256,address,string,bytes32)");
+  const plain = concat(["0x336000357f", event, "0x602036038060206000376000a300"]);
+  const call = concat(["0x336004357f", event, "0x6024360380602460003760406000526000a300"]);
+  const dispatch = concat(["0x60003560e01c63", toFunctionSelector("postEvidence(uint256,string,bytes32)"), "0x1460", numberToHex(15 + size(plain), { size: 1 }), "0x57"]);
+  return concat([dispatch, plain, "0x5b", call]);
+};
 
 export type Payment = Deliverable["payments"][number];
 
@@ -83,7 +88,7 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
    * the files it delivered. With `run`, a run's findings report: the requests go into the work log, and the body and
    * the stuck list are the desk's rendering of them and the run part. Returns the report and its envelope.
    */
-  async function deliver(taskId: string, { payments = [], body = "# Result\n\nThe work, in full.", summary = "The work is done, with sources.", files, run }: { payments?: Payment[]; body?: string; summary?: string; files?: Uint8Array; run?: { requests: Step[]; part: RunPart } } = {}) {
+  async function deliver(taskId: string, { payments = [], body = "# Result\n\nThe work, in full.", summary = "The work is done, with sources.", stuck = [], files, run, attest = enclave.attest }: { payments?: Payment[]; body?: string; summary?: string; stuck?: string[]; files?: Uint8Array; run?: { requests: Step[]; part: RunPart }; attest?: (reportData: Hash) => Promise<{ type: string; quote: Hex | null; attestation: Hex | null }> } = {}) {
     const task = d.store.tasks.get(taskId)!;
     const quote = d.store.quotes.get(task.quote_id)!;
     const terms = termsOf(quote);
@@ -94,13 +99,13 @@ export async function hireWorld(options: Parameters<typeof deskWorld>[0] = {}) {
     const named = files && { size: files.byteLength, sha256: createHash("sha256").update(files).digest("hex"), entries: 1, skipped: 0 };
     if (named) tx.add({ type: "archive", instance: "room-1", ...named });
     const workroom = named ? { workroom: { record: RECORD, reported: REPORTED, files: named, filesNote: null } } : {};
-    const rendered = run ? { ...renderRun(tx.lines(), payments, run.part), run: run.part } : { body, stuck: [] };
+    const rendered = run ? { ...renderRun(tx.lines(), payments, run.part), run: run.part } : { body, stuck };
     const deliverable = { format: "shipped-agents/deliverable/v1", heading: `Delivered for ${task.client}`, taskId, product: task.product, agentId: task.agent_id, agentWallet: terms.agentWallet, client: task.client, engagementId: task.engagement_id, jobId: task.job_id, termsHash: quote.terms_hash, summary, payments, transcriptHead: tx.head(), ledgerHead: zeroHash, deliveredAt: Math.floor(Date.now() / 1000), ...rendered, ...workroom };
     const deliverableHash = keccak256(stringToBytes(canonical(deliverable)));
     tx.add({ type: "deliver", deliverable: deliverableHash });
     const reportData = keccak256(stringToBytes(canonical({ deliverableHash, transcriptHead: tx.head() })));
     const salt = twoStep(terms) ? { salt: toHex(randomBytes(32)) } : {};
-    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await enclave.attest(reportData)), reportData }, ...salt });
+    const report = canonical({ format: "shipped-agents/report/v1", deliverable, deliverableHash, transcript: tx.lines(), attestation: { ...(await attest(reportData)), reportData }, ...salt });
     if (files) {
       d.files!.archives.reserve(taskId);
       const archive = d.files!.archives.writer(taskId);

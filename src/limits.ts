@@ -18,7 +18,7 @@ export const SHUTTING_DOWN = -32030;
 export function limiter(db: DatabaseSync, now = () => Date.now() / 1000) {
   db.exec("create table if not exists rate_buckets (key text primary key, tokens real not null, at real not null)");
   const take = db.prepare(`
-    insert into rate_buckets (key, tokens, at) values (:key, :burst - :cost, :now)
+    insert into rate_buckets (key, tokens, at) select :key, :burst - :cost, :now where :cost <= :burst
     on conflict (key) do update set tokens = min(:burst, tokens + (:now - at) * :rate) - :cost, at = :now
     where min(:burst, tokens + (:now - at) * :rate) >= :cost
     returning tokens`);

@@ -32,13 +32,15 @@ const terms = (over: Partial<Terms> = {}): Terms => ({ format: "shipped-agents/t
 const answer = (over: Record<string, unknown> = {}) => JSON.stringify({ decision: "take", category: "fits", reason: "The brief asks for a short comparison with sources, which a reviewer can check.", deliverable: "A table of three sellers with price, uptime and format, each with a link.", caps: "cover", ...over });
 const message = (text: string, stop: BetaMessage["stop_reason"] = "end_turn") => ({ id: "msg", type: "message", role: "assistant", model: "claude-opus-5-5", content: text ? [{ type: "text", text, citations: null }] : [], stop_reason: stop, stop_sequence: null, stop_details: stop === "refusal" ? { type: "refusal", category: "cyber", explanation: null } : null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 10, output_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } }) as unknown as BetaMessage;
 
-function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNonStreaming, signal?: AbortSignal) => Promise<BetaMessage>))[], over: Partial<ReturnType<typeof screenSettings>> = {}) {
+function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNonStreaming, signal?: AbortSignal) => Promise<BetaMessage>))[], over: Partial<ReturnType<typeof screenSettings>> = {}, now = () => NOW) {
   const dir = mkdtempSync(join(tmpdir(), "sa-screen-"));
   dirs.push(dir);
   const requests: MessageCreateParamsNonStreaming[] = [];
+  const retries: (number | undefined)[] = [];
   const api: ScreenApi = {
     async create(params, options) {
       requests.push(structuredClone(params));
+      retries.push(options?.maxRetries);
       const next = replies.shift();
       if (next === undefined) throw new Error("stub: no reply left");
       if (typeof next === "function") return next(params, options?.signal);
@@ -47,9 +49,94 @@ function setup(replies: (string | BetaMessage | ((params: MessageCreateParamsNon
   };
   const logs: string[] = [];
   const db = new DatabaseSync(join(dir, "s.sqlite"));
-  const screen = createScreen({ db, api, policy, settings: { ...screenSettings({}), ...over }, log: (m, level = "info") => logs.push(`${level} ${m}`), now: () => NOW });
-  return { screen, requests, logs, db };
+  const settings = { ...screenSettings({}), ...over };
+  const screen = createScreen({ db, api, policy, settings, log: (m, level = "info") => logs.push(`${level} ${m}`), now });
+  return { screen, requests, retries, logs, db, api, settings };
 }
+
+test("the review budget accepts exact non-negative dollars and requires a priced model", () => {
+  assert.equal(screenSettings({}).modelCapNanos, null);
+  assert.equal(screenSettings({ SA_SCREEN_MODEL_CAP: "0" }).modelCapNanos, 0);
+  assert.equal(screenSettings({ SA_SCREEN_MODEL_CAP: "10.123456789" }).modelCapNanos, 10_123_456_789);
+  for (const value of ["", "-1", "1e3", "NaN", "1.1234567890", "9999999999999"]) {
+    assert.throws(() => screenSettings({ SA_SCREEN_MODEL_CAP: value }), /SA_SCREEN_MODEL_CAP/);
+  }
+  assert.throws(() => screenSettings({ SA_SCREEN_MODEL_CAP: "10", SA_SCREEN_MODEL: "unpriced" }), /No price/);
+});
+
+test("concurrent reviews reserve before calling, settle actual usage and reuse cached verdicts", async () => {
+  let finish!: (value: BetaMessage) => void;
+  const run = setup([() => new Promise((resolve) => { finish = resolve; }), answer()], { modelCapNanos: 10_000_000_000 });
+  const first = terms();
+  const pending = run.screen.screen(first);
+  assert.equal(run.requests.length, 1);
+  assert.equal((await run.screen.screen(terms({ title: "Another comparison" }))).code, "screen_budget");
+  assert.equal(run.requests.length, 1, "another caller cannot spend the reserved allowance");
+  assert.equal(run.requests[0]!.fallbacks, undefined);
+  assert.equal(run.requests[0]!.betas, undefined);
+  assert.equal(run.requests[0]!.service_tier, "standard_only");
+  assert.equal(run.requests[0]!.inference_geo, "global");
+  assert.deepEqual(run.retries, [0]);
+  finish(message(answer()));
+  assert.equal((await pending).decision, "take");
+  assert.equal((await run.screen.screen(first)).by, "cache");
+  assert.equal((await run.screen.screen(terms({ title: "Another comparison" }))).decision, "take");
+  assert.equal(run.requests.length, 2);
+  const spend = run.db.prepare("select sum(cost_nanos) as total from screen_budget").get() as { total: number };
+  assert.equal(spend.total, 480_000, "only the two metered reviews consume the operator allowance");
+});
+
+test("unknown review costs survive reopening and expire only after the rolling thirty-day window", async () => {
+  let at = NOW;
+  const run = setup([async () => { throw new Error("connection lost after sending"); }, answer()], { modelCapNanos: 6_000_000_000 }, () => at);
+  const brief = terms({ product: "seat", deadline: null });
+  assert.equal((await run.screen.screen(brief)).code, "screen_unavailable");
+  const restored = createScreen({ db: run.db, api: run.api, policy, settings: run.settings, now: () => at });
+  at += 29 * 86_400;
+  assert.equal((await restored.screen(brief)).code, "screen_budget");
+  assert.equal(run.requests.length, 1);
+  at = NOW + 30 * 86_400 + 1;
+  assert.equal((await restored.screen(brief)).decision, "take");
+  assert.equal(run.requests.length, 2);
+});
+
+test("a malformed review cannot retry without enough allowance for a second request", async () => {
+  const malformed = message("not json");
+  malformed.usage.input_tokens = 800_000;
+  const run = setup([malformed, answer()], { modelCapNanos: 6_000_000_000 });
+  assert.equal((await run.screen.screen(terms())).code, "screen_budget");
+  assert.equal(run.requests.length, 1);
+});
+
+test("missing and invalid review usage retain the full reservation", async () => {
+  const missing = { ...message(answer()), usage: undefined } as unknown as BetaMessage;
+  const invalid = message(answer());
+  invalid.usage.output_tokens = 1.5;
+  const empty = { ...message(answer()), usage: {} } as BetaMessage;
+  const excess = message(answer());
+  excess.usage.output_tokens = 4097;
+  const fallback = { ...message(answer()), model: "claude-opus-5" };
+  const mismatch = message(answer());
+  mismatch.usage.iterations = [{ type: "message", model: mismatch.model, input_tokens: 9, output_tokens: 10, cache_creation: null, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }];
+  const compaction = message(answer());
+  compaction.usage.iterations = [{ ...mismatch.usage.iterations[0]!, input_tokens: 10, type: "compaction" }] as unknown as typeof mismatch.usage.iterations;
+  for (const response of [missing, invalid, empty, excess, fallback, mismatch, compaction]) {
+    const run = setup([response, answer()], { modelCapNanos: 6_000_000_000 });
+    assert.equal((await run.screen.screen(terms())).code, "screen_unavailable");
+    assert.equal((await run.screen.screen(terms())).code, "screen_budget");
+    assert.equal(run.requests.length, 1);
+    assert.equal((run.db.prepare("select cost_nanos from screen_budget").get() as { cost_nanos: number }).cost_nanos, 5_081_920_000);
+  }
+});
+
+test("a zero review budget leaves advice explicitly unreviewed without calling the model", async () => {
+  const run = setup([], { modelCapNanos: 0 });
+  assert.equal((await run.screen.screen(terms())).code, "screen_budget");
+  const advice = await run.screen.advise({ product: "job", title: "Comparison", brief: BRIEF, docsUrl: null, own: [] }, () => null);
+  assert.equal(advice.complete, false);
+  assert.equal(advice.unreviewed?.code, "screen_budget");
+  assert.equal(run.requests.length, 0);
+});
 
 test("a brief's length is counted fairly in scripts written without spaces", () => {
   const declined = (brief: string) => rules(terms({ brief }), ctx)?.code ?? null;

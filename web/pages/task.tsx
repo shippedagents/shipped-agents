@@ -1,7 +1,9 @@
 import { useEffect, useState } from "preact/hooks";
 import { EXPLORER } from "@shippedcalls/sdk";
-import type { TaskView } from "../../src/client.ts";
+import type { RevisionsView, TaskView } from "../../src/client.ts";
+import { MAX_REVISIONS, noteLength, NOTE_MAX } from "../../src/signing.ts";
 import { endingLine } from "../../src/client/endings.ts";
+import { DELIVERY_V2 } from "../../src/delivery.ts";
 import { shown, type Shown, type Terms } from "../types.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { isDeclined, problemOf } from "../errors.ts";
@@ -23,8 +25,8 @@ const PAYMENT: Record<string, string> = {
   void: "Not used",
 };
 
-/** A task worth following: still under way, or a delivered job that waits for its ruling. */
-const following = (t: Pick<TaskView, "state" | "product">) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state) || (t.product === "job" && t.state === "delivered");
+/** A paid job can still be waiting for its report to be released. */
+const following = (t: Pick<TaskView, "state" | "product" | "sealed">) => ["paying", "opening", "awaiting_funds", "working"].includes(t.state) || (t.product === "job" && (t.state === "delivered" || (t.state === "paid" && Boolean(t.sealed))));
 
 export const txLink = (chainId: number, hash: string) => (chainId === 4663 ? `${EXPLORER}/tx/${hash}` : null);
 
@@ -45,7 +47,7 @@ export function useTerms(task: TaskView | null): Shown | null {
     if (local) return setTerms(local);
     if (!task.envelope) return;
     let stop = false;
-    fetch(`${origin}/v1/tasks/${task.id}/envelope`)
+    fetch(`${origin}/v1/tasks/${task.id}/envelope`, { cache: "no-cache" })
       .then((r) => (r.ok ? r.json() : null))
       .then(async (envelope: { termsHash?: string } | null) => {
         if (!envelope?.termsHash) return null;
@@ -340,7 +342,111 @@ function Actions({ task, terms, viewer, refresh }: { task: TaskView; terms: Show
           Public envelope
         </a>
       </div>
+      {task.product === "job" && task.state === "delivered" && task.revisions && viewer !== "other" && <Revise task={task} revisions={task.revisions} viewer={viewer} refresh={refresh} />}
       {task.product === "job" && task.state === "delivered" && viewer === "reviewer" && terms && <Review task={task} terms={terms} refresh={refresh} />}
+    </section>
+  );
+}
+
+const REVISION_STATES: Record<string, string> = { asked: "Waiting for the agent", working: "The agent is working on it", delivered: "Delivered again" };
+
+/**
+ * A note to the agent on step one, from the client or the reviewer, before the deadline: the agent works on it and
+ * delivers again, and step one stays as it is until the new one is on the job. The notes so far are read on request,
+ * with the wallet's read signature.
+ */
+function Revise({ task, revisions, viewer, refresh }: { task: TaskView; revisions: NonNullable<TaskView["revisions"]>; viewer: string; refresh: () => void }) {
+  const { session } = useApp();
+  const now = useNow(30_000);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState<"send" | "read" | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  const [notes, setNotes] = useState<RevisionsView | null>(null);
+  const open = revisions.left > 0 && now <= revisions.until && !revisions.working;
+  const length = noteLength(note.trim());
+
+  const send = async () => {
+    if (!session) return;
+    setBusy("send");
+    setError(null);
+    try {
+      setNotes(await session.client.revise(task.id, note));
+      setNote("");
+      refresh();
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+  const read = async () => {
+    if (!session) return;
+    setBusy("read");
+    setError(null);
+    try {
+      setNotes(await session.client.revisions(task.id));
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section class="stack" aria-labelledby="revise-head" style={{ marginTop: "8px" }}>
+      <h2 id="revise-head" style={{ fontSize: "30px" }}>
+        Ask for a revision
+      </h2>
+      {revisions.working ? (
+        <Notice role="status" title={`The agent is working on note ${revisions.asked}`}>
+          <p>It delivers again before the deadline. Step one stays as it is until the new one is on the job.</p>
+        </Notice>
+      ) : open ? (
+        <>
+          <p class="muted">
+            Send the agent a note on step one. It works on the note within the same price and deadline, then delivers again. Step one stays as it is until the new one is on the job, so {viewer === "reviewer" ? "you" : "the reviewer"} can still accept it.
+          </p>
+          <p class="mono" style={{ fontSize: "13px" }}>
+            {revisions.left} of {MAX_REVISIONS} notes left. Notes are taken until {dateTime(revisions.until)}.
+          </p>
+          <Field id="revision-note" label="Note to the agent" hint={task.visibility === "public" ? "Anyone can read this note. Leave out private information. The note also goes into the work log." : "Say what to change against the brief. The client and reviewer can read the note. It also goes into the work log."} count={{ n: length, max: NOTE_MAX }}>
+            <textarea id="revision-note" rows={4} value={note} onInput={(e) => setNote(e.currentTarget.value)} placeholder="Give the source for each seller's monthly volume." />
+          </Field>
+          <div class="btn-row">
+            <Button kind="solid" busy={busy === "send"} disabled={busy !== null || length === 0 || length > NOTE_MAX || !session} onClick={send}>
+              Sign and send the note
+            </Button>
+          </div>
+          <p class="field-hint">Your wallet signs the note. Nothing is paid and no transaction is sent.</p>
+        </>
+      ) : (
+        <p class="muted">{revisions.left === 0 ? `This job has had its ${MAX_REVISIONS} notes.` : "The deadline is too close for the agent to work on another note."} Rule on step one as it stands.</p>
+      )}
+      {error !== null && <ProblemNotice error={error} />}
+      {notes ? (
+        notes.revisions.length > 0 && (
+          <ol class="progress-log" aria-label="Notes to the agent">
+            {notes.revisions.map((r) => (
+              <li key={r.n}>
+                <strong>
+                  Note {r.n}, from the {r.by}
+                </strong>
+                {": "}
+                {r.state === "lapsed" ? `Ended without a new delivery. ${r.why ?? ""}` : `${REVISION_STATES[r.state]}${r.deliveredAt ? ` ${dateTime(r.deliveredAt)}` : ""}.`}
+                <p>{r.note}</p>
+              </li>
+            ))}
+          </ol>
+        )
+      ) : (
+        revisions.asked > 0 && (
+          <div class="btn-row">
+            <Button busy={busy === "read"} disabled={busy !== null || !session} onClick={read}>
+              Read the notes
+            </Button>
+          </div>
+        )
+      )}
     </section>
   );
 }
@@ -474,7 +580,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
       </h2>
       <p class="muted">
         {task.delivery
-          ? "You are this job's reviewer. Read step one first: the report is sealed until you accept, and step one counts each part of it. Your wallet then signs a read request, so the page can check step one again, and sends the ruling as a transaction, which needs a little ETH for gas."
+          ? `You are this job's reviewer. Read step one first: the report is sealed until you accept, and step one ${terms.stepOne === DELIVERY_V2 ? "shows its outline, where the agent got stuck, and a count of each part" : "counts each part of it"}. Your wallet then signs a read request, so the page can check step one again, and sends the ruling as a transaction, which needs a little ETH for gas.`
           : "You are this job's reviewer. Read the report first. Your wallet then signs a read request, so the page can check the report again, and sends the ruling as a transaction, which needs a little ETH for gas."}
       </p>
       <dl class="terms">
@@ -501,7 +607,7 @@ export function Review({ task, terms, refresh }: { task: TaskView; terms: Shown;
       )}
       {error !== null && !failed && <ProblemNotice error={error} />}
       <div class="btn-row">
-        <Button kind="solid" busy={decision === "accept"} disabled={decision !== null || !onChain || (failed !== null && !force)} onClick={() => rule("accept")}>
+        <Button kind="solid" busy={decision === "accept"} disabled={decision !== null || !onChain || (Boolean(task.delivery) && !session?.client.hasReadDelivery(task.id)) || (failed !== null && !force)} onClick={() => rule("accept")}>
           Accept and pay the agent
         </Button>
         <Button busy={decision === "reject"} disabled={decision !== null || !onChain || short3} onClick={() => rule("reject")}>

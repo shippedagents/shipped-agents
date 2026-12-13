@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, getAddress, hexToBigInt, http, keccak256, numberToHex, pad, parseAbi, parseTransaction, RawContractError, toEventSelector, toFunctionSelector, zeroAddress, type Address, type Hash, type Hex } from "viem";
+import { createPublicClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, getAddress, hexToBigInt, http, keccak256, numberToHex, pad, parseAbi, parseTransaction, RawContractError, stringToBytes, toEventSelector, toFunctionSelector, zeroAddress, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader } from "@x402/core/http";
 import { gasFee, type Agent } from "../src/agents.ts";
@@ -25,7 +25,8 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { EDITOR } from "../src/reportedit.ts";
-import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
+import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, STEP_ONE_NOTE, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
+import { DELIVERY_V2 } from "../src/delivery.ts";
 import { SESSION_STOPPED } from "../src/seats.ts";
 import { deliveryHash, openRuns, openUsage, runBegun, type RunState } from "../src/runs.ts";
 import { READING_OUTPUT, readingBound, type Reading } from "../src/reportread.ts";
@@ -34,6 +35,7 @@ import { checkRun, type RunPart } from "../src/runreport.ts";
 import { heldCard, publicDns, shownOn } from "./tool-world.ts";
 import type { CardSecret } from "../src/buy.ts";
 import { envelopeOf } from "../src/envelope.ts";
+import { openRevisions } from "../src/revisions.ts";
 import { REPORT_LIMITS } from "../src/runcheck.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
@@ -177,11 +179,11 @@ function agentIn(w: World, id: string, jobs: Record<string, unknown> = {}): Agen
   return agent;
 }
 
-function taskIn(w: World, agentId: string, { product = "run", format = "shipped-agents/terms/v1", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy, price = 10_000_000n }: { format?: string; product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number; price?: bigint } = {}): string {
+function taskIn(w: World, agentId: string, { product = "run", format = "shipped-agents/terms/v1", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy, price = 10_000_000n, stepOne }: { format?: string; product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number; price?: bigint; stepOne?: string } = {}): string {
   const id = randomUUID();
   const quoteId = randomUUID();
   const review = bond === null ? null : { reviewer: seller, reviewerFee: "0", window: 3_600, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: 909, ...(fundBy === undefined ? {} : { fundBy }) };
-  const terms = { format, quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: price.toString(), asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ownPayees: [], issuedAt: 0, validUntil: 0 };
+  const terms = { format, quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: price.toString(), asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ...(stepOne ? { stepOne } : {}), ownPayees: [], issuedAt: 0, validUntil: 0 };
   w.store.quotes.add({ id: quoteId, product, agent_id: agentId, client, caller: null, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: price.toString(), expires_at: 0 });
   w.store.tasks.add({ id, product, quote_id: quoteId, engagement_id: "1", agent_id: agentId, client, job_id: jobId, payment_key: null, signature: null, parent: null, brief: null, state });
   return id;
@@ -296,6 +298,32 @@ test("runs of different agents go side by side under the limit, one per agent, o
   assert.ok(ids.every((id) => w.store.tasks.get(id)!.state === "delivered"));
 });
 
+test("a pass runs a delivered run's hooks once and then never reads its saved conversation again", async () => {
+  const w = await world();
+  const ids = ["1", "2", "3"].map((id) => (agentIn(w, id), taskIn(w, id, { brief: `${id} piece of work for the brief` })));
+  const hooked: string[] = [];
+  const driver: Driver = {
+    async run(run) {
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  const { worker } = workerIn(w, driver, { hooks: { delivered: async (task) => void hooked.push(task.id) } });
+  await worker.tick();
+  await until(() => ids.every((id) => w.store.tasks.get(id)!.state === "delivered"));
+  await worker.tick();
+  await worker.idle();
+  assert.deepEqual(hooked.sort(), [...ids].sort(), "each delivery's hooks ran once");
+  const read: string[] = [];
+  const prepare = w.store.db.prepare.bind(w.store.db);
+  w.store.db.prepare = (sql: string) => (read.push(sql), prepare(sql));
+  await worker.tick();
+  await worker.idle();
+  w.store.db.prepare = prepare;
+  assert.equal(hooked.length, 3, "and never again");
+  assert.deepEqual(read.filter((sql) => /\bfrom runs where task_id\b/.test(sql)), [], "a pass reads no delivered run's row, which keeps its whole conversation");
+});
+
 test("a slow model run blocks neither funding watches nor settlement, even for the same agent", async () => {
   const w = await world();
   const paidJobs = { get: async () => ({ state: "paid" }), owed: async () => "0", evidence: async () => ({ tx: { hash: `0x${"11".repeat(32)}` } }) };
@@ -316,6 +344,29 @@ test("a slow model run blocks neither funding watches nor settlement, even for t
   assert.equal(w.store.tasks.get(slow)!.state, "working", "the slow run is still going");
   await worker.stop();
   assert.equal(w.store.tasks.get(slow)!.state, "working", "stopping leaves the run to resume");
+});
+
+test("a job whose step one shows the outline is told to give headings that name a section, never what it found", async () => {
+  const w = await world();
+  const prompts = new Map<string, string>();
+  agentIn(w, "1", { get: async () => ({ state: "in_progress", escrow: "10000000" }) });
+  agentIn(w, "2", { get: async () => ({ state: "in_progress", escrow: "10000000" }) });
+  const deadline = Math.floor(Date.now() / 1000) + 86_400;
+  taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "91", brief: "1 job quoted under v2", deadline, stepOne: DELIVERY_V2 });
+  taskIn(w, "2", { product: "job", state: "awaiting_funds", jobId: "92", brief: "2 job quoted before v2", deadline });
+  const { worker } = workerIn(w, {
+    async run(run) {
+      prompts.set(briefOf(run), run.prompt);
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  });
+  worker.start({ every: 20 });
+  await until(() => prompts.size === 2);
+  await worker.stop();
+  assert.match(STEP_ONE_NOTE, /headings at the first heading level used, the first 12 of them, .* Other heading levels are counted into their section and not shown\. It also reads your stuck list: the first 10 points, each cut to 25 words, with addresses left out\. So give each top-level section a heading that names what the section holds, such as "Vendors compared" or "Method", never what it found, in at most 8 words; a longer heading is cut\. A stuck point states what blocked you, never what you found\./);
+  assert.ok(prompts.get("1 job quoted under v2")!.includes(STEP_ONE_NOTE), "told before the brief");
+  assert.ok(!prompts.get("2 job quoted before v2")!.includes(STEP_ONE_NOTE), "a job quoted before v2 is told what it was told then");
 });
 
 test("a job's report is released when the chain shows the work accepted 20 blocks deep, and after a restart too", async () => {
@@ -2590,6 +2641,29 @@ test("a job whose pinned catalog skill did not load does no work: the agent give
   assert.deepEqual(conceded, [`21: ${task.error!.slice(0, 200)}`]);
 });
 
+test("a session message takes the seat grant and settles its bounded turn exactly once", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const send = seatIn(w, "7");
+  const env = { SA_TASK_MODEL_CAP: "12", SA_SEAT_MODEL_CAP: "8", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" };
+  const id = send("Draft a reply.", "session:token:1");
+  const { requests, driver } = stub([deliverReply]);
+  let room = 5_081_920n;
+  const { worker } = workerIn(w, driver, { env, seatGate: () => ({ model: () => room, left: () => 0n, stop: () => null, release: () => {} }) });
+  await worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.equal(requests[0]!.max_tokens, 4_096, "only the smallest request fits the seat grant");
+  const usage = openUsage(w.store.db);
+  assert.equal(usage.consumedFor(id), 8_800_000);
+  assert.equal(usage.usageFor(id).turns, 1);
+  room--;
+  const refused = send("Draft another.", "session:token:2");
+  await worker.tick();
+  assert.equal(w.store.tasks.get(refused)!.state, "failed");
+  assert.equal(requests.length, 1);
+  assert.equal(usage.consumedFor(refused), 0);
+});
+
 test("a seat message is held to its seat's caps as it starts: refused at a cap with its words, held back while others hold the room, and its room given back when it ends", async () => {
   const w = await world();
   agentIn(w, "7");
@@ -2643,4 +2717,118 @@ test("a seat message's run is begun in the step its gate lets it start, never wh
   assert.equal(atRun, true, "begun before the run does anything");
   await workerIn(w, down, { seatGate: gate }).worker.tick();
   assert.deepEqual(started, [false, true], "its retry passes the gate as begun, so nothing that stops queued messages can stop it");
+});
+
+
+test("revision evidence that mined before a failed send read and acceptance puts the revised report in force", async () => {
+  const w = await world();
+  let state = "in_progress";
+  const agent = agentIn(w, "1", { get: async () => ({ state }) });
+  const id = taskIn(w, "1", { product: "job", format: "shipped-agents/terms/v2", state: "delivered", jobId: "77", deadline: Math.floor(Date.now() / 1000) + 3600 });
+  w.store.tasks.update(id, { report: "first report", delivery: "first step", envelope: "first envelope" });
+  const revisions = openRevisions(w.store.db);
+  revisions.ask({ task_id: id, n: 1, wallet: client, role: "client", note: "Check the sources.", signed_at: 1, signature: "0x01" });
+  revisions.set(id, 1, { state: "posting", report: "revised report", deliverable: "revised result", step_one: "revised step", delivered_at: Math.floor(Date.now() / 1000) });
+  let mined: Hash | null = null;
+  const base = w.chains.reads;
+  const transport = custom({
+    async request({ method, params }) {
+      if (method === "eth_sendRawTransaction") {
+        mined = keccak256((params as [Hex])[0]);
+        assert.equal(revisions.get(id, 1)!.evidence_tx, mined, "the signed transaction is durable before broadcast");
+        state = "paid";
+        throw new Error("The broadcast response was lost.");
+      }
+      if (method === "eth_getTransactionByHash") throw new Error("The transaction read is unavailable.");
+      if (method === "eth_getLogs" && mined) {
+        const [filter] = params as [{ topics: Hex[] }];
+        if (filter.topics[0] === toEventSelector("EvidencePosted(uint256,address,string,bytes32)")) return [{
+          address: DEEDS, topics: [filter.topics[0], pad(numberToHex(77n)), pad(agent.account.address)],
+          data: encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [`https://desk.test/v1/tasks/${id}/deliveries/2`, keccak256(stringToBytes("revised step"))]),
+          blockNumber: numberToHex(HEAD), blockHash: keccak256(numberToHex(HEAD)), transactionHash: mined, transactionIndex: "0x0", logIndex: "0x0", removed: false,
+        }];
+      }
+      return base.request({ method, params } as never);
+    },
+  }, { retryCount: 0 });
+  w.chains.reads = createPublicClient({ chain: w.chains.chain, transport }) as never;
+  w.chains.writer = (account) => createWalletClient({ account, chain: w.chains.chain, transport });
+  const { worker, logs } = workerIn(w, { run: async () => { throw new Error("No model should run."); } });
+  await worker.tick();
+  assert.equal(revisions.get(id, 1)!.state, "delivered", logs.join("\n"));
+  assert.equal(w.store.tasks.get(id)!.report, "revised report");
+  assert.equal(w.store.tasks.get(id)!.envelope, null);
+  assert.equal(revisions.stepOne(id, 1, w.store.tasks.get(id)!.delivery), "first step");
+  assert.equal(revisions.stepOne(id, 2, w.store.tasks.get(id)!.delivery), "revised step");
+  await worker.stop();
+});
+
+test("revision evidence with an unresolved signed transaction keeps its address after the deadline and across restart", async () => {
+  const w = await world();
+  agentIn(w, "1", { get: async () => ({ state: "in_review" }) });
+  const id = taskIn(w, "1", { product: "job", format: "shipped-agents/terms/v2", state: "delivered", jobId: "77", deadline: 1 });
+  w.store.tasks.update(id, { report: "first report", delivery: "first step" });
+  const revisions = openRevisions(w.store.db);
+  revisions.ask({ task_id: id, n: 1, wallet: client, role: "client", note: "Check the sources.", signed_at: 1, signature: "0x01" });
+  const pending = `0x${"ab".repeat(32)}` as Hash;
+  revisions.set(id, 1, { state: "posting", report: "revised report", step_one: "revised step", delivered_at: Math.floor(Date.now() / 1000), evidence_tx: pending });
+  const first = workerIn(w, { run: async () => { throw new Error("No model should run."); } });
+  await first.worker.tick();
+  assert.equal(revisions.get(id, 1)!.state, "posting");
+  assert.equal(revisions.stepOne(id, 2, "first step"), "revised step");
+  assert.equal(w.store.tasks.get(id)!.report, "first report");
+  await first.worker.stop();
+  const second = workerIn(w, { run: async () => { throw new Error("No model should run."); } });
+  await second.worker.tick();
+  assert.equal(revisions.get(id, 1)!.state, "posting");
+  assert.equal(revisions.get(id, 1)!.evidence_tx, pending);
+  assert.equal(w.store.tasks.get(id)!.released_at, null);
+  await second.worker.stop();
+});
+
+
+for (const revisionState of ["delivered", "lapsed"] as const) test(`a reorg after a ${revisionState} revision keeps the accepted report sealed until its finalized version matches`, async () => {
+  const w = await world();
+  const agent = agentIn(w, "1", { get: async () => ({ state: "paid" }), owed: async () => "0" });
+  const id = taskIn(w, "1", { product: "job", format: "shipped-agents/terms/v2", state: "delivered", jobId: "77", deadline: Math.floor(Date.now() / 1000) + 3600 });
+  const expectedSlot = revisionState === "delivered" ? 2 : 1;
+  w.store.tasks.update(id, { report: expectedSlot === 2 ? "revised report" : "first report", delivery: expectedSlot === 2 ? "revised step" : "first step" });
+  const revisions = openRevisions(w.store.db);
+  revisions.ask({ task_id: id, n: 1, wallet: client, role: "client", note: "Check the sources.", signed_at: 1, signature: "0x01" });
+  revisions.set(id, 1, { state: revisionState, report: "revised report", step_one: "revised step", delivered_at: Math.floor(Date.now() / 1000), replaced: "first step", evidence_tx: `0x${"ab".repeat(32)}` });
+  deeds.set("77", { status: 4, ruling: 1, remainderBps: 10_000, balance: 0n });
+  let canonical = false;
+  const base = w.chains.reads;
+  const transport = custom({
+    async request({ method, params }) {
+      if (method === "eth_getLogs") {
+        const [filter] = params as [{ topics: Hex[]; toBlock: Hex }];
+        if (filter.topics[0] === toEventSelector("EvidencePosted(uint256,address,string,bytes32)")) {
+          assert.equal(BigInt(filter.toBlock), HEAD - 20n, "the evidence and acceptance are read at the same finalized block");
+          const slot = canonical ? expectedSlot : 3 - expectedSlot;
+          return [{ address: DEEDS, topics: [filter.topics[0], pad(numberToHex(77n)), pad(agent.account.address)],
+            data: encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [`https://desk.test/v1/tasks/${id}/deliveries/${slot}`, keccak256(stringToBytes(slot === 2 ? "revised step" : "first step"))]),
+            blockNumber: filter.toBlock, blockHash: keccak256(filter.toBlock), transactionHash: `0x${"ab".repeat(32)}`, transactionIndex: "0x0", logIndex: "0x0", removed: false }];
+        }
+      }
+      return base.request({ method, params } as never);
+    },
+  });
+  w.chains.reads = createPublicClient({ chain: w.chains.chain, transport }) as never;
+  const { worker, logs } = workerIn(w, { run: async () => { throw new Error("No model should run."); } });
+  try {
+    await worker.tick();
+    const held = w.store.tasks.get(id)!;
+    assert.equal(held.state, "paid");
+    assert.equal(held.released_at, null);
+    assert.match(held.notice!, /could not be matched.*report stays sealed/);
+    assert.ok(logs.some((line) => /release held: finalized evidence/.test(line)));
+    canonical = true;
+    await worker.tick();
+    assert.notEqual(w.store.tasks.get(id)!.released_at, null);
+    assert.equal(w.store.tasks.get(id)!.notice, null);
+  } finally {
+    await worker.stop();
+    deeds.delete("77");
+  }
 });

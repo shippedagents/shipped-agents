@@ -1,12 +1,13 @@
 import { BaseError, ContractFunctionRevertedError, decodeEventLog, getAddress, hexToBytes, isAddress, keccak256, parseAbiItem, stringToBytes, TransactionNotFoundError, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { canonical, DEEDS } from "@shippedcalls/sdk";
-import { checkDelivery } from "../delivery.ts";
+import { checkDelivery, type DeliveryFormat } from "../delivery.ts";
 import { PRIVATE_SUMMARY, SEALED_SUMMARY, type Deliverable, type Envelope } from "../envelope.ts";
 import { verifyLines, type Line } from "../lines.ts";
 import { EVIDENCE, RECORD, REPORTED } from "../workroom/wording.ts";
 import { readRegistry } from "../registry.ts";
 import type { checkRun } from "../runreport.ts";
 import type { TaskView } from "../shapes.ts";
+import { measuredRuntime, type Approval, type ApprovalReader, type EventEntry, type MeasuredRuntime } from "./runtime.ts";
 
 /**
  * The check of a run's report: `checkRun` in src/runreport.ts, which re-renders the desk's parts by the renderer version
@@ -87,8 +88,13 @@ export interface Expected {
   task: Pick<TaskView, "id" | "product" | "agentId" | "client" | "jobId" | "engagementId">;
   /** The quote's terms hash, when the caller holds the quote. */
   termsHash?: string;
-  /** Step one exactly as served, for a job delivered in two steps: the report must hold every count it shows. */
+  /** Step one exactly as served, for a job delivered in two steps: the report must hold everything it shows. */
   delivery?: string | null;
+  /**
+   * The step-one format the job's terms name, as the client read them by their hash. Without it, or with terms that
+   * could not be read, the report is not checked against step one; with terms that do not hash, the check fails.
+   */
+  stepOne?: DeliveryFormat | { failed: string } | { unread: string };
 }
 
 /**
@@ -190,8 +196,12 @@ export function offlineChecks(raw: string, envelopeRaw: string, expected: Expect
   add("task", mismatched.length === 0, mismatched.length ? `The report is not this task's. It names another ${mismatched.join(", ")}.` : `The report is task ${t.id}'s, for client ${t.client} and agent ${t.agentId}.`);
   if (expected.termsHash) add("terms", same(d.termsHash, expected.termsHash), same(d.termsHash, expected.termsHash) ? "The report is made under the terms you signed." : "The report names terms other than the ones you signed.");
   if (expected.delivery) {
-    const problems = checkDelivery(expected.delivery, raw);
-    add("delivery", problems.length === 0, problems.length ? `The report differs from step one: ${problems.join(" ")}` : "The report is the one step one binds, and holds every count step one showed, section by section.");
+    const format = expected.stepOne;
+    if (typeof format === "string") {
+      const problems = checkDelivery(expected.delivery, raw, format);
+      add("delivery", problems.length === 0, problems.length ? `The report differs from step one: ${problems.join(" ")}` : "The report is the one step one binds, and holds everything step one showed, section by section.");
+    } else if (format && "failed" in format) add("delivery", false, `The report was not checked against step one: ${format.failed}`);
+    else notChecked.push({ name: "delivery", detail: `The report was not checked against step one, since the job's terms name its format and ${format ? format.unread : "they were not read."}` });
   }
   return { checks, notChecked, report, envelope };
 }
@@ -203,13 +213,25 @@ const LOG_RANGE = 9_000n;
 /** The first block at or after `time`, by binary search over block timestamps. */
 async function blockAt(reads: PublicClient, time: bigint): Promise<bigint> {
   let lo = 0n;
-  let hi = await reads.getBlockNumber();
+  let hi = await reads.getBlockNumber({ cacheTime: 0 });
   while (lo < hi) {
     const mid = (lo + hi) / 2n;
     if ((await reads.getBlock({ blockNumber: mid })).timestamp < time) lo = mid + 1n;
     else hi = mid;
   }
   return lo;
+}
+
+export async function latestEvidence(reads: PublicClient, jobId: string, agentWallet: string, deliveredAt: number, deeds: Address = DEEDS) {
+  const from = await blockAt(reads, BigInt(Math.max(0, deliveredAt - 600)));
+  const head = await reads.getBlockNumber({ cacheTime: 0 });
+  let latest: Hash | null = null;
+  for (let start = from; start <= head; start += LOG_RANGE) {
+    const end = start + LOG_RANGE - 1n < head ? start + LOG_RANGE - 1n : head;
+    const logs = await reads.getLogs({ address: deeds, event: evidencePosted, args: { deedId: BigInt(jobId), by: getAddress(agentWallet) }, fromBlock: start, toBlock: end, strict: true });
+    if (logs.length) latest = logs.at(-1)!.args.contentHash;
+  }
+  return latest;
 }
 
 export interface ChainContext {
@@ -259,16 +281,9 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
     await settle("evidence", async () => {
       const what = delivery ? "step one" : visibility === "parties" ? "envelope" : "report";
       const expected = hashOf(delivery ?? (visibility === "parties" ? envelopeRaw : raw));
-      const from = await blockAt(reads, BigInt(Math.max(0, d.deliveredAt - 600)));
-      const head = await reads.getBlockNumber();
-      let found: { uri: string; contentHash: Hash } | null = null;
-      for (let start = from; start <= head; start += LOG_RANGE) {
-        const end = start + LOG_RANGE - 1n < head ? start + LOG_RANGE - 1n : head;
-        const logs = await reads.getLogs({ address: deeds, event: evidencePosted, args: { deedId: BigInt(d.jobId!), by: getAddress(d.agentWallet) }, fromBlock: start, toBlock: end });
-        for (const log of logs) found = { uri: log.args.uri!, contentHash: log.args.contentHash! };
-      }
+      const found = await latestEvidence(reads, d.jobId!, d.agentWallet, d.deliveredAt, deeds);
       if (!found) return { ok: false, detail: `The agent posted no evidence on job ${d.jobId} since the delivery.` };
-      return found.contentHash === expected ? { ok: true, detail: `The evidence on job ${d.jobId} is this ${what}'s hash.` } : { ok: false, detail: `The evidence the agent posted on job ${d.jobId} is not this ${what}'s hash.` };
+      return found === expected ? { ok: true, detail: `The evidence on job ${d.jobId} is this ${what}'s hash.` } : { ok: false, detail: `The evidence the agent posted on job ${d.jobId} is not this ${what}'s hash.` };
     });
   }
 
@@ -335,19 +350,47 @@ async function paymentProblem(reads: PublicClient, p: Payment, agentWallet: stri
   return `${hash} holds no transfer of ${p.amount} from ${from} to ${p.to}`;
 }
 
+/** A runtime the agent recorded on the Engagement Registry before its current one, as the desk serves it. */
+export interface EarlierRuntime {
+  /** The runtime evidence exactly as served. */
+  served: string;
+  /** The transaction that recorded it. */
+  tx: Hash;
+}
+
 export interface EnclaveContext {
   /** The agent's runtime evidence as served, and the hash the registry holds for it, when they could be read. */
   evidence: { served: string; recordedHash: Hash } | null;
+  /** The agent's earlier runtimes, as the desk serves them. Read only when the current one did not make the report. */
+  earlier?: () => Promise<EarlierRuntime[]>;
+  /** Whether a transaction recorded this evidence for this agent on the Engagement Registry, and when. */
+  recorded?: (runtime: EarlierRuntime) => Promise<{ ok: boolean; at: number | null; detail: string }>;
+  /** Reads the app contract's approvals on Base. Without it, the release check is listed as not made. */
+  approvals?: ApprovalReader;
+  /** When the report was delivered, as the report itself says. */
+  deliveredAt?: number;
   verifyQuote?: QuoteVerifier;
   allowUnattested: boolean;
 }
 
+const quoteOf = (served: string): Hex | null => {
+  try {
+    return (JSON.parse(served) as { quote?: Hex | null }).quote ?? null;
+  } catch {
+    return null;
+  }
+};
+const isoOf = (seconds: number) => new Date(seconds * 1000).toISOString().replace(/\.\d{3}Z$/, "Z");
+
 /**
  * Where the report was made. A development attestation proves nothing about that. A TDX quote must carry this
- * report's data under the deliverable tag and the measurements of the agent's recorded runtime; Intel's collateral
- * is checked when a verifier is given, and listed as not checked when it is not.
+ * report's data under the deliverable tag and the measurements of a runtime the agent recorded: its current one, or
+ * one before it that the desk serves and the registry shows it recorded. That runtime's release, its compose hash, must
+ * be one the app's contract on Base approved when the report was delivered. Intel's collateral is checked when a
+ * verifier is given, and listed as not checked when it is not.
  */
-export async function enclaveChecks(report: Report, { evidence, verifyQuote, allowUnattested }: EnclaveContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[]; excused: string[] }> {
+export async function enclaveChecks(report: Report, context: EnclaveContext): Promise<{ checks: Check[]; notChecked: Verdict["notChecked"]; warnings: string[]; excused: string[] }> {
+  const { evidence, earlier, recorded, verifyQuote, allowUnattested } = context;
   const checks: Check[] = [];
   const notChecked: Verdict["notChecked"] = [];
   const warnings: string[] = [];
@@ -358,7 +401,7 @@ export async function enclaveChecks(report: Report, { evidence, verifyQuote, all
     warnings.push("The report was made in a development runtime. It was accepted because unattested reports were allowed.");
     return { checks, notChecked, warnings, excused: ["enclave"] };
   }
-  let fields;
+  let fields: ReturnType<typeof quoteFields>;
   try {
     fields = quoteFields(a.quote);
   } catch (error) {
@@ -368,17 +411,46 @@ export async function enclaveChecks(report: Report, { evidence, verifyQuote, all
   const carries = equalBytes(fields.reportData, deliverableReportData(a.reportData));
   checks.push({ name: "enclave", ok: carries, detail: carries ? "The TDX quote carries this report's data under the deliverable tag." : "The TDX quote carries other report data than this report's." });
 
+  const measuredAs = (quote: Hex | null) => {
+    if (!quote) return false;
+    try {
+      const r = quoteFields(quote);
+      return equalBytes(r.mrTd, fields.mrTd) && r.rtmrs.every((reg, i) => equalBytes(reg, fields.rtmrs[i]!));
+    } catch {
+      return false;
+    }
+  };
+  // The evidence of the runtime that made the report, once the registry shows the agent recorded it.
+  let made: string | null = null;
   if (!evidence) notChecked.push({ name: "runtime", detail: "The agent's runtime evidence could not be read, so the quote's measurements were not compared with it." });
   else if (hashOf(evidence.served) !== evidence.recordedHash) checks.push({ name: "runtime", ok: false, detail: "The runtime evidence the desk serves is not the one recorded on the Engagement Registry." });
-  else {
-    const recorded = (JSON.parse(evidence.served) as { quote?: Hex | null }).quote;
-    if (!recorded) checks.push({ name: "runtime", ok: false, detail: "The agent's recorded runtime evidence holds no TDX quote." });
-    else {
-      const r = quoteFields(recorded);
-      const match = equalBytes(r.mrTd, fields.mrTd) && r.rtmrs.every((reg, i) => equalBytes(reg, fields.rtmrs[i]!));
-      checks.push({ name: "runtime", ok: match, detail: match ? "The quote's MRTD and RTMR0-3 equal those of the agent's recorded runtime: the same image, configuration and app." : "The quote was measured differently from the agent's current runtime evidence. If the agent was upgraded after this delivery that is expected; otherwise the report came from other code." });
+  else if (measuredAs(quoteOf(evidence.served))) {
+    made = evidence.served;
+    checks.push({ name: "runtime", ok: true, detail: "The quote's MRTD and RTMR0-3 equal those of the agent's recorded runtime: the same image, configuration and app." });
+  } else if (!earlier || !recorded) {
+    checks.push({ name: "runtime", ok: false, detail: "The quote was measured differently from the agent's current runtime evidence, and the runtimes it recorded before were not read." });
+  } else {
+    let list: EarlierRuntime[] | null = null;
+    try {
+      list = await earlier();
+    } catch (error) {
+      notChecked.push({ name: "runtime", detail: `The quote was measured differently from the agent's current runtime, and the runtimes it recorded before could not be read: ${firstLine(error)}` });
+    }
+    const found = list?.find((r) => measuredAs(quoteOf(r.served)));
+    if (list && !found) checks.push({ name: "runtime", ok: false, detail: `The quote was measured differently from every runtime the agent recorded: its current one and the ${list.length} before it that the desk serves. The report came from code the agent never recorded.` });
+    else if (found) {
+      try {
+        const on = await recorded!(found);
+        if (on.ok) made = found.served;
+        checks.push({ name: "runtime", ok: on.ok, detail: on.ok ? `The quote's MRTD and RTMR0-3 equal those of a runtime the agent recorded on the Engagement Registry${on.at === null ? "" : ` on ${isoOf(on.at)}`}, before its current one (transaction ${found.tx}): the same image, configuration and app.` : on.detail });
+      } catch (error) {
+        notChecked.push({ name: "runtime", detail: `The runtime that matches the quote could not be found on the Engagement Registry: ${firstLine(error)}` });
+      }
     }
   }
+
+  if (!made) notChecked.push({ name: "release", detail: "No runtime the agent recorded is shown to match the report, so the release that made it is not known." });
+  else await release(made, fields.rtmrs[3]!, context, checks, notChecked, warnings);
 
   if (!verifyQuote) notChecked.push({ name: "intel", detail: "Intel's collateral was not checked here. Run npm run cli -- report in a checkout of the repository, or pass verifyQuote." });
   else {
@@ -390,6 +462,40 @@ export async function enclaveChecks(report: Report, { evidence, verifyQuote, all
     }
   }
   return { checks, notChecked, warnings, excused: [] };
+}
+
+/**
+ * Whether the app's contract on Base approved the release that made the report when the report was delivered. The
+ * release and the app are read from the runtime's event log, which must replay to the report quote's RTMR3; the desk
+ * says neither.
+ */
+async function release(served: string, rtmr3: Uint8Array, { approvals, deliveredAt }: EnclaveContext, checks: Check[], notChecked: Verdict["notChecked"], warnings: string[]) {
+  const fail = (detail: string) => checks.push({ name: "release", ok: false, detail });
+  let measured: MeasuredRuntime;
+  try {
+    const log = (JSON.parse(served) as { eventLog?: EventEntry[] }).eventLog;
+    if (!Array.isArray(log)) return fail("The runtime evidence carries no event log, so the release it ran cannot be read.");
+    measured = await measuredRuntime(log);
+  } catch (error) {
+    return fail(`The runtime evidence's event log cannot be replayed: ${firstLine(error)}`);
+  }
+  if (!equalBytes(measured.rtmr3, rtmr3)) return fail("The runtime's event log does not replay to the quote's RTMR3, so the release it names is not the one measured.");
+  const { composeHash, appId } = measured;
+  if (!composeHash || !appId) return fail("RTMR3 does not measure exactly one compose hash and one app id.");
+  if (!approvals) return notChecked.push({ name: "release", detail: `No Base RPC was given, so whether the app's contract ${appId} on Base approved release ${composeHash} when the report was delivered was not read. Run npm run cli -- report in a checkout of the repository, or pass base.` });
+  if (deliveredAt === undefined) return notChecked.push({ name: "release", detail: "The report gives no delivery time, so the approval in force then was not read." });
+  let approval: Approval;
+  try {
+    approval = await approvals(appId, composeHash, deliveredAt);
+  } catch (error) {
+    return notChecked.push({ name: "release", detail: `The app's contract ${appId} could not be read on Base: ${firstLine(error)}` });
+  }
+  const when = `${isoOf(deliveredAt)} (Base block ${approval.block}${approval.epoch === null ? "" : `, app key epoch ${approval.epoch}`})`;
+  if (!approval.contract) return fail(`No contract was at the app's address ${appId} on Base when the report was delivered, ${when}.`);
+  if (!approval.allowed) return fail(`The app's contract ${appId} on Base did not approve release ${composeHash} when the report was delivered, ${when}. ${approval.now.allowed ? "It approves it now, after the delivery." : "It does not approve it now either."}`);
+  if (approval.now.allowed) return checks.push({ name: "release", ok: true, detail: `The app's contract ${appId} on Base approved release ${composeHash} when the report was delivered, ${when}, and still does.` });
+  checks.push({ name: "release", ok: true, detail: `The app's contract ${appId} on Base approved release ${composeHash} when the report was delivered, ${when}. Its approval was removed later, so that release may no longer receive the app's keys; the report was delivered while it was approved.` });
+  warnings.push(`The release that made this report, ${composeHash}, is no longer approved by the app's contract. It was approved when the report was delivered.`);
 }
 
 export function verdictOf(checks: Check[], notChecked: Verdict["notChecked"], warnings: string[], excused: string[] = []): Verdict {

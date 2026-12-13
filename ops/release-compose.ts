@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import { chainRegistry } from "../src/chains.ts";
 import { loadConfig } from "../src/config.ts";
 import { composeImages, isSecretSetting, measuredEnvironment, SERVICE, unmeasuredInputs } from "../src/evidence.ts";
+import { screenSettings } from "../src/screen.ts";
 import { capSettings, policyOf } from "../src/policy.ts";
 
 const IMAGE = /^[a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:\/[a-z0-9][a-z0-9._-]*)+(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}$/;
@@ -27,15 +28,15 @@ const VALUE = /^[\x20-\x23\x25\x26\x28-\x5b\x5d-\x7e]*$/;
 export const SETTINGS: ReadonlySet<string> = new Set(
   `SA_DATA_DIR SA_HOST SA_PORT SA_PUBLIC_URL SA_CHAIN_ID SA_PCCS_URL SA_WEB_DIR SA_SHUTDOWN_GRACE
    SA_ENGAGEMENT_REGISTRY SA_REGISTRY_FROM_BLOCK SA_REVENUE_WALLET SA_TREASURY SA_PRICE_JOB_MIN SA_PRICE_JOB_MAX SA_PRICE_RUN
-   SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_BOND_DAY SA_REVIEW_WINDOW SA_COUNCIL_READS_STEP_ONE SA_PAUSED SA_INVITE_ONLY SA_REQUEST_ACCESS_URL SA_IDLE_SEATS
+   SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_BOND_DAY SA_REVIEW_WINDOW SA_COUNCIL_READS_STEP_ONE SA_PAUSED SA_INVITE_ONLY SA_REQUEST_ACCESS_URL SA_IDLE_SEATS SA_MAX_SEATS
    SA_CAPS SA_CAPS_TOTAL SA_DOLLAR_ASSETS SA_CHAINS SA_PAY_CHAINS SA_RECEIPT_TIMEOUT_MS SA_TX_STUCK_MS
    SA_SEAT_GRACE SA_SEAT_RENEW_WINDOW SA_SEAT_RELEASE_EVERY SA_USAGE_MARKUP_BPS SA_SEAT_MODEL_CAP SA_SEAT_SPEND_CAP
    SA_SEAT_WARN_PERCENT SA_TOPUP_MIN SA_TOPUP_MAX SA_SEAT_SCHEDULES SA_SEAT_RUNS_PER_DAY SA_SEAT_SCHEDULE_GAP
    SA_SEAT_SCHEDULE_LATE SA_SEAT_MEMORY_CHARS
-   SA_MODEL SA_EFFORT SA_MAX_ITERATIONS SA_MAX_TOKENS_PER_TURN SA_COMPACT_AT SA_TASK_MAX_INPUT_TOKENS SA_TASK_MAX_OUTPUT_TOKENS SA_METER
+   SA_MODEL SA_EFFORT SA_MAX_ITERATIONS SA_MAX_TOKENS_PER_TURN SA_COMPACT_AT SA_TASK_MAX_INPUT_TOKENS SA_TASK_MAX_OUTPUT_TOKENS SA_TASK_MODEL_CAP SA_METER
    SA_WORKERS SA_TASK_MAX_SECONDS SA_DEADLINE_MARGIN_SECONDS SA_MIN_WORK_SECONDS SA_WORK_ATTEMPTS SA_FUND_BY_GRACE_SECONDS SA_RUN_REPORT
    SA_REPORT_READING SA_REPORT_READING_MODEL SA_REPORT_READING_INPUT SA_REPORT_READING_WIDER SA_REPORT_EDIT
-   SA_SCREEN_MODEL SA_SCREEN_TIMEOUT_MS SA_SCREEN_PER_CLIENT_HOUR SA_SCREEN_PER_CLIENT_DAY SA_SCREEN_PER_HOUR
+   SA_SCREEN_MODEL SA_SCREEN_MODEL_CAP SA_SCREEN_TIMEOUT_MS SA_SCREEN_PER_CLIENT_HOUR SA_SCREEN_PER_CLIENT_DAY SA_SCREEN_PER_HOUR
    SA_SCREEN_CACHE_DAYS SA_SCREEN_MIN_WORK_MINUTES
    SA_NET_MAX_BYTES SA_NET_TIMEOUT_MS SA_NET_IDLE_MS SA_NET_REQUESTS
    SA_EMAIL_PROVIDER SA_EMAIL_DOMAIN SA_EMAIL_API_BASE SA_EMAIL_PER_DAY SA_EMAIL_PER_HOUR SA_EMAIL_PER_RECIPIENT_DAY
@@ -85,6 +86,7 @@ export function renderCompose(template: string, release: Release): string {
   if (backupDir !== "/data" && !backupDir.startsWith("/data/")) throw new Error(`SA_BACKUP_DIR must be on the volume mounted at /data, not ${config.backups.dir}: anywhere else the scheduled backups are gone after a restart.`);
   if (config.port !== 8080) throw new Error("SA_PORT must be 8080, the port the template routes to and health-checks.");
   if (values.SA_HOST) throw new Error("SA_HOST is left out of a release: the desk listens on every interface, so the ingress reaches it.");
+  screenSettings(values);
   const chains = chainRegistry(values);
   policyOf(config.caps, [], { ...capSettings(values), registry: chains });
 

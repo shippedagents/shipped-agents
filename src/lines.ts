@@ -22,6 +22,11 @@ export type Step =
   /** Named `deliverable` because `hash` already holds the line's own hash. */
   | { type: "deliver"; deliverable: Hash }
   /**
+   * A note on a delivered job from its client or reviewer, signed by `wallet`, asking for revision `n`: the agent works
+   * again from here, and a later deliver line is the delivery that replaces the one before.
+   */
+  | { type: "revision"; n: number; by: "client" | "reviewer"; wallet: string; note: string }
+  /**
    * A workroom opened: its instance, and where the launcher says, its slot and the image's id as it found it; the
    * client's files it holds, each by name, size and sha256; and `checks` for the one that runs a job's acceptance checks.
    */

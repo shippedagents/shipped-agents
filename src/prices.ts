@@ -28,7 +28,7 @@ export const PRICED_MODELS: readonly string[] = Object.keys(PRICES);
 
 /** A model's prices, its own or those of the longest listed name it adds a date to, or null when it matches none. */
 export function priceOf(model: string): Prices | null {
-  if (PRICES[model]) return PRICES[model];
+  if (Object.hasOwn(PRICES, model)) return PRICES[model]!;
   const name = Object.keys(PRICES).filter((listed) => model.startsWith(`${listed}-`) && DATED.test(model.slice(listed.length + 1))).sort((a, b) => b.length - a.length)[0];
   return name ? PRICES[name]! : null;
 }
@@ -42,6 +42,9 @@ const CONTEXT_WINDOW = 1_000_000;
 const SERVER_LOOP = 10;
 /** The most output tokens one response holds on any model Anthropic documents. */
 const MAX_OUTPUT = 128_000;
+export const SEARCH_NANOS = 10_000_000;
+export const MIN_OUTPUT = 4_096;
+export const STANDARD_REQUEST = { service_tier: "standard_only", inference_geo: "global" } as const;
 
 export interface TurnUsage {
   model: string;
@@ -56,6 +59,14 @@ export interface TurnUsage {
   costNanos: number;
   /** Charged at an estimate, because the response's own counts could not be read. */
   estimated?: true;
+}
+
+/** One request on a priced model, with no server tools, fallback or compaction and only five-minute caching. */
+export function boundedUsage(model: string, output: number): TurnUsage {
+  const price = priceOf(model);
+  if (!price) throw new Error(`No price is configured for ${model}, so its next request cannot be reserved.`);
+  if (!Number.isSafeInteger(output) || output < 1 || output > MAX_OUTPUT) throw new Error("A bounded request needs from 1 to 128000 output tokens.");
+  return { model, input: CONTEXT_WINDOW, output, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos: Math.ceil((CONTEXT_WINDOW * Math.max(price.input, price.write5m) + output * price.output) * 1000), estimated: true };
 }
 
 /** A response whose usage cannot be metered: it gives a count that is not a whole number of zero or more. */
@@ -141,6 +152,31 @@ export function usageOf(message: BetaMessage, requested: string, note?: Note): T
   for (const key of [...KINDS, "costNanos"] as const) {
     if (!Number.isSafeInteger(used[key])) throw new Unmetered(`The model's response adds up to ${used[key]} for ${key}, more than can be counted exactly, so its use cannot be metered.`);
   }
+  return used;
+}
+
+/** Meter only the single configured-model call whose cost was reserved by `boundedUsage`. */
+export function boundedUsageOf(message: BetaMessage, requested: string, output: number, note?: Note): TurnUsage {
+  const bound = boundedUsage(requested, output);
+  const usage = message.usage;
+  if (!usage) throw new Unmetered("The model service returned no usage for its reserved request.");
+  if (!message.model || priceOf(message.model) !== priceOf(requested)) throw new Unmetered("The response did not name the reserved model.");
+  if (usage.speed === "fast" || (usage.inference_geo && usage.inference_geo !== "global") || (usage.service_tier && usage.service_tier !== "standard")) throw new Unmetered("The model service returned a different pricing tier.");
+  if (usage.server_tool_use && Object.values(usage.server_tool_use).some((n) => n != null && n !== 0)) throw new Unmetered("The model service used an unreserved server tool.");
+  if (usage.iterations && (!Array.isArray(usage.iterations) || usage.iterations.length > 1 || usage.iterations.some((part) => part?.type !== "message"))) throw new Unmetered("The model service reported an unreserved iteration.");
+  for (const part of [usage, ...(usage.iterations ?? [])]) {
+    for (const key of ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"] as const) {
+      const value = part[key];
+      if (value !== usage[key]) throw new Unmetered("The model service returned inconsistent token counts.");
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new Unmetered(`The model service omitted or misreported ${key} for its reserved request.`);
+    }
+    const cache = part.cache_creation;
+    if (cache && (cache.ephemeral_1h_input_tokens !== 0 || cache.ephemeral_5m_input_tokens !== part.cache_creation_input_tokens)) throw new Unmetered("The model service reported cache use outside the reserved five-minute cache.");
+    const model = ("model" in part && part.model) || message.model;
+    if (!model || priceOf(model) !== priceOf(requested)) throw new Unmetered("The model service answered the reserved request with a different model.");
+  }
+  const used = usageOf(message, requested, note);
+  if (used.input + used.cacheRead + used.write5m + used.write1h > bound.input || used.output > output || used.write1h > 0 || used.webSearches > 0 || used.webFetches > 0 || used.costNanos > bound.costNanos) throw new Unmetered("The model service reported usage beyond the reserved request bound.");
   return used;
 }
 

@@ -1,37 +1,39 @@
-import { createPublicClient, fallback, getAddress, http as httpTransport, isAddress, keccak256, stringToBytes, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
+import { BaseError, createPublicClient, decodeEventLog, fallback, getAddress, http as httpTransport, isAddress, isAddressEqual, keccak256, stringToBytes, TransactionReceiptNotFoundError, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
 import { CallsError, canonical, createClient as createShipped, DEEDS, deedsAbi, hashJson, RPC_URLS, rpcEndpoints, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
 import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import type { DraftInput } from "./briefs.ts";
-import type { DeliveryDocument } from "./delivery.ts";
+import { DELIVERY_V1, DELIVERY_V2, type DeliveryDocument, type DeliveryFormat } from "./delivery.ts";
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
 import type { SkillState } from "./skills/staged.ts";
 import { plural } from "./plural.ts";
-import type { AcceptedView, QuoteView, TaskView } from "./shapes.ts";
+import type { AcceptedView, QuoteView, RevisionsView, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
 import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
+import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
 import { checkAuthorization, checkQuote, checkRequirement, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
-import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
-import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, payeeReleaseTypedData, payeeTypedData, readMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 import type { RosterEntry } from "./roster.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, RunCheck, Verdict } from "./client/report.ts";
 export type { Eip1193, Wallet } from "./client/wallet.ts";
 export type { DeskConfig, Product, QuoteInput } from "./client/checks.ts";
-export type { AcceptedView, QuoteView, TaskView };
+export type { AcceptedView, QuoteView, RevisionsView, TaskView };
 
 export const DEFAULT_DESK = "https://desk.shippedagents.com";
 /** The header a seat read session travels in. */
@@ -147,6 +149,13 @@ export interface ClientOptions {
   /** Shipped's job registry contract, where jobs live. Shipped's own by default. */
   deeds?: Address;
   /**
+   * Base, where the desk's app contract records which releases may receive the app's keys: an RPC or a viem transport,
+   * and the chain it must serve, 8453 unless a test says otherwise. Without it, whether the app's contract approved the
+   * release that made a report when the report was delivered is listed as not checked. `src/client/node.ts` gives
+   * Base's public endpoints.
+   */
+  base?: { rpc?: string | readonly string[]; transport?: Transport; chainId?: number };
+  /**
    * Loads the check of a run's report (`checkRun` in src/runreport.ts) the first time a report with a run part is read.
    * Imported from the checkout by default; the web app fetches it as a module of its own (web/runcheck.ts).
    */
@@ -212,7 +221,7 @@ const PAID_STATES: Record<string, string> = {
   opening: "The payment settled, and the engagement is being recorded.",
   refunded: "The payment went back to the wallet that paid.",
 };
-export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility">> & { notice?: string | null }) => {
+export const describeState = (task: Pick<TaskView, "state" | "error" | "product" | "fundedAt"> & Partial<Pick<TaskView, "outcome" | "sealed" | "delivery" | "visibility" | "revisions">> & { notice?: string | null }) => {
   // A failed job's notice says where giving it up stands: on its way, landed with the amount, or past its deadline.
   if (task.state === "failed" && task.error) return `The task stopped: ${task.error}${task.product === "job" && task.notice ? ` ${task.notice}` : ""}`;
   // A job delivered in two steps: step one, the release and each ending say what they leave the client with. A
@@ -386,6 +395,12 @@ export function createClient(options: ClientOptions = {}) {
 
   const priceOf = (view: QuoteView) => BigInt(view.terms.price.amount);
 
+  function capLine({ model, spend, allSeats }: { model: string; spend: string; allSeats: string | null }, f: Facts) {
+    const markup = f.config.seats.markupBps;
+    const across = allSeats ? `, and ${usdgText(BigInt(allSeats))} USDG across every seat this wallet holds, in place of any cap across them you set before` : "; the cap across your seats you set last, if any, holds";
+    return `The seat's model use and spending are billed on your next renewal, at cost${markup ? ` plus the desk's ${markup / 100}% handling fee` : ""}. The terms cap them at ${usdgText(BigInt(model))} USDG and ${usdgText(BigInt(spend))} USDG a month${across}. At a cap the seat takes no new work until you top it up or its next month starts.`;
+  }
+
   function hireStep(view: QuoteView, f: Facts, till: Address | null): Step {
     const t = view.terms;
     const words = wordsOf(view);
@@ -406,12 +421,7 @@ export function createClient(options: ClientOptions = {}) {
       const usage = (t as { bill?: TermsBill | null }).bill?.usage;
       lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
       if (usage) lines.push(`Of that, ${usdgText(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
-      if (words.caps) {
-        const { model, spend, allSeats } = words.caps;
-        const markup = f.config.seats.markupBps;
-        const across = allSeats ? `, and ${usdgText(BigInt(allSeats))} USDG across every seat this wallet holds, in place of any cap across them you set before` : "; the cap across your seats you set last, if any, holds";
-        lines.push(`The seat's model use and spending are billed on your next renewal, at cost${markup ? ` plus the desk's ${markup / 100}% handling fee` : ""}. The terms cap them at ${usdgText(BigInt(model))} USDG and ${usdgText(BigInt(spend))} USDG a month${across}. At a cap the seat takes no new work until you top it up or its next month starts.`);
-      }
+      if (words.caps) lines.push(capLine(words.caps, f));
     }
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
@@ -674,12 +684,14 @@ export function createClient(options: ClientOptions = {}) {
     const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
     fits(total, ceiling, "These seats");
     const days = seats[0]!.view.terms.seatDays;
+    const caps = wordsOf(seats[0]!.view).caps;
     await confirmed({
       kind: "hire",
       title: `Take ${count} seats`,
       lines: [
         `Sign ${count} engagements, one for each seat, each recorded on the Engagement Registry ${f!.registry} on chain ${f!.chainId}: your wallet asks ${count} times.`,
         ...seats.map((q) => `Seat with agent ${q.view.terms.agentId}: a ${days}-day seat for ${usdgText(priceOf(q.view))} USDG.`),
+        ...(caps ? [`For each seat: ${capLine(caps, f!)}`] : []),
         `Then pay ${usdgText(total)} USDG once over x402 into the desk's till ${till}, for all of them. If a seat cannot be taken, none is, and nothing is charged or it all comes back.`,
       ],
       pays: total,
@@ -861,7 +873,7 @@ export function createClient(options: ClientOptions = {}) {
     const task = await getTask(taskId);
     if (!task.report) throw new ShippedError("not_delivered", `Task ${taskId} has no report yet: ${describeState(task)} Follow it until it is delivered (waitFor, or status --wait in the CLI).`);
     if (task.sealed) throw await sealedError(task);
-    const envelopeRaw = (await api.send("GET", `/v1/tasks/${taskId}/envelope`)).text;
+    const envelopeRaw = (await api.send("GET", `/v1/tasks/${taskId}/envelope`, { cache: "no-cache" })).text;
     const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
     const raw = (await api.send("GET", `/v1/tasks/${taskId}/report`, { headers: proof })).text;
     const deliveryRaw = task.delivery ? (await api.send("GET", `/v1/tasks/${taskId}/delivery`, { headers: proof })).text : null;
@@ -914,7 +926,8 @@ export function createClient(options: ClientOptions = {}) {
         missing = `The check of the desk's parts could not be loaded${why ? `: ${why}` : ""}. Read the report again to try once more.`;
       }
     }
-    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw }, runCheck, missing);
+    const stepOne = deliveryRaw ? await stepOneFormat((served as { deliverable?: { termsHash?: string } } | null)?.deliverable?.termsHash) : undefined;
+    const offline = offlineChecks(raw, envelopeRaw, { task, termsHash, delivery: deliveryRaw, stepOne }, runCheck, missing);
     if (!offline.report) return { verdict: verdictOf(offline.checks, offline.notChecked, []), report: null, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
     let ledger: PublicClient | null = null;
     try {
@@ -925,7 +938,7 @@ export function createClient(options: ClientOptions = {}) {
     const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
     const [onChain, enclave] = await Promise.all([
       ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw }) : { checks: [], notChecked: [], warnings: [] },
-      runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks(offline.report!, { evidence, verifyQuote: options.verifyQuote, allowUnattested })),
+      runtimeContext(task.agentId, f, offline.report.deliverable.deliveredAt).then((context) => enclaveChecks(offline.report!, { ...context, verifyQuote: options.verifyQuote, allowUnattested })),
     ]);
     const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
     return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
@@ -956,15 +969,28 @@ export function createClient(options: ClientOptions = {}) {
     const task = await getTask(taskId);
     if (!task.delivery) throw new ShippedError("no_step_one", task.report ? `Task ${taskId}'s report is delivered whole, with no step one. Read it with report.` : `Task ${taskId} has no step one yet: ${describeState(task)} Follow it until it is delivered.`);
     const proof = headers ?? (task.visibility === "parties" ? await readHeaders(taskId) : undefined);
-    const raw = (await api.send("GET", `/v1/tasks/${taskId}/delivery`, { headers: proof })).text;
+    const read = (signed?: Record<string, string>) => api.send("GET", `/v1/tasks/${taskId}/delivery`, { headers: signed });
+    // A v2 step one shows the agent's headings and stuck points, so the desk serves it to the parties alone while the
+    // report is sealed, even for a public job.
+    const raw = (
+      await read(proof).catch(async (error: unknown) => {
+        if (proof || !(error instanceof DeskRefusal && error.code === "signature_required") || !options.wallet) throw error;
+        return read(await readHeaders(taskId));
+      })
+    ).text;
     let doc: DeliveryDocument;
     try {
       doc = JSON.parse(raw) as DeliveryDocument;
     } catch {
       return { verdict: verdictOf([{ name: "step_one", ok: false, detail: "Step one is not JSON." }], [], []), delivery: null, raw, task };
     }
-    const wrong = [doc.format !== "shipped-agents/delivery/v1" && "format", doc.taskId !== task.id && "task", doc.agentId !== task.agentId && "agent", doc.client.toLowerCase() !== task.client.toLowerCase() && "client", doc.jobId !== task.jobId && "job"].filter(Boolean);
+    const wrong = [doc.taskId !== task.id && "task", doc.agentId !== task.agentId && "agent", doc.client.toLowerCase() !== task.client.toLowerCase() && "client", doc.jobId !== task.jobId && "job"].filter(Boolean);
     const own = { name: "step_one", ok: wrong.length === 0, detail: wrong.length ? `Step one is not this task's: it names another ${wrong.join(", ")}.` : `Step one is task ${task.id}'s, for client ${task.client} and agent ${task.agentId}.` };
+    // The format is the terms', never step one's own word for it: a v1 step one for a v2 job hides what the client
+    // signed for. Terms that cannot be read leave the format not checked, never passed.
+    const named = doc.format === DELIVERY_V1 || doc.format === DELIVERY_V2 ? await stepOneFormat(doc.termsHash) : { failed: `Step one is in a format this client does not know (${String(doc.format)}).` };
+    const format = typeof named === "string" ? [{ name: "format", ok: doc.format === named, detail: doc.format === named ? `Step one is in ${named}, the format the job's terms name.` : `Step one is in ${doc.format}, and the job's terms name ${named}.` }] : "failed" in named ? [{ name: "format", ok: false, detail: named.failed }] : [];
+    const unread = typeof named === "object" && "unread" in named ? [{ name: "format", detail: `Step one's format was not checked against the job's terms: ${named.unread}` }] : [];
     const f = await facts();
     let onChain: Awaited<ReturnType<typeof chainChecks>> = { checks: [], notChecked: [{ name: "chain", detail: `No RPC for chain ${chainId}, so the job's evidence and the payments were not read from the chain. Pass rpc.` }], warnings: [] };
     try {
@@ -978,8 +1004,95 @@ export function createClient(options: ClientOptions = {}) {
     // The attestation step one carries covers the deliverable and the work log it names, as the report's does.
     const covers = doc.report.attestation.reportData === attestedData(doc.report.deliverableHash, doc.report.transcriptHead);
     const attestation = { name: "attestation", ok: covers, detail: covers ? "The attestation step one carries covers the deliverable and the work log it names." : "The attestation step one carries covers another deliverable or work log." };
-    const enclave = await runtimeEvidence(task.agentId, f).then((evidence) => enclaveChecks({ attestation: doc.report.attestation } as Report, { evidence, verifyQuote: options.verifyQuote, allowUnattested }));
-    return { verdict: verdictOf([own, attestation, ...onChain.checks, ...enclave.checks], [...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
+    const enclave = await runtimeContext(task.agentId, f, doc.delivered.at).then((context) => enclaveChecks({ attestation: doc.report.attestation } as Report, { ...context, verifyQuote: options.verifyQuote, allowUnattested }));
+    return { verdict: verdictOf([own, ...format, attestation, ...onChain.checks, ...enclave.checks], [...unread, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
+  }
+
+  /**
+   * The step-one format a job's terms name, v1 when they name none, read from the desk by the terms' hash. Terms the
+   * desk serves that do not hash to it have `failed`; terms it does not serve are `unread`, and whatever rests on them
+   * is listed as not checked.
+   */
+  async function stepOneFormat(termsHash: string | undefined): Promise<DeliveryFormat | { failed: string } | { unread: string }> {
+    if (!termsHash) return { unread: "the report names no terms." };
+    try {
+      return (await termsOf(termsHash)).stepOne ?? DELIVERY_V1;
+    } catch (error) {
+      if (error instanceof CheckFailed) return { failed: error.message };
+      if (error instanceof ShippedError) return { unread: `the desk did not serve them (${error.message})` };
+      throw error;
+    }
+  }
+
+  /**
+   * What the enclave checks read of the agent's runtimes: its current evidence, the ones it recorded before as the desk
+   * serves them, each held to the transaction that recorded it, and the app contract's approvals on Base.
+   */
+  async function runtimeContext(agentId: string, f: Facts, deliveredAt: number): Promise<Omit<EnclaveContext, "verifyQuote" | "allowUnattested">> {
+    const approvals = baseApprovals();
+    return {
+      evidence: await runtimeEvidence(agentId, f),
+      earlier: async () => {
+        const answer = JSON.parse((await api.send("GET", `/agents/${agent(agentId)}/runtimes.json`)).text) as { runtimes?: { evidence?: unknown; tx?: unknown }[] };
+        return (answer.runtimes ?? []).flatMap((r) => (typeof r.evidence === "string" && typeof r.tx === "string" && /^0x[0-9a-fA-F]{64}$/.test(r.tx) ? [{ served: r.evidence, tx: r.tx as Hash }] : []));
+      },
+      recorded: (runtime) => recordedRuntime(agentId, f, runtime),
+      ...(approvals ? { approvals } : {}),
+      deliveredAt,
+    };
+  }
+
+  /** Whether a transaction recorded this runtime evidence for this agent on the Engagement Registry, and when. */
+  async function recordedRuntime(agentId: string, f: Facts, { served, tx }: EarlierRuntime): Promise<{ ok: boolean; at: number | null; detail: string }> {
+    const reads = chain();
+    let receipt;
+    try {
+      receipt = await reads.getTransactionReceipt({ hash: tx });
+    } catch (error) {
+      if (error instanceof BaseError && error.walk((e) => e instanceof TransactionReceiptNotFoundError)) return { ok: false, at: null, detail: `Transaction ${tx}, which the desk says recorded the runtime that made the report, is not on chain ${f.chainId}.` };
+      throw error;
+    }
+    const hash = keccak256(stringToBytes(served));
+    let measurement: string | undefined;
+    try {
+      measurement = (JSON.parse(served) as { composeHash?: string }).composeHash;
+    } catch {
+      measurement = undefined;
+    }
+    for (const log of receipt.status === "success" ? receipt.logs : []) {
+      if (!isAddressEqual(log.address, f.registry)) continue;
+      let event;
+      try {
+        event = decodeEventLog({ abi: engagementRegistryAbi, data: log.data, topics: log.topics });
+      } catch {
+        continue;
+      }
+      if (event.eventName !== "RuntimeSet") continue;
+      const args = event.args as unknown as { agentId: bigint; measurement: Hash; evidenceHash: Hash };
+      if (args.agentId !== BigInt(agentId) || args.evidenceHash.toLowerCase() !== hash) continue;
+      if (args.measurement.toLowerCase() !== measurement?.toLowerCase()) return { ok: false, at: null, detail: `Transaction ${tx} recorded the runtime that matches the report under another measurement than the compose hash its evidence names.` };
+      const block = await reads.getBlock({ blockNumber: receipt.blockNumber });
+      return { ok: true, at: Number(block.timestamp), detail: "" };
+    }
+    return { ok: false, at: null, detail: `Transaction ${tx} did not record the runtime evidence that matches the report for agent ${agentId} on the Engagement Registry: the desk serves a runtime the agent never recorded.` };
+  }
+
+  let baseReads: ApprovalReader | null | undefined;
+  /** The app contract's approvals, read on Base once its RPC is shown to serve Base. Null without one. */
+  function baseApprovals(): ApprovalReader | null {
+    if (baseReads !== undefined) return baseReads;
+    const b = options.base;
+    const urls = typeof b?.rpc === "string" ? [b.rpc] : (b?.rpc ?? []);
+    const transport = b?.transport ?? (urls.length === 1 ? httpTransport(urls[0]) : urls.length ? fallback(urls.map((u) => httpTransport(u))) : null);
+    if (!transport) return (baseReads = null);
+    const reads = createPublicClient({ transport }) as PublicClient;
+    const read = appApprovals(reads);
+    const want = b?.chainId ?? 8453;
+    return (baseReads = async (app, composeHash, at) => {
+      const served = await reads.getChainId();
+      if (served !== want) throw new Error(`The Base RPC serves chain ${served}, not ${want}.`);
+      return read(app, composeHash, at);
+    });
   }
 
   async function runtimeEvidence(agentId: string, f: Facts) {
@@ -1000,12 +1113,18 @@ export function createClient(options: ClientOptions = {}) {
     return JSON.parse(document) as Terms;
   }
 
+  const previews = new Map<string, string>();
+
   async function rule(decision: "accept" | "reject", taskId: string, reason: string, { force = false, allowUnattested = false } = {}) {
     const s = await wallet();
     if (decision === "reject" && reason.trim().length < 3) throw new ShippedError("reason_required", "Give a reason for the rejection: the agent and the record see it.");
     // A job delivered in two steps is ruled on its step one: its report is held until the chain shows the acceptance.
     const current = await getTask(taskId);
     const stepOne = current.sealed && current.delivery ? await delivery(taskId, { allowUnattested }) : null;
+    const preview = previews.get(taskId);
+    if (decision === "accept" && preview && stepOne && preview !== keccak256(stringToBytes(stepOne.raw))) {
+      throw new CheckFailed("evidence", "The delivery changed since you read it. Nothing was sent. Read the new step one before accepting.");
+    }
     const result = stepOne ?? (await report(taskId, { allowUnattested }));
     const { task } = result;
     if (task.product !== "job" || !task.jobId) throw new ShippedError("not_a_job", `Task ${taskId} is a ${task.product}. Only a job is accepted or rejected.`);
@@ -1014,6 +1133,7 @@ export function createClient(options: ClientOptions = {}) {
     if (reviewer === "council") throw new ShippedError("council_reviews", `Shipped's council reviews job ${task.jobId}. It rules on its own; there is nothing for you to send.`);
     if (!reviewer || reviewer.toLowerCase() !== s.address.toLowerCase()) throw new CheckFailed("reviewer", `Only the reviewer wallet ${reviewer} can rule on job ${task.jobId}; this wallet is ${s.address}.`);
     if (decision === "accept" && !result.verdict.ok && !force) throw new CheckFailed("report", stepOne ? `Step one failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with delivery; to accept it anyway, call accept again with force: true in its options.` : `The report failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with report; to accept it anyway, call accept again with force: true in its options.`);
+    if (decision === "accept" && stepOne && !result.verdict.checks.some((c) => c.name === "format" && c.ok) && !force) throw new CheckFailed("format", "Step one's format was not checked against the job's terms. Nothing was sent. Try again once the desk serves the terms; to accept without that check, call accept again with force: true in its options.");
     // An acceptance pays the agent, so the job's evidence must have been read and found to match: a read that failed
     // is not a pass.
     const unread = result.verdict.checks.some((c) => c.name === "evidence" && c.ok) ? null : (result.verdict.notChecked.find((c) => c.name === "evidence" || c.name === "chain")?.detail ?? "The job's evidence was not read from the chain.");
@@ -1041,6 +1161,14 @@ export function createClient(options: ClientOptions = {}) {
       pays: 0n,
       details: { jobId, taskId, decision, reason, verdict: result.verdict },
     });
+    if (decision === "accept" && stepOne?.delivery && !unread) {
+      // A revision can land while the reviewer is reading the confirmation.
+      const doc = stepOne.delivery;
+      const latest = await latestEvidence(chain(), jobId, doc.agentWallet, doc.delivered.at, options.deeds).catch((cause) => {
+        throw new Unreachable("unreachable", "The latest delivery could not be checked after confirmation. Nothing was sent. Read step one again.", { cause });
+      });
+      if (latest !== keccak256(stringToBytes(stepOne.raw))) throw new CheckFailed("evidence", "The delivery changed while you were confirming. Nothing was sent. Read the new step one before accepting.");
+    }
     const tx = await job("rule", (j) => (decision === "accept" ? j.accept(jobId, reason || undefined) : j.reject(jobId, reason)), about);
     return { jobId, state: decision === "accept" ? "paid" : "refunded", tx: tx.tx.hash, verdict: result.verdict };
   }
@@ -1050,7 +1178,53 @@ export function createClient(options: ClientOptions = {}) {
     const c = d.counts;
     const when = `delivered ${formatTime(d.delivered.at)}${d.outcome.onTime === false ? ", after the deadline" : d.outcome.onTime ? ", by the deadline" : ""}`;
     const paid = d.outcome.paidCalls ? ` ${d.outcome.paidCalls.succeeded} of ${plural(d.outcome.paidCalls.paid, "paid call")} answered with a success.` : "";
-    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}`;
+    const words = d.outline?.reduce((sum, s) => sum + s.words, 0) ?? 0;
+    const sections = d.outline?.reduce((sum, s) => sum + (s.more ?? (s.heading === null ? 0 : 1)), 0) ?? 0;
+    const outline = d.outline ? ` The report's outline holds ${plural(sections, "section")} and ${plural(words, "word")}.` : "";
+    return `Step one: ${plural(c.requests, "request")} to ${plural(c.endpoints, "endpoint")} on ${plural(c.origins, "site")}, ${plural(c.payments, "payment")}, ${plural(c.stuck, "place")} it got stuck; ${when}.${paid}${outline}`;
+  }
+
+  /**
+   * Asks the agent to revise a delivered job: a note from the client's or the reviewer's wallet, signed by it after the
+   * confirm step. The agent works on it before the deadline and delivers again; step one stays as it is until the new
+   * one is on the job, and the reviewer can accept it meanwhile. Returns the job's notes, the new one last.
+   */
+  async function revise(taskId: string, note: string): Promise<RevisionsView> {
+    const s = await wallet();
+    const text = note.trim();
+    if (!text || noteLength(text) > NOTE_MAX) throw new ShippedError("bad_note", `Write the note in 1 to ${NOTE_MAX.toLocaleString("en")} characters.`);
+    const task = await getTask(taskId);
+    const r = task.revisions;
+    if (!r) throw new ShippedError("not_revisable", task.product === "job" ? `Task ${taskId}'s job takes no revision notes: only a job delivered in two steps without a workroom, since the desk took notes, does.` : `Task ${taskId} is a ${task.product}. Only a job is revised.`);
+    if (task.state !== "delivered" || !task.delivery) throw new ShippedError("not_delivered", `Task ${taskId} has no step one on its job to revise: ${describeState(task)}`);
+    if (r.left === 0) throw new ShippedError("revisions_used", `Job ${task.jobId} has had its ${MAX_REVISIONS} revisions. Rule on step one as it stands.`);
+    if (r.working) throw new ShippedError("revision_under_way", `The agent is working on revision ${r.asked}. Send another note once it delivers again or that revision ends.`);
+    if (now() > r.until) throw new ShippedError("too_late", `The desk took notes on job ${task.jobId} until ${formatTime(r.until)}, so the agent had time to work before the deadline. Rule on step one as it stands.`);
+    const n = r.asked + 1;
+    const f = await facts();
+    await confirmed({
+      kind: "review",
+      title: `Ask for revision ${n} of job ${task.jobId}`,
+      lines: [
+        `Note to the agent: ${text}`,
+        `The agent works on it before the deadline and delivers again. Step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile.`,
+        `Revision ${n} of the ${MAX_REVISIONS} this job takes. The client and the reviewer read the note${task.visibility === "public" ? ", and so can anyone, since the job is public" : ""}.`,
+        `This signs a message with ${s.address}. It sends no transaction and moves no money.`,
+      ],
+      pays: 0n,
+      details: { taskId: task.id, jobId: task.jobId, n, note: text },
+    });
+    const at = now();
+    const signature = await s.signMessage(revisionMessage(task.id, n, f.publicUrl, at, text));
+    return JSON.parse((await api.send("POST", `/v1/tasks/${task.id}/revisions`, { body: { note: text, wallet: s.address, at, signature } })).text) as RevisionsView;
+  }
+
+  /** A job's revision notes and what came of each. A job only its parties read needs `headers` or this client's wallet. */
+  async function revisions(taskId: string, { headers }: { headers?: Record<string, string> } = {}): Promise<RevisionsView> {
+    const task = await getTask(taskId);
+    if (!task.revisions) throw new ShippedError("not_revisable", `Task ${taskId} takes no revision notes: only a job delivered in two steps without a workroom does.`);
+    const proof = headers ?? (task.visibility === "parties" ? await readHeaders(task.id) : undefined);
+    return JSON.parse((await api.send("GET", `/v1/tasks/${task.id}/revisions`, { headers: proof })).text) as RevisionsView;
   }
 
   /** USDG, in base units, that Shipped's job registry holds for this wallet: refunds and other payouts of settled jobs. */
@@ -1532,7 +1706,12 @@ export function createClient(options: ClientOptions = {}) {
     waitFor,
     report,
     /** Step one of a job delivered in two steps, checked against the chain: what its reviewer rules on. */
-    delivery,
+    hasReadDelivery: (taskId: string) => previews.has(taskId),
+    async delivery(...args: Parameters<typeof delivery>) {
+      const result = await delivery(...args);
+      previews.set(args[0], keccak256(stringToBytes(result.raw)));
+      return result;
+    },
     readRaw,
     deliveredFiles,
     redeemInvite,
@@ -1540,6 +1719,8 @@ export function createClient(options: ClientOptions = {}) {
     accept: (taskId: string, reason = "", opts: { force?: boolean; allowUnattested?: boolean } = {}) => rule("accept", taskId, reason, opts),
     /** Rejects a delivered job as its reviewer wallet. Shipped's registry credits the client, who withdraws it with `withdraw`. */
     reject: (taskId: string, reason: string, opts: { allowUnattested?: boolean } = {}) => rule("reject", taskId, reason, opts),
+    revise,
+    revisions,
     owed,
     withdraw,
     seat,

@@ -167,6 +167,18 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       const silence = terms?.review?.bondAfterFunding ? "the agent keeps only its own bond and the rest goes back to the client" : "the money goes back to the client";
       // A job delivered in two steps is ruled on step one, and its report is released on an acceptance.
       const sealed = twoStep(task);
+      if (sealed && task.revisions?.working) {
+        return {
+          ...base,
+          live: true,
+          stamp: { word: "Revising", tone: "live" },
+          line: endingLine(task)!,
+          next: viewer === "reviewer" ? "You can accept step one as it stands, or wait for the new one. Rejecting opens once the deadline has passed." : `The reviewer can accept step one as it stands, or wait for the new one.`,
+          actor: "agent",
+          who: "The agent",
+          due: deadline ? { at: deadline, what: "Work due" } : null,
+        };
+      }
       const next = council
         ? `Shipped's council reviews ${sealed ? "step one" : "the work"}. If nobody rules before the review window closes, ${silence}.`
         : viewer === "reviewer"

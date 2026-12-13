@@ -10,19 +10,21 @@ import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
 import { holderOf, partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
 import { INVITE_REFUSED } from "./invites.ts";
-import { inviteMessage, isInviteCode } from "./signing.ts";
+import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
-import { publicView, type Bucket, type Config } from "./config.ts";
+import { deadlineMargin, publicView, type Bucket, type Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
 import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
+import type { Featured } from "./featured.ts";
 import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
 import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
 import { messageFromJson, privateHire, publicTermsOf, type PrivateTerms } from "./quote.ts";
+import { DELIVERY_V2 } from "./delivery.ts";
 import { sealedWhy } from "./release.ts";
 import { engagementTypedData } from "./registry.ts";
 import { addressOf, clientIp, ipKey, proxyList, RATE_LIMITED, seconds, SHUTTING_DOWN, type Limiter } from "./limits.ts";
@@ -36,7 +38,11 @@ import { mountSecrets, type Vault } from "./secrets.ts";
 import { PAY_TIMEOUT, type Till } from "./settlement.ts";
 import { mountSeatSkills, type SeatSkills } from "./skills/seat.ts";
 import { mountStaged, type StagedSkills } from "./skills/staged.ts";
-import { HttpError } from "./skills/signed.ts";
+import { HttpError, signatures } from "./skills/signed.ts";
+import { DELIVERED_BEFORE, MAX_REVISIONS, openRevisions, ownAddress, revisable, revisableUntil, revisionBody, revisionView } from "./revisions.ts";
+import { firstEvidence } from "./runs.ts";
+import { formatTime } from "./client/checks.ts";
+import { LIVE } from "./store.ts";
 import { IllegalMove, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { roster } from "./roster.ts";
 import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
@@ -89,7 +95,7 @@ const COUNCIL_ABI = parseAbi(["function isMember(address account) view returns (
 /** Headers for an answer that holds what only a hire's parties read. */
 const PRIVATE_HEADERS = { "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" };
 
-const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/bundles", "/v1/bundles/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats", "/v1/seats/*", "/v1/sessions", "/v1/sessions/*", "/v1/agents", "/v1/agents/*", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/bundles", "/v1/bundles/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats", "/v1/seats/*", "/v1/sessions", "/v1/sessions/*", "/v1/agents", "/v1/agents/*", "/v1/featured", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
@@ -121,7 +127,7 @@ export interface ApiDeps {
   advise: Advise;
   limits: Limiter;
   auth: OperatorAuth;
-  ops: Omit<OpsDeps, "config" | "chains" | "store" | "desk" | "till" | "auth" | "log" | "holdings" | "usage">;
+  ops: Omit<OpsDeps, "config" | "chains" | "store" | "desk" | "till" | "auth" | "log" | "holdings" | "usage" | "featured">;
   ready: () => Promise<Readiness>;
   /** Interim evidence an agent posted on its own job, as the worker stored it: the bytes its on-chain hash covers. */
   evidence: (taskId: string, n: number) => string | null;
@@ -139,9 +145,11 @@ export interface ApiDeps {
   councilMember?: (address: Address) => Promise<boolean>;
   /** Workroom hires' files: the clients' inputs and the delivered archives. Null when the desk runs no workrooms. */
   files?: WorkroomFiles | null;
+  /** The report an operator features (src/featured.ts). Null when the desk features none. */
+  featured?: Featured | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -156,7 +164,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
   }
   const reads = chains.reads as PublicClient;
-  const sources: Sources = { config, store, payments: till.forTask, chainNotice };
+  const revisions = openRevisions(store.db);
+  const margin = deadlineMargin(config.env ?? process.env);
+  const sources: Sources = { config, store, payments: till.forTask, chainNotice, revisions: { list: revisions.list, margin, first: (taskId) => firstEvidence(store.db, taskId) } };
   const proxies = config.trustedProxies.length ? proxyList(config.trustedProxies) : null;
   const header = config.proxyProtocol ? null : config.clientIpHeader;
   // By context, not by request: body limits swap `c.req.raw` for a wrapper before the handler runs.
@@ -508,6 +518,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
     // Checked first, so a request the desk refuses spends nothing more of the address's quote limit.
     const { seats } = desk.bundleAsked(body);
+    if (seats > config.limits.quoteIp.burst) throw new DeskError(400, "bad_request", `This desk allows at most ${config.limits.quoteIp.burst} quotes at once. Ask for fewer seats.`);
     const take = limits.take(`quote-ip:${callerOf(c)}`, config.limits.quoteIp, seats);
     if (!take.ok) throw new DeskError(429, "rate_limited", `Too many quotes from this address: a bundle of ${seats} seats counts as ${seats}. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
     const { bundle, quotes } = desk.quoteBundle(body, callerOf(c));
@@ -566,12 +577,12 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (why) throw new DeskError(403, "sealed", why);
   }
 
-  /** Serves what only a task's parties may read when its terms say so: the report and the agent's interim evidence. */
-  async function forParties(c: Context, task: TaskRow, body: string, what?: string, council = false) {
+  /** A v2 preview quotes the agent, so even a public job's preview stays private until release. */
+  async function forParties(c: Context, task: TaskRow, body: string, what?: string, stepOne = false) {
     const terms = desk.termsOf(task);
-    const restricted = terms.visibility === "parties";
+    const restricted = terms.visibility === "parties" || (stepOne && terms.stepOne === DELIVERY_V2 && sealedWhy(task, terms, config.publicUrl) !== null);
     // Shipped's council rules on step one: its members read it with their own keys, and nothing more.
-    const member = council && terms.review?.reviewer === "council" ? (councilMember ?? onCouncil) : undefined;
+    const member = stepOne && terms.review?.reviewer === "council" ? (councilMember ?? onCouncil) : undefined;
     if (restricted) await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: partiesOf(task), headers: c.req.raw.headers, now: now(), ...(what ? { what } : {}), ...(member ? { member } : {}) });
     return c.body(body, 200, { "content-type": "application/json; charset=utf-8", "cache-control": restricted ? "private, no-store" : "public, max-age=300", vary: "x-wallet, x-wallet-at, x-wallet-signature" });
   }
@@ -619,11 +630,76 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return forParties(c, task, document);
   });
 
-  // Step one of a job delivered in two steps: what the reviewer rules on, under the report's reading rule.
   app.get("/v1/tasks/:id/delivery", async (c) => {
     const task = taskOf(c);
     if (!task.delivery) throw new DeskError(404, "not_delivered", task.report ? "This task's report is delivered whole, with no step one. Read the report." : "Step one is not ready yet. Follow the task until it is delivered.");
     return forParties(c, task, task.delivery, "step one of this delivery", true);
+  });
+
+  // Each delivery's step one, exactly as its evidence was posted: the first, then one for each revision delivered.
+  app.get("/v1/tasks/:id/deliveries/:n", async (c) => {
+    const task = taskOf(c);
+    const n = c.req.param("n");
+    const document = /^[1-9]$/.test(n) ? revisions.stepOne(task.id, Number(n), task.delivery) : null;
+    if (!document) throw new DeskError(404, "not_found", "This task has no delivery with that number.");
+    return forParties(c, task, document, "step one of this delivery", true);
+  });
+
+  /** A job's revision notes and what came of each, as its parties read them. */
+  const revisionsOf = (task: TaskRow) => {
+    const list = revisions.list(task.id);
+    return { max: MAX_REVISIONS, asked: list.length, until: revisableUntil(desk.termsOf(task).deadline!, margin), revisions: list.map(revisionView) };
+  };
+  const revisableTask = (task: TaskRow) => {
+    const terms = desk.termsOf(task);
+    if (task.product !== "job" || !revisable(terms) || !task.job_id) throw new DeskError(409, "not_revisable", terms.workroom ? "A job worked in a workroom is not revised: its files and acceptance checks are fixed when it is delivered. Rule on step one as it stands." : "Only a job delivered in two steps can be revised: its reviewer reads step one while the report is sealed.");
+    return terms;
+  };
+
+  app.get("/v1/tasks/:id/revisions", async (c) => {
+    const task = taskOf(c);
+    revisableTask(task);
+    return forParties(c, task, JSON.stringify(revisionsOf(task)), "this job's revision notes");
+  });
+
+  const signedOnce = signatures(store.db, { verify: verifier(reads), now });
+  /**
+   * A note from the job's client or reviewer, signed by that wallet, asking the agent to revise the work it delivered.
+   * Taken only while step one is on the job, before the time the agent needs ahead of the deadline, up to three a job
+   * and one at a time. The worker takes it up; the delivery in force stands until a new one is on the job.
+   */
+  app.post("/v1/tasks/:id/revisions", async (c) => {
+    const task = taskOf(c);
+    const terms = revisableTask(task);
+    const body = await json(c, revisionBody);
+    const first = firstEvidence(store.db, task.id);
+    if (first && !ownAddress(task.id, first.uri)) throw new DeskError(409, "not_revisable", DELIVERED_BEFORE);
+    if (LIVE.includes(task.state) || (task.state === "delivered" && (!task.delivery || !first))) throw new DeskError(409, "not_delivered", "Step one is not on the job yet. Send a note once it is: the agent revises work it has delivered.");
+    if (task.state !== "delivered") throw new DeskError(409, "job_ended", `Job ${task.job_id} has been ruled on or has ended, so there is nothing to revise.`);
+    const deadline = terms.deadline!;
+    const until = revisableUntil(deadline, margin);
+    if (now() >= deadline) throw new DeskError(409, "past_deadline", `The deadline, ${formatTime(deadline)}, has passed, and the agent works only before it. Rule on step one as it stands.`);
+    if (now() > until) throw new DeskError(409, "too_late", `The desk takes notes until ${formatTime(until)}, so the agent has time to work before the deadline, ${formatTime(deadline)}. Rule on step one as it stands.`);
+    const list = revisions.list(task.id);
+    if (list.length >= MAX_REVISIONS) throw new DeskError(409, "revisions_used", `Job ${task.job_id} has had its ${MAX_REVISIONS} revisions. Rule on step one as it stands.`);
+    const open = list.find((r) => r.state === "asked" || r.state === "working" || r.state === "posting");
+    if (open) throw new DeskError(409, "revision_under_way", `The agent is working on revision ${open.n}. Send another note once it delivers again or that revision ends.`);
+    if (!body.note.trim() || noteLength(body.note) > NOTE_MAX) throw new DeskError(400, "bad_request", `Write the note in 1 to ${NOTE_MAX.toLocaleString("en")} characters.`);
+    const wallet = getAddress(body.wallet);
+    const reviewer = terms.review?.reviewer;
+    const role = wallet === getAddress(task.client) ? "client" : reviewer && reviewer !== "council" && wallet === getAddress(reviewer) ? "reviewer" : null;
+    if (!role) throw new DeskError(403, "not_a_party", "Only the job's client and its reviewer wallet can ask for a revision.");
+    const n = list.length + 1;
+    try {
+      await signedOnce.check(wallet, revisionMessage(task.id, n, config.publicUrl, body.at, body.note), body.at, body.signature);
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      if (error.code === "bad_signature") throw new DeskError(401, "bad_signature", `The signature is not ${wallet}'s over this note. Sign the lines "Shipped Agents", "Ask for revision ${n} of task ${task.id}", "Desk ${config.publicUrl}" and "At <unix seconds>", a blank line, then the note exactly as sent, with that wallet (personal_sign).`);
+      throw new DeskError(error.status, error.code, error.message);
+    }
+    if (!revisions.ask({ task_id: task.id, n, wallet, role, note: body.note, signed_at: body.at, signature: body.signature })) throw new DeskError(409, "revision_under_way", "Another note was taken for this job just now. Read the job's revisions and send again if it still needs one.");
+    log.info("desk: revision asked", { task: task.id, n, by: role });
+    return c.json(revisionsOf(task), 201, PRIVATE_HEADERS);
   });
 
   app.get("/v1/tasks/:id/envelope", (c) => {
@@ -637,7 +713,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       envelope = sealed ? envelopeOf(task.report, false, SEALED_SUMMARY) : envelopeOf(task.report, !privateHire(desk.termsOf(task)));
       store.tasks.update(task.id, { envelope });
     }
-    return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });
+    return c.body(envelope, 200, { "content-type": "application/json; charset=utf-8", "cache-control": revisable(desk.termsOf(task)) ? "no-cache" : "public, max-age=31536000, immutable", etag: `"${keccak256(stringToBytes(envelope))}"` });
   });
 
   app.post("/v1/seats/:agentId/topups/:id/pay", async (c) => {
@@ -648,8 +724,14 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   });
   app.route("/v1/seats", seats.routes());
   // The agents a client can choose when quoting, with what each takes, whether it is free, its skills and its record.
-  app.get("/v1/agents", (c) => c.json({ agents: roster({ store, skills: (agentId) => seatSkills.record(agentId) }) }, 200, { "cache-control": "no-cache" }));
+  app.get("/v1/agents", (c) => c.json({ agents: roster({ store, ready: desk.agentReady, skills: (agentId) => seatSkills.record(agentId) }) }, 200, { "cache-control": "no-cache" }));
   app.route("/v1/sessions", seats.sessionRoutes());
+  // The report Shipped Agents' home page shows, while it stands as an example; nothing otherwise, and never a stand-in.
+  app.get("/v1/featured", (c) => {
+    const view = featured?.current() ?? null;
+    if (!view) return c.json({ error: "not_found", detail: "This desk features no report right now." }, 404, { "cache-control": "no-cache" });
+    return c.json(view, 200, { "cache-control": "public, max-age=60" });
+  });
   const verify = verifier(reads);
   mountSeatSkills(app, { skills: seatSkills, db: store.db, desk: config.publicUrl, seatClient: seats.seatClient, verify, reader: seats.reader });
   mountStaged(app, { staged, reader: seats.reader });
@@ -662,7 +744,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(seats.statement(await seats.reader(c, c.req.param("agentId"))), config.publicUrl), 200, STATEMENT_HEADERS));
 
   const gate = operatorGate(auth, log);
-  app.route("/v1/ops", opsRoutes({ config, chains, store, desk, till, auth, log, holdings, usage, ...ops }, gate));
+  app.route("/v1/ops", opsRoutes({ config, chains, store, desk, till, auth, log, holdings, usage, featured, ...ops }, gate));
   mountCatalog(app, { catalog, requireOperator: gate });
 
   const { agentsIndex, agentData, agentPage } = views;
@@ -672,6 +754,14 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!row?.evidence) return c.json({ error: "not_found", detail: "No evidence for that agent." }, 404);
     // Served byte for byte as stored: the registry holds the keccak256 of exactly these bytes.
     return c.body(row.evidence, 200, { "content-type": "application/json; charset=utf-8" });
+  });
+  // Every runtime the agent recorded on the Engagement Registry, each with the transaction that recorded it: a report is
+  // checked against the runtime that made it, which a release replaces as the agent's current one.
+  app.get("/agents/:id/runtimes.json", (c) => {
+    const id = c.req.param("id");
+    if (!store.agents.get(id)) return c.json({ error: "not_found", detail: "No agent has that id." }, 404);
+    const runtimes = store.agents.runtimes(id).map((r) => ({ evidenceHash: r.evidence_hash, measurement: r.measurement, tx: r.tx, block: r.block, evidence: r.evidence }));
+    return c.json({ agentId: id, runtimes }, 200, { "cache-control": "no-cache" });
   });
   app.get("/agents/:id/registration.json", (c) => {
     const file = views.registration(c.req.param("id"));

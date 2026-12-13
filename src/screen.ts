@@ -1,4 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
@@ -6,7 +7,7 @@ import { getAddress } from "viem";
 import { hashJson, USDG } from "@shippedcalls/sdk";
 import type { Note } from "./log.ts";
 import type { AssetRule, Policy } from "./policy.ts";
-import { Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
+import { boundedUsage, boundedUsageOf, STANDARD_REQUEST, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import type { Terms } from "./quote.ts";
 import type { Product } from "./store.ts";
 
@@ -40,7 +41,8 @@ export interface ScreenApi {
  * Env: `SA_SCREEN_MODEL` (claude-opus-5-5), `SA_SCREEN_TIMEOUT_MS` (30,000), `SA_SCREEN_PER_CLIENT_HOUR` (10) and
  * `SA_SCREEN_PER_CLIENT_DAY` (40) model reviews per client wallet, `SA_SCREEN_PER_HOUR` (200) model reviews in all,
  * `SA_SCREEN_CACHE_DAYS` (7) how long a verdict is reused, `SA_SCREEN_MIN_WORK_MINUTES` (30) the least time a job must
- * leave for the work after the report's margin.
+ * leave for the work after the report's margin. `SA_SCREEN_MODEL_CAP` optionally caps operator-paid model reviews
+ * over any thirty days, in dollars; unknown calls keep their reserved allowance.
  */
 export function screenSettings(env: NodeJS.ProcessEnv = process.env) {
   const int = (key: string, fallback: number, min: number) => {
@@ -48,8 +50,20 @@ export function screenSettings(env: NodeJS.ProcessEnv = process.env) {
     if (!Number.isInteger(value) || value < min) throw new Error(`${key} is a whole number of at least ${min}.`);
     return value;
   };
+  const model = env.SA_SCREEN_MODEL ?? "claude-opus-5-5";
+  let modelCapNanos: number | null = null;
+  if (env.SA_SCREEN_MODEL_CAP !== undefined) {
+    const value = env.SA_SCREEN_MODEL_CAP;
+    if (!/^\d+(?:\.\d{1,9})?$/.test(value)) throw new Error("SA_SCREEN_MODEL_CAP is a non-negative dollar amount with at most nine decimal places.");
+    const [whole, fraction = ""] = value.split(".");
+    const nanos = BigInt(whole!) * 1_000_000_000n + BigInt(fraction.padEnd(9, "0"));
+    if (nanos > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("SA_SCREEN_MODEL_CAP is too large to count exactly.");
+    modelCapNanos = Number(nanos);
+    boundedUsage(model, 4_096);
+  }
   return {
-    model: env.SA_SCREEN_MODEL ?? "claude-opus-5-5",
+    model,
+    modelCapNanos,
     timeoutMs: int("SA_SCREEN_TIMEOUT_MS", 30_000, 5_000),
     perClientHour: int("SA_SCREEN_PER_CLIENT_HOUR", 10, 1),
     perClientDay: int("SA_SCREEN_PER_CLIENT_DAY", 40, 1),
@@ -441,7 +455,11 @@ create table if not exists screen_calls (client text not null, at integer not nu
 create index if not exists screen_calls_client on screen_calls(client, at);
 create index if not exists screen_calls_at on screen_calls(at);
 create table if not exists screen_usage (at integer not null, model text not null, input integer not null, output integer not null, cost_nanos integer not null);
+create table if not exists screen_budget (id text primary key, at integer not null, cost_nanos integer not null);
+create index if not exists screen_budget_at on screen_budget(at);
 `;
+
+const SCREEN_WINDOW = 30 * 86_400;
 
 const UNAVAILABLE = "The desk could not review this brief just now.";
 /** A desk with no model key reviews nothing, so asking again never helps: no Retry-After. */
@@ -519,28 +537,37 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
       messages: [{ role: "user", content: briefFor(terms, ctx) }],
       thinking: { type: "adaptive" },
       output_config: { effort: "low", format: { type: "json_schema", schema: SCHEMA as unknown as Record<string, unknown> } },
-      betas: ["server-side-fallback-2026-07-01"],
-      fallbacks: "default",
+      ...(settings.modelCapNanos === null ? { betas: ["server-side-fallback-2026-07-01" as const], fallbacks: "default" as const } : STANDARD_REQUEST),
     };
     for (let attempt = 1; ; attempt++) {
+      const bound = settings.modelCapNanos === null ? null : boundedUsage(settings.model, params.max_tokens);
+      let reserved: string | null = null;
+      if (bound) {
+        const at = now();
+        reserved = randomUUID();
+        const inserted = db.prepare("insert into screen_budget (id, at, cost_nanos) select ?, ?, ? where coalesce((select sum(cost_nanos) from screen_budget where at >= ?), 0) + ? <= ?").run(reserved, at, bound.costNanos, at - SCREEN_WINDOW, bound.costNanos, settings.modelCapNanos!);
+        if (!inserted.changes) return retry("screen_budget", "The desk cannot review this brief within its review budget right now.", "Try again later.", 300);
+      }
       let message: BetaMessage;
       try {
-        message = await api.create(params, { signal: AbortSignal.timeout(settings.timeoutMs), timeout: settings.timeoutMs, maxRetries: 1 });
+        message = await api.create(params, { signal: AbortSignal.timeout(settings.timeoutMs), timeout: settings.timeoutMs, maxRetries: bound ? 0 : 1 });
         // What a review costs is the desk's spend as much as a run's, so it is metered as a run's turns are.
         if (message.usage) {
           let used: TurnUsage;
           let unmetered: Unmetered | null = null;
           try {
-            used = usageOf(message, settings.model, (line, level) => log(`screen: ${line}`, level));
+            const note: Note = (line, level) => log(`screen: ${line}`, level);
+            used = bound ? boundedUsageOf(message, settings.model, params.max_tokens, note) : usageOf(message, settings.model, note);
           } catch (error) {
             if (!(error instanceof Unmetered)) throw error;
             // Charged a bound on what the review could use, before it is asked again.
             unmetered = error;
-            used = worstUsage(message, settings.model, params);
+            used = bound ?? worstUsage(message, settings.model, params);
           }
+          if (reserved && !unmetered) db.prepare("update screen_budget set cost_nanos = ? where id = ?").run(used.costNanos, reserved);
           db.prepare("insert into screen_usage (at, model, input, output, cost_nanos) values (?, ?, ?, ?, ?)").run(now(), used.model, used.input + used.cacheRead + used.write5m + used.write1h, used.output, used.costNanos);
           if (unmetered) throw unmetered;
-        }
+        } else if (bound) throw new Error("The review returned no model usage.");
       } catch (error) {
         const kind = error instanceof Anthropic.APIConnectionTimeoutError || (error as Error).name === "TimeoutError" || (error as Error).name === "AbortError" ? "timed out" : error instanceof Anthropic.APIError ? `answered ${error.status ?? "without a status"}` : "failed";
         log(`screen: the review ${kind}: ${(error as Error).message.slice(0, 200)}`, "warn");
@@ -637,7 +664,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
       const limited = admit();
       if (limited) return rulesOnly(limited, false);
       const work = review({ ...draft, skills: [] }, ctx).then((verdict) => {
-        if (verdict.decision === "retry") return rulesOnly(verdict.code === "screen_unclear" ? UNCLEAR : UNANSWERED, false);
+        if (verdict.decision === "retry") return rulesOnly(verdict.code === "screen_budget" ? { code: verdict.code, reason: verdict.reason, retryAfter: verdict.retryAfter } : verdict.code === "screen_unclear" ? UNCLEAR : UNANSWERED, false);
         const advice = adviceOf(verdict);
         remember(key, advice);
         return advice;

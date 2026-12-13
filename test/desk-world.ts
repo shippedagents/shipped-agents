@@ -9,6 +9,7 @@ import { registerExactEvmScheme } from "@x402/evm/exact/client";
 import { operatorAuth, signedTyped, signOperator, verifier } from "../src/access.ts";
 import type { Agent } from "../src/agents.ts";
 import { inviteGate, openInvites } from "../src/invites.ts";
+import { openFeatured, readerCheck, type ReportCheck } from "../src/featured.ts";
 import { openPause } from "../src/pause.ts";
 import { attention } from "../src/alerts.ts";
 import { createApi, type Views } from "../src/api.ts";
@@ -63,7 +64,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean> } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -137,6 +138,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     await testClient.setBalance({ address: by.address, value: 10n ** 18n });
     const id = (await w.addAgent(by)).toString();
     store.agents.add({ agent_id: id, wallet: by.address, key_name: `agent-${id}`, kind, status: "idle" });
+    // Registered as the pool finishes an agent: the desk named as provider, the evidence recorded.
+    store.agents.setEvidence(id, await w.attest(BigInt(id), by.address, `${config.publicUrl}/agents/${id}/evidence.json`));
     accounts.set(id, by);
     return id;
   };
@@ -144,18 +147,19 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     const row = store.agents.get(id);
     return row ? ({ id: BigInt(row.agent_id), row, account: accounts.get(id)!, shipped: { jobs: jobs.get(id) ?? {} } } as unknown as Agent) : null;
   };
-  /** Agents a test marks as rotating their wallet, as the agent pool's `rotating` reports them. */
   const rotating = new Set<string>();
+  const unverified = new Set<string>();
+  const ready: Pool["ready"] = (row) => row.evidence !== null && !rotating.has(row.agent_id) && !unverified.has(row.agent_id);
   const pool: Pool = {
     registry: w.registry,
     reader: w.reader,
     deskWrites: w.deskWrites,
     get: (id) => agentOf(id.toString()),
     pick: (kind) => {
-      const row = store.agents.list().find((r) => r.kind === kind && r.status !== "retired" && !rotating.has(r.agent_id));
+      const row = store.agents.list().find((r) => r.kind === kind && r.status !== "retired" && ready(r));
       return row ? agentOf(row.agent_id) : null;
     },
-    rotating: (id) => rotating.has(id),
+    ready,
     attest: async () => `0x${"ab".repeat(32)}` as Hash,
   };
   const books = openBooks(join(dataDir, "ledgers"));
@@ -200,6 +204,8 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const interim = new Map<string, string>();
   const alerts = attention({ config, store, till, mail, pool: { failing: () => [], rotations: () => [] }, funding: async () => [], paused: () => pause.state(), log });
   const registry = metrics();
+  // The featured report is checked as a reader checks it, through this app in process, unless a test stands in for that.
+  const featured = openFeatured({ db: store.db, store, terms: (task) => deskApi.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: featuredCheck ?? readerCheck({ fetch: (input, init) => fetcher()(input, init), publicUrl: config.publicUrl, chainId: 31337, rpc: w.url, registry: w.registry }) });
   const app = createApi({
     files,
     config,
@@ -229,6 +235,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     lifecycle,
     log,
     ...(councilMember ? { councilMember } : {}),
+    featured,
   });
 
   const env0 = (ip: string) => ({ incoming: { socket: { remoteAddress: ip } } });
@@ -275,8 +282,10 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     files,
     pause,
     invites,
+    featured,
     w,
     rotating,
+    unverified,
     chains,
     config,
     store,

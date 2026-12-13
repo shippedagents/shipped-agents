@@ -1,4 +1,6 @@
 import { createContext, Fragment } from "preact";
+import { usdgText } from "../../src/client/checks.ts";
+import { capProblems, unitsOf } from "../console.ts";
 import { seatRequest } from "../hire.ts";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { ShippedAgents } from "../../src/client.ts";
@@ -148,17 +150,39 @@ function TakeSeats() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<unknown>(null);
   const [taken, setTaken] = useState<{ id: string; agentId: string }[] | null>(null);
+  const [caps, setCaps] = useState({ model: "", spend: "", allSeats: "" });
+  const errors = capProblems({ product: "seat", caps }, config);
+  const validCaps = Object.keys(errors).length === 0;
+  const model = unitsOf(caps.model) ?? BigInt(config.seats.modelCap);
+  const spend = unitsOf(caps.spend) ?? BigInt(config.seats.spendCap);
+  const across = unitsOf(caps.allSeats);
+  const field = (kind: keyof typeof caps, label: string, error?: string | null) => {
+    const id = `take-${kind}`;
+    return (
+      <Field id={id} label={label} optional error={error}>
+        <div class="input-suffix">
+          <input type="text" inputMode="decimal" class="mono" {...described(id, { error })} value={caps[kind]} onInput={(e) => setCaps({ ...caps, [kind]: e.currentTarget.value.replace(",", ".") })} autoComplete="off" />
+          <span>USDG</span>
+        </div>
+      </Field>
+    );
+  };
   const n = Number(count);
-  const okCount = Number.isInteger(n) && n >= 2 && n <= 20;
+  const okCount = Number.isInteger(n) && n >= 2 && n <= 25;
   const okBrief = brief.trim().length >= 20 && brief.trim().length <= 1_500;
   const total = okCount ? BigInt(config.prices.seat) * BigInt(n) : null;
+  const amount = (units: bigint) => usdgText(units).replaceAll(",", "");
+  const combined = okCount ? (model + spend) * BigInt(n) : 0n;
+  const ceiling = across !== null && across < combined ? across : combined;
   const take = async (event: Event) => {
     event.preventDefault();
-    if (!session || !okCount || !okBrief || total === null) return;
+    if (!session || !okCount || !okBrief || !validCaps || total === null) return;
     setBusy(true);
     setProblem(null);
     try {
-      const { tasks } = await session.client.takeSeats(seatRequest({ brief: brief.trim(), skills: [] }, session.account, null), n, { maxPrice: usdg(total).replace(/ USDG$/, "") });
+      const request = seatRequest({ brief: brief.trim(), skills: [] }, session.account, null);
+      const own = { model: amount(model), spend: amount(spend), ...(across !== null ? { allSeats: amount(across) } : {}) };
+      const { tasks } = await session.client.takeSeats({ ...request, caps: own }, n, { maxPrice: amount(total) });
       setTaken(tasks.map((t) => ({ id: t.id, agentId: t.agentId })));
       setBrief("");
     } catch (e) {
@@ -187,16 +211,31 @@ function TakeSeats() {
       )}
       {problem !== null && <ProblemNotice error={problem} />}
       <form class="stack" onSubmit={take}>
-        <Field id="take-count" label="Seats" error={okCount || count === "" ? null : "From 2 to 20."}>
-          <input type="text" inputMode="numeric" class="mono" {...described("take-count", { error: okCount ? null : "x" })} value={count} onInput={(e) => setCount(e.currentTarget.value.trim())} />
+        <Field id="take-count" label="Seats" error={okCount || count === "" ? null : "From 2 to 25."}>
+          <input type="text" inputMode="numeric" class="mono" {...described("take-count", { error: okCount ? null : "x" })} disabled={busy} value={count} onInput={(e) => setCount(e.currentTarget.value.trim())} />
         </Field>
         <Field id="take-brief" label="What every seat works on" error={brief === "" || okBrief ? null : "Write 20 to 1,500 characters."}>
-          <textarea rows={4} {...described("take-brief", { error: brief === "" || okBrief ? null : "x" })} value={brief} onInput={(e) => setBrief(e.currentTarget.value)} />
+          <textarea rows={4} {...described("take-brief", { error: brief === "" || okBrief ? null : "x" })} disabled={busy} value={brief} onInput={(e) => setBrief(e.currentTarget.value)} />
         </Field>
+        <fieldset class="stack-sm" disabled={busy}>
+          <legend>Monthly usage limits</legend>
+          <p>Each seat starts with the same limits. You can lower them separately later. Usage is billed at renewal{config.seats.markupBps ? ` with a ${config.seats.markupBps / 100}% handling fee` : " at cost"}.</p>
+          {config.seats.modelReserve && <p>Each model request needs at least {usdg(config.seats.modelReserve)} available under both the model limit and any wallet limit. The desk holds that amount and bills only measured use.</p>}
+          {field("model", "Model use per seat", errors.capModel)}
+          {field("spend", "Spending per seat", errors.capSpend)}
+          {field("allSeats", "Across all your seats", errors.capAllSeats)}
+          <p class="field-hint">Blank fields keep the desk’s per-seat limits and any existing wallet limit. A new wallet limit replaces the previous one for every seat you hold here.</p>
+        </fieldset>
+        {validCaps && okCount && (
+          <p aria-live="polite">
+            Up to {usdg(model)} for model use and {usdg(spend)} for purchases per seat. These {n} seats can use up to {usdg(ceiling)} together before top-ups.
+            {across !== null ? ` Your wallet limit of ${usdg(across)} is shared with your existing seats.` : " Any lower wallet limit still applies."}
+          </p>
+        )}
         <p class="field-hint">{okCount && total !== null ? `Your wallet asks you to sign ${n + 1} times: once for each of the ${n} seats' engagements, then once for one payment of ${usdg(total)} for all of them.` : "Your wallet asks you to sign once for each seat's engagement, then once for one payment for all of them."}</p>
         <div>
           {session ? (
-            <Button kind="solid" type="submit" busy={busy} disabled={!okCount || !okBrief || busy}>
+            <Button kind="solid" type="submit" busy={busy} disabled={!okCount || !okBrief || !validCaps || busy}>
               {okCount ? `Sign ${n} engagements and pay` : "Sign and pay"}
             </Button>
           ) : (
@@ -224,25 +263,51 @@ function Fleet() {
   const [hours, setHours] = useState(1);
   const [spend, setSpend] = useState("0");
 
+  const request = useRef(0);
   const load = async () => {
     if (!session) return;
+    const id = ++request.current;
     try {
-      setList((await session.client.seats.list()) as unknown as Listed);
+      const seats = await session.client.seats.list();
+      if (id !== request.current) return;
+      setList(seats as unknown as Listed);
       setError(null);
     } catch (e) {
-      setList(null);
-      if (!sessionGone(e)) setError(e);
+      if (id !== request.current) return;
+      if (sessionGone(e)) setList(null);
+      else setError(e);
     }
   };
 
   useEffect(() => {
     setList(null);
     setError(null);
+    setEnded(null);
     if (!session) return;
-    void (async () => {
-      if (await session.client.seats.session()) await load();
-    })();
+    const id = ++request.current;
+    void session.client.seats.session().then((active) => {
+      if (active && id === request.current) return load();
+    }).catch((e) => {
+      if (id === request.current) setError(e);
+    });
+    return () => { request.current++; };
   }, [session]);
+
+  useEffect(() => {
+    if (!list || busy) return;
+    const pending = list.seats.some(({ messages }) => messages.some((m) => LIVE.has(m.state)));
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    const refresh = async () => {
+      if (!document.hidden) await load();
+      if (!stopped) timer = setTimeout(refresh, 30_000);
+    };
+    timer = setTimeout(refresh, pending && !error ? 4000 : 30_000);
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+    };
+  }, [list, session, busy, error]);
 
   if (!session) {
     return (
@@ -274,6 +339,7 @@ function Fleet() {
     try {
       const done = every ? await session.client.seats.endAll() : await session.client.seats.end();
       const stopped = done.stopped ? ` ${done.stopped === 1 ? "1 message it sent had not started, and will not run." : `${done.stopped} messages it sent had not started, and will not run.`}` : "";
+      request.current++;
       setList(null);
       setEnded(every ? `Every session on your seats is ended, here and elsewhere.${stopped}` : `The session is ended. Nothing more is read or sent on it.${stopped}`);
     } catch (e) {
@@ -288,7 +354,7 @@ function Fleet() {
       <section class="stack-sm" aria-labelledby="fleet-open">
         <h2 id="fleet-open">All your seats on one signature</h2>
         <p>
-          Sign once to read every seat this wallet holds and send them messages for the hours you choose, without a signature for each message. Anyone who takes the session from this tab can do the same until it ends. Messages sent this way pay nothing unless you set an amount below; one that needs to pay says so in its answer, and you send it signed. Each message counts against its seat's allowances, and its agent can read the seat's notes and put what they say in its answer.
+          Sign once to read every seat this wallet holds and send them messages for the hours you choose, without a signature for each message. Anyone who takes the session from this tab can do the same until it ends. Messages can make purchases only if you set an amount below. Model use still counts toward each seat’s limits and renewal bill. The agent can read seat notes and include them in its answer.
         </p>
         <p class="muted">The session cannot top up, renew, schedule, add contacts, skills or secrets, open a note or delete anything. Messages it sent that have not started when it ends never run.</p>
         <div class="row" style={{ alignItems: "flex-end" }}>
@@ -350,7 +416,7 @@ function Fleet() {
 }
 
 function FleetSeat({ item, onSent }: { item: Listed["seats"][number]; onSent: () => Promise<void> }) {
-  const { session } = useApp();
+  const { session, config } = useApp();
   const { seat, messages } = item;
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
@@ -387,8 +453,9 @@ function FleetSeat({ item, onSent }: { item: Listed["seats"][number]; onSent: ()
       <p class="field-hint">{seat.state === "grace" ? `Month over. Data kept until ${dateTime(seat.graceUntil ?? seat.endsAt)}.` : `This month ends ${dateTime(seat.endsAt)}.`}</p>
       {seat.usage && (
         <div class="meters">
-          <Meter label="Model use this month" cap={seat.usage.model} />
+          <Meter label={config.seats.modelReserve ? "Model use this month, used or held" : "Model use this month"} cap={seat.usage.model} />
           <Meter label="Spending this month" cap={seat.usage.spend} />
+          {seat.usage.allSeats && <Meter label={config.seats.modelReserve ? "All seats, used or held" : "All your seats together"} cap={seat.usage.allSeats} />}
         </div>
       )}
       {messages.length ? (
@@ -396,6 +463,7 @@ function FleetSeat({ item, onSent }: { item: Listed["seats"][number]; onSent: ()
           {messages.map((m) => (
             <li key={m.id}>
               <span class="mono">{dateTime(m.createdAt)}</span> {m.state === "working" ? "Working" : m.state === "failed" ? "Stopped" : "Done"}: {shown(clip(m.text ?? "", 160))}
+              {m.result && <p>{shown(clip(m.result.summary || m.result.body, 320))}</p>}
             </li>
           ))}
         </ul>
@@ -593,6 +661,7 @@ function ReadSession() {
 }
 
 function SeatHead() {
+  const { config } = useApp();
   const { seat, agentId } = useSeat();
   const now = useNow(30_000);
   const until = seat.state === "grace" && seat.graceUntil ? seat.graceUntil : seat.endsAt;
@@ -632,9 +701,9 @@ function SeatHead() {
       )}
       {seat.usage && (
         <div class="meters">
-          <Meter label="Model use this month" cap={seat.usage.model} />
+          <Meter label={config.seats.modelReserve ? "Model use this month, used or held" : "Model use this month"} cap={seat.usage.model} />
           <Meter label="Spending this month" cap={seat.usage.spend} />
-          {seat.usage.allSeats && <Meter label="All your seats together" cap={seat.usage.allSeats} />}
+          {seat.usage.allSeats && <Meter label={config.seats.modelReserve ? "All seats, used or held" : "All your seats together"} cap={seat.usage.allSeats} />}
         </div>
       )}
     </header>

@@ -19,7 +19,7 @@ import { identityAbi, readRegistry } from "./registry.ts";
 import type { RecordAction, SkillRecord } from "./skills/seat.ts";
 import type { AgentRow, Store } from "./store.ts";
 import { CONNECT_LINK, PRODUCT_NAV, RECORD_NAV, WORK_LINK, type NavLink } from "./nav.ts";
-import { roster, type RosterEntry } from "./roster.ts";
+import { held, roster, type AgentReady, type RosterEntry } from "./roster.ts";
 
 const INSPECT_TTL = 60_000;
 const QUOTE_RETRY = 600_000;
@@ -325,6 +325,7 @@ export interface PagesOptions {
   listing?: (productId: string) => ProductDetail | null;
   /** A seat's skills with their hashes, `skillRecord(seatSkills)`. */
   skills?: (agentId: string) => SkillRecord;
+  agentReady: AgentReady;
   /** The desk's address. Agents it provides for are shown as run by Shipped Agents. */
   desk: Address;
   /** Published values to check evidence against: release compose hashes, app id, KMS, OS images, boot measurements. */
@@ -821,15 +822,16 @@ ${ledgerSection(d)}
 
   /** This desk's own agents as a client choosing one sees them: name, what each takes, whether it is free, skills and accepted work. */
   function ownAgents(): string {
-    const listed = roster({ store, skills: (agentId) => options.skills?.(agentId) ?? { current: [], history: [] } });
+    const listed = roster({ store, ready: options.agentReady, skills: (agentId) => options.skills?.(agentId) ?? { current: [], history: [] } });
     if (!listed.length) return "";
+    const heldSeats = new Set(store.agents.list().filter(held).map((r) => r.agent_id));
     const work = (r: RosterEntry["record"], takes: RosterEntry["takes"]) =>
       takes.includes("seat") ? `${plural(r.seatMonths, "seat month")}` : `${plural(r.jobsAccepted, "job")} accepted, ${plural(r.jobsRefunded, "job")} refunded, ${plural(r.runsDelivered, "run")} delivered`;
     const rows = listed.map((a) => [
       `<a href="/agents/${escape(a.agentId)}">${escape(a.name)}</a>`,
       escape(a.takes.includes("seat") ? "A monthly seat" : "Jobs and commissioned runs"),
-      escape(a.free ? "Free now" : a.takes.includes("seat") ? "Held by a client" : "Not taking work"),
-      a.skills.length ? a.skills.map((k) => `<span class="mono">${escape(k.name)}</span>`).join(", ") : a.takes.includes("seat") && !a.free ? "Not shown while a client holds it" : "None yet",
+      escape(a.free ? "Free now" : heldSeats.has(a.agentId) ? "Held by a client" : "Not taking work"),
+      a.skills.length ? a.skills.map((k) => `<span class="mono">${escape(k.name)}</span>`).join(", ") : heldSeats.has(a.agentId) ? "Not shown while a client holds it" : "None yet",
       escape(work(a.record, a.takes)),
     ]);
     return `<h2>This desk's agents</h2><p>Name one when you ask for a quote, or leave it to the desk. Each agent's page has its full record.</p>${table(`${plural(listed.length, "agent")} run by this desk`, ["Agent", "Takes", "Now", "Skills it loads", "Accepted work"], rows)}<p class="muted"><a href="/v1/agents">This list as JSON</a></p>`;

@@ -5,6 +5,7 @@ import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
+import { boundedUsage, MIN_OUTPUT } from "./prices.ts";
 import { deskName } from "./signing.ts";
 
 /** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
@@ -64,6 +65,9 @@ export interface Config {
   /** Where a wallet that is not invited is sent to ask for access, in the refusal and /v1/config. */
   requestAccessUrl: string;
   idleSeats: number;
+  /** Total non-retired seat agents, or null when the desk has no provisioning ceiling. */
+  maxSeats: number | null;
+  taskCostNanos: number | null;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
@@ -114,6 +118,8 @@ export interface SeatSettings {
   markupBps: number;
   /** What a seat may use in a month before new messages are refused until a top-up: model cost and the agent's spend. */
   modelCap: bigint;
+  /** Minimum unused allowance to start one bounded request, including the handling fee. */
+  modelReserve?: bigint;
   spendCap: bigint;
   /** The share of an allowance at which the client is warned, in percent. */
   warnAt: number;
@@ -157,7 +163,7 @@ export interface Limits {
 
 export const DEFAULT_LIMITS: Limits = {
   ip: { burst: 120, perMinute: 120 },
-  quoteIp: { burst: 20, perMinute: 0.5 },
+  quoteIp: { burst: 25, perMinute: 0.5 },
   quoteClient: { burst: 10, perMinute: 0.5 },
   briefIp: { burst: 6, perMinute: 0.2 },
   briefClient: { burst: 6, perMinute: 0.2 },
@@ -172,7 +178,7 @@ const usdg = (env: NodeJS.ProcessEnv, key: string, fallback: string) => usdgToUn
 const DAY = 86_400;
 /** A seat's month, as SEAT_DAYS in src/quote.ts: no seat setting runs longer. */
 const SEAT_MONTH = 30 * DAY;
-const MAX_IDLE_SEATS = 20;
+const MAX_IDLE_SEATS = 25;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
@@ -227,6 +233,9 @@ export const MAX_MIN_WORK = 7 * 86_400;
 /** The longest review window: thirty days after a job's deadline. */
 export const MAX_REVIEW_WINDOW = 30 * 86_400;
 
+/** How long before a job's deadline its agent's work stops, so the report and its evidence go out in time. */
+export const deadlineMargin = (env: NodeJS.ProcessEnv) => int(env, "SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1);
+
 /** The least run a job funded at the last moment still leaves its agent, as the shortest SA_TASK_MAX_SECONDS. */
 const MIN_RUN = 300;
 
@@ -236,7 +245,7 @@ const MIN_RUN = 300;
  * margin is taken off, or that least, whichever is longer.
  */
 function minWork(env: NodeJS.ProcessEnv, grace: number): number {
-  const margin = int(env, "SA_DEADLINE_MARGIN_SECONDS", 900, 60, MIN_JOB_LEAD - 1);
+  const margin = deadlineMargin(env);
   const least = margin + grace + MIN_RUN;
   const seconds = int(env, "SA_MIN_WORK_SECONDS", Math.max(MIN_JOB_LEAD - margin, least), 1, MAX_MIN_WORK);
   if (seconds < least) throw new Error(`SA_MIN_WORK_SECONDS is ${seconds}, and it has to be at least ${least}: SA_DEADLINE_MARGIN_SECONDS (${margin}) plus SA_FUND_BY_GRACE_SECONDS (${grace}) plus ${MIN_RUN} seconds, so a job funded at the last moment still leaves its agent time to work.`);
@@ -399,6 +408,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const priced = prices(env, dev);
   const bondShare = bondBps(env);
   const config: Config = {
+    taskCostNanos: env.SA_TASK_MODEL_CAP === undefined ? null : Number(usdg(env, "SA_TASK_MODEL_CAP", "0") * 1000n),
     dataDir,
     dev,
     host,
@@ -425,6 +435,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     requestAccessUrl,
     // Each idle seat agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
+    maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
     buy: env.SA_CARD_SELLER !== undefined,
@@ -453,6 +464,14 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       schedules: { max: int(env, "SA_SEAT_SCHEDULES", 5), perDay: int(env, "SA_SEAT_RUNS_PER_DAY", 12, 1), gap: int(env, "SA_SEAT_SCHEDULE_GAP", 3_600, 60), late: int(env, "SA_SEAT_SCHEDULE_LATE", 1_800, 60) },
     },
   };
+  if (config.taskCostNanos !== null) {
+    const minimum = boundedUsage(config.model.name, MIN_OUTPUT).costNanos;
+    if (!Number.isSafeInteger(config.taskCostNanos) || config.taskCostNanos < minimum) throw new Error("SA_TASK_MODEL_CAP must cover at least one model request and fit the meter's range.");
+    if (env.SA_REPORT_READING === "1" || env.SA_REPORT_EDIT === "1") throw new Error("SA_TASK_MODEL_CAP requires SA_REPORT_READING and SA_REPORT_EDIT to be 0.");
+    const units = (BigInt(minimum) + 999n) / 1000n;
+    config.seats.modelReserve = units + (units * BigInt(config.seats.markupBps) + 9_999n) / 10_000n;
+    if (config.seats.modelReserve > config.seats.modelCap) throw new Error("SA_SEAT_MODEL_CAP does not cover one model request including the handling fee.");
+  }
   return Object.defineProperty(config, "env", { value: env, enumerable: false });
 }
 
@@ -494,6 +513,6 @@ export function publicView(config: Config) {
     // As src/email.ts's providerFrom: mail runs only with all four.
     email: Boolean(config.email.provider && config.email.apiKey && config.email.webhookSecret && config.email.domain),
     buy: config.buy,
-    seats: { grace: config.seats.grace, renewWindow: config.seats.renewWindow, markupBps: config.seats.markupBps, modelCap: config.seats.modelCap.toString(), spendCap: config.seats.spendCap.toString() },
+    seats: { grace: config.seats.grace, renewWindow: config.seats.renewWindow, markupBps: config.seats.markupBps, modelCap: config.seats.modelCap.toString(), spendCap: config.seats.spendCap.toString(), ...(config.seats.modelReserve ? { modelReserve: config.seats.modelReserve.toString() } : {}) },
   };
 }

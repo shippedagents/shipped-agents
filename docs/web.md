@@ -13,7 +13,7 @@ wallet.
 | `/hire` (`#product=job`, `run` or `seat`, `&skills=<id>,<id>`; `?renew=<agentId>`) | The build sheet: six steps (Engagement, Brief, Skills, Terms, Wallet, Review and sign), one open at a time, each closed one a line of summary, with the order line held at the foot of the page. The last step asks for the quote and runs the hire from it, as the quote page does |
 | `/hire/job`, `/hire/run`, `/hire/seat` (`?renew=<agentId>`) | The earlier forms' addresses: each opens the build sheet on its product, or on the seat's renewal, and the address bar then shows the build sheet's own |
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
-| `/tasks/<id>` | The picture of the hire's order, still, lit at its centre while the money is in; state, what happens next and who acts, the deadline, the reviewer's ruling; finishing a job's funding that stopped, in the browser that hired; a job's payment in while the agent posts its bond (`fundedAt`), asking nothing more of the client and read from the task's own agreement in a browser that did not hire; a job the agent gave up (`outcome` `conceded`) or closed unfunded, with the desk's reason; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
+| `/tasks/<id>` | The picture of the hire's order, still, lit at its centre while the money is in; state, what happens next and who acts, the deadline, the reviewer's ruling; **Ask for a revision**, a signed note to the agent on step one from the client or the reviewer before the deadline, and the notes so far on a read signature; finishing a job's funding that stopped, in the browser that hired; a job's payment in while the agent posts its bond (`fundedAt`), asking nothing more of the client and read from the task's own agreement in a browser that did not hire; a job the agent gave up (`outcome` `conceded`) or closed unfunded, with the desk's reason; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
 | `/tasks/<id>/report` | The report, rendered safely, with the verification panel; for a run's findings report, how the desk checked it and what it left out, as text, under the panel |
 | `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
@@ -229,8 +229,8 @@ the renderer version that wrote them. The page fetches it the first time it read
 to the client as `runCheck`. It carries the check and the renderer's own files and imports nothing, and the build
 stops on any other import. A report without a run part, and every other page, never fetches it.
 
-The first load is the script and the stylesheet: about 1,080,800 and 41,700 bytes, 262,900 and 7,900 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,123,328 bytes, 271,360 with brotli, the next KiB above what it
+The first load is the script and the stylesheet: about 1,107,400 and 41,800 bytes, 269,800 and 7,900 with brotli.
+`test/webapp.test.ts` holds them to a budget of 1,149,952 bytes, 278,528 with brotli, the next KiB above what it
 measures, and fails the build past it; the figure, the workroom's parts, the skill checker and the run check load
 later, so they may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages

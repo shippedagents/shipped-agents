@@ -9,6 +9,7 @@ import { notebook, notebookRoot } from "../src/notes.ts";
 import type { TurnUsage } from "../src/prices.ts";
 import { deliveryHash, openRuns, openUsage } from "../src/runs.ts";
 import { sealer } from "../src/seal.ts";
+import { openStore, type NewTask } from "../src/store.ts";
 
 const made: string[] = [];
 const dir = () => {
@@ -45,6 +46,21 @@ test("a turn charged at an estimate counts in a task's and an agent's totals, an
   assert.equal(usage.usageFor("t1").costNanos, 9_400, "the operator's accounts read the estimate");
   assert.equal(usage.usageForAgent("7", 0).costNanos, 9_400);
   assert.deepEqual([usage.usageBetween("7", 0, 200).turns, usage.usageBetween("7", 0, 200).costNanos], [1, 400], "a seat's bill reads the measured turn alone");
+  assert.equal(usage.consumedBetween("7", 0, 200), 9_400, "failed-use estimates still consume the allowance");
+});
+
+test("an unfinished request survives reopening the meter and is never added to an invoice", () => {
+  const db = new DatabaseSync(":memory:");
+  const usage = openUsage(db);
+  const settle = usage.reserve("task", "7", 5_163_840_000, 100);
+  assert.equal(openUsage(db).consumedFor("task"), 5_163_840_000);
+  assert.equal(usage.consumedBetween("7", 100, 101), 5_163_840_000);
+  assert.equal(usage.usageBetween("7", 0, 200).costNanos, 0);
+  settle(1, { ...turn(120_000_000), webSearches: 2 });
+  assert.throws(() => settle(1, turn(1)), /already metered/);
+  assert.equal(usage.consumedFor("task"), 140_000_000, "the reservation is replaced by actual token and search costs");
+  assert.equal(usage.usageBetween("7", 0, 200).costNanos, 120_000_000, "the existing token-only invoice remains measured");
+  db.close();
 });
 
 test("forget removes a task's sealed checkpoint, delivery and evidence, and nothing of other tasks", () => {
@@ -67,6 +83,35 @@ test("forget removes a task's sealed checkpoint, delivery and evidence, and noth
   assert.equal(runs.readings("a"), 0);
   assert.equal(runs.delivery("b")?.delivery.summary, "Done.");
   assert.equal(runs.remembered([]), 0);
+});
+
+test("the delivered tasks with work left are a job until it settles and any other task until its hooks ran, found without reading a hooked run", () => {
+  const store = openStore(dir());
+  const runs = openRuns(store.db, SEALER, { publicUrl: "https://desk.example" });
+  const conversation = { version: 1 as const, messages: [{ role: "user" as const, content: "x".repeat(300_000) }], started: [], results: {}, turns: 9, input: 1, output: 1, notices: [], finalTurns: 0, startedAt: 1 };
+  const add = (id: string, over: Partial<NewTask>, run: "hooked" | "unhooked" | null) => {
+    store.tasks.add({ id, product: "seat", quote_id: `q-${id}`, engagement_id: null, agent_id: "7", client: "0x00000000000000000000000000000000000000c1", job_id: null, payment_key: null, signature: null, parent: "month", brief: null, state: "working", ...over });
+    if (run) runs.save(id, conversation);
+    if (run === "hooked") runs.markHooked(id);
+  };
+  add("job", { product: "job", job_id: "12", parent: null }, "hooked");
+  add("fresh", {}, "unhooked");
+  add("answered", {}, "hooked");
+  add("at-work", {}, "unhooked");
+  add("no-run", {}, null);
+  for (const id of ["job", "fresh", "answered", "no-run"]) store.tasks.update(id, { state: "delivered", deliverable: "{}" });
+  for (let i = 0; i < 50; i++) {
+    add(`old-${i}`, {}, "hooked");
+    store.tasks.update(`old-${i}`, { state: "delivered", deliverable: "{}" });
+  }
+  const read: string[] = [];
+  const prepare = store.db.prepare.bind(store.db);
+  store.db.prepare = (sql: string) => (read.push(sql), prepare(sql));
+  assert.deepEqual(runs.deliveredOpen().map((t) => t.id).sort(), ["fresh", "job"], "a job until it settles, a message until its hooks ran");
+  store.db.prepare = prepare;
+  const plan = read.flatMap((sql) => (store.db.prepare(`explain query plan ${sql}`).all() as { detail: string }[]).map((r) => r.detail));
+  assert.ok(plan.some((d) => /runs USING COVERING INDEX runs_unhooked/.test(d)), `the runs are read through the index alone: ${plan.join("; ")}`);
+  assert.ok(!plan.some((d) => /^(SCAN|SEARCH) runs\b(?! USING COVERING INDEX runs_unhooked)/.test(d)), `no run's row, and so no saved conversation, is read: ${plan.join("; ")}`);
 });
 
 test("a note the disk cuts short leaves the old note in place", (t) => {

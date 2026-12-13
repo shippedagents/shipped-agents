@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync } from "node:fs";
-import { join } from "node:path";
+import { readdirSync, writeFileSync } from "node:fs";
+import { basename, join } from "node:path";
 import { getAddress, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader } from "@x402/core/http";
@@ -225,6 +225,12 @@ const html = (text: string) => [...text].map((ch) => (/[A-Za-z0-9]/.test(ch) ? c
 const ENCODINGS = [(t: string) => t, encodeURIComponent, (t: string) => encodeURIComponent(t).replace(/%20/g, "+"), html, (t: string) => Buffer.from(t).toString("base64")];
 /** The same, as sent, URL-encoded, form-encoded, as HTML entities and in base64: none of them may come back. */
 const LEAKS = ECHOED.flatMap((text) => ENCODINGS.map((encode) => encode(text)));
+/**
+ * How a detail is looked for on disk. One made only of hex digits, such as the ZIP, counts where no hex digit sits next
+ * to it: a work log holds thousands of random hex characters in its hashes, and "91723" turns up inside one in about one
+ * run in a hundred.
+ */
+const onDiskAs = (detail: string) => (/^[0-9a-f]+$/i.test(detail) ? new RegExp(`(?<![0-9a-f])${detail}(?![0-9a-f])`, "i") : detail);
 const leaksIn = (text: string) => [...new Set(LEAKS.filter((leak) => text.toLowerCase().includes(leak.toLowerCase())))];
 /** Each detail as a merchant prints it, in the card's block beside its number, in each encoding. */
 const echo = ECHOED.flatMap((text) => ENCODINGS.map((encode) => encode(`Card 4111 1111 1111 1111: ${text}`))).join(" | ");
@@ -268,7 +274,16 @@ test("a card used in one call and echoed in a later one, by any host, in an answ
     assert.deepEqual(leaksIn(shown), [], what);
     assert.match(shown, new RegExp(`\\[card:${cardId}:`), `${what} carries the card's marker`);
   }
-  for (const leak of ECHOED) assert.deepEqual(onDisk(world.dir, leak).filter((f) => !f.includes(`${join("cards", "")}`)), [], `${leak} on disk outside the sealed cards`);
+  for (const leak of ECHOED) assert.deepEqual(onDisk(world.dir, onDiskAs(leak)).filter((f) => !f.includes(`${join("cards", "")}`)), [], `${leak} on disk outside the sealed cards`);
+});
+
+test("a detail made of hex digits counts on disk only where no hex digit sits next to it", () => {
+  const dir = tempDir("sa-buy-");
+  writeFileSync(join(dir, "hash.jsonl"), `{"hash":"0x5c0e${"ab".repeat(10)}91723f${"cd".repeat(20)}"}\n`);
+  writeFileSync(join(dir, "address.jsonl"), `{"billing":"440 N Barranca Avenue, Covina, CA 91723"}\n`);
+  writeFileSync(join(dir, "receipt.jsonl"), `{"zip":91723}\n`);
+  assert.deepEqual(onDisk(dir, onDiskAs("91723")).map((f) => basename(f)).sort(), ["address.jsonl", "receipt.jsonl"], "an address line and a field are leaks; a hash that happens to hold the digits is not");
+  assert.deepEqual(onDisk(dir, onDiskAs("Covina")).map((f) => basename(f)), ["address.jsonl"], "a detail with other characters is looked for as it is");
 });
 
 test("a card that stays pending is left pending and paid, and card_status picks it up once it is ready", async () => {

@@ -218,14 +218,14 @@ export function context(overrides: Partial<ToolContext> = {}, options: WorldOpti
 
 export const output = (result: { output: unknown }) => result.output as Record<string, unknown>;
 
-/** The files under `dir` that hold `value` in plain text. */
-export function onDisk(dir: string, value: string): string[] {
+/** The files under `dir` that hold `value` in plain text, or whose text `value` matches. */
+export function onDisk(dir: string, value: string | RegExp): string[] {
   const hits: string[] = [];
   const walk = (at: string) => {
     for (const entry of readdirSync(at, { withFileTypes: true })) {
       const path = join(at, entry.name);
       if (entry.isDirectory()) walk(path);
-      else if (readFileSync(path).includes(value)) hits.push(path);
+      else if (typeof value === "string" ? readFileSync(path).includes(value) : value.test(readFileSync(path, "utf8"))) hits.push(path);
     }
   };
   walk(dir);

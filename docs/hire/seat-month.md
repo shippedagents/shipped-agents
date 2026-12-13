@@ -34,8 +34,17 @@ raised by the top-ups paid during that month:
   notices keep one copy.
 - **At the allowance**, new messages are refused with 409 `usage_cap`, scheduled runs are skipped with the outcome
   `cap`, and mail does not wake the seat. A top-up raises the allowance at once; otherwise the next month resets it.
-- **During a run**, the model allowance is checked when the work starts, so a run under way finishes. Spending is held
-  to what is left of the month's spending allowance from the moment a run starts.
+- **During a run**, spending is held to what is left of the month's spending allowance. A desk that publishes
+  `seats.modelReserve` also checks the model allowance before each request.
+
+`seats.modelReserve` is the least unused allowance, in USDG units, the desk needs for one model request. The desk
+holds room for the request's maximum cost before sending it, then replaces the hold with the measured cost in the
+month the request started. If you send another message or a schedule falls due while a request is running, the desk
+can queue it and check the available allowance again before starting it. A request can still be refused with some
+allowance left. If the service never returns a usable count, the hold stays against that month's allowance even after
+a restart. You pay only for measured use.
+With these limits the agent can use the desk's own tools, including `http_request`. The model service's web search,
+fetch and remote MCP connectors are off.
 
 Usage is billed in arrears: each renewal quote bills the usage since the last bill, less any top-up credit, and the
 usage statement below itemises it. Nothing is taken from your wallet without your signature on a quote or a top-up.
@@ -51,6 +60,9 @@ set lower ones when you take or renew a seat, and one across all your seats:
 | `spend` | What this seat's agent spends in a month. At most the desk's `seats.spendCap`. | The desk's cap. |
 | `allSeats` | Model use and spending of every seat your wallet holds on the desk, each counted over its current month. It is your wallet's: it replaces the one you set before, whichever seat carried it, and holds until you set another. | The one you set last, if any. |
 
+If the desk publishes `seats.modelReserve`, both `model` and any `allSeats` cap you sign for a hire or renewal must
+leave at least that much in the budget. Lowering a cap during a month can stop subsequent model requests.
+
 The caps that apply go into the terms you sign, in their private part: your signature covers them. On a seat you keep
 to its parties, the public terms do not show what you budget; on a seat with `visibility` `public`, anyone with the
 terms' hash reads the private part, caps included. The quote, the CLI's confirmation and the web app's review step
@@ -62,10 +74,10 @@ starts, and is stopped with the cap's own words if the cap is reached by then, a
 lowers its own caps, the lower of the two applies. A top-up raises a seat's allowances and the cap across your seats by
 what it pays for.
 
-Under a cap across your seats, each run holds part of the room left across them while it runs, so seats running at
-once never spend the same room: all of it when your wallet has no other active seat, half of it otherwise. The run's
-purchases and its model use come out of what it holds, and the run is asked to deliver once that is used; what it did
-not use goes back when it ends. A message whose seat finds the room held by your other seats' runs waits for them.
+Under a cap across your seats, each run holds part of the allowance left across them. A desk that publishes
+`seats.modelReserve` grants up to the seat's own remaining allowances. Other desks grant half the room left when
+your wallet has several active seats, all of it otherwise. Purchases and model use count against that grant. Unused
+room goes back when the run ends. A queued message waits if your other seats hold the room it needs.
 
 A renewal keeps the seat's own caps unless its request names new ones, and only when it is asked for with the read
 proof of the wallet that holds the seat: the caps say what you budget, and a quote's answer goes to whoever asked. The

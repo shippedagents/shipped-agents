@@ -201,6 +201,22 @@ test("every state sentence a job's client meets, on the task page and the report
   await context.close();
 });
 
+test("a paid job shows the released report without a reload", { skip: browser ? false : MISSING, timeout: 90_000 }, async () => {
+  const client = await world.wallet({ usdgUnits: 50_000_000n });
+  const taskId = await jobOf(client, await world.wallet(), true);
+  const { page, context } = await world.open({ wallet: client });
+  try {
+    setTask(taskId, { state: "paid", outcome: "accepted", released_at: null });
+    await page.goto(`${DESK}/tasks/${taskId}`);
+    await page.getByRole("link", { name: "Read step one" }).waitFor();
+    setTask(taskId, { released_at: now() });
+    await page.getByRole("link", { name: "Read the report" }).waitFor({ timeout: 20_000 });
+    await page.getByText(/The task is settled/).waitFor();
+  } finally {
+    await context.close();
+  }
+});
+
 test("the reviewer of a job delivered in two steps is told to read step one and rule, at 1440 and 390 px", { skip: browser ? false : MISSING, timeout: 120_000 }, async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTestClient, createWalletClient, http, type Abi, type Address } from "viem";
+import { createTestClient, createWalletClient, http, type Abi, type Address, type Hash } from "viem";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { agentPool, registrationUri, type AgentPool } from "../src/agents.ts";
@@ -66,10 +66,23 @@ test("evidence stored without its hash on chain is recorded again, and one agent
     assert.equal((await reader.runtimeOf(agentId))?.evidenceHash, evidenceHashOf(row.evidence!));
   }
 
-  // What a failed setRuntime leaves: a new document served, the old hash on chain.
+  assert.equal(pool.ready(second!), true);
+  const original = pool.deskWrites.setRuntime;
+  pool.deskWrites.setRuntime = async () => { throw new Error("Runtime submission failed."); };
+  try {
+    store.db.prepare("update agents set evidence = null where agent_id = ?").run(second!.agent_id);
+    await assert.rejects(pool.attest(BigInt(second!.agent_id), second!.wallet as Address), /submission failed/);
+    assert.equal(store.agents.get(second!.agent_id)!.evidence, null);
+    assert.equal(pool.pick("seat"), null, "an agent cannot be hired before its first confirmed runtime");
+  } finally {
+    pool.deskWrites.setRuntime = original;
+  }
+
+  // Older desks could serve a document whose hash never reached the registry.
   const doc = JSON.parse(second!.evidence!) as EvidenceDocument;
   const unrecorded = serialize({ ...doc, createdAt: doc.createdAt - 60 });
   store.agents.setEvidence(second!.agent_id, unrecorded);
+  assert.equal(pool.pick("seat"), null, "an altered document must be recorded before a seat is offered");
   // The first agent's renewal fails every pass: the wallet on record is not the one the registry binds.
   store.agents.setEvidence(first!.agent_id, JSON.stringify({ ...JSON.parse(first!.evidence!), createdAt: 1 }));
   store.db.prepare("update agents set wallet = ? where agent_id = ?").run("0x000000000000000000000000000000000000dEaD", first!.agent_id);
@@ -77,9 +90,22 @@ test("evidence stored without its hash on chain is recorded again, and one agent
   lines.length = 0;
   await pool.keep();
   assert.deepEqual(lines.filter((l) => l.level === "error").map((l) => [l.msg, l.agent]), [["pool: agent not attested", first!.agent_id]]);
+  assert.equal(pool.pick("pool"), null, "old evidence cannot keep an agent available after renewal failed");
+  assert.equal(pool.pick("seat")?.row.agent_id, second!.agent_id, "a confirmed renewal restores availability");
   const renewed = store.agents.get(second!.agent_id)!.evidence!;
   assert.notEqual(renewed, unrecorded, "the agent was attested again");
   assert.equal((await reader.runtimeOf(BigInt(second!.agent_id)))?.evidenceHash, evidenceHashOf(renewed), "the registry holds the hash of what is served");
+
+  // Every runtime recorded is kept with its transaction, newest first, so a report from an earlier one can be checked.
+  const kept = store.agents.runtimes(second!.agent_id);
+  assert.equal(kept[0]?.evidence, renewed, "the runtime recorded last comes first");
+  assert.ok(kept.some((r) => r.evidence === second!.evidence), "and the first one is kept");
+  for (const r of kept) {
+    const receipt = await w.reads.getTransactionReceipt({ hash: r.tx as Hash });
+    assert.equal(receipt.blockNumber, BigInt(r.block));
+    assert.equal(r.evidence_hash, evidenceHashOf(r.evidence));
+  }
+  assert.ok(!kept.some((r) => r.evidence === unrecorded), "evidence never recorded on chain is not kept as recorded");
 });
 
 test("a registration whose receipt was not seen is found on the next pass, never registered twice", async () => {

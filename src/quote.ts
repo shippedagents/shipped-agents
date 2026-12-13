@@ -5,6 +5,7 @@ import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToU
 import { checksSchema, inputsSchema, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
 import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
 import { caip10, USDG } from "./chain.ts";
+import { DELIVERY_V2 } from "./delivery.ts";
 import { priceFloor, usdgText } from "./client/checks.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import { format } from "./policy.ts";
@@ -172,6 +173,11 @@ export interface Terms {
    * the price to the client and the bond to the agent. Terms issued before these held carry none of them.
    */
   review: { reviewer: Address | "council"; reviewerFee: string; window: number; workerBond: string; bondAfterFunding?: boolean; silenceSplitBps?: number; fundBy?: number } | null;
+  /**
+   * A job's step one: v2 shows the reviewer the capped outline and first ten cut stuck points, with addresses removed.
+   * Absent from jobs quoted before it, whose step one stays v1.
+   */
+  stepOne?: typeof DELIVERY_V2;
   /** `parties`: only the client and the reviewer read the report; the job's evidence is an envelope of its hashes. */
   visibility: Visibility;
   /** Payments to these addresses, or to products these addresses publish, are marked commissioned on the record. */
@@ -212,7 +218,7 @@ export interface SeatCaps {
  * desk's. A cap above the desk's is refused when asked for, and lowered to the desk's when carried over. The cap
  * across seats is the wallet's: a quote carries one only when asked, and the one the wallet set last holds otherwise.
  */
-export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; spendCap: bigint }, carried: SeatCaps | null = null): SeatCaps {
+export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; spendCap: bigint; modelReserve?: bigint }, carried: SeatCaps | null = null): SeatCaps {
   const ceiling = { model: desk.modelCap, spend: desk.spendCap };
   const of = (kind: "model" | "spend" | "allSeats") => (asked?.[kind] === undefined ? null : usdgToUnits(asked[kind]!, `caps.${kind}`));
   const cap = (kind: "model" | "spend") => {
@@ -225,7 +231,10 @@ export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; 
   };
   const all = of("allSeats");
   if (all === 0n) throw new QuoteError("bad_caps", "A cap across your seats is more than 0 USDG.");
-  return { model: cap("model"), spend: cap("spend"), allSeats: all !== null ? all.toString() : null };
+  const model = cap("model");
+  const minimum = desk.modelReserve;
+  if (minimum && (BigInt(model) < minimum || (all !== null && all < minimum))) throw new QuoteError("bad_caps", `A model request needs at least ${usdg(minimum)} left under both the model cap and any cap across seats. Choose caps that cover one request.`);
+  return { model, spend: cap("spend"), allSeats: all !== null ? all.toString() : null };
 }
 
 /** A file the client brings to a workroom: its name in /in, its size in bytes and its sha256. */
@@ -464,6 +473,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(request.product !== "run" ? { catalog: pinsFor(request.skills, ctx.pins ?? []) } : {}),
     deadline,
     seatDays: request.product === "seat" ? SEAT_DAYS : null,
+    ...(request.product === "job" ? { stepOne: DELIVERY_V2 } : {}),
     review: request.product === "job" ? { reviewer: request.reviewer, reviewerFee: (request.reviewer === "council" ? COUNCIL_MIN_FEE : 0n).toString(), window: config.reviewWindow, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: silenceSplit(price, bond), fundBy: request.deadline - config.minWorkSeconds - checksTime } : null,
     visibility: visibilityOf(request),
     ownPayees: request.ownPayees,

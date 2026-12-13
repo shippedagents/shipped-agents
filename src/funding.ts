@@ -1,6 +1,7 @@
 import { erc20Abi, formatUnits, getAddress, keccak256, stringToBytes, type Address, type Hex } from "viem";
 import type { AgentPool } from "./agents.ts";
 import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas } from "./agents.ts";
+import { BUNDLE_MAX } from "./bundles.ts";
 import { on, USDG, type Chains } from "./chain.ts";
 import { assetOf, chainName, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
@@ -17,6 +18,12 @@ export const DESK_MIN_GAS = 100_000_000_000_000n;
  * DESK_MIN_GAS at 0.02 gwei.
  */
 export const DESK_GAS = 5_000_000n;
+// Rounded up from local receipts with the margin used for gas estimates. Agent registration includes the URI
+// and provider. The desk submits each runtime separately, then opens each engagement and settles one payment.
+export const REGISTRATION_GAS = 400_000n;
+const EVIDENCE_GAS = 200_000n;
+const ENGAGEMENT_GAS = 375_000n;
+const SETTLEMENT_GAS = 200_000n;
 
 export interface Need {
   address: Address;
@@ -87,9 +94,18 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
       if (floor > 0n) await short(tokenOf(net.reads, rule.asset, address), floor, { address, token: spec.symbol, chain: net.spec?.name ?? `chain ${rule.chainId}`, why: `${who}: one payment at the ${formatUnits(rule.perPayment, rule.decimals)} ${spec.symbol} cap on ${net.spec?.name ?? `chain ${rule.chainId}`}`, chainId: rule.chainId, asset: rule.asset, decimals: rule.decimals });
     }
   };
-  const deskGas = DESK_GAS * (await gasFee(chains.reads).catch(() => 0n));
+  const fee = await gasFee(chains.reads).catch(() => 0n);
+  const waiting = pool.waiting();
+  const agents = pool.all().filter((a) => a.row.status !== "retired");
+  const registering = waiting.length + agents.filter((a) => a.row.evidence === null).length;
+  const seats = waiting.filter((a) => a.kind === "seat").length + agents.filter((a) => a.row.kind === "seat" && a.row.status !== "active").length;
+  const bundle = Math.min(BUNDLE_MAX, Math.floor(config.limits.quoteIp.burst), seats);
+  const evidence = BigInt(Math.min(BUNDLE_MAX + 1, registering)) * EVIDENCE_GAS;
+  const opening = bundle ? BigInt(bundle) * ENGAGEMENT_GAS + SETTLEMENT_GAS : 0n;
+  const deskGas = (evidence + opening > DESK_GAS ? evidence + opening : DESK_GAS) * fee;
   await homeGas(desk, deskGas > DESK_MIN_GAS ? deskGas : DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
-  for (const { wallet, kind } of pool.waiting()) await homeGas(wallet, MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
+  const registration = REGISTRATION_GAS * fee;
+  for (const { wallet, kind } of waiting) await homeGas(wallet, registration > MIN_GAS ? registration : MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
   const bond = bondRule(config).most;
   // The bond rule bounds a day of bonds by SA_BOND_DAY, or else by the USDG day cap or one largest bond, whichever is
   // more, so the floor holds bonds on as many of the largest jobs as the agent may bond in a day. A bond is not a
@@ -100,12 +116,12 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
   const bonds = bond > 0n && day / bond > 1n ? day / bond : 1n;
   const withWork = bond + (cap?.perJob ?? 0n);
   const bondFloor = bond * bonds >= withWork ? bond * bonds : withWork;
-  for (const agent of pool.all()) {
-    if (agent.row.status === "retired") continue;
+  for (const agent of agents) {
     // A pool agent takes a job only with the gas for everything that job and its other funded jobs can need of it
     // (src/desk.ts), so its floor covers as many jobs as its bonds do, each with the longest brief, at what gas costs now.
-    const jobs = agent.row.kind === "pool" ? bonds * (openGas(MAX_OPEN_BYTES) + JOB_GAS) * (await gasFee(chains.reads).catch(() => 0n)) : 0n;
-    await gas(agent.account.address, jobs > MIN_GAS ? jobs : MIN_GAS, jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`);
+    const jobs = agent.row.kind === "pool" ? bonds * (openGas(MAX_OPEN_BYTES) + JOB_GAS) * fee : 0n;
+    const room = agent.row.evidence === null && registration > jobs ? registration : jobs;
+    await gas(agent.account.address, room > MIN_GAS ? room : MIN_GAS, jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`);
     if (agent.row.kind === "seat" && store && usage) {
       const h = store.seats.live(agent.row.agent_id);
       const period = h?.state === "active" ? store.seats.periods(h.id).find((p) => p.start_at <= Date.now() / 1000 && Date.now() / 1000 < p.end_at && p.ended_at === null) : undefined;

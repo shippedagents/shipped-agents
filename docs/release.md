@@ -330,7 +330,9 @@ npm run -s cli -- verify agent <agentId> --pins pins.json     # Measurement show
 ### Retire the old hash
 
 Once every agent verifies, the Safe may call `removeComposeHash(0x<old hash>)`. That blocks a rollback to the old code
-and stops it from ever receiving keys again. Keep it allowed for as long as a rollback should stay possible.
+and stops it from ever receiving keys again. Keep it allowed for as long as a rollback should stay possible. Reports the
+old code delivered while it was approved still verify: their `release` check reads the approval at the block of each
+report's delivery and says it was removed since. A report it delivered after the removal fails that check.
 
 ## Rollback
 

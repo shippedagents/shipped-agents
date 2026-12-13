@@ -12,7 +12,7 @@ import { exchangesOf } from "../src/exchanges.ts";
 import { agentWords, checkRun, fallbackSummary, heldInPart, renderRun, RUN_REPORT_FORMAT, RUN_REPORT_V1, type RunPart } from "../src/runreport.ts";
 import { exchangesOf as exchangesOfV1 } from "../src/runreport/v1/exchanges.ts";
 import { transcript } from "../src/transcript.ts";
-import { parse } from "../web/markdown.ts";
+import { parse } from "../src/markdown.ts";
 import { envelope, formsPart, formsPayments, formsRecord, js, NAMED, offer, OTHER, PAYEE, part, payments, record, request, stoppedPart, stopsPart, stopsPayments, stopsRecord, TOKEN, TX, USDC } from "./runreport.fixture.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "sa-runreport-"));

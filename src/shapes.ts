@@ -72,6 +72,37 @@ export const fundSchema = z.strictObject({
   how: text,
 });
 
+/** What a task shows of its revisions: enough to offer a note, and where the notes are read. */
+export const revisionsSummarySchema = z
+  .strictObject({
+    url: text.describe("The notes and what came of each, read like the report: on a read proof unless the job is public. POST a note here."),
+    asked: z.number().int().describe("Notes sent so far, by the client and the reviewer together."),
+    left: z.number().int().describe("Notes the job still takes, of three."),
+    until: z.number().int().describe("The last moment the desk takes a note, in unix seconds: the job's deadline less the time the agent needs to work on it."),
+    working: z.boolean().describe("The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."),
+  })
+  .describe("For a job delivered in two steps without a workroom: its revision notes. Null for any other task, and for a job delivered before the desk took notes.");
+
+/** One revision note and what came of it. */
+export const revisionSchema = z.strictObject({
+  n: z.number().int().describe("Its place on the job, from 1. Delivery n + 1 is the one it brings."),
+  by: z.enum(["client", "reviewer"]),
+  wallet: text.describe("The wallet that signed the note."),
+  note: text,
+  askedAt: z.number().int(),
+  state: z.enum(["asked", "working", "delivered", "lapsed"]).describe("asked: waiting for the agent. working: the agent is on it, or its new delivery is being posted. delivered: the new delivery is on the job and in force. lapsed: it ended without one, and why says why."),
+  deliveredAt: nullable(z.number().int()).describe("When the agent delivered again, once the new delivery is in force."),
+  evidenceTx: nullable(text).describe("The transaction that posted the new step one's hash on the job."),
+  why: nullable(text).describe("Why the note ended without a new delivery. The delivery before it stands."),
+});
+
+export const revisionsSchema = z.strictObject({
+  max: z.number().int(),
+  asked: z.number().int(),
+  until: z.number().int(),
+  revisions: z.array(revisionSchema),
+});
+
 export const taskViewSchema = z.strictObject({
   id: text,
   product: z.enum(["job", "run", "seat"]),
@@ -87,11 +118,12 @@ export const taskViewSchema = z.strictObject({
   report: nullable(text).describe("Where the report is, once delivered. A parties report needs the client's or reviewer's signature."),
   envelope: nullable(text).describe("The report's public envelope: its hashes and attestation, without the body."),
   sealed: nullable(text).optional().describe("Why the report is held, for a job delivered in two steps, until the chain shows the work accepted; null once it is released, and for a run, a seat or an earlier job, released at delivery."),
-  delivery: nullable(text).optional().describe("For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read like the report: on a read proof unless the job is public."),
+  delivery: nullable(text).optional().describe("For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released."),
   payment: nullable(paymentSchema),
   fund: nullable(fundSchema),
   fundedAt: nullable(z.number().int()).optional().describe("For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds."),
   outcome: nullable(z.enum(["accepted", "rejected", "silence", "conceded", "unfunded", "invalid", "overturned"])).optional().describe("For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed."),
+  revisions: nullable(revisionsSummarySchema).optional(),
   updatedAt: z.number().int(),
 });
 
@@ -196,6 +228,7 @@ export const wipeSchema = z.strictObject({ deleted: z.boolean(), parts: z.array(
 
 export type QuoteView = z.infer<typeof quoteViewSchema>;
 export type TaskView = z.infer<typeof taskViewSchema>;
+export type RevisionsView = z.infer<typeof revisionsSchema>;
 export type AcceptedView = z.infer<typeof acceptedSchema>;
 
 const capSchema = z.strictObject({ chainId: z.number().int(), asset: text, symbol: text, decimals: z.number().int(), perPayment: units, perJob: units, perDay: units });
@@ -224,7 +257,7 @@ export const configSchema = z.strictObject({
   buy: z.boolean().describe("Whether this desk's agents can buy prepaid cards while they work: a card seller is set."),
   workroom: z.boolean().optional().describe("Whether this desk offers workrooms: a job or run with workroom: true, the client's files and a job's acceptance checks. A desk without them refuses such a quote."),
   workroomArchiveMax: z.number().int().optional().describe("On a desk that offers workrooms, the most one delivery's files may be, in bytes. A job's acceptance checks run after its work and before its deadline: the sum of their timeouts, a minute to open their workroom and a second a MiB of the client's files and of this, which moves the job's fund-by time that much earlier."),
-  seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units }),
+  seats: z.strictObject({ grace: z.number().int(), renewWindow: z.number().int(), markupBps: z.number().int(), modelCap: units, spendCap: units, modelReserve: units.optional().describe("The least allowance left under a seat's model cap and any cap across seats to start one model request, including the handling fee. Only metered use is billed.") }),
   till: text.describe("The wallet x402 payments are made to. A run's payment moves to the desk when the report is delivered. A seat's fee for the month moves to the desk in steps as the month passes. If the run fails or the seat does not open, the payment goes back to the wallet that paid; if a seat ends early, the unused part of its fee does."),
 });
 
@@ -285,6 +318,29 @@ export const rosterSchema = z.strictObject({
     }),
   ),
 });
+
+/** The report the desk features, as /v1/featured serves it while the report stands as an example. */
+export const featuredSchema = z.strictObject({
+  taskId: text,
+  product: z.enum(["job", "run"]),
+  agentId: text,
+  jobId: nullable(text).describe("The job on Shipped's job registry. Null for a run."),
+  title: text.describe("The title the client gave the work."),
+  brief: text.describe("The brief, as the agent received it."),
+  docsUrl: nullable(text).describe("A run's docs address. Null for a job."),
+  heading: text.describe("The report's heading."),
+  summary: text.describe("The agent's one-line summary of what it delivered."),
+  deliveredAt: at,
+  price: units.describe("What the client paid, in USDG base units."),
+  spent: z
+    .array(z.strictObject({ chainId: z.number().int(), asset: text, symbol: nullable(text), decimals: nullable(z.number().int()), amount: text.describe("In the asset's own smallest unit."), payments: z.number().int() }))
+    .describe("The agent's own settled payments for the work, summed per asset. Empty when it paid for nothing."),
+  report: text.describe("The report's page, which checks it in the browser."),
+  check: text.describe("The command that runs every check on it from a checkout of the repository."),
+  checkedAt: at.describe("When the desk last ran every check on it, as a reader would, and each one passed."),
+  checks: z.array(text).describe("The checks it passed."),
+});
+export type FeaturedView = z.infer<typeof featuredSchema>;
 
 /** A bundle as quoted: its total and every seat's quote, in the order their signatures are sent. */
 export const bundleQuoteSchema = z.strictObject({ bundleId: text, total: units, expiresAt: at, quotes: z.array(quoteViewSchema) });

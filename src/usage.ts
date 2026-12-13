@@ -78,6 +78,8 @@ export interface TopupRow {
 export type SeatStart = { refused: string } | { wait: string } | SeatGrant;
 export interface SeatGrant {
   spend: () => bigint;
+  /** Remaining model allowance at cost, in USDG units, including unfinished requests. */
+  model?: () => bigint;
   stop: () => string | null;
   release: () => void;
   /** What the agent is told when this grant, not the seat's own allowance, is what stops a payment. */
@@ -104,7 +106,7 @@ const percent = (used: bigint, cap: bigint) => (cap === 0n ? 100 : Number((used 
 
 export type TopupRequest = { model: bigint; spend: bigint };
 
-export function seatUsage({ store, books, runs, till, settings, log = silent, now = () => Math.floor(Date.now() / 1000) }: { store: Store; books: Books; runs: Pick<RunUsage, "usageFor" | "usageBetween">; till: Till; settings: SeatSettings; log?: Logger; now?: () => number }) {
+export function seatUsage({ store, books, runs, till, settings, log = silent, now = () => Math.floor(Date.now() / 1000) }: { store: Store; books: Books; runs: Pick<RunUsage, "usageFor" | "usageBetween" | "consumedFor" | "consumedBetween">; till: Till; settings: SeatSettings; log?: Logger; now?: () => number }) {
   const { db } = store;
   db.exec(`
     create table if not exists seat_topups (
@@ -141,9 +143,12 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   }
 
   /** What the agent's runs cost and what it paid, from `from` up to but not including `to`. */
-  function meter(agentId: string, from: number, to: number): Metered {
+  function meter(agentId: string, from: number, to: number, mode: "invoice" | "limits" | "queue" = "invoice"): Metered {
     const u = runs.usageBetween(agentId, from, to);
-    const model = { turns: u.turns, input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, cost: micro(u.costNanos) };
+    // Intake can queue behind a live turn. Settled costs, failed turns and orphaned holds still count.
+    const queuedBehind = mode === "queue" ? [...reserved].find(([, run]) => run.agentId === agentId)?.[0] : undefined;
+    const cost = mode !== "invoice" && settings.modelReserve ? (BigInt(runs.consumedBetween(agentId, from, to, queuedBehind)) + 999n) / 1000n : micro(u.costNanos);
+    const model = { turns: u.turns, input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite, cost };
     const spent = new Map<string, Metered["spend"][number]>();
     for (const p of books(agentId).payments((e) => e.kind === "payment" && e.at >= from && e.at < to)) {
       if (p.status === "failed") continue;
@@ -165,7 +170,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     for (const p of books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "payment")) {
       if (p.status !== "failed") spend += dollars(p.chainId, getAddress(p.asset), BigInt(p.amount)) ?? 0n;
     }
-    return { model: micro(runs.usageFor(task.id).costNanos), spend };
+    return { model: settings.modelReserve ? (BigInt(runs.consumedFor(task.id)) + 999n) / 1000n : micro(runs.usageFor(task.id).costNanos), spend };
   }
 
   /** What one task paid so far, at cost in USDG units: the dollar stablecoins its agent paid for it, failed ones aside. */
@@ -298,7 +303,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   function heldByOthers(client: string, agentId: string): bigint {
     let sum = 0n;
     for (const [taskId, r] of reserved) {
-      if (r.client !== client.toLowerCase() || r.agentId === agentId) continue;
+      if (r.grant === 0n || r.client !== client.toLowerCase() || r.agentId === agentId) continue;
       const left = r.grant - usedSince(taskId);
       if (left > 0n) sum += left;
     }
@@ -310,13 +315,13 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
    * the wallet's cap across its seats plus every top-up paid on those seats in those months. Null when the wallet set
    * no such cap.
    */
-  function across(client: string, at = now()): { used: bigint; cap: bigint; percent: number } | null {
+  function across(client: string, at = now(), mode: "limits" | "queue" = "limits"): { used: bigint; cap: bigint; percent: number } | null {
     const ceiling = walletCap(client);
     if (ceiling === null) return null;
     let used = 0n;
     let raised = 0n;
     for (const { holding: h, period } of activeOf(client, at)) {
-      const m = meter(h.agent_id, period.start_at, Math.min(at + 1, period.end_at));
+      const m = meter(h.agent_id, period.start_at, Math.min(at + 1, period.end_at), mode);
       used += charge(m.cost.model) + charge(m.cost.spend);
       const r = raisedIn(h, period);
       raised += r.model + r.spend;
@@ -329,25 +334,29 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
    * The month's charges against its caps, for the period that covers `at`, and, with `all`, against the client's cap
    * across its seats.
    */
-  function caps(holding: HoldingRow, period: PeriodRow, at = now(), { all = true }: { all?: boolean } = {}): CapState {
+  function caps(holding: HoldingRow, period: PeriodRow, at = now(), { all = true, queue = false }: { all?: boolean; queue?: boolean } = {}): CapState {
     const to = Math.min(at + 1, period.end_at);
-    const used = meter(holding.agent_id, period.start_at, to);
+    const mode = queue && settings.modelReserve ? "queue" : "limits";
+    const used = meter(holding.agent_id, period.start_at, to, mode);
     const own = base(period);
     const raised = raisedIn(holding, period);
     const model = { used: charge(used.cost.model), cap: own.model + raised.model };
     const spend = { used: charge(used.cost.spend), cap: own.spend + raised.spend };
-    const state: CapState = { model: { ...model, percent: percent(model.used, model.cap) }, spend: { ...spend, percent: percent(spend.used, spend.cap) }, allSeats: all ? across(holding.client, at) : null, reached: null, refusal: null, warnings: [] };
+    const minimum = settings.modelReserve;
+    const state: CapState = { model: { ...model, percent: percent(model.used, model.cap) }, spend: { ...spend, percent: percent(spend.used, spend.cap) }, allSeats: all ? across(holding.client, at, mode) : null, reached: null, refusal: null, warnings: [] };
     for (const kind of ["model", "spend"] as const) {
       const c = state[kind];
       const what = kind === "model" ? "model usage" : "spending";
       if (c.used >= c.cap) {
         state.reached ??= kind;
-        const text = `This seat reached its ${what} allowance for the month: ${usdg(c.used)} of ${usdg(c.cap)}. New messages are refused until you top up or the next month starts on ${day(period.end_at)}.`;
+        const text = minimum && kind === "model"
+          ? `This seat has used or reserved ${usdg(c.used)} of its ${usdg(c.cap)} model allowance. New messages need room for a model request. Only measured use is billed.`
+          : `This seat reached its ${what} allowance for the month: ${usdg(c.used)} of ${usdg(c.cap)}. New messages are refused until you top up or the next month starts on ${day(period.end_at)}.`;
         store.seats.notice(holding.id, `${kind}:100:${period.start_at}:${c.cap}`, text);
         state.refusal ??= text;
         state.warnings.push(text);
       } else if (c.percent >= settings.warnAt) {
-        const text = `This seat used ${Math.floor(c.percent)}% of its ${what} allowance for the month: ${usdg(c.used)} of ${usdg(c.cap)}. A top-up raises it.`;
+        const text = `This seat ${minimum && kind === "model" ? "used or reserved" : "used"} ${Math.floor(c.percent)}% of its ${what} allowance for the month: ${usdg(c.used)} of ${usdg(c.cap)}. A top-up raises it.`;
         store.seats.notice(holding.id, `${kind}:${settings.warnAt}:${period.start_at}:${c.cap}`, text);
         state.warnings.push(text);
       }
@@ -355,14 +364,24 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     const together = state.allSeats;
     if (together && together.used >= together.cap) {
       state.reached ??= "allSeats";
-      const text = `Your seats together reached the cap you set across them: ${usdg(together.used)} of ${usdg(together.cap)} this month. New messages to any of them are refused until you top one up or its next month starts.`;
+      const text = minimum
+        ? `Your seats have used or reserved ${usdg(together.used)} of your ${usdg(together.cap)} cap. New messages need room for a model request. Only measured use is billed.`
+        : `Your seats together reached the cap you set across them: ${usdg(together.used)} of ${usdg(together.cap)} this month. New messages to any of them are refused until you top one up or its next month starts.`;
       store.seats.notice(holding.id, `allSeats:100:${period.start_at}:${together.cap}`, text);
       state.refusal ??= text;
       state.warnings.push(text);
     } else if (together && together.percent >= settings.warnAt) {
-      const text = `Your seats together used ${Math.floor(together.percent)}% of the cap you set across them: ${usdg(together.used)} of ${usdg(together.cap)} this month. A top-up on any of them raises it.`;
+      const text = `Your seats together ${minimum ? "used or reserved" : "used"} ${Math.floor(together.percent)}% of the cap you set across them: ${usdg(together.used)} of ${usdg(together.cap)} this month. A top-up on any of them raises it.`;
       store.seats.notice(holding.id, `allSeats:${settings.warnAt}:${period.start_at}:${together.cap}`, text);
       state.warnings.push(text);
+    }
+    if (minimum && !state.refusal) {
+      if (model.cap - model.used < minimum) state.reached = "model";
+      else if (together && together.cap - together.used < minimum) state.reached = "allSeats";
+      if (state.reached) {
+        const scope = state.reached === "model" ? "this seat's model cap" : "the cap across your seats";
+        state.refusal = `A model request needs at least ${usdg(minimum)} available under ${scope}. An unfinished request holds room until its cost is known. Only measured use is billed.`;
+      }
     }
     if (state.refusal) state.warnings = [state.refusal, ...state.warnings.filter((w) => w !== state.refusal)];
     return state;
@@ -381,8 +400,8 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
    * with the cap's own words, as it would have been when it was sent. Under a cap across seats, the run is granted room
    * it holds while it runs, so the wallet's seats running at once never spend the same room: the room left across the
    * seats less what its other running seats hold, all of it when the wallet has no other active seat and half of it,
-   * rounded up, otherwise, so the seats that start next still find some. A run that would be granted nothing while
-   * room is left, because other runs hold it, waits for them; one that resumes with the cap reached starts with
+   * rounded up, otherwise. A desk reserving each model request grants up to the seat's own room instead and queues
+   * the next seat while that grant keeps its model from starting. A run that resumes with the cap reached starts with
    * nothing, to wrap up. The grant bounds what the run may pay and, with what it pays, its model use.
    *
    * `spend` is what the run may still pay from now, read at each payment: the seat's own spending room as the run
@@ -392,6 +411,12 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
    */
   function begin(holding: HoldingRow, period: PeriodRow, taskId: string, { started = false }: { started?: boolean } = {}): SeatStart {
     const at = now();
+    const minimum = settings.modelReserve;
+    if (minimum && [...reserved.values()].some((r) => r.agentId === holding.agent_id)) return { wait: "This seat already has a run under way." };
+    if (minimum && [...reserved.values()].some((r) => r.client === holding.client.toLowerCase())) {
+      const together = across(holding.client, at);
+      if (together && together.cap - together.used - heldByOthers(holding.client, holding.agent_id) < minimum) return { wait: "Other seats hold the allowance needed for one model request." };
+    }
     if (!started) {
       const state = caps(holding, period, at);
       if (state.reached) return { refused: `${state.refusal} The message did not run, and nothing was charged for it.` };
@@ -408,11 +433,20 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
     // The month's model cap, read at each turn, so a cap the client lowers mid-run stops the run there too.
     const modelStop = () => {
       const cap = base(period).model + raisedIn(holding, period).model;
-      const used = charge(meter(holding.agent_id, period.start_at, Math.min(now() + 1, period.end_at)).cost.model);
+      const used = charge(meter(holding.agent_id, period.start_at, Math.min(now() + 1, period.end_at), "limits").cost.model);
       return used >= cap ? `This seat reached its model usage allowance for the month: ${usdg(used)} of ${usdg(cap)}. Deliver what you have now; the client can top up or send the rest next month.` : null;
     };
+    const modelRoom = () => {
+      if (now() >= period.end_at) return 0n;
+      const cap = base(period).model + raisedIn(holding, period).model;
+      const used = meter(holding.agent_id, period.start_at, Math.min(now() + 1, period.end_at), "limits").cost.model;
+      const most = atCost(cap);
+      return most > used ? most - used : 0n;
+    };
     const across_ = "This message used the room its seat had across your seats. Send the rest as a new message once your other seats' runs finish, or top up.";
+    const release = () => void reserved.delete(taskId);
     if (walletCap(holding.client) === null) {
+      if (minimum) reserved.set(taskId, { client: holding.client.toLowerCase(), agentId: holding.agent_id, grant: 0n, at: 0n });
       // No cap across the wallet's seats as the run starts, so it holds no share; one the client sets while it runs
       // holds it at its next payment and its next turn, to the room left under it.
       const room = () => {
@@ -420,6 +454,10 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
         return wallet === null ? null : wallet.cap - wallet.used - heldByOthers(holding.client, holding.agent_id);
       };
       return {
+        model: () => {
+          const left = room();
+          return left === null ? modelRoom() : lower(modelRoom(), left > 0n ? atCost(left) : 0n);
+        },
         spend: () => {
           const left = room();
           return left === null ? own() : lower(own(), left > 0n ? atCost(left) : 0n);
@@ -428,14 +466,16 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
           const left = room();
           return left !== null && left <= 0n ? across_ : modelStop();
         },
-        release: () => {},
+        release,
       };
     }
     const together = across(holding.client, at)!;
     const free = together.cap - together.used - heldByOthers(holding.client, holding.agent_id);
     if (free <= 0n && together.cap > together.used) return { wait: "Other seats of this wallet hold the room left across its seats for runs under way." };
     const alone = activeOf(holding.client, at).every((s) => s.holding.id === holding.id);
-    const grant = free <= 0n ? 0n : alone ? free : (free + 1n) / 2n;
+    // A strict model request may need more than half the wallet's room. Hold no more than this seat can use, and
+    // let another seat wait when that leaves no room instead of granting both an unusable fraction.
+    const grant = free <= 0n ? 0n : minimum ? lower(free, charge(modelRoom()) + charge(own())) : alone ? free : (free + 1n) / 2n;
     reserved.set(taskId, { client: holding.client.toLowerCase(), agentId: holding.agent_id, grant, at: chargeOf(taskId) });
     // What is left of the grant, held to the room the wallet has across its seats now: a cap across seats the client
     // lowers while the run goes on holds the run at its next payment and its next turn.
@@ -445,9 +485,10 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
       return wallet === null ? share : lower(share, wallet.cap - wallet.used - heldByOthers(holding.client, holding.agent_id));
     };
     return {
+      model: () => lower(modelRoom(), left() > 0n ? atCost(left()) : 0n),
       spend: () => lower(own(), left() > 0n ? atCost(left()) : 0n),
       stop: () => (left() <= 0n ? across_ : modelStop()),
-      release: () => void reserved.delete(taskId),
+      release,
     };
   }
 
@@ -583,6 +624,7 @@ export function seatUsage({ store, books, runs, till, settings, log = silent, no
   return {
     meter,
     charge,
+    percent,
     paidBy,
     caps,
     across,

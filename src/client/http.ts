@@ -25,6 +25,7 @@ export interface Call {
   timeout?: number;
   /** Keep a successful answer's body as bytes, such as a file, instead of reading it as text. */
   raw?: true;
+  cache?: "no-cache";
 }
 
 export interface Answer {
@@ -105,7 +106,7 @@ export function http(options: HttpOptions) {
       const signal = call.signal ? AbortSignal.any([call.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
       let response: Response;
       try {
-        response = await options.fetch(`${base}${path}`, { method, headers, body: call.bytes ?? (call.body === undefined ? undefined : JSON.stringify(call.body)), signal });
+        response = await options.fetch(`${base}${path}`, { method, headers, body: call.bytes ?? (call.body === undefined ? undefined : JSON.stringify(call.body)), signal, ...(call.cache ? { cache: call.cache } : {}) });
       } catch (error) {
         if (call.signal?.aborted) throw call.signal.reason;
         const timedOut = (error as Error).name === "TimeoutError";

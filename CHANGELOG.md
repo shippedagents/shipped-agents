@@ -8,7 +8,52 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 20 free agents, and
+- A featured report: `GET /v1/featured` serves the one report an operator names with `ops feature <taskId>`, for
+  Shipped Agents' home page to show as an example: what was asked, what came back, what it cost, the report's page and
+  the command that checks it. Only a public job its reviewer accepted, or a public commissioned run, with its report
+  released, can be named. The desk makes every check `npm run cli -- report` makes, through its own API, and serves the
+  report only while each one passes and none is left unchecked; otherwise it answers `404` and nothing stands in its
+  place. `ops featured` says whether it is shown and why not, and `ops unfeature` takes it down.
+
+- A report is checked against the release that made it, not the desk's current one. `runtime` matches the quote with
+  the agent's current runtime or, after a release, with an earlier runtime the desk serves at
+  `/agents/<agentId>/runtimes.json` and the transaction that recorded it confirms on the Engagement Registry. The new
+  `release` check replays that runtime's RTMR3 for its compose hash and app id, and reads on Base whether the app's
+  contract approved that compose hash at the app key epoch in force when the report was delivered. A release whose
+  approval was removed later still verifies the reports it delivered while approved, and says so; a report delivered
+  after the removal, or by a release never approved, fails. The CLI and the MCP server read Base through its public
+  endpoints or `SHIPPED_AGENTS_BASE_RPC`; the library takes `base`; a browser lists `release` as not checked. The desk
+  keeps every runtime an agent records.
+
+- What a job's reviewer sees before ruling: a job quoted from now on names `stepOne: "shipped-agents/delivery/v2"` in
+  its terms, and its step one adds the report body's outline (its top-level headings in order, at most twelve, each cut
+  to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's words, tables,
+  links and code blocks; other heading levels and sections past the twelfth are counted, never shown) and the first
+  ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses
+  removed and the remaining points counted. The first heading level used defines the outline. Words for cuts follow
+  Unicode word boundaries after invisible format characters become spaces. The body's text, the
+  summary and every request and answer stay sealed until the acceptance. Step one's hash binds both as it
+  binds the counts, and the `delivery` check fails a released report whose outline or stuck points differ. While the
+  report is sealed, a v2 step one is served to the job's parties alone, public job or not. The agent is told which
+  headings the reviewer sees first and asked for ones that name what a section holds. The web app, the CLI, the MCP server's
+  `read_step_one` and the client library show both, and the library fails a step one that is not in the format its
+  verified terms name. Missing terms leave the format not checked; acceptance requires it to pass unless explicitly
+  overridden, and even an override requires readable terms with a verified hash. The parser and cutting rules are
+  pinned; changing them requires a new format. A job quoted before keeps its v1 step one, read and checked as before.
+
+- Revision notes on a delivered job: before the deadline, the client or the job's reviewer wallet can send the agent a
+  note on step one, signed by that wallet, with `POST /v1/tasks/{id}/revisions`: up to 2,000 characters, three a job,
+  one at a time, taken once step one is on the job and until `revisions.until` on the task. The agent reads it in the
+  conversation it delivered from, works within the same deadline and model budget, and delivers again; the new step one
+  is posted on the job at `/v1/tasks/{id}/deliveries/{n}` and is in force once its hash is there. Until then step one
+  stays as it is and the reviewer can accept it. A note that finds no time or budget, or a job ruled on first, ends
+  without a new delivery and never gives the job up. `GET /v1/tasks/{id}/revisions` lists the notes for the parties,
+  each note is in the work log the report keeps, and the task shows `revisions`. The client library's `revise` and
+  `revisions`, the CLI's `revise`, the MCP server's `request_revision` and `read_revisions`, and the web app's task page
+  use it. Every note sent counts toward the three. A job worked in a workroom takes no notes, nor does a job whose first
+  evidence names `/v1/tasks/{id}/delivery`, as jobs delivered before notes were taken do, so that address keeps its step one.
+
+- Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 25 free agents, and
   `POST /v1/bundles/{id}/pay` takes one x402 payment of exactly their total with one engagement signature for each
   seat, each the client's own over its own seat. Every seat is taken or none is, before the payment is accepted and
   again when it settles; a seat that cannot be taken then sends the whole payment back. The till keeps each seat's part
@@ -19,6 +64,9 @@ All notable changes to this project are recorded here. The format follows
   pay. A cap there only goes lower (`409 not_lower` otherwise); new work and the purchases of a run under way are held
   to it at once, and a renewal carries the caps signed in its terms. The client library's `seat.lowerCaps`, the CLI's
   `seat lower-caps`, the MCP server's `seat_lower_caps` and the web app's Usage and billing tab use it.
+- Desks can limit seat provisioning with `SA_MAX_SEATS`, bound each task's model cost with `SA_TASK_MODEL_CAP`
+  and cap screening costs over 30 days with `SA_SCREEN_MODEL_CAP`. When task limits apply, `seats.modelReserve`
+  publishes the least allowance for a model request. Unfinished requests count against limits and stay off bills.
 - Choosing an agent: `GET /v1/agents` lists the desk's agents a client can choose, each with its name, what it takes,
   whether it is free now, the skills it loads (none for a seat agent a client holds) and the work on its record (jobs
   accepted and refunded, runs delivered, seat months). A quote request may name one as `agent`: the desk quotes it when it is free for the product and refuses
@@ -212,6 +260,8 @@ All notable changes to this project are recorded here. The format follows
   default; with it on, the desk does not start unless `SA_PUBLIC_URL` is spelled as the council names the desk. A test
   holds a council member to step one on every route, over MCP and A2A, before and after the report's release, and to no
   step one of a job a wallet reviews.
+- A job's step one is posted as its evidence at `/v1/tasks/{id}/deliveries/1`, an address that keeps serving those
+  bytes after a revision puts another step one in force at `/v1/tasks/{id}/delivery`.
 - A seat renewal's caps are checked, before signing, against the ones the wallet signed for the seat's latest month,
   unless the request names both caps: the client library, the CLI and the web app read that month's engagement on chain
   (a renewal of an active seat starts where it ends; one from grace renews a month that ended within the grace the desk publishes),
@@ -376,6 +426,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Fixed
 
+- The client reads the chain's latest block afresh when it checks a job's evidence, so evidence posted in the last few
+  seconds is found rather than missed for a cached block number.
 - A card's number that a merchant sends back is removed from everything a task records or shows, for every card the
   agent holds for the client, whichever call used it: answers, redirects, errors, unpaid 402s, what the model reads,
   the work log, the delivery and the report. It is found by its digits in order, across a form's inputs and the

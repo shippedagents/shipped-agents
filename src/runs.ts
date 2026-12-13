@@ -1,9 +1,11 @@
 import type { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import { keccak256, stringToBytes, type Hash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import type { BetaMessageParam, BetaToolUnion } from "@anthropic-ai/sdk/resources/beta/messages/messages";
-import type { TurnUsage } from "./prices.ts";
+import { SEARCH_NANOS, type TurnUsage } from "./prices.ts";
 import type { Sealer } from "./seal.ts";
+import type { TaskRow } from "./store.ts";
 import type { Connector } from "./skills/connectors.ts";
 import type { Delivery, Interim } from "./tools.ts";
 
@@ -12,6 +14,7 @@ create table if not exists runs (
   task_id text primary key, state blob, delivery blob, delivered_at integer, attempts integer not null default 0,
   evidence_tx text, hooked integer not null default 0, updated_at integer not null
 );
+create index if not exists runs_unhooked on runs(task_id) where hooked = 0;
 create table if not exists run_usage (
   task_id text not null, agent_id text not null, turn integer not null, at integer not null, model text not null,
   input integer not null, output integer not null, cache_read integer not null, cache_write_5m integer not null,
@@ -19,12 +22,20 @@ create table if not exists run_usage (
   primary key (task_id, turn)
 );
 create index if not exists run_usage_agent on run_usage(agent_id, at);
+create table if not exists model_reservations (
+  id text primary key, task_id text not null, agent_id text not null, at integer not null, cost_nanos integer not null
+);
+create index if not exists model_reservations_task on model_reservations(task_id);
+create index if not exists model_reservations_agent on model_reservations(agent_id, at);
 create table if not exists interim_evidence (
   task_id text not null, n integer not null, call text not null, document text not null, hash text not null,
   uri text not null, tx text, at integer not null, primary key (task_id, n)
 );
 create table if not exists report_readings (
   task_id text not null, delivery text not null, reading blob, at integer not null, primary key (task_id, delivery)
+);
+create table if not exists revision_deliveries (
+  task_id text not null, n integer not null, delivery blob not null, delivered_at integer not null, primary key (task_id, n)
 );
 create table if not exists check_usage (
   task_id text not null, delivery text not null, reading integer not null, at integer not null, model text not null,
@@ -63,6 +74,8 @@ export interface RunState {
   request?: FrozenRequest;
   /** MCP servers taken out of the request for the rest of the run, and why. */
   dropped?: { server: string; reason: string }[];
+  /** The revision note the conversation last took in, so a resumed revision does not take it twice. */
+  revision?: number;
 }
 
 /**
@@ -103,11 +116,32 @@ export function hasDelivery(db: DatabaseSync, taskId: string): boolean {
   return (db.prepare("select delivered_at from runs where task_id = ?").get(taskId) as { delivered_at: number | null } | undefined)?.delivered_at != null;
 }
 
-export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publicUrl: string }) {
+/** Columns the runs table gained after it first shipped; a data folder from an older build gains them on open. */
+function columns(db: DatabaseSync) {
   db.exec(SCHEMA);
-  // A run that has used a workroom is sealed for good, and names the one workroom it may use.
   const have = new Set((db.prepare("pragma table_info(runs)").all() as { name: string }[]).map((c) => c.name));
-  for (const [name, type] of [["sealed_at", "integer"], ["workroom", "text"]] as const) if (!have.has(name)) db.exec(`alter table runs add column ${name} ${type}`);
+  for (const [name, type] of [["sealed_at", "integer"], ["workroom", "text"], ["evidence_uri", "text"]] as const) if (!have.has(name)) db.exec(`alter table runs add column ${name} ${type}`);
+}
+
+/**
+ * A task's first evidence on its job, read without opening the run: the API needs no sealer. `uri` is the address it
+ * was posted at, null for evidence a build before the desk kept it posted.
+ */
+export function firstEvidence(db: DatabaseSync, taskId: string): { tx: string; uri: string | null } | null {
+  columns(db);
+  const row = db.prepare("select evidence_tx, evidence_uri from runs where task_id = ?").get(taskId) as { evidence_tx: string | null; evidence_uri: string | null } | undefined;
+  return row?.evidence_tx ? { tx: row.evidence_tx, uri: row.evidence_uri } : null;
+}
+
+/** Where a run keeps what `deliver` was called with: the first delivery, or a revision's. */
+export interface DeliverySlot {
+  get: () => { delivery: Delivery; at: number } | null;
+  put: (delivery: Delivery) => void;
+}
+
+export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publicUrl: string }) {
+  // A run that has used a workroom is sealed for good, and names the one workroom it may use.
+  columns(db);
   const seal = (taskId: string, column: string, value: unknown) => sealer.seal(Buffer.from(JSON.stringify(value)), `run:${taskId}:${column}`);
   const open = <T>(taskId: string, column: string, blob: Uint8Array | null): T | null => (blob ? (JSON.parse(sealer.open(blob, `run:${taskId}:${column}`).toString("utf8")) as T) : null);
   const row = (taskId: string) => db.prepare("select * from runs where task_id = ?").get(taskId) as { state: Uint8Array | null; delivery: Uint8Array | null; delivered_at: number | null; attempts: number; evidence_tx: string | null; hooked: number; sealed_at: number | null; workroom: string | null } | undefined;
@@ -117,22 +151,47 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
     db.prepare(`update runs set ${column} = ?, updated_at = ? where task_id = ?`).run(value, now(), taskId);
   };
 
+  function deliver(taskId: string, delivery: Delivery, at = now()) {
+    ensure(taskId);
+    const changed = db.prepare("update runs set delivery = ?, delivered_at = ?, updated_at = ? where task_id = ? and delivery is null").run(seal(taskId, "delivery", delivery), at, now(), taskId).changes;
+    if (Number(changed) !== 1) throw new Error(`Task ${taskId} is already delivered.`);
+  }
+  function delivery(taskId: string): { delivery: Delivery; at: number } | null {
+    const r = row(taskId);
+    const delivered = open<Delivery>(taskId, "delivery", r?.delivery ?? null);
+    return delivered && r?.delivered_at ? { delivery: delivered, at: r.delivered_at } : null;
+  }
+
   return {
     exists: (taskId: string) => runBegun(db, taskId),
+    /**
+     * Delivered tasks with work left after their delivery, oldest first: a job until it settles, and any other task until
+     * its delivery hooks have run. Runs whose hooks ran are found through `runs_unhooked` alone: their rows, which keep
+     * the whole saved conversation, are never read, however many seat messages and runs a desk has delivered.
+     */
+    deliveredOpen: () => db.prepare("select * from tasks where state = 'delivered' and (job_id is not null or id in (select task_id from runs where hooked = 0)) order by created_at").all() as unknown as TaskRow[],
     /** Marks the run begun as the worker launches it, before anything else it does (`runBegun`). */
     begin: (taskId: string) => void ensure(taskId),
     load: (taskId: string) => open<RunState>(taskId, "state", row(taskId)?.state ?? null),
     save: (taskId: string, state: RunState) => set(taskId, "state", seal(taskId, "state", state)),
     /** Recorded the moment `deliver` is called, so a crash before the report is stored loses nothing. */
-    deliver(taskId: string, delivery: Delivery, at = now()) {
-      ensure(taskId);
-      const changed = db.prepare("update runs set delivery = ?, delivered_at = ?, updated_at = ? where task_id = ? and delivery is null").run(seal(taskId, "delivery", delivery), at, now(), taskId).changes;
-      if (Number(changed) !== 1) throw new Error(`Task ${taskId} is already delivered.`);
-    },
-    delivery(taskId: string): { delivery: Delivery; at: number } | null {
-      const r = row(taskId);
-      const delivery = open<Delivery>(taskId, "delivery", r?.delivery ?? null);
-      return delivery && r?.delivered_at ? { delivery, at: r.delivered_at } : null;
+    deliver,
+    delivery,
+    /** The first delivery's slot: written once, as `deliver` and `delivery` do. */
+    slot: (taskId: string): DeliverySlot => ({ get: () => delivery(taskId), put: (d) => deliver(taskId, d) }),
+    /** Revision `n`'s slot: what the agent delivered on that note, sealed like the first delivery and written once. */
+    revision(taskId: string, n: number): DeliverySlot {
+      const label = `revision:${n}`;
+      return {
+        get() {
+          const r = db.prepare("select delivery, delivered_at from revision_deliveries where task_id = ? and n = ?").get(taskId, n) as { delivery: Uint8Array; delivered_at: number } | undefined;
+          return r ? { delivery: open<Delivery>(taskId, label, r.delivery)!, at: r.delivered_at } : null;
+        },
+        put(delivery) {
+          const changed = db.prepare("insert into revision_deliveries (task_id, n, delivery, delivered_at) values (?, ?, ?, ?) on conflict do nothing").run(taskId, n, seal(taskId, label, delivery), now()).changes;
+          if (Number(changed) !== 1) throw new Error(`Task ${taskId} is already delivered on revision ${n}.`);
+        },
+      };
     },
     attempts: (taskId: string) => row(taskId)?.attempts ?? 0,
     attempt(taskId: string) {
@@ -141,7 +200,11 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
       return row(taskId)!.attempts;
     },
     evidencePosted: (taskId: string) => row(taskId)?.evidence_tx ?? null,
-    postedEvidence: (taskId: string, tx: Hash) => set(taskId, "evidence_tx", tx),
+    /** The latest evidence the task posted; the first delivery's also keeps the address it was posted at. */
+    postedEvidence(taskId: string, tx: Hash, uri?: string) {
+      set(taskId, "evidence_tx", tx);
+      if (uri) set(taskId, "evidence_uri", uri);
+    },
     /** Whether the run has asked for a workroom: from then on every tool that reaches outside the desk is closed. */
     sealed: (taskId: string) => (row(taskId)?.sealed_at ?? null) !== null,
     seal: (taskId: string) => set(taskId, "sealed_at", now()),
@@ -209,6 +272,7 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
         db.prepare("delete from runs where task_id = ?").run(id);
         db.prepare("delete from interim_evidence where task_id = ?").run(id);
         db.prepare("delete from report_readings where task_id = ?").run(id);
+        db.prepare("delete from revision_deliveries where task_id = ?").run(id);
       }
     },
     /** How many of these tasks still have a run row, interim evidence or a stored reading. */
@@ -253,10 +317,31 @@ export function openUsage(db: DatabaseSync) {
     const r = db.prepare(`select count(*) as turns, coalesce(sum(input), 0) as input, coalesce(sum(output), 0) as output, coalesce(sum(cache_read), 0) as cache_read, coalesce(sum(cache_write_5m + cache_write_1h), 0) as cache_write, coalesce(sum(web_searches), 0) as web_searches, coalesce(sum(web_fetches), 0) as web_fetches, coalesce(sum(cost_nanos), 0) as cost from run_usage where ${where}`).get(...args) as Record<string, number>;
     return { turns: r.turns!, input: r.input!, output: r.output!, cacheRead: r.cache_read!, cacheWrite: r.cache_write!, webSearches: r.web_searches!, webFetches: r.web_fetches!, costUsd: dollars(r.cost!), costNanos: r.cost! };
   };
+  function record(taskId: string, agentId: string, turn: number, usage: TurnUsage, at = now()) {
+    return db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos, estimated) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos, usage.estimated ? 1 : 0).changes;
+  }
+  const reserved = (where: string, ...args: (string | number)[]) => (db.prepare(`select coalesce(sum(cost_nanos), 0) as cost from model_reservations where ${where}`).get(...args) as { cost: number }).cost;
+  const consumed = (u: UsageTotal) => u.costNanos + u.webSearches * SEARCH_NANOS;
   return {
-    record(taskId: string, agentId: string, turn: number, usage: TurnUsage, at = now()) {
-      db.prepare("insert into run_usage (task_id, agent_id, turn, at, model, input, output, cache_read, cache_write_5m, cache_write_1h, web_searches, web_fetches, cost_nanos, estimated) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id, turn) do nothing").run(taskId, agentId, turn, at, usage.model, usage.input, usage.output, usage.cacheRead, usage.write5m, usage.write1h, usage.webSearches, usage.webFetches, usage.costNanos, usage.estimated ? 1 : 0);
+    /** A request that never returns keeps its allowance, including after a restart; it is never a customer charge. */
+    reserve(taskId: string, agentId: string, costNanos: number, at = now()) {
+      if (!Number.isSafeInteger(costNanos) || costNanos <= 0) throw new Error("A model reservation is a positive whole number of nanodollars.");
+      const id = randomUUID();
+      db.prepare("insert into model_reservations (id, task_id, agent_id, at, cost_nanos) values (?, ?, ?, ?, ?)").run(id, taskId, agentId, at, costNanos);
+      // Settle in the month that granted the request, even if the response crosses a renewal.
+      return (turn: number, used: TurnUsage) => {
+        if (!record(taskId, agentId, turn, used, at)) throw new Error("The reserved turn was already metered.");
+        if (!db.prepare("delete from model_reservations where id = ?").run(id).changes) throw new Error("The model reservation was already settled.");
+      };
     },
+    consumedFor: (taskId: string) => consumed(total("task_id = ?", taskId)) + reserved("task_id = ?", taskId) + (db.prepare("select coalesce(sum(cost_nanos), 0) as cost from check_usage where task_id = ?").get(taskId) as { cost: number }).cost,
+    /** Cap consumption includes failed-use estimates and unfinished requests; invoice usage remains measured only. */
+    consumedBetween(agentId: string, from: number, to: number, queuedBehind?: string) {
+      const window = "agent_id = ? and at >= ? and at < ?";
+      const held = queuedBehind ? reserved(window + " and task_id <> ?", agentId, from, to, queuedBehind) : reserved(window, agentId, from, to);
+      return consumed(total(window, agentId, from, to)) + held;
+    },
+    record,
     usageFor: (taskId: string) => total("task_id = ?", taskId),
     /**
      * What a reading of a report used, beside the run's own turns: the operator's costs count it, the run's token
