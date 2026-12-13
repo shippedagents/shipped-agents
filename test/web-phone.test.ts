@@ -95,6 +95,18 @@ it("every step of the build sheet fits a phone: nothing wider than the screen, e
   assert.deepEqual([...new Set(found)], []);
 });
 
+it("the team dashboard and purchase form fit a phone with reachable team controls", async () => {
+  for (const phone of PHONES) {
+    const { page, context, problems } = await world.open(phone);
+    await page.goto(`${DESK}/seats#take-allSeats`);
+    await heading(page, "Your seats");
+    await page.getByLabel("Across all your seats").waitFor();
+    assert.deepEqual(await measure(page, `team page at ${phone.width}`), []);
+    assert.deepEqual(problems, []);
+    await context.close();
+  }
+});
+
 it("on a phone the wallet prompt opens in reach, and the task page fits after signing", async () => {
   const found: string[] = [];
   for (const phone of PHONES) {

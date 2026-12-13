@@ -52,7 +52,7 @@ export function useInviteGate(renewing: boolean): boolean {
 }
 
 /** Redeeming the code an invite link carried: connect, sign, and on to the build sheet. */
-export function RedeemInvite() {
+export function RedeemInvite({ team = false }: { team?: boolean } = {}) {
   const { invite, staleInvite, invited, wallet, session, connect, redeemed, config } = useApp();
   const [state, setState] = useState<"idle" | "signing" | "done" | "gone">("idle");
   const [error, setError] = useState<unknown>(null);
@@ -60,11 +60,11 @@ export function RedeemInvite() {
   if (state === "done") {
     const onward = () => {
       setState("gone");
-      document.querySelector<HTMLElement>(".build-sheet")?.scrollIntoView({ block: "start" });
+      document.querySelector<HTMLElement>(team ? "#take-seats" : ".build-sheet")?.scrollIntoView({ block: "start" });
     };
     return (
-      <Notice tone="gold" title="You're in" role="status" actions={<Button kind="solid" onClick={onward}>Go to the build sheet</Button>}>
-        <p>This wallet is on the invite list. Fill in the build sheet to ask for a quote.</p>
+      <Notice tone="gold" title="You're in" role="status" actions={<Button kind="solid" onClick={onward}>{team ? "Go to bulk hire" : "Go to the build sheet"}</Button>}>
+        <p>This wallet is on the invite list. {team ? "Choose your seats below." : "Fill in the build sheet to ask for a quote."}</p>
       </Notice>
     );
   }

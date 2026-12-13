@@ -37,7 +37,7 @@ async function axe(page: Page, state: string) {
 const it = (name: string, run: () => Promise<void>, only?: "chromium") =>
   test(name, { skip: !browser ? MISSING : only && ENGINE !== only ? "axe runs in Chromium; its rules read the page, not the engine" : false, timeout: 240_000 }, run);
 
-it("axe finds nothing on the build sheet's steps, its errors, the wallet prompt, the quote, the task page and Your work", async () => {
+it("axe finds nothing on the build sheet's steps, its errors, the wallet prompt, the quote, the task page, Your work and team controls", async () => {
   const found: string[] = [];
   for (const width of [1440, 390]) {
     const client = await world.wallet({ usdgUnits: 50_000_000n });
@@ -80,6 +80,9 @@ it("axe finds nothing on the build sheet's steps, its errors, the wallet prompt,
     await page.goto(`${DESK}/work`);
     await heading(page, /./);
     found.push(...(await axe(page, `${width} your work`)));
+    await page.goto(`${DESK}/seats`);
+    await page.getByLabel("Across all your seats").waitFor();
+    found.push(...(await axe(page, `${width} team dashboard and bulk hire`)));
     assert.deepEqual(problems, []);
     await context.close();
   }

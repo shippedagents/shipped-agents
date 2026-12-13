@@ -76,6 +76,26 @@ const checks = checksSchema
   .optional()
   .describe("A job's acceptance checks, at most 5, each a command and the seconds it may run (at most 600). Once the agent delivers, the desk runs each in a fresh workroom, from /work, with the delivered files read-only in /work/out and your files in /in; a check passes when it exits 0 in time. The checks share /work, so name paths in full. The checks are evidence for the reviewer, and the reviewer's ruling decides the payment. Kept in the private terms; the agent can read them only once its workroom is in use. Only on a job with workroom: true.");
 
+export const seatQuoteRequest = z.strictObject({
+  product: z.literal("seat"),
+  client: address,
+  brief,
+  skills,
+  visibility,
+  ownPayees,
+  /** The seat's own skills, each by name and skill hash: staged on the desk before the seat is recorded, loaded when it is. */
+  uploads: z
+    .array(z.strictObject({ name: z.string().max(64).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Name each skill as its manifest does."), hash: z.string().regex(/^0x[0-9a-fA-F]{64}$/, "Give each skill's hash as 0x and 64 hex characters.") }))
+    .max(20, "Bring at most 20 skills of your own.")
+    .refine((list) => new Set(list.map((u) => u.name)).size === list.length, "Name each skill of your own once.")
+    .default([]),
+  /** Renews a seat the client already holds. */
+  agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
+  agent,
+  caps,
+  figure,
+});
+
 export const quoteRequest = z.discriminatedUnion("product", [
   z.strictObject({
     product: z.literal("job"),
@@ -111,25 +131,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     // Named here only to be refused with the reason: a run has no reviewer to weigh them.
     checks,
   }),
-  z.strictObject({
-    product: z.literal("seat"),
-    client: address,
-    brief,
-    skills,
-    visibility,
-    ownPayees,
-    /** The seat's own skills, each by name and skill hash: staged on the desk before the seat is recorded, loaded when it is. */
-    uploads: z
-      .array(z.strictObject({ name: z.string().max(64).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Name each skill as its manifest does."), hash: z.string().regex(/^0x[0-9a-fA-F]{64}$/, "Give each skill's hash as 0x and 64 hex characters.") }))
-      .max(20, "Bring at most 20 skills of your own.")
-      .refine((list) => new Set(list.map((u) => u.name)).size === list.length, "Name each skill of your own once.")
-      .default([]),
-    /** Renews a seat the client already holds. */
-    agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
-    agent,
-    caps,
-    figure,
-  }),
+  seatQuoteRequest,
 ], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
 
 export type QuoteRequest = z.infer<typeof quoteRequest>;

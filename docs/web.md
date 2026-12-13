@@ -15,7 +15,7 @@ wallet.
 | `/quotes/<id>` | The quote's terms, the review of what the wallet signs and pays, signing, paying and funding a job |
 | `/tasks/<id>` | The picture of the hire's order, still, lit at its centre while the money is in; state, what happens next and who acts, the deadline, the reviewer's ruling; **Ask for a revision**, a signed note to the agent on step one from the client or the reviewer before the deadline, and the notes so far on a read signature; finishing a job's funding that stopped, in the browser that hired; a job's payment in while the agent posts its bond (`fundedAt`), asking nothing more of the client and read from the task's own agreement in a browser that did not hire; a job the agent gave up (`outcome` `conceded`) or closed unfunded, with the desk's reason; **Your refund**, which withdraws what Shipped's registry holds for the client's wallet after a refunded or stopped job |
 | `/tasks/<id>/report` | The report, rendered safely, with the verification panel; for a run's findings report, how the desk checked it and what it left out, as text, under the panel |
-| `/seats`, `/seats/<agentId>` | Open a seat by its number; the seat console, which opens on its messages |
+| `/seats`, `/seats/<agentId>` | Bulk hire, team caps and the messaging dashboard. An individual seat opens on its messages |
 | `/seats/<agentId>/<tab>` | The console's other tabs: `skills`, `secrets` (a secret whose stored value no longer opens is marked, with **Store it again**), `contacts` (mail contacts), `schedules`, `billing` (usage and billing), `notes` (each note opens to its text), `settings` (delete data) |
 | `/list`, `/list/<submissionId>` | List your product, withdraw a listing, follow a review; a submission closed before review says why (replaced, withdrawn or not listed) |
 | `/work` | What the connected wallet holds on the desk, read with one signature when you ask (`GET /v1/hires`), then the hires, seats and listings this browser remembers that the desk did not list. The desk's list is kept for that visit only, in the page, never in the browser's lasting storage, so the next visit asks for a signature again |
@@ -202,9 +202,8 @@ node ops/build-web.ts --audit      # bundle bytes by package
 ```
 
 The build is esbuild 0.28.2 bundling `web/main.tsx` (Preact 11.2.0, JSX) and `web/styles.css` with the client, viem
-and the x402 libraries, `web/figure3d/` with three.js as a module of its own, the workroom's parts
-(`web/pages/workroom-parts.tsx`) as another, the skill checker as a third and the run check as a fourth. Output:
-`app.<hash>.js`, `styles.<hash>.css`, `figure3d.<hash>.js`, `workroom.<hash>.js`, `checker.<hash>.js`,
+and the x402 libraries. Separate modules hold the figure, workroom controls, team controls, skill checker and run check.
+The output includes `app.<hash>.js`, `styles.<hash>.css`, `figure3d.<hash>.js`, `workroom.<hash>.js`, `team.<hash>.js`, `checker.<hash>.js`,
 `run-check.<hash>.js`, the five fonts and the icon under content hashes,
 `index.html` with subresource integrity on the script and the stylesheet, a brotli and a gzip copy of each text file,
 and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
@@ -229,20 +228,18 @@ the renderer version that wrote them. The page fetches it the first time it read
 to the client as `runCheck`. It carries the check and the renderer's own files and imports nothing, and the build
 stops on any other import. A report without a run part, and every other page, never fetches it.
 
-The first load is the script and the stylesheet: about 1,107,400 and 41,800 bytes, 269,800 and 7,900 with brotli.
-`test/webapp.test.ts` holds them to a budget of 1,149,952 bytes, 278,528 with brotli, the next KiB above what it
-measures, and fails the build past it; the figure, the workroom's parts, the skill checker and the run check load
-later, so they may grow without moving these. zod (pulled in by `@x402/core`) and viem are the script's
+The first load includes the script and the stylesheet. `test/webapp.test.ts` limits their combined size to
+1,149,952 bytes and 278,528 with brotli. The figure, workroom controls, team controls, skill checker and run
+check load only when needed. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
 in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps
 about 190 KB out of the script. Two more parts of zod are left out, with stand-ins that throw if called, which keeps
 another 44 KB out: its schema compiler, which needs eval (the page's policy refuses it, and `web/zod.ts` sets
-`jitless`), and its JSON Schema reader, which nothing in the app calls. The pages are not split out of the script, with one
-exception: the browser checks the script the page names against its hash, and a page split off into a file of its own
-would load unchecked unless the app names its hash. The workroom's parts (the files and checks form, re-picking files
-after a reload, the report's workroom section and step one's) are that exception: `workroom.<hash>.js`, about 9 KB,
-3 KB with brotli, loaded with its sha384 the first time a page shows one of them, as the figure is. It imports nothing:
-the app hands it Preact and the helpers it uses, so it carries no second copy of either. The fonts are 450 KB (190 KB brotli).
+`jitless`), and its JSON Schema reader, which nothing in the app calls. The team dashboard and bulk hire form load together on `/seats` from `team.<hash>.js`.
+The workroom file picker and report sections load from `workroom.<hash>.js` when needed. The app names both
+modules by their SHA-384 hashes, preloads each with that integrity and shares its own Preact runtime and
+helpers through `web/pages/later.tsx`. Each module can only import through its own host file.
+The fonts are 450 KB (190 KB brotli).
 
 Fonts: Newsreader 300, Geist 400 and 500, Geist Mono 400 and 500, each under the SIL Open Font License 1.1. The
 copyright notices and the licence are in `web/fonts/OFL.txt`.

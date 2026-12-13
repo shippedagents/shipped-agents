@@ -10,8 +10,9 @@ import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
 import { holderOf, partyOf, READ_WINDOW, signedEngagement, verifier, type OperatorAuth } from "./access.ts";
 import { INVITE_REFUSED } from "./invites.ts";
-import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage } from "./signing.ts";
+import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage, SESSION_HOURS } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
+import { bundleLimit } from "./bundles.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
 import { deadlineMargin, publicView, type Bucket, type Config } from "./config.ts";
@@ -414,7 +415,17 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   // A scripted desk takes work without a model key: its script does the work.
   app.get("/v1/config", (c) => {
     const view = publicView(config);
-    return c.json(configSchema.parse({ ...view, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null, ...(files ? { workroomArchiveMax: files.archiveMax } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address) }));
+    const bundleMax = bundleLimit(config.maxSeats);
+    const team = {
+      bundleMax,
+      ...(bundleMax > 1 ? { hire: "/seats#take-seats", caps: "/seats#take-allSeats" } : {}),
+      dashboard: "/seats#fleet-open",
+      bundles: "/v1/bundles",
+      sessions: "/v1/sessions",
+      seats: "/v1/seats",
+      sessionHoursMax: SESSION_HOURS,
+    };
+    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null, ...(files ? { workroomArchiveMax: files.archiveMax } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address) }));
   });
 
   // Redeeming an invite code: the wallet signs the code, the desk and the time, and is invited if the code holds. Every

@@ -663,7 +663,11 @@ export function createClient(options: ClientOptions = {}) {
    * signatures the wallet gives, each seat's engagement is signed over its own typedData, and the total is paid once.
    * Every seat keeps its own engagement on the Engagement Registry; no signature stands for another seat.
    */
-  async function takeSeats(request: Extract<QuoteInput, { product: "seat" }>, count: number, { maxPrice, onProgress }: { maxPrice?: string; onProgress?: (p: Progress) => void } = {}) {
+  async function takeSeats(request: Extract<QuoteInput, { product: "seat" }>, count: number, { maxPrice, onProgress, skillPins }: {
+    maxPrice?: string;
+    onProgress?: (p: Progress) => void;
+    skillPins?: readonly { id: string; version: number; hash: string }[];
+  } = {}) {
     if (!Number.isInteger(count) || count < 2) throw new ShippedError("bad_request", "A bundle is 2 seats or more; take one seat with takeSeat. Nothing was signed.");
     if (request.agentId || request.agent) throw new ShippedError("bad_request", "A bundle takes new seats with agents the desk picks: renew a seat, or choose its agent, with takeSeat. Nothing was signed.");
     const s = await wallet();
@@ -671,10 +675,18 @@ export function createClient(options: ClientOptions = {}) {
     if (bundle.quotes.length !== count) throw new CheckFailed("terms", `The desk quoted ${bundle.quotes.length} seats, not the ${count} asked for. Nothing was signed.`);
     const seats: { view: QuoteView; typedData: ReturnType<typeof engagementTypedData> }[] = [];
     let f: Facts | null = null;
+    const expectedSkills = skillPins ?? bundle.quotes[0]!.terms.catalog ?? [];
     for (const view of bundle.quotes) {
       if (seats.some((q) => q.view.terms.agentId === view.terms.agentId)) throw new CheckFailed("agent", `The bundle names agent ${view.terms.agentId} twice. Nothing was signed.`);
       const one = await checked({ ...request, agent: view.terms.agentId }, view, s, false);
       f = one.f;
+      // Every seat must pin the files the buyer read, even if a listing changed during checkout.
+      const pins = view.terms.catalog ?? [];
+      if (pins.length !== (request.skills?.length ?? 0)) throw new CheckFailed("request", "Each seat must name a version and hash for every requested catalog skill. Nothing was signed.");
+      if (pins.length !== expectedSkills.length || expectedSkills.some((skill, i) => {
+        const pin = pins[i];
+        return !pin || pin.id !== skill.id || pin.version !== skill.version || pin.hash.toLowerCase() !== skill.hash.toLowerCase();
+      })) throw new CheckFailed("request", "The catalog skills changed. Reload the page and review the skills again. Nothing was signed.");
       seats.push({ view, typedData: one.typedData });
     }
     const total = seats.reduce((sum, q) => sum + priceOf(q.view), 0n);
@@ -691,8 +703,9 @@ export function createClient(options: ClientOptions = {}) {
       lines: [
         `Sign ${count} engagements, one for each seat, each recorded on the Engagement Registry ${f!.registry} on chain ${f!.chainId}: your wallet asks ${count} times.`,
         ...seats.map((q) => `Seat with agent ${q.view.terms.agentId}: a ${days}-day seat for ${usdgText(priceOf(q.view))} USDG.`),
+        ...(seats[0]!.view.terms.catalog ?? []).map((p) => `Each seat loads ${p.id} at catalog version ${p.version}, hash ${p.hash}.`),
         ...(caps ? [`For each seat: ${capLine(caps, f!)}`] : []),
-        `Then pay ${usdgText(total)} USDG once over x402 into the desk's till ${till}, for all of them. If a seat cannot be taken, none is, and nothing is charged or it all comes back.`,
+        `Then pay ${usdgText(total)} USDG once over x402 into the desk's till ${till}, for all of them. If any seat is unavailable at payment, the whole bundle is declined or refunded. After that, a failed engagement refunds that seat alone.`,
       ],
       pays: total,
       details: { bundleId: bundle.bundleId, seats: seats.map((q) => ({ quoteId: q.view.quoteId, agentId: q.view.terms.agentId, price: q.view.terms.price, termsHash: q.view.termsHash })), payTo: till },

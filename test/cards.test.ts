@@ -12,14 +12,14 @@ import { openStore } from "../src/store.ts";
 const registry = "0x1111111111111111111111111111111111111111";
 const wallet = "0x00000000000000000000000000000000000000A1";
 
-function setup(env: Record<string, string> = {}) {
+function setup(env: Record<string, string> = {}, scripted = false) {
   const dataDir = mkdtempSync(join(tmpdir(), "sa-cards-"));
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: dataDir, SA_PUBLIC_URL: "https://desk.shippedagents.com", SA_ENGAGEMENT_REGISTRY: registry, SA_REVENUE_WALLET: "0x2222222222222222222222222222222222222222", ...env });
   const store = openStore(dataDir);
   store.agents.add({ agent_id: "12", wallet, key_name: "a12", kind: "pool", status: "idle" });
   store.agents.add({ agent_id: "13", wallet: "0x00000000000000000000000000000000000000a2", key_name: "a13", kind: "seat", status: "active" });
   store.agents.add({ agent_id: "14", wallet: "0x00000000000000000000000000000000000000a3", key_name: "a14", kind: "pool", status: "retired" });
-  return { config, store, cards: createCards({ config, store }) };
+  return { config, store, cards: createCards({ config, store, scripted }) };
 }
 
 test("a desk whose council does not read step one offers a reviewer wallet alone, in every card", () => {
@@ -99,11 +99,34 @@ test("agent card has the A2A 1.0 required fields and the 0.3 ones", () => {
   assert.match(card.skills[1].description, /\b2 USDG/);
 });
 
+test("development discovery distinguishes scripts from model work and gives a usable job example", () => {
+  const { cards } = setup({ SA_DEV: "1", SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "5" }, true);
+  const card = cards.agentCard();
+  for (const text of [cards.llmsTxt(), cards.skillMd(), JSON.stringify(card)]) {
+    assert.match(text, /scripted development desk/);
+    assert.doesNotMatch(text, /attested report|attested-report|real money|Prompts go to|Every hire is recorded/);
+  }
+  const example = JSON.parse(card.skills[0]!.examples[0]!);
+  assert.equal(example.amount, "5");
+  const lead = example.deadline - Math.floor(Date.now() / 1000);
+  assert.ok(lead >= 3600 && lead <= 14 * 86400);
+  const development = setup({ SA_DEV: "1" });
+  assert.doesNotMatch(development.cards.skillMd(), /canned|attested report|real money/);
+});
+
 test("llms.txt and skill.md give the real steps", () => {
   const { cards } = setup({ SA_COUNCIL_READS_STEP_ONE: "1" });
   for (const text of [cards.llmsTxt(), cards.skillMd()]) {
     for (const needle of [
       "POST https://desk.shippedagents.com/v1/quotes",
+      "POST https://desk.shippedagents.com/v1/bundles",
+      "request.caps.allSeats",
+      "take_seats",
+      "POST https://desk.shippedagents.com/v1/sessions",
+      "GET https://desk.shippedagents.com/v1/seats",
+      "X-Client-Session",
+      "POST https://desk.shippedagents.com/v1/sessions/end",
+      "409 replayed",
       "https://desk.shippedagents.com/v1/quotes/{quoteId}/accept",
       "https://desk.shippedagents.com/v1/quotes/{quoteId}/pay",
       "GET https://desk.shippedagents.com/v1/tasks/{taskId}",
@@ -160,4 +183,23 @@ test("public copy keeps to the copy standard", () => {
   const { cards } = setup();
   const copy = [cards.llmsTxt(), cards.skillMd(), JSON.stringify(cards.agentCard()), JSON.stringify(cards.registration("12")), JSON.stringify(cards.registration("13"))].join("\n").toLowerCase();
   for (const word of banned) assert.ok(!copy.includes(word.toLowerCase()), word);
+});
+
+test("publish the desk bundle limit and keep sessions visible when bundles are off", () => {
+  for (const limit of [0, 1, 5, 25, 30]) {
+    const { cards, store } = setup({ SA_MAX_SEATS: String(limit) });
+    try {
+      for (const card of [cards.llmsTxt(), cards.skillMd()]) {
+        assert.match(card, /X-Client-Session/);
+        if (limit < 2) {
+          assert.match(card, /does not take new seat bundles/);
+          assert.doesNotMatch(card, /POST [^ ]+\/v1\/bundles/);
+        } else {
+          assert.ok(card.includes(`A bundle takes 2 to ${Math.min(25, limit)} seats`));
+        }
+      }
+    } finally {
+      store.close();
+    }
+  }
 });

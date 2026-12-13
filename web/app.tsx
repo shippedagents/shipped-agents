@@ -9,7 +9,7 @@ import { inviteStatus } from "./invite.tsx";
 import { problemOf } from "./errors.ts";
 import { chainName, short } from "./format.ts";
 import { saved, type Saved } from "./hire.ts";
-import { isAppPath, match, type Route } from "./routes.ts";
+import { href, isAppPath, match, type Route } from "./routes.ts";
 import { Button, Dialog, Lockup, Notice, ProblemNotice } from "./ui.tsx";
 import type { Announced, WalletState, Wallets } from "./wallet.ts";
 import { ConsolePage } from "./pages/console.tsx";
@@ -17,7 +17,8 @@ import { StartPage } from "./pages/hire.tsx";
 import { ListPage, SubmissionPage } from "./pages/list.tsx";
 import { QuotePage } from "./pages/quote.tsx";
 import { ReportPage } from "./pages/report.tsx";
-import { SeatPage, SeatsPage } from "./pages/seat.tsx";
+import { SeatPage } from "./pages/seat.tsx";
+import { SeatsPage } from "./pages/team.tsx";
 import { TaskPage } from "./pages/task.tsx";
 import { MissingPage, WorkPage } from "./pages/work.tsx";
 
@@ -80,7 +81,8 @@ export function A({ href, children, ...rest }: { href: string; children: Compone
 function activeKey(route: Route) {
   if (route.page === "start" || route.page === "console") return "hire";
   if (route.page === "list" || route.page === "submission") return "list";
-  if (route.page === "work" || route.page === "seats" || route.page === "seat" || route.page === "task" || route.page === "report") return "work";
+  if (route.page === "seats" || route.page === "seat") return "team";
+  if (route.page === "work" || route.page === "task" || route.page === "report") return "work";
   return null;
 }
 
@@ -158,6 +160,12 @@ function Header({ route }: { route: Route }) {
           </button>
         </div>
       </div>
+      {!open && route.page === "start" && (
+        <nav class="wrap team-shortcuts" aria-label="Team">
+          <A href={href.seats()}>Team hire</A>
+          <a href="/seats#fleet-open">Team dashboard</a>
+        </nav>
+      )}
       <nav id="mobile-nav" class="mobile-nav" data-open={open ? "true" : "false"} aria-label="Main">
         {PRODUCT_NAV.map((l) => link(l, ""))}
         {link(WORK_LINK, "")}

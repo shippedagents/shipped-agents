@@ -4,7 +4,7 @@ import { parseSignature, toHex, type Address, type Hex, type PrivateKeyAccount }
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
 import { paymentIdOf, remaining, tokenAbi } from "../src/settlement.ts";
-import { bundleQuoteSchema, bundleViewSchema } from "../src/hiring.ts";
+import { bundleQuoteSchema, bundleViewSchema, configSchema } from "../src/hiring.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
 /** Bundles of seats: one quote for each seat, one engagement signed for each, one payment for all of them. */
@@ -83,6 +83,28 @@ test("a bundle quotes one ordinary seat for each of as many free agents as asked
     const problem = (await refused.json()) as { error: string; detail: string };
     assert.deepEqual([refused.status, problem.error], [status, code], `${seats} ${JSON.stringify(extra)}`);
     assert.match(problem.detail, detail);
+  }
+});
+
+test("team limits cover existing agents after capacity falls and leave the dashboard available", async () => {
+  const prior = d.config.maxSeats;
+  const wallet = await d.client();
+  try {
+    for (const [limit, expected] of [[null, 25], [100, 25], [5, 5], [2, 2], [1, 1], [0, 0]] as const) {
+      d.config.maxSeats = limit;
+      const config = configSchema.parse(await (await d.request("/v1/config")).json());
+      const team = config.team!;
+      assert.equal(team.bundleMax, expected);
+      assert.equal(team.dashboard, "/seats#fleet-open");
+      assert.equal(team.hire, expected >= 2 ? "/seats#take-seats" : undefined);
+      assert.equal(team.caps, expected >= 2 ? "/seats#take-allSeats" : undefined);
+      if (expected > 2) continue;
+      const refused = await ask(wallet.address, Math.max(2, expected + 1));
+      assert.equal(refused.status, 409);
+      assert.match((await refused.json() as { detail: string }).detail, /does not offer bundles|allows at most 2 seats/);
+    }
+  } finally {
+    d.config.maxSeats = prior;
   }
 });
 

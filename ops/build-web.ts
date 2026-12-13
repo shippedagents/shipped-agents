@@ -108,36 +108,29 @@ function moduleOf([file]: { path: string; contents: Uint8Array }[]) {
   return { name, bytes: file!.contents, integrity: `sha384-${sha(file!.contents, "sha384", "base64")}` };
 }
 
-const PARTS = "web/pages/workroom-parts.tsx";
-const HOST = "web/pages/workroom-host.ts";
-
-/**
- * The parts only a workroom hire shows (`web/pages/workroom-parts.tsx`), as a module of their own that the app fetches
- * the first time a page shows one, with its name and sha384 built in and preloaded with that integrity, as the figure
- * is. It carries none of the app: every import it makes is answered from `web/pages/workroom-host.ts`, whose exports
- * become bindings the app fills by calling the module's `bindHost` with its own copy of that file. So the module shares
- * the app's preact, context and held files, and the first load carries no shared chunk. Any other import stops the build.
- */
-async function workroomModule() {
-  const names = Object.values((await build({ absWorkingDir: ROOT, entryPoints: [HOST], bundle: false, write: false, metafile: true, outdir: "dist", format: "esm", logLevel: "silent" })).metafile.outputs)[0]!.exports;
-  const host = resolve(ROOT, HOST);
+/** Deferred UI shares the app's context and JSX runtime. Only imports through its host are allowed. */
+async function uiModule(name: "workroom" | "team") {
+  const parts = `web/pages/${name}-parts.tsx`;
+  const source = `web/pages/${name}-host.ts`;
+  const names = Object.values((await build({ absWorkingDir: ROOT, entryPoints: [source], bundle: false, write: false, metafile: true, outdir: "dist", format: "esm", logLevel: "silent" })).metafile.outputs)[0]!.exports;
+  const host = resolve(ROOT, source);
   const bindings = names.join(", ");
   const fromHost: Plugin = {
-    name: "workroom-host",
+    name: `${name}-host`,
     setup(b) {
-      b.onResolve({ filter: /^workroom$/ }, (args) => (args.kind === "entry-point" ? { path: "entry", namespace: "workroom" } : undefined));
+      b.onResolve({ filter: new RegExp(`^${name}$`) }, (args) => (args.kind === "entry-point" ? { path: "entry", namespace: name } : undefined));
       b.onResolve({ filter: /.*/ }, (args) => {
-        if (args.namespace === "workroom") return args.path === "host" ? { path: "host", namespace: "workroom" } : undefined;
-        if (args.path === "preact/jsx-runtime" || resolve(args.resolveDir, args.path) === host) return { path: "host", namespace: "workroom" };
-        return { errors: [{ text: `${relative(ROOT, args.importer)} imports ${args.path}. The workroom module takes what it uses from the app: export it from ${HOST}.` }] };
+        if (args.namespace === name) return args.path === "host" ? { path: "host", namespace: name } : undefined;
+        if (args.path === "preact/jsx-runtime" || resolve(args.resolveDir, args.path) === host) return { path: "host", namespace: name };
+        return { errors: [{ text: `${relative(ROOT, args.importer)} imports ${args.path}. The ${name} module takes what it uses from the app: export it from ${source}.` }] };
       });
-      b.onLoad({ filter: /^entry$/, namespace: "workroom" }, () => ({ contents: `export * from "./${PARTS}";\nexport { bindHost } from "host";\n`, resolveDir: ROOT, loader: "js" }));
-      b.onLoad({ filter: /^host$/, namespace: "workroom" }, () => ({ contents: `export let ${bindings};\nexport function bindHost(app) { ({ ${bindings} } = app); }\n`, loader: "js" }));
+      b.onLoad({ filter: /^entry$/, namespace: name }, () => ({ contents: `export * from "./${parts}";\nexport { bindHost } from "host";\n`, resolveDir: ROOT, loader: "js" }));
+      b.onLoad({ filter: /^host$/, namespace: name }, () => ({ contents: `export let ${bindings};\nexport function bindHost(app) { ({ ${bindings} } = app); }\n`, loader: "js" }));
     },
   };
   const result = await build({
     absWorkingDir: ROOT,
-    entryPoints: { workroom: "workroom" },
+    entryPoints: { [name]: name },
     bundle: true,
     write: false,
     outdir: "dist",
@@ -259,7 +252,8 @@ async function runCheckModule() {
 
 export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?: string; jobs?: string } = {}): Promise<Built> {
   const figure = await figureModule();
-  const workroom = await workroomModule();
+  const workroom = await uiModule("workroom");
+  const team = await uiModule("team");
   const checker = await checkerModule();
   const runCheck = await runCheckModule();
   const result = await build({
@@ -282,7 +276,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
     charset: "utf8",
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }), WORKROOM: JSON.stringify({ src: `/web/${workroom.name}`, integrity: workroom.integrity }), SKILL_CHECKER: JSON.stringify({ src: `/web/${checker.name}`, integrity: checker.integrity }), RUN_CHECK: JSON.stringify({ src: `/web/${runCheck.name}`, integrity: runCheck.integrity }) },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: JSON.stringify({ src: `/web/${figure.name}`, integrity: figure.integrity }), TEAM_FORM: JSON.stringify({ src: `/web/${team.name}`, integrity: team.integrity }), WORKROOM: JSON.stringify({ src: `/web/${workroom.name}`, integrity: workroom.integrity }), SKILL_CHECKER: JSON.stringify({ src: `/web/${checker.name}`, integrity: checker.integrity }), RUN_CHECK: JSON.stringify({ src: `/web/${runCheck.name}`, integrity: runCheck.integrity }) },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: jobs ? [englishOnly, unusedZod, swapJobs(jobs)] : [englishOnly, unusedZod],
     logLevel: "warning",
@@ -292,6 +286,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
   for (const file of result.outputFiles) files.set(relative(join(ROOT, "dist"), file.path).split("\\").join("/"), file.contents);
   files.set(figure.name, figure.bytes);
   files.set(workroom.name, workroom.bytes);
+  files.set(team.name, team.bytes);
   files.set(checker.name, checker.bytes);
   files.set(runCheck.name, runCheck.bytes);
   const js = [...files.keys()].find((p) => /^app\.[A-Z0-9]+\.js$/.test(p))!;
@@ -362,7 +357,7 @@ export async function audit() {
     metafile: true,
     jsx: "automatic",
     jsxImportSource: "preact",
-    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null", WORKROOM: "null", SKILL_CHECKER: "null", RUN_CHECK: "null" },
+    define: { "process.env.NODE_ENV": '"production"', FIGURE3D: "null", TEAM_FORM: "null", WORKROOM: "null", SKILL_CHECKER: "null", RUN_CHECK: "null" },
     alias: { "node:crypto": "./web/shims/crypto.ts", "node:fs": "./web/shims/fs.ts", "node:path": "./web/shims/path.ts" },
     plugins: [englishOnly, unusedZod],
     logLevel: "silent",

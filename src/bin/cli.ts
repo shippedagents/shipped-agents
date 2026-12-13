@@ -401,12 +401,19 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       ...(Object.keys(caps).length ? { caps } : {}),
     };
   }
+  const follow = (task: TaskView) => client.waitFor(task.id, {
+    ...(product === "seat" ? { until: (t: TaskView) => t.state !== "paying" && t.state !== "opening" } : {}),
+    onProgress: (p) => p.step === "state" && io.err(values.seats ? `Seat ${task.agentId}: ${p.detail}` : p.detail),
+  });
   if (values.seats !== undefined) {
     const count = Number(values.seats);
     if (request.product !== "seat" || !Number.isInteger(count) || count < 2) throw new Usage("--seats goes with hire seat: 2 or more new seats in one bundle.");
     if (request.agentId || values.agent || prior) throw new Usage("--seats takes new seats with agents the desk picks: not with --renew, --agent or --resume.");
     if (!values.max) throw new Usage("With --seats, pass --max: the most you allow all the seats together to cost, in USDG.");
     const bundle = await client.takeSeats(request, count, { maxPrice: values.max, onProgress });
+    if (values.wait) {
+      for (const [i, task] of bundle.tasks.entries()) bundle.tasks[i] = await follow(task);
+    }
     if (values.json) json(io, bundle);
     else {
       io.out(`\nBundle ${bundle.bundleId}: ${count} seats, ${usdgText(bundle.quotes.reduce((sum, q) => sum + BigInt(q.terms.price.amount), 0n))} USDG.`);
@@ -436,7 +443,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
         ? await client.commissionRun(request, { resume: start, onProgress, maxPrice, files: files.bytes })
         : await client.takeSeat(request, { resume: start, onProgress, maxPrice });
   let task = result.task;
-  if (values.wait) task = await client.waitFor(task.id, { ...(product === "seat" ? { until: (t: TaskView) => t.state !== "paying" && t.state !== "opening" } : {}), onProgress: (p) => p.step === "state" && io.err(p.detail) });
+  if (values.wait) task = await follow(task);
   if (values.json) json(io, { hire: result.hire, task });
   else {
     io.out(`\n${wordsOf(result.hire.quote).title}: agent ${task.agentId}, ${usdgText(BigInt(result.hire.quote.terms.price.amount))} USDG.`);

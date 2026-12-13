@@ -56,12 +56,17 @@ function notes(s: Schema): string {
   return out.join(" ");
 }
 
+function fieldRows(s: Schema, prefix = ""): string[] {
+  return Object.entries(s.properties ?? {}).flatMap(([name, field]) => {
+    const path = `${prefix}${name}`;
+    const row = `| \`${path}\` | ${typeOf(field)} | ${s.required?.includes(name) ? "yes" : "no"} | ${cell(notes(field))} |`;
+    return [row, ...fieldRows(field, `${path}.`)];
+  });
+}
+
 function fields(s: Schema): string[] {
-  const props = s.properties ?? {};
-  const names = Object.keys(props);
-  if (names.length === 0) return [];
-  const required = new Set(s.required ?? []);
-  return ["| Field | Type | Required | Notes |", "| --- | --- | --- | --- |", ...names.map((n) => `| \`${n}\` | ${typeOf(props[n])} | ${required.has(n) ? "yes" : "no"} | ${cell(notes(props[n]!))} |`)];
+  const rows = fieldRows(s);
+  return rows.length ? ["| Field | Type | Required | Notes |", "| --- | --- | --- | --- |", ...rows] : [];
 }
 
 function body(s: Schema): string[] {
@@ -69,7 +74,7 @@ function body(s: Schema): string[] {
   if (!variants) return ["", ...fields(s)];
   return variants.flatMap((v) => {
     const tag = Object.entries(v.properties ?? {}).find(([, p]) => p.const !== undefined);
-    return [``, tag ? `With \`${tag[0]}\` ${JSON.stringify(tag[1].const)}:` : "One of:", ``, ...fields(v)];
+    return [``, tag ? `With \`${tag[0]}\` ${JSON.stringify(tag[1].const)}:` : v.description ?? "One of:", ``, ...fields(v)];
   });
 }
 
@@ -104,8 +109,11 @@ export function render(doc: ReturnType<typeof openapi>): string {
     out.push("", `## ${title}`);
     for (const { path, method, op } of here) {
       out.push("", `### \`${method.toUpperCase()} ${path}\``, "", op.summary);
-      const auth = op.security?.map((s) => Object.keys(s)[0]).join(", ");
-      if (auth) out.push("", `Signed: **${auth}**.`);
+      const auth = op.security?.map((s) => Object.keys(s)[0]);
+      if (auth?.length) {
+        const choices = auth.map((name) => name ? `**${name}**` : "a signature in the body");
+        out.push("", `Use ${choices.join(" or ")}.`);
+      }
       const params = op.parameters ?? [];
       if (params.length) {
         out.push("", "| Parameter | In | Type | Required |", "| --- | --- | --- | --- |");

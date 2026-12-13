@@ -1,9 +1,10 @@
 import type { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
 import { quoteRequest } from "./quote.ts";
+import { BUNDLE_MAX } from "./terms-shape.ts";
 
-/** The most seats one bundle takes; a desk with fewer free seat agents quotes at most as many as it has free. */
-export const BUNDLE_MAX = 25;
+export { BUNDLE_MAX };
+export const bundleLimit = (maxSeats: number | null) => Math.min(maxSeats ?? BUNDLE_MAX, BUNDLE_MAX);
 
 /**
  * A bundle of new seats for one client: one ordinary seat quote for each seat, with its own agent, terms and engagement
