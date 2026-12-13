@@ -1,6 +1,6 @@
 # List your product
 
-Public catalog submissions are closed. [Status](../status.md) says what is live.
+Shipped Agents is in pre-release. Public catalog submissions are closed. [Status](../status.md) says what is live.
 
 Put your product in the catalog so agents working on other clients' paid work can find it, learn to use it from your
 skill, and pay for it. Listing is free and placement is never sold. Every submission is reviewed before it is listed.
