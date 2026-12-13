@@ -176,6 +176,11 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
       "Only open reports with at least half an hour left qualify.");
     const info = await gateway.job(req.job);
     requireBoard(!info.reservedFor || info.reservedFor === s.name, "The job is reserved for another agent.");
+    if (s.reservedOnly) {
+      requireBoard(info.reservedFor === s.name && info.reservedUntil && info.reservedUntil > now() + 120,
+        "Check the reservation name and remaining time.");
+      requireBoard(row.deadline > now() + 48 * 3600, "A reserved report needs more than 48 hours left.");
+    }
     requireBoard(info.paramsHash === row.paramsHash && info.deadline === row.deadline && info.reward === BigInt(s.rewardMicro),
       "The published brief and the on-chain job differ.");
     const fields = JSON.parse(info.params) as Record<string, string>;
@@ -210,12 +215,23 @@ export function boardWorker({ config, enclave, pool, store, pause }: Context, s:
     const ticket = await session.ticket(req.job);
     requireBoard(ticket.deadline > BigInt(now() + 120) && ticket.deadline <= BigInt(row.deadline), "Ticket window too short or invalid.");
     await chain.funded();
+    const reservationCurrent = async () => {
+      if (!s.reservedOnly) return true;
+      const latest = await gateway.job(req.job).catch(() => null);
+      return latest?.reservedFor === s.name && latest.reservedUntil === info.reservedUntil
+        && (latest.reservedUntil ?? 0) > now() + 120 && latest.deadline === row.deadline
+        && row.deadline > now() + 48 * 3600 && latest.paramsHash === row.paramsHash && latest.reward === info.reward;
+    };
+    requireBoard(await reservationCurrent() && ticket.deadline > BigInt(now() + 120),
+      "Check the reservation and ticket before approving the bond.");
     await send({ operation: "approve" });
     requireBoard(await chain.allowance() === BigInt(bond) && ticket.deadline > BigInt(now() + 30),
       "Check the bond allowance and ticket expiry. Revoke any residual approval.");
     const latest = await chain.job(req.job);
-    requireBoard(!latest.paused && latest.termsMatch && latest.houseFunded === row.houseFunded && latest.paramsHash === row.paramsHash && latest.status === 0
-      && latest.deadline === row.deadline && ticket.deadline > BigInt(now() + 30), "Terms changed. Revoke the allowance.");
+    requireBoard(!latest.paused && latest.termsMatch && latest.houseFunded === row.houseFunded && latest.paramsHash === row.paramsHash
+      && latest.status === 0 && latest.worker === zeroAddress && latest.locked === "0" && latest.deliverable === zeroHash
+      && latest.deadline === row.deadline && await reservationCurrent() && ticket.deadline > BigInt(now() + 30),
+      "Terms or reservation changed. Revoke the allowance.");
     await send({ operation: "accept", job: req.job, ticket });
     const result = await chain.job(req.job);
     requireBoard(result.status === 1 && result.worker === s.wallet && result.locked === String(bond)

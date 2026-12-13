@@ -22,14 +22,14 @@ const text = "Completed orders doubled from two to four.";
 const draft = { action: "draft", job: 1, paramsHash, source } as const;
 const enroll = { action: "enroll" } as const;
 
-function setup(t: TestContext) {
+function setup(t: TestContext, reservedOnly = false) {
   const dataDir = mkdtempSync(join(tmpdir(), "board-"));
   const keys = sealer(new Uint8Array(32).fill(17));
   t.after(() => { keys.close(); rmSync(dataDir, { recursive: true, force: true }); });
   const account = privateKeyToAccount(generatePrivateKey());
   const wallet = account.address;
   const raw = {
-    origin: "https://board.example", title: "Test", site: "board.example", name: "Reader",
+    reservedOnly, origin: "https://board.example", title: "Test", site: "board.example", name: "Reader",
     agentId: 7, wallet, poster: "0x" + "12".repeat(20), rewardMicro: 1_000_000, totalMicro: 1_050_000,
     maxBondMicro: 50_000, gasWei: "10000000", modelNanos: 500_000_000,
   };
@@ -37,6 +37,7 @@ function setup(t: TestContext) {
   const model = PRICED_MODELS[0]!;
   const state = {
     now: 1_800_000_000, paused: true, ready: true, verified: true, approved: 0n, calls: [] as string[],
+    held: false, hold: 300, ticketDelay: 0, withdraw: false,
     failed: "", gas: 10n, reverted: false, other: false, paid: false, kind: "pool",
   };
   const row = {
@@ -74,7 +75,10 @@ function setup(t: TestContext) {
       signed(digest(call.operation));
       if (state.failed === call.operation) throw new Error("private receipt");
       switch (call.operation) {
-        case "approve": state.approved = 50_000n; break;
+        case "approve":
+          state.approved = 50_000n;
+          if (state.withdraw) state.held = false;
+          break;
         case "revoke": state.approved = 0n; break;
         case "accept":
           state.approved = 0n;
@@ -87,12 +91,13 @@ function setup(t: TestContext) {
     },
   };
   const gateway: Gateway = {
-    job: async (id) => ({ id, deadline: row.deadline, status: "open", params, paramsHash, reward: 1_000_000n, reservedFor: state.other ? "Another" : null }),
+    job: async (id) => ({ id, deadline: row.deadline, status: "open", params, paramsHash, reward: 1_000_000n, reservedFor: state.other ? "Another" : state.held ? "Reader" : null, reservedUntil: state.now + state.hold }),
     login: async () => {
       state.calls.push("login");
       return {
         ticket: async () => {
           state.calls.push("ticket");
+          state.now += state.ticketDelay;
           return { deadline: BigInt(state.now + 900), signature: "0x01" as Hex };
         },
         report: async (_, value) => {
@@ -260,4 +265,40 @@ test("operator inputs use one regular file of bounded size and valid UTF-8", t =
   assert.throws(() => readBoardFile(link, 3));
   writeFileSync(path, Buffer.from([0xff]));
   assert.throws(() => readBoardFile(path, 3));
+});
+
+test("a reserved job must still belong to this agent before model use and bond approval", async (t) => {
+  const { state, run, eligible, row } = setup(t, true);
+  await eligible();
+  await assert.rejects(run(draft), /reservation/);
+  state.held = true;
+  await assert.rejects(run(draft), /48 hours/);
+  row.deadline = state.now + 72 * 3600;
+  state.hold = 120;
+  await assert.rejects(run(draft), /reservation/);
+  assert.ok(!state.calls.includes("model"));
+  state.hold = 300;
+  const report = await run(draft);
+  assert.ok("reviewHash" in report && typeof report.reviewHash === "string");
+  const accept = { action: "accept", job: 1, reviewHash: report.reviewHash } as const;
+  state.held = false;
+  await assert.rejects(run(accept), /reservation/);
+  state.held = true;
+  state.ticketDelay = 181;
+  await assert.rejects(run(accept), /reservation/);
+  assert.ok(!state.calls.includes("approve"));
+  assert.equal(state.approved, 0n);
+});
+
+test("withdrawal during approval stops acceptance and leaves a revocable allowance", async (t) => {
+  const { state, run, row, prepare, wallet } = setup(t, true);
+  state.held = true;
+  row.deadline = state.now + 4 * 86_400;
+  const report = await prepare();
+  state.withdraw = true;
+  await assert.rejects(run({ action: "accept", ...report }), /Revoke the allowance/);
+  assert.equal(state.approved, 50_000n);
+  assert.ok(!state.calls.includes("accept"));
+  await run({ action: "revoke", wallet });
+  assert.equal(state.approved, 0n);
 });

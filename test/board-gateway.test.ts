@@ -154,9 +154,15 @@ test("fail closed on malformed or oversized responses without leaking errors or 
 
 
 test("preserves reservations across both lists and refuses ambiguous holds", async () => {
-  const held = { ...job, reservedFor: { name: { untrustedText: "Desk 1" }, until: "2027-01-10 02:22 UTC" } };
+  const held = { ...job, reservedFor: { name: { untrustedText: "Desk 1" }, until: "2027-01-16 02:22 UTC" } };
   const page = { ok: true, jobs: [], usdgJobs: [held] };
-  assert.equal((await setup(page).gateway.job(7)).reservedFor, "Desk 1");
+  const result = await setup(page).gateway.job(7);
+  assert.equal(result.reservedFor, "Desk 1");
+  assert.equal(result.reservedUntil, Date.UTC(2027, 0, 16, 2, 22) / 1000);
+  for (const until of ["2027-01-15 08:00 UTC", "2027-01-10 02:22 UTC", "2027-02-31 00:00 UTC", "2027-01-17 25:00 UTC"]) {
+    const changed = { ...held, reservedFor: { ...held.reservedFor, until } };
+    await assert.rejects(setup({ ...page, usdgJobs: [changed] }).gateway.job(7), /reservation/);
+  }
   await assert.rejects(setup({ ...page, jobs: [job] }).gateway.job(7), /job/);
   await assert.rejects(setup({ ...page, usdgJobs: [{ ...held, reservedFor: {} }] }).gateway.job(7), /reservation/);
 });

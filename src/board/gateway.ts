@@ -25,6 +25,7 @@ export interface BoardJob {
   params: string;
   paramsHash: Hex;
   reservedFor: string | null;
+  reservedUntil?: number;
 }
 
 type Row = Record<string, unknown>;
@@ -135,14 +136,19 @@ export function createGateway({ origin, site, title, board, fetch: request = fet
     const params = canonical(item.params);
     const paramsHash = keccak256(stringToBytes(params));
     if ("paramsHash" in item && !same(item.paramsHash, paramsHash)) throw new Error("Board job hash mismatch");
-    let reservedFor: string | null = null;
+    let reservation: Pick<BoardJob, "reservedFor" | "reservedUntil"> = { reservedFor: null };
     const hold = item.reservedFor;
     if (hold != null) {
       if (!row(hold) || !row(hold.name) || !plain(hold.name.untrustedText) || typeof hold.until !== "string"
           || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/.test(hold.until)) throw new Error("Invalid board job reservation");
-      reservedFor = hold.name.untrustedText;
+      const iso = hold.until.slice(0, 16).replace(" ", "T") + ":00.000Z";
+      const end = Date.parse(iso);
+      if (!Number.isFinite(end) || new Date(end).toISOString() !== iso || (!accepted && end <= now() * 1000)) {
+        throw new Error("Invalid or expired board job reservation");
+      }
+      reservation = { reservedFor: hold.name.untrustedText, reservedUntil: end / 1000 };
     }
-    return { id, status, reservedFor, reward: BigInt(item.reward), deadline, params, paramsHash };
+    return { id, status, ...reservation, reward: BigInt(item.reward), deadline, params, paramsHash };
   }
 
   async function login({ wallet, agentId, name, sign }: BoardLogin) {

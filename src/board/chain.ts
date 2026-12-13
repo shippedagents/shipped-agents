@@ -28,6 +28,7 @@ const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((v) => getAddr
 const settings = z.strictObject({
   origin: z.string(), site: z.string(), title: z.string(),
   agentId: positive, wallet: address, name: z.string().regex(/^[A-Za-z0-9 ._-]{3,24}$/),
+  reservedOnly: z.boolean().optional(),
   poster: address, rewardMicro: positive.max(10_000_000).multipleOf(20), totalMicro: positive.max(10_000_000),
   maxBondMicro: positive.max(500_000), gasWei: z.string().regex(/^[1-9]\d{0,14}$/),
   modelNanos: positive.max(1_000_000_000),
