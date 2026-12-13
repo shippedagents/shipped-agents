@@ -10,14 +10,19 @@ All notable changes to this project are recorded here. The format follows
 
 - What a job's reviewer sees before ruling: a job quoted from now on names `stepOne: "shipped-agents/delivery/v2"` in
   its terms, and its step one adds the report body's outline (its top-level headings in order, at most twelve, each cut
-  to its first eight words, with its section's words, tables, links and code blocks; deeper headings and any sections
-  past the twelfth are counted, never shown) and every place the agent got stuck, in its words. The body's text, the
+  to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's words, tables,
+  links and code blocks; other heading levels and sections past the twelfth are counted, never shown) and the first
+  ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses
+  removed and the remaining points counted. The first heading level used defines the outline. Words for cuts follow
+  Unicode word boundaries after invisible format characters become spaces. The body's text, the
   summary and every request and answer stay sealed until the acceptance. Step one's hash binds both as it
   binds the counts, and the `delivery` check fails a released report whose outline or stuck points differ. While the
   report is sealed, a v2 step one is served to the job's parties alone, public job or not. The agent is told which
   headings the reviewer sees first and asked for ones that name what a section holds. The web app, the CLI, the MCP server's
   `read_step_one` and the client library show both, and the library fails a step one that is not in the format its
-  terms name. A job quoted before keeps its v1 step one, read and checked as before.
+  verified terms name. Missing terms leave the format not checked; acceptance requires it to pass unless explicitly
+  overridden, and even an override requires readable terms with a verified hash. The parser and cutting rules are
+  pinned; changing them requires a new format. A job quoted before keeps its v1 step one, read and checked as before.
 - Several seats at once: `POST /v1/bundles` quotes an ordinary seat for each of 2 to 20 free agents, and
   `POST /v1/bundles/{id}/pay` takes one x402 payment of exactly their total with one engagement signature for each
   seat, each the client's own over its own seat. Every seat is taken or none is, before the payment is accepted and

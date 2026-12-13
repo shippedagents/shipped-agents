@@ -23,7 +23,7 @@ import { plural } from "./plural.ts";
  * v2, for jobs whose terms name it (`stepOne`), adds two things the agent wrote, so the reviewer sees the shape of the
  * work before ruling: the body's outline (its top-level headings, at most twelve, each cut to eight words, with each
  * section's size) and the stuck points (at most ten, each cut to 25 words, addresses left out). The body itself, the
- * summary, the requests and the answers stay sealed, and so does every deeper heading: a list of vendors under one
+ * summary, the requests and the answers stay sealed, and so do headings at other levels: a list of vendors under one
  * heading each would be the work itself.
  *
  * How v2 reads the agent's words is part of the format: the Markdown reader (`parse` in markdown.ts), the word
@@ -124,10 +124,10 @@ export interface StuckStep {
 
 /**
  * One line of the outline. A section is a top-level heading (the first heading level the body uses) and everything up
- * to the next one, deeper headings included: those count into it, and their text is never shown. The text before the
+ * to the next one, other heading levels included: those count into it, and their text is never shown. The text before the
  * first top-level heading, when there is any, is a line with no heading; so is the last line, which carries `more`,
  * when the body has more than `OUTLINE_SECTIONS` sections. `words` counts the text outside code blocks, table cells and
- * deeper headings included and the section's own heading not; `links` counts the links the web app would render.
+ * other heading levels included and the section's own heading not; `links` counts the links the web app would render.
  */
 export interface OutlineSection {
   heading: string | null;
@@ -336,11 +336,12 @@ const headingOf = (nodes: Inline[]) => {
   return { heading: text, cut };
 };
 
-// A Markdown link shows its text; an address, with a scheme, from www. or as a host with a path, shows as "(link)".
+// A Markdown link shows its text; addresses, including bare hosts and emails, show as "(link)".
 // An address ends before the punctuation that follows it in a sentence.
 const LINK = /!?\[([^\]\n]*)\]\([^)\n]*\)/g;
 const TAIL = String.raw`[^\s<>]*[^\s<>.,;:!?'")\]]`;
-const ADDRESS = new RegExp(String.raw`<?(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\bmailto:)${TAIL}>?|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*\/(?:${TAIL})?`, "gi");
+const HOST = String.raw`(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:xn--[a-z0-9-]+|[a-z]{2,})`;
+const ADDRESS = new RegExp(String.raw`<?(?:\b[a-z][a-z0-9+.-]*:\/\/|\bwww\.|\bmailto:)${TAIL}>?|<?(?://|\b[a-z0-9._%+-]+@)?\b${HOST}(?::\d+)?(?:[/?#](?:${TAIL})?)?>?`, "gi");
 
 /**
  * The stuck points as step one shows them: the first `STUCK_POINTS`, each with its addresses left out and cut by
@@ -356,7 +357,7 @@ export function stuckOf(points: readonly string[]): StuckStep {
 /** The body's outline, read with the parser the web app renders the body with. */
 export function outlineOf(body: string): OutlineSection[] {
   const blocks = parse(body);
-  const top = Math.min(...blocks.flatMap((b) => (b.type === "heading" ? [b.level] : [])));
+  const top = blocks.find((b) => b.type === "heading")?.level;
   const empty = (): OutlineSection => ({ heading: null, cut: false, words: 0, tables: 0, links: 0, code: 0 });
   const before = empty();
   const shown: OutlineSection[] = [];
@@ -369,7 +370,7 @@ export function outlineOf(body: string): OutlineSection[] {
         shown.push(current);
         continue;
       }
-      // Past the twelfth, a heading is counted with what follows it, as a deeper one is.
+      // Past the twelfth, a heading is counted with what follows it, as other heading levels are.
       rest.more!++;
       current = rest;
     }

@@ -568,8 +568,8 @@ The reviewer then runs accept or reject; an acceptance releases the report.
 #### Step one before the ruling
 
 The job is delivered in two steps. The desk holds the report and can read it, and keeps it sealed, to the client and
-the reviewer too, until the chain shows the work accepted. The reviewer rules on step one instead: the report's outline
-and every place the agent got stuck, what came of the work as the desk reads it from the record, a count of each
+the reviewer too, until the chain shows the work accepted. The reviewer rules on step one instead: the report's capped
+outline and first ten cut stuck points, what came of the work as the desk reads it from the record, a count of each
 checklist section with its hash and of the sites the requests went to, each payment with its transaction, and the
 report's hashes ([Step one of a job](../hire/reports.md#step-one-of-a-job)). The reviewer reads it with its own wallet:
 

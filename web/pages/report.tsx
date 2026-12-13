@@ -307,7 +307,7 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
       </dl>
       {d.outline ? (
         <>
-          <p class="muted">The headings and the stuck points below are the agent's own words; the desk took everything else here from the record. The outline shows the report's top-level headings, at most twelve, and the stuck list its first ten points, each cut and with addresses left out. Deeper headings and the rest of each point stay sealed with the body, the summary and every request and answer until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
+          <p class="muted">The headings and the stuck points below are the agent's own words; the desk took everything else here from the record. The outline shows headings at the first heading level used, at most twelve, and the stuck list its first ten points, each cut and with addresses left out. Other heading levels and the rest of each point stay sealed with the body, the summary and every request and answer until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
           <h3>Outline of the report</h3>
           {d.outline.length ? (
             <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>

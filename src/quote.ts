@@ -174,8 +174,8 @@ export interface Terms {
    */
   review: { reviewer: Address | "council"; reviewerFee: string; window: number; workerBond: string; bondAfterFunding?: boolean; silenceSplitBps?: number; fundBy?: number } | null;
   /**
-   * A job's step one: v2 shows the reviewer the report's outline and the stuck points in full. Absent from jobs quoted
-   * before it, whose step one stays v1.
+   * A job's step one: v2 shows the reviewer the capped outline and first ten cut stuck points, with addresses removed.
+   * Absent from jobs quoted before it, whose step one stays v1.
    */
   stepOne?: typeof DELIVERY_V2;
   /** `parties`: only the client and the reviewer read the report; the job's evidence is an envelope of its hashes. */

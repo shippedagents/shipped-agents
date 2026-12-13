@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { concat, keccak256, stringToBytes, stringToHex, zeroHash } from "viem";
 import { canonical } from "@shippedcalls/sdk";
 import { signRead } from "../src/access.ts";
-import { createClient, DeskRefusal } from "../src/client.ts";
+import { CheckFailed, createClient, Declined, DeskRefusal } from "../src/client.ts";
 import { checkDelivery, cutText, DELIVERY_V1, DELIVERY_V2, deliveryOf, HEADING_CUT, OUTLINE_SECTIONS, outlineOf, outcomeOf, sectionsOf, STUCK_CUT, STUCK_POINTS, stuckOf, type DeliveryDocument } from "../src/delivery.ts";
 import { termsOf } from "../src/quote.ts";
 import { transcript } from "../src/transcript.ts";
@@ -255,6 +255,28 @@ test("a brief that asks for vendors with prices as stuck points shows ten cut li
   assert.deepEqual(checkDelivery(canonical(doc), report, DELIVERY_V2), []);
 });
 
+test("stuck points hide bare hosts, email addresses and protocol-relative addresses", () => {
+  const points = [
+    "Could not access acme.example.",
+    "Could not access //acme.example.",
+    "Could not contact help+plans@acme.example.",
+    "Could not access <api.acme.example:8443/pricing?plan=starter#limits>.",
+    "Could not follow [acme.example](https://elsewhere.example/start).",
+    "Could not access acme.example?plan=starter.",
+  ];
+  const shown = stuckOf(points);
+  assert.deepEqual(shown.points.map((p) => p.text), [
+    "Could not access (link).",
+    "Could not access (link).",
+    "Could not contact (link).",
+    "Could not access (link).",
+    "Could not follow (link).",
+    "Could not access (link).",
+  ]);
+  assert.ok(shown.points.every((p) => !p.cut));
+  assert.doesNotMatch(canonical(shown), /acme|example|help|starter|8443/);
+});
+
 test("how v2 reads a body is pinned: any change to it is a new step-one format", () => {
   const cases = JSON.parse(readFileSync(join(import.meta.dirname, "fixtures", "step-one-outline.json"), "utf8")) as { name: string; body: string; outline: unknown }[];
   for (const c of cases) assert.deepEqual(outlineOf(c.body), c.outline, `${c.name}: the v2 outline of this body changed, so step ones already posted would no longer check. Make the change a new step-one format.`);
@@ -396,6 +418,49 @@ test("when the desk does not serve the job's terms, step one's format and the re
   const read = await reading.report(taskId, { allowUnattested: true });
   assert.equal(read.verdict.checks.find((c) => c.name === "delivery"), undefined, "not a pass");
   assert.match(read.verdict.notChecked.find((c) => c.name === "delivery")?.detail ?? "", /^The report was not checked against step one, since the job's terms name its format and the desk did not serve them/);
+});
+
+test("acceptance requires a checked format when a later terms read recovers", async () => {
+  const { reviewer, taskId } = await deliveredJob("parties");
+  const desk = h.fetcher();
+  let termsReads = 0;
+  let reviews = 0;
+  let lines: string[] = [];
+  const missingFirst: typeof fetch = async (input, init) => {
+    if (new URL(input instanceof Request ? input.url : String(input)).pathname.startsWith("/v1/terms/") && ++termsReads === 1) return new Response(JSON.stringify({ error: "not_found", detail: "No terms have that hash." }), { status: 404, headers: { "content-type": "application/json" } });
+    return desk(input, init);
+  };
+  const reading = createClient({
+    desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: missingFirst, maxWait: 1,
+    jobs: () => ({ get: async () => ({ state: "delivered" }), accept: async () => assert.fail("No ruling should be sent.") }) as never,
+    confirm: (step) => {
+      if (step.kind !== "review") return true;
+      reviews++;
+      lines = step.lines;
+      return false;
+    },
+  });
+  await assert.rejects(reading.accept(taskId, "", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "format");
+  assert.equal(termsReads, 2, "the reviewer terms read recovered, but the format was never checked");
+  assert.equal(reviews, 0, "no ruling was proposed");
+  await assert.rejects(reading.accept(taskId, "", { allowUnattested: true }), Declined);
+  assert.equal(reviews, 1, "a fresh read checks the format and reaches confirmation");
+  termsReads = 0;
+  await assert.rejects(reading.accept(taskId, "", { force: true, allowUnattested: true }), Declined);
+  assert.equal(reviews, 2, "an explicit override reaches confirmation");
+  assert.ok(lines.some((line) => /Accepted without these checks:.*format/.test(line)), "the override keeps the missing format check visible");
+});
+
+test("forcing acceptance still requires terms with a verified hash", async () => {
+  const { reviewer, taskId } = await deliveredJob("parties");
+  const desk = h.fetcher();
+  for (const [status, body] of [[404, JSON.stringify({ error: "not_found", detail: "No terms have that hash." })], [200, "{}"]] as const) {
+    let reviews = 0;
+    const noTerms: typeof fetch = async (input, init) => new URL(input instanceof Request ? input.url : String(input)).pathname.startsWith("/v1/terms/") ? new Response(body, { status, headers: { "content-type": "application/json" } }) : desk(input, init);
+    const reading = createClient({ desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: noTerms, maxWait: 1, confirm: (step) => { if (step.kind === "review") reviews++; return true; } });
+    await assert.rejects(reading.accept(taskId, "", { force: true, allowUnattested: true }), (e: unknown) => status === 404 ? e instanceof DeskRefusal && e.status === 404 : e instanceof CheckFailed && e.check === "terms");
+    assert.equal(reviews, 0);
+  }
 });
 
 test("a job quoted before v2 keeps a v1 step one, read and checked as before", async () => {

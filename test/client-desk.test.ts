@@ -85,7 +85,7 @@ test("a job from quote to released report: the reviewer rules on step one, verif
   const review = clientFor(reviewer, { jobs: sdk.jobs });
   const stepOne = await review.delivery(task.id, { allowUnattested: true });
   assert.deepEqual(stepOne.verdict.failures, [], JSON.stringify(stepOne.verdict.checks));
-  assert.deepEqual(stepOne.verdict.checks.filter((c) => c.ok).map((c) => c.name).sort(), ["attestation", "engagement", "evidence", "payments", "step_one"]);
+  assert.deepEqual(stepOne.verdict.checks.filter((c) => c.ok).map((c) => c.name).sort(), ["attestation", "engagement", "evidence", "format", "payments", "step_one"]);
   assert.equal(stepOne.verdict.checks.find((c) => c.name === "enclave")?.ok, false, "a development runtime's attestation fails, allowed");
   await assert.rejects(review.report(task.id), (e: unknown) => e instanceof Sealed, "the reviewer too reads step one alone");
 

@@ -140,6 +140,28 @@
     ]
   },
   {
+    "name": "the first heading level stays the top when a later heading uses fewer hashes",
+    "body": "## Summary\n\nTwo words.\n\n# Hidden finding\n\nThree more words.\n\n## Method\n\nRead sources.",
+    "outline": [
+      {
+        "heading": "Summary",
+        "cut": false,
+        "words": 7,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      },
+      {
+        "heading": "Method",
+        "cut": false,
+        "words": 2,
+        "tables": 0,
+        "links": 0,
+        "code": 0
+      }
+    ]
+  },
+  {
     "name": "headings inside a list or a quote are text of their section",
     "body": "# Top\n\n- # In a list\n\n> # In a quote\n\nText.",
     "outline": [

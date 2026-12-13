@@ -237,7 +237,7 @@ test("a council member reads step one of a job the council reviews and nothing m
     // task_status, read_report and read_step_one, in that order.
     const [, report, stepOne] = said.split("\n").map((line) => JSON.parse(line) as { content: { text: string }[]; isError?: boolean });
     const read = JSON.parse(stepOne!.content[0]!.text) as { verdict: { checks: { name: string; ok: boolean }[] }; delivery: { format: string; taskId: string } };
-    assert.deepEqual([read.delivery.format, read.delivery.taskId, read.verdict.checks.find((c) => c.name === "step_one")?.ok], ["shipped-agents/delivery/v1", taskId, true], `read_step_one answers a council member with step one ${when}`);
+    assert.deepEqual([read.delivery.format, read.delivery.taskId, read.verdict.checks.find((c) => c.name === "step_one")?.ok], ["shipped-agents/delivery/v2", taskId, true], `read_step_one answers a council member with step one ${when}`);
     const tools = { report: report!.isError ? report!.content[0]!.text : null };
     fresh();
     assert.deepEqual(leaks(await a2a(taskId), marks), [], `A2A GetTask ${when}`);
