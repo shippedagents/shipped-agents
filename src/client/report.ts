@@ -222,6 +222,18 @@ async function blockAt(reads: PublicClient, time: bigint): Promise<bigint> {
   return lo;
 }
 
+export async function latestEvidence(reads: PublicClient, jobId: string, agentWallet: string, deliveredAt: number, deeds: Address = DEEDS) {
+  const from = await blockAt(reads, BigInt(Math.max(0, deliveredAt - 600)));
+  const head = await reads.getBlockNumber({ cacheTime: 0 });
+  let latest: Hash | null = null;
+  for (let start = from; start <= head; start += LOG_RANGE) {
+    const end = start + LOG_RANGE - 1n < head ? start + LOG_RANGE - 1n : head;
+    const logs = await reads.getLogs({ address: deeds, event: evidencePosted, args: { deedId: BigInt(jobId), by: getAddress(agentWallet) }, fromBlock: start, toBlock: end, strict: true });
+    if (logs.length) latest = logs.at(-1)!.args.contentHash;
+  }
+  return latest;
+}
+
 export interface ChainContext {
   reads: PublicClient;
   /** The chain `reads` serves. Payments the report lists on other chains are not checked here. */
@@ -269,17 +281,9 @@ export async function chainChecks(raw: string, envelopeRaw: string, report: Repo
     await settle("evidence", async () => {
       const what = delivery ? "step one" : visibility === "parties" ? "envelope" : "report";
       const expected = hashOf(delivery ?? (visibility === "parties" ? envelopeRaw : raw));
-      const from = await blockAt(reads, BigInt(Math.max(0, d.deliveredAt - 600)));
-      // Read fresh: the client caches the head for seconds, and a revised delivery's evidence may be in the newest block.
-      const head = await reads.getBlockNumber({ cacheTime: 0 });
-      let found: { uri: string; contentHash: Hash } | null = null;
-      for (let start = from; start <= head; start += LOG_RANGE) {
-        const end = start + LOG_RANGE - 1n < head ? start + LOG_RANGE - 1n : head;
-        const logs = await reads.getLogs({ address: deeds, event: evidencePosted, args: { deedId: BigInt(d.jobId!), by: getAddress(d.agentWallet) }, fromBlock: start, toBlock: end });
-        for (const log of logs) found = { uri: log.args.uri!, contentHash: log.args.contentHash! };
-      }
+      const found = await latestEvidence(reads, d.jobId!, d.agentWallet, d.deliveredAt, deeds);
       if (!found) return { ok: false, detail: `The agent posted no evidence on job ${d.jobId} since the delivery.` };
-      return found.contentHash === expected ? { ok: true, detail: `The evidence on job ${d.jobId} is this ${what}'s hash.` } : { ok: false, detail: `The evidence the agent posted on job ${d.jobId} is not this ${what}'s hash.` };
+      return found === expected ? { ok: true, detail: `The evidence on job ${d.jobId} is this ${what}'s hash.` } : { ok: false, detail: `The evidence the agent posted on job ${d.jobId} is not this ${what}'s hash.` };
     });
   }
 

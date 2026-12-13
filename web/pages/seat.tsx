@@ -1,4 +1,5 @@
 import { createContext, Fragment } from "preact";
+import { capProblems, seatCapsOf, unitsOf } from "../console.ts";
 import { seatRequest } from "../hire.ts";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import type { ShippedAgents } from "../../src/client.ts";
@@ -148,17 +149,36 @@ function TakeSeats() {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<unknown>(null);
   const [taken, setTaken] = useState<{ id: string; agentId: string }[] | null>(null);
+  const [caps, setCaps] = useState({ model: "", spend: "", allSeats: "" });
+  const errors = capProblems({ product: "seat", caps }, config);
+  const validCaps = Object.keys(errors).length === 0;
+  const model = unitsOf(caps.model) ?? BigInt(config.seats.modelCap);
+  const spend = unitsOf(caps.spend) ?? BigInt(config.seats.spendCap);
+  const across = unitsOf(caps.allSeats);
+  const field = (kind: keyof typeof caps, label: string, error?: string | null) => {
+    const id = `take-${kind}`;
+    return (
+      <Field id={id} label={label} optional error={error}>
+        <div class="input-suffix">
+          <input type="text" inputMode="decimal" class="mono" {...described(id, { error })} value={caps[kind]} onInput={(e) => setCaps({ ...caps, [kind]: e.currentTarget.value.replace(",", ".") })} autoComplete="off" />
+          <span>USDG</span>
+        </div>
+      </Field>
+    );
+  };
   const n = Number(count);
   const okCount = Number.isInteger(n) && n >= 2 && n <= 20;
   const okBrief = brief.trim().length >= 20 && brief.trim().length <= 1_500;
   const total = okCount ? BigInt(config.prices.seat) * BigInt(n) : null;
   const take = async (event: Event) => {
     event.preventDefault();
-    if (!session || !okCount || !okBrief || total === null) return;
+    if (!session || !okCount || !okBrief || !validCaps || total === null) return;
     setBusy(true);
     setProblem(null);
     try {
-      const { tasks } = await session.client.takeSeats(seatRequest({ brief: brief.trim(), skills: [] }, session.account, null), n, { maxPrice: usdg(total).replace(/ USDG$/, "") });
+      const request = seatRequest({ brief: brief.trim(), skills: [] }, session.account, null);
+      const own = seatCapsOf({ caps });
+      const { tasks } = await session.client.takeSeats({ ...request, ...(Object.keys(own).length ? { caps: own } : {}) }, n, { maxPrice: usdg(total).replace(/ USDG$/, "").replaceAll(",", "") });
       setTaken(tasks.map((t) => ({ id: t.id, agentId: t.agentId })));
       setBrief("");
     } catch (e) {
@@ -188,15 +208,29 @@ function TakeSeats() {
       {problem !== null && <ProblemNotice error={problem} />}
       <form class="stack" onSubmit={take}>
         <Field id="take-count" label="Seats" error={okCount || count === "" ? null : "From 2 to 20."}>
-          <input type="text" inputMode="numeric" class="mono" {...described("take-count", { error: okCount ? null : "x" })} value={count} onInput={(e) => setCount(e.currentTarget.value.trim())} />
+          <input type="text" inputMode="numeric" class="mono" {...described("take-count", { error: okCount ? null : "x" })} disabled={busy} value={count} onInput={(e) => setCount(e.currentTarget.value.trim())} />
         </Field>
         <Field id="take-brief" label="What every seat works on" error={brief === "" || okBrief ? null : "Write 20 to 1,500 characters."}>
-          <textarea rows={4} {...described("take-brief", { error: brief === "" || okBrief ? null : "x" })} value={brief} onInput={(e) => setBrief(e.currentTarget.value)} />
+          <textarea rows={4} {...described("take-brief", { error: brief === "" || okBrief ? null : "x" })} disabled={busy} value={brief} onInput={(e) => setBrief(e.currentTarget.value)} />
         </Field>
+        <fieldset class="stack-sm" disabled={busy}>
+          <legend>Monthly usage limits</legend>
+          <p>Each seat starts with the same limits. You can lower them separately later. Usage is billed at renewal{config.seats.markupBps ? ` with a ${config.seats.markupBps / 100}% handling fee` : " at cost"}.</p>
+          {field("model", "Model use per seat", errors.capModel)}
+          {field("spend", "Spending per seat", errors.capSpend)}
+          {field("allSeats", "Across all your seats", errors.capAllSeats)}
+          <p class="field-hint">Blank fields keep the desk’s per-seat limits and any existing wallet limit. A new wallet limit replaces the previous one for every seat you hold here.</p>
+        </fieldset>
+        {validCaps && okCount && (
+          <p aria-live="polite">
+            Up to {usdg(model)} for model use and {usdg(spend)} for purchases per seat. These {n} seats can use up to {usdg((model + spend) * BigInt(n))} together before top-ups.
+            {across !== null ? ` Your wallet limit of ${usdg(across)} also applies across all seats.` : " Any lower wallet limit still applies."}
+          </p>
+        )}
         <p class="field-hint">{okCount && total !== null ? `Your wallet asks you to sign ${n + 1} times: once for each of the ${n} seats' engagements, then once for one payment of ${usdg(total)} for all of them.` : "Your wallet asks you to sign once for each seat's engagement, then once for one payment for all of them."}</p>
         <div>
           {session ? (
-            <Button kind="solid" type="submit" busy={busy} disabled={!okCount || !okBrief || busy}>
+            <Button kind="solid" type="submit" busy={busy} disabled={!okCount || !okBrief || !validCaps || busy}>
               {okCount ? `Sign ${n} engagements and pay` : "Sign and pay"}
             </Button>
           ) : (

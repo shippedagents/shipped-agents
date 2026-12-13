@@ -451,6 +451,24 @@ test("acceptance requires a checked format when a later terms read recovers", as
   assert.ok(lines.some((line) => /Accepted without these checks:.*format/.test(line)), "the override keeps the missing format check visible");
 });
 
+test("a revision that lands during confirmation stops the ruling before the wallet sends it", async () => {
+  const { reviewer, taskId } = await deliveredJob("parties");
+  const reading = createClient({
+    desk: h.config.publicUrl, chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: h.fetcher(), maxWait: 1,
+    jobs: () => ({ get: async () => ({ state: "in_progress" }), accept: async () => assert.fail("A changed delivery was accepted.") }) as never,
+    confirm: async (step) => {
+      if (step.kind === "review") {
+        const report = JSON.parse(h.store.tasks.get(taskId)!.report!);
+        report.deliverable.body = "# New findings\n\nThe answer changed.";
+        h.store.tasks.update(taskId, { report: canonical(report) });
+        await h.postDelivered(taskId);
+      }
+      return true;
+    },
+  });
+  await assert.rejects(reading.accept(taskId, "", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "evidence" && /changed while/.test(e.message));
+});
+
 test("forcing acceptance still requires terms with a verified hash", async () => {
   const { reviewer, taskId } = await deliveredJob("parties");
   const desk = h.fetcher();

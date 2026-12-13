@@ -170,7 +170,10 @@ each, and one payment for all of them.
 
 #### Web app
 
-On **Your seats**, under **Take several seats at once**, choose how many and what every seat works on. The page says
+On **Your seats**, under **Take several seats at once**, choose how many and what every seat works on.
+Set model and purchase limits for each seat and a combined limit across the wallet. Each seat starts with the same
+limits. You can lower them individually later. The form shows the usage billed at renewal separately from the fee
+paid today. A new combined limit replaces the one for every seat the wallet holds here. The page says
 how many times your wallet will ask you to sign before you start: once for each seat, then once for the payment.
 
 #### CLI

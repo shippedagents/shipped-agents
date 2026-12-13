@@ -21,7 +21,7 @@ import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Un
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
-import { attestedData, chainChecks, enclaveChecks, offlineChecks, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
@@ -395,6 +395,12 @@ export function createClient(options: ClientOptions = {}) {
 
   const priceOf = (view: QuoteView) => BigInt(view.terms.price.amount);
 
+  function capLine({ model, spend, allSeats }: { model: string; spend: string; allSeats: string | null }, f: Facts) {
+    const markup = f.config.seats.markupBps;
+    const across = allSeats ? `, and ${usdgText(BigInt(allSeats))} USDG across every seat this wallet holds, in place of any cap across them you set before` : "; the cap across your seats you set last, if any, holds";
+    return `The seat's model use and spending are billed on your next renewal, at cost${markup ? ` plus the desk's ${markup / 100}% handling fee` : ""}. The terms cap them at ${usdgText(BigInt(model))} USDG and ${usdgText(BigInt(spend))} USDG a month${across}. At a cap the seat takes no new work until you top it up or its next month starts.`;
+  }
+
   function hireStep(view: QuoteView, f: Facts, till: Address | null): Step {
     const t = view.terms;
     const words = wordsOf(view);
@@ -415,12 +421,7 @@ export function createClient(options: ClientOptions = {}) {
       const usage = (t as { bill?: TermsBill | null }).bill?.usage;
       lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
       if (usage) lines.push(`Of that, ${usdgText(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
-      if (words.caps) {
-        const { model, spend, allSeats } = words.caps;
-        const markup = f.config.seats.markupBps;
-        const across = allSeats ? `, and ${usdgText(BigInt(allSeats))} USDG across every seat this wallet holds, in place of any cap across them you set before` : "; the cap across your seats you set last, if any, holds";
-        lines.push(`The seat's model use and spending are billed on your next renewal, at cost${markup ? ` plus the desk's ${markup / 100}% handling fee` : ""}. The terms cap them at ${usdgText(BigInt(model))} USDG and ${usdgText(BigInt(spend))} USDG a month${across}. At a cap the seat takes no new work until you top it up or its next month starts.`);
-      }
+      if (words.caps) lines.push(capLine(words.caps, f));
     }
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
@@ -683,12 +684,14 @@ export function createClient(options: ClientOptions = {}) {
     const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
     fits(total, ceiling, "These seats");
     const days = seats[0]!.view.terms.seatDays;
+    const caps = wordsOf(seats[0]!.view).caps;
     await confirmed({
       kind: "hire",
       title: `Take ${count} seats`,
       lines: [
         `Sign ${count} engagements, one for each seat, each recorded on the Engagement Registry ${f!.registry} on chain ${f!.chainId}: your wallet asks ${count} times.`,
         ...seats.map((q) => `Seat with agent ${q.view.terms.agentId}: a ${days}-day seat for ${usdgText(priceOf(q.view))} USDG.`),
+        ...(caps ? [`For each seat: ${capLine(caps, f!)}`] : []),
         `Then pay ${usdgText(total)} USDG once over x402 into the desk's till ${till}, for all of them. If a seat cannot be taken, none is, and nothing is charged or it all comes back.`,
       ],
       pays: total,
@@ -1152,6 +1155,14 @@ export function createClient(options: ClientOptions = {}) {
       pays: 0n,
       details: { jobId, taskId, decision, reason, verdict: result.verdict },
     });
+    if (decision === "accept" && stepOne?.delivery && !unread) {
+      // A revision can land while the reviewer is reading the confirmation.
+      const doc = stepOne.delivery;
+      const latest = await latestEvidence(chain(), jobId, doc.agentWallet, doc.delivered.at, options.deeds).catch((cause) => {
+        throw new Unreachable("unreachable", "The latest delivery could not be checked after confirmation. Nothing was sent. Read step one again.", { cause });
+      });
+      if (latest !== keccak256(stringToBytes(stepOne.raw))) throw new CheckFailed("evidence", "The delivery changed while you were confirming. Nothing was sent. Read the new step one before accepting.");
+    }
     const tx = await job("rule", (j) => (decision === "accept" ? j.accept(jobId, reason || undefined) : j.reject(jobId, reason)), about);
     return { jobId, state: decision === "accept" ? "paid" : "refunded", tx: tx.tx.hash, verdict: result.verdict };
   }

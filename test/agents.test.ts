@@ -66,7 +66,18 @@ test("evidence stored without its hash on chain is recorded again, and one agent
     assert.equal((await reader.runtimeOf(agentId))?.evidenceHash, evidenceHashOf(row.evidence!));
   }
 
-  // What a failed setRuntime leaves: a new document served, the old hash on chain.
+  const original = pool.deskWrites.setRuntime;
+  pool.deskWrites.setRuntime = async () => { throw new Error("Runtime submission failed."); };
+  try {
+    store.db.prepare("update agents set evidence = null where agent_id = ?").run(second!.agent_id);
+    await assert.rejects(pool.attest(BigInt(second!.agent_id), second!.wallet as Address), /submission failed/);
+    assert.equal(store.agents.get(second!.agent_id)!.evidence, null);
+    assert.equal(pool.pick("seat"), null, "an agent cannot be hired before its first confirmed runtime");
+  } finally {
+    pool.deskWrites.setRuntime = original;
+  }
+
+  // Older desks could serve a document whose hash never reached the registry.
   const doc = JSON.parse(second!.evidence!) as EvidenceDocument;
   const unrecorded = serialize({ ...doc, createdAt: doc.createdAt - 60 });
   store.agents.setEvidence(second!.agent_id, unrecorded);

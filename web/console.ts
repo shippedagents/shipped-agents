@@ -300,7 +300,7 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
 const CAP_FIELDS = { model: "capModel", spend: "capSpend", allSeats: "capAllSeats" } as const;
 
 /** What stops a seat's own caps from going into the quote: an amount that is not one, zero, or above the desk's cap. */
-function capProblems(build: Pick<Build, "product" | "caps">, config: Pick<DeskConfig, "seats">): Errors {
+export function capProblems(build: Pick<Build, "product" | "caps">, config: Pick<DeskConfig, "seats">): Errors {
   if (build.product !== "seat") return {};
   const errors: Errors = {};
   const desk = { model: BigInt(config.seats.modelCap), spend: BigInt(config.seats.spendCap) };

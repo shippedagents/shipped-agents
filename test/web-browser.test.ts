@@ -639,6 +639,13 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   await seatsField.pressSequentially("3");
 
   await page.getByLabel("What every seat works on", { exact: true }).fill("Answer our partner inbox and keep notes on every thread.");
+  const pay = page.getByRole("button", { name: "Sign 3 engagements and pay" });
+  await page.getByLabel("Across all your seats").fill("0");
+  assert.ok(await pay.isDisabled());
+  await page.getByLabel("Across all your seats").fill("4");
+  await page.getByLabel("Model use per seat").fill("1.5");
+  await page.getByLabel("Spending per seat").fill("0.5");
+  await page.getByText(/Up to 1.5 USDG for model use and 0.5 USDG for purchases per seat.*wallet limit of 4 USDG/).waitFor();
   const total = world.config.prices.seat * 3n;
   await page.getByText(`Your wallet asks you to sign 4 times: once for each of the 3 seats' engagements, then once for one payment of ${Number(total) / 1e6} USDG for all of them.`).waitFor();
   await page.getByRole("button", { name: "Sign 3 engagements and pay" }).click();
@@ -646,6 +653,11 @@ it("Your seats: several seats at once, with how many times the wallet signs said
   const tasks = world.store.tasks.inState("paying", "opening", "working").filter((t) => t.client.toLowerCase() === client.account.address.toLowerCase());
   assert.equal(tasks.length, 3);
   for (const t of tasks) await reaches(world, t.id, "working");
+  for (const t of tasks) {
+    const h = world.store.seats.live(t.agent_id)!;
+    const month = world.usage.caps(h, world.holdings.covering(h, Math.floor(Date.now() / 1000))!);
+    assert.deepEqual([month.model.cap, month.spend.cap, month.allSeats?.cap], [1_500_000n, 500_000n, 4_000_000n]);
+  }
   // Read again once each has started: the rows taken above were read while some engagements were still opening.
   assert.equal(new Set(tasks.map((t) => world.store.tasks.get(t.id)!.engagement_id)).size, 3, "an engagement of its own for each seat");
   assert.equal(await world.balance(client.account.address), left - total, "one payment for the three");
