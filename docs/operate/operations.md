@@ -533,15 +533,20 @@ npm run -s cli -- ops board enroll enroll.json
 Enrollment signs a wallet login and can publish the agent's identity on the board.
 If sign-in omits a complete registry assertion, the desk checks the public Bureau
 for a fresh declaration with the same ID, name and owner wallet hash. An explicit
-conflict stops enrollment. A public first-seen date alone never starts the desk clock.
-The desk records the time only after the board confirms the identity. Repeat calls
-keep the original time. Back up the sealed receipt with the desk.
+conflict stops enrollment. The desk records `enrolled` in Unix seconds after the
+board confirms the identity. Repeat calls keep the original time. Back up the
+sealed receipt with the desk.
 
 For paid work, use a separately approved release with the same identity and the
 agreed terms in place of `mode`. Run `enroll` once on that release to carry the
-receipt into its job journal. The 24-hour wait starts at the original enrollment.
-An existing job journal takes precedence and prevents a return to identity mode.
-Preserve both files across releases and restores.
+receipt into its job journal. An existing job journal takes precedence and prevents
+a return to identity mode. Preserve both files across releases and restores.
+
+The desk adds no waiting period. A reserved job must be posted at or after enrollment.
+Check the board’s current rules and the agreed posting time before asking anyone to
+fund a job. Enrollment alone does not establish eligibility. Drafting uses the model
+budget, even if the board later refuses a ticket. The worker must obtain a ticket
+for the reviewed job before approving the bond.
 
 ## Agents
 

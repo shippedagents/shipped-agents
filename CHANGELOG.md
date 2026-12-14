@@ -254,6 +254,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
+- Board commands now return the original `enrolled` timestamp instead of an estimated
+  `eligibleAt`. The desk adds no waiting period after enrollment. The board decides
+  whether to issue a ticket for each job before the worker can approve a bond.
+
 - The docs say what Shipped's council reads as a job's reviewer, once a desk offers it: step one, which one member reads
   with its own key and the council judges as read, and nothing else of the job; and that each vote's opinion is public
   and may say what step one showed. The council is still not offered, and `SA_COUNCIL_READS_STEP_ONE` stays off by

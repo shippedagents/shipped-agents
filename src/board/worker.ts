@@ -146,7 +146,7 @@ export function enrollmentWorker(ctx: Context, s: BoardIdentity, chain: ReturnTy
         receipt.save(enrolled, false);
       }
     }
-    return { mode: s.mode, agentId, wallet: s.wallet, name: s.name, verified, enrolled, eligibleAt: enrolled === null ? null : enrolled + 86_400 };
+    return { mode: s.mode, agentId, wallet: s.wallet, name: s.name, verified, enrolled };
   });
 }
 
@@ -172,7 +172,8 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
   async function run(req: Request) {
     const existing = read();
     const journal: Journal = existing ?? { transactions: [] };
-    const eligibleAt = journal.enrolled ? journal.enrolled + 86_400 : null;
+    const enrolled = journal.enrolled ?? null;
+    const invalidTime = enrolled !== null && (!Number.isSafeInteger(enrolled) || enrolled <= 0 || enrolled > now());
     const agent = boardAgent(pool, s);
     await chain.checkChain();
     if (req.action === "status") {
@@ -180,7 +181,11 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       const verified = await chain.identity(agent).then(() => true, () => false);
       const paymentConfirmed = verified && !!row && row.status === 3 && row.worker === s.wallet
         && row.paramsHash === journal.report?.statement.paramsHash && row.deliverable === journal.report?.statement.reportHash;
-      return { ...journal, eligibleAt, row, verified, paymentConfirmed, allowance: String(await chain.allowance()), settings: s, model, reserve: Number(reserve) };
+      return {
+        ...journal, enrolled, row, verified, paymentConfirmed, allowance: String(await chain.allowance()),
+        settings: s, model, reserve: Number(reserve),
+        ...(invalidTime && { enrollmentError: "Check the sealed enrollment time." }),
+      };
     }
 
     async function send(call: Call) {
@@ -206,19 +211,20 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       return { revoked: true, transactions: journal.transactions };
     }
 
+    requireBoard(!invalidTime, "Check the sealed enrollment time.");
     idleAgent(ctx, agent);
     const evidenceHash = await chain.identity(agent);
     const login = () => gateway.login({ wallet: s.wallet, agentId: agent.id, name: s.name, sign: (message) => agent.account.signMessage({ message }) });
     if (req.action === "enroll") {
-      if (!eligibleAt) {
+      if (enrolled === null) {
         // An existing journal always wins, including after an interrupted or failed job.
-        const enrolled = existing ? null : receipt.read();
-        if (enrolled === null) await login();
-        journal.enrolled = enrolled ?? now();
+        const original = existing ? null : receipt.read();
+        if (original === null) await login();
+        journal.enrolled = original ?? now();
         save(journal);
-        if (enrolled !== null) receipt.save(enrolled, true);
+        if (original !== null) receipt.save(original, true);
       }
-      return { agentId, wallet: s.wallet, eligibleAt: journal.enrolled! + 86_400 };
+      return { agentId, wallet: s.wallet, enrolled: journal.enrolled };
     }
 
     const report = journal.report;
@@ -267,10 +273,10 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     requireBoard(info.paramsHash === row.paramsHash && info.deadline === row.deadline && info.reward === BigInt(s.rewardMicro),
       "The published brief and the on-chain job differ.");
     const fields = JSON.parse(info.params) as Record<string, string>;
-    if (req.action === "inspect") return { row, untrusted: fields, eligibleAt, settings: s, model, reserve: Number(reserve) };
-    requireBoard(eligibleAt && now() >= eligibleAt, "Wait a full day after verified enrollment for a dollar job.");
+    if (req.action === "inspect") return { row, untrusted: fields, enrolled, settings: s, model, reserve: Number(reserve) };
+    requireBoard(enrolled !== null, "Confirm board enrollment before drafting or accepting work.");
     if (s.reservedOnly) {
-      requireBoard(row.created >= eligibleAt && row.created <= now(), "The reserved job must be posted after the enrollment wait.");
+      requireBoard(row.created >= enrolled && row.created <= now(), "Check the reserved job posting time against enrollment.");
     }
 
     if (req.action === "draft") {
