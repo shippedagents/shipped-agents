@@ -97,6 +97,7 @@ function setup(t: TestContext, reservedOnly = false) {
       return {
         ticket: async () => {
           state.calls.push("ticket");
+          if (state.failed === "ticket") throw new Error("ticket denied");
           state.now += state.ticketDelay;
           if (state.reorg === "ticket") row.created--;
           return { deadline: BigInt(state.now + 900), signature: "0x01" as Hex };
@@ -130,18 +131,13 @@ function setup(t: TestContext, reservedOnly = false) {
     return boardWorker(ctx as never, s, chain, gateway, api as never, () => state.now);
   };
   const { run } = open();
-  async function eligible() {
-    await run(enroll);
-    state.now += 86_400;
-    row.created = state.now;
-  }
   async function prepare() {
-    await eligible();
+    await run(enroll);
     const result = await run(draft);
     assert.ok("reviewHash" in result && typeof result.reviewHash === "string");
     return { job: 1, reviewHash: result.reviewHash };
   }
-  return { state, config, ctx, row, open, run, eligible, prepare, raw, wallet, dataDir, identity, enrollment };
+  return { state, config, ctx, row, open, run, prepare, raw, wallet, dataDir, identity, enrollment };
 }
 
 test("identity-only releases have no terms, model, contract writes or job actions", async (t) => {
@@ -166,7 +162,8 @@ test("enrollment requires the measured, unblocked and idle pool wallet and succe
   const { enrollment, config, state, wallet, dataDir, ctx } = setup(t);
   const standby = enrollment();
   const status = await standby.run({ action: "status" });
-  assert.equal(Reflect.get(status, "eligibleAt"), null);
+  assert.equal(Reflect.get(status, "enrolled"), null);
+  assert.equal("eligibleAt" in status, false);
   assert.equal("settings" in status || "model" in status || "transactions" in status, false);
   for (const delta of [{ dev: true }, { chainId: 1 }, { paused: false }, { inviteOnly: false }, { operators: [] },
     { blockedWallets: [wallet] }, { blocked: [wallet] }]) {
@@ -189,29 +186,25 @@ test("enrollment requires the measured, unblocked and idle pool wallet and succe
   assert.deepEqual(state.calls, []);
 });
 
-test("a sealed identity carries its exact original enrollment into one terms journal, with the full waiting period", async (t) => {
+test("a sealed identity carries its exact original enrollment into one terms journal without another login", async (t) => {
   const { enrollment, open, state, wallet, row, dataDir } = setup(t, true);
   const original = state.now;
   const worker = enrollment();
   const result = await Promise.allSettled([worker.run(enroll), worker.run(enroll)]);
   assert.deepEqual(result.map(r => r.status), ["fulfilled", "rejected"]);
   assert.equal(existsSync(join(dataDir, "board.sealed")), false);
-  state.now += 86_399;
+  state.now += 30;
   assert.deepEqual(await enrollment().run(enroll), {
-    mode: "identity", agentId: "7", wallet, name: "Reader", verified: true, enrolled: original, eligibleAt: original + 86_400,
+    mode: "identity", agentId: "7", wallet, name: "Reader", verified: true, enrolled: original,
   });
   for (const change of [{ title: "Other" }, { origin: "https://new.board.example" }, { name: "Other" }]) {
     await assert.rejects(enrollment(change).run(enroll), /stopped/);
     await assert.rejects(open(change).run(enroll), /stopped/);
   }
-  assert.equal(Reflect.get(await open().run(enroll), "eligibleAt"), original + 86_400);
+  assert.deepEqual(await open().run(enroll), { agentId: "7", wallet, enrolled: original });
   assert.deepEqual(state.calls, ["login"]);
   state.held = true;
-  row.deadline = state.now + 200_000;
-  await assert.rejects(open().run(draft), /full day/);
-  state.now++;
-  await assert.rejects(open().run(draft), /enrollment wait/);
-  row.created = state.now;
+  assert.equal(row.created, original);
   await open().run(draft);
   await assert.rejects(enrollment().run(enroll), /existing board journal/);
   await assert.rejects(open({ poster: "0x" + "34".repeat(20) }).run(enroll), /stopped/);
@@ -272,8 +265,8 @@ test("enroll once, inspect without a ticket, review before bonding, recover afte
   await run(enroll);
   const view = await run({ action: "inspect", job: 1 });
   assert.equal(Reflect.get(view, "row").paramsHash, paramsHash);
-  await assert.rejects(run(draft), /full day/);
-  state.now += 86_400;
+  assert.equal(Reflect.get(view, "enrolled"), state.now);
+  assert.equal("eligibleAt" in view, false);
   const result = await run(draft);
   assert.equal(Reflect.get(result, "text"), text);
   const reviewHash = digest(JSON.stringify(Reflect.get(result, "statement")));
@@ -301,7 +294,7 @@ test("enroll once, inspect without a ticket, review before bonding, recover afte
 });
 
 test("refuse unsafe releases, roles, missing holds, duplicate drafts and concurrent use", async (t) => {
-  const { open, run, state, eligible, config, raw } = setup(t);
+  const { open, run, state, config, raw } = setup(t);
   for (const change of [{ poster: raw.wallet }, { totalMicro: 1 }, { rewardMicro: 777 }, { maxBondMicro: 1 }, { target: raw.wallet }]) {
     assert.throws(() => boardSettings(JSON.stringify({ ...raw, ...change })));
   }
@@ -313,7 +306,7 @@ test("refuse unsafe releases, roles, missing holds, duplicate drafts and concurr
   config.operators.push(raw.wallet);
   assert.throws(open);
   config.operators.pop();
-  await eligible();
+  await run(enroll);
   state.kind = "seat";
   await assert.rejects(run(draft), /wallet/);
   state.kind = "pool";
@@ -328,8 +321,8 @@ test("refuse unsafe releases, roles, missing holds, duplicate drafts and concurr
 });
 
 test("failed generation consumes the reservation without echoing private data", async t => {
-  const { open, run, state, eligible } = setup(t);
-  await eligible();
+  const { open, run, state } = setup(t);
+  await run(enroll);
   state.failed = "model";
   await assert.rejects(run(draft), /Board operation stopped/);
   await assert.rejects(open().run(draft), /reservation/);
@@ -343,8 +336,10 @@ test("a missed acceptance leaves a zero-only revocation path despite stale evide
   await assert.rejects(run({ ...pin, action: "accept" }), /stopped/);
   await assert.rejects(run({ ...pin, action: "accept" }), /existing transactions/);
   state.ready = state.verified = false;
+  state.now--;
   const status = await open().run({ action: "status" });
   assert.equal(Reflect.get(status, "allowance"), "50000");
+  assert.match(Reflect.get(status, "enrollmentError"), /enrollment/);
   await assert.rejects(run({ action: "revoke", wallet: zeroAddress }), /wallet/);
   await run({ action: "revoke", wallet });
   assert.equal(state.approved, 0n);
@@ -403,8 +398,8 @@ test("operator inputs use one regular file of bounded size and valid UTF-8", t =
 });
 
 test("an unfunded wallet cannot consume the one report reservation", async (t) => {
-  const { state, run, eligible } = setup(t);
-  await eligible();
+  const { state, run } = setup(t);
+  await run(enroll);
   state.failed = "funds";
   await assert.rejects(run(draft), /Board operation stopped/);
   assert.ok(!state.calls.includes("model"));
@@ -412,30 +407,65 @@ test("an unfunded wallet cannot consume the one report reservation", async (t) =
   assert.ok("reviewHash" in await run(draft));
 });
 
-test("reserved jobs must be posted after the enrollment wait, even when acceptance happens later", async (t) => {
-  const { state, run, eligible, row } = setup(t, true);
-  await eligible();
+test("drafts require a confirmed enrollment and a clock at or after that enrollment", async (t) => {
+  const { state, run, open } = setup(t);
+  const status = await run({ action: "status" });
+  assert.equal(Reflect.get(status, "enrolled"), null);
+  assert.equal("eligibleAt" in status, false);
+  await assert.rejects(run(draft), /enrollment/);
+  assert.deepEqual(state.calls, []);
+  const stamp = state.now;
+  await run(enroll);
+  state.now--;
+  await assert.rejects(open().run(draft), /enrollment/);
+  await assert.rejects(open().run(enroll), /enrollment/);
+  state.now += 60;
+  assert.equal(Reflect.get(await open().run(enroll), "enrolled"), stamp);
+  assert.deepEqual(state.calls, ["login"]);
+});
+
+test("a fresh reservation can proceed immediately only with the board's ticket", async (t) => {
+  const { state, run, row, prepare } = setup(t, true);
+  state.held = true;
+  row.deadline = state.now + 72 * 3600;
+  const report = await prepare();
+  const accept = { action: "accept", ...report } as const;
+  state.failed = "ticket";
+  await assert.rejects(run(accept), { code: "board_hold" });
+  assert.equal(state.approved, 0n);
+  assert.deepEqual(state.calls, ["login", "model", "login", "ticket"]);
+  state.failed = "";
+  await run(accept);
+  assert.equal(row.status, 1);
+  assert.equal(state.now, row.created);
+  assert.deepEqual(state.calls.slice(4), ["login", "ticket", "approve", "accept"]);
+});
+
+test("a reserved job cannot predate enrollment or have a future posting time", async (t) => {
+  const { state, run, row } = setup(t, true);
+  await run(enroll);
   state.held = true;
   row.deadline = state.now + 72 * 3600;
   row.created = state.now - 1;
-  await assert.rejects(run(draft), /enrollment wait/);
+  await assert.rejects(run(draft), /posting time/);
   row.created = state.now + 1;
-  await assert.rejects(run(draft), /enrollment wait/);
+  await assert.rejects(run(draft), /posting time/);
   assert.deepEqual(state.calls, ["login"]);
 
   row.created = state.now;
   const report = await run(draft);
   assert.ok("reviewHash" in report && typeof report.reviewHash === "string");
   row.created--;
-  await assert.rejects(run({ action: "accept", job: 1, reviewHash: report.reviewHash }), /enrollment wait/);
+  await assert.rejects(run({ action: "accept", job: 1, reviewHash: report.reviewHash }), /posting time/);
   assert.deepEqual(state.calls, ["login", "model"]);
 });
 
 test("a reserved job must still belong to this agent before model use and bond approval", async (t) => {
-  const { state, run, eligible, row } = setup(t, true);
-  await eligible();
+  const { state, run, row } = setup(t, true);
+  await run(enroll);
   await assert.rejects(run(draft), /reservation/);
   state.held = true;
+  row.deadline = state.now + 48 * 3600;
   await assert.rejects(run(draft), /48 hours/);
   row.deadline = state.now + 72 * 3600;
   state.hold = 120;
