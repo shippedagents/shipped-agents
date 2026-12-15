@@ -66,12 +66,24 @@ export function staleEvidence(evidence: string, composeHash: string, now = Math.
 export const registrationUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/registration.json`;
 export const evidenceUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/evidence.json`;
 
+interface PoolDeps {
+  config: Config;
+  chains: Chains;
+  keys: Keystore;
+  enclave: Enclave;
+  store: Store;
+  desk: PrivateKeyAccount;
+  transport?: Transport;
+  log?: Logger;
+  dedicated?: { agentId: string; wallet: Address; reserve?: bigint };
+}
+
 /**
  * Agents are created by Shipped Agents and stay with it. Each one registers itself on ERC-8004 from a wallet generated
  * in the enclave, so its owner and wallet are both that key; it then names the desk as its provider with the desk's
  * signature, and the desk records the runtime evidence bound to the wallet.
  */
-export function agentPool({ config, chains, keys, enclave, store, desk, transport, log = silent }: { config: Config; chains: Chains; keys: Keystore; enclave: Enclave; store: Store; desk: PrivateKeyAccount; transport?: Transport; log?: Logger }) {
+export function agentPool({ config, chains, keys, enclave, store, desk, transport, log = silent, dedicated: board }: PoolDeps) {
   if (!config.engagementRegistry) throw new Error("SA_ENGAGEMENT_REGISTRY is not set.");
   const registry = config.engagementRegistry;
   const reader = readRegistry(chains.reads, registry);
@@ -83,11 +95,27 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   const failing = new Map<string, { since: number; error: string }>();
   const seatRoom = () => config.maxSeats === null ? Infinity : Math.max(0, config.maxSeats - store.agents.list().filter((r) => r.kind === "seat" && r.status !== "retired").length);
 
+  const dedicated = board && Object.freeze({ ...board });
+  const boardWallet = (wallet: string) => dedicated !== undefined && wallet.toLowerCase() === dedicated.wallet.toLowerCase();
+  const reserved = (row: AgentRow) => dedicated !== undefined && (BigInt(row.agent_id).toString() === dedicated.agentId || boardWallet(row.wallet));
+  const boardAgent = (row: AgentRow) => row.kind === "pool" && row.agent_id === dedicated?.agentId && boardWallet(row.wallet);
+
+  // A quote from the previous release must not become payable again after the board assignment ends.
+  if (dedicated) {
+    for (const row of store.agents.list()) if (reserved(row)) store.quotes.expireFor(row.agent_id);
+  }
+
+  function accountFor(row: AgentRow | PendingRow) {
+    const account = keys.load(row.key_name);
+    if (dedicated && account.address.toLowerCase() !== row.wallet.toLowerCase()) throw new Error("The agent key does not match the recorded wallet.");
+    return account;
+  }
+
   function load(row: AgentRow): Agent {
     const hit = cache.get(row.agent_id);
     // A rotation gives the agent a new key: the cached account and SDK client belong to the old one.
-    if (hit && hit.row.key_name === row.key_name) return { ...hit, row };
-    const account = keys.load(row.key_name);
+    if (hit && hit.row.key_name === row.key_name && hit.row.wallet === row.wallet) return { ...hit, row };
+    const account = accountFor(row);
     const shipped = createClient({ account, chainId: config.chainId, rpc: chains.urls, transport, maxJobFund: config.prices.jobMax });
     const agent = { id: BigInt(row.agent_id), row, account, shipped };
     cache.set(row.agent_id, agent);
@@ -96,6 +124,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
 
   /** Writes fresh evidence for the agent's current wallet and records it on the registry. */
   async function attest(agentId: bigint, wallet: Address): Promise<Hash> {
+    if (dedicated && (agentId.toString() === dedicated.agentId) !== boardWallet(wallet)) throw new Error("The agent and wallet do not match the board assignment.");
     const binding = await reader.bindingOf(agentId);
     const expected = bindingOf(config.chainId, IDENTITY_REGISTRY, agentId, wallet);
     if (binding !== expected) throw new Error(`The registry's binding for agent ${agentId} is not the one computed for ${wallet}.`);
@@ -129,6 +158,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   function pendingWallet(kind: AgentKind) {
     const keyName = `agent-${Date.now().toString(36)}-${freshNonce().toString(36).slice(0, 6)}`;
     const account = keys.create(keyName);
+    if (boardWallet(account.address)) throw new Error("The board wallet cannot register a second agent.");
     store.pending.add(keyName, account.address, kind);
     return store.pending.list().find((p) => p.key_name === keyName)!;
   }
@@ -154,11 +184,12 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     let agentId = await registeredBy(pending);
     if (agentId === null) {
       store.pending.registering(pending.key_name, Number(await chains.reads.getBlockNumber()));
-      const account = keys.load(pending.key_name);
+      const account = accountFor(pending);
       // The URI names the registration file by id, which only exists after registering; `finish` sets it.
       ({ agentId } = await spending({ purpose: "registration" }, () => registerAgent(sender(chains.reads, chains.writer(account), account), IDENTITY_REGISTRY, "")));
     }
     const id = agentId.toString();
+    if (id === dedicated?.agentId) throw new Error("The board identity cannot register as a desk agent.");
     store.tx(() => {
       store.agents.add({ agent_id: id, wallet: pending.wallet, key_name: pending.key_name, kind: pending.kind, status: "idle" });
       store.pending.remove(pending.key_name);
@@ -173,7 +204,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
    */
   async function finish(row: AgentRow) {
     const agentId = BigInt(row.agent_id);
-    const account = keys.load(row.key_name);
+    const account = accountFor(row);
     const send = sender(chains.reads, chains.writer(account), account);
     if (!(await chains.reads.readContract({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "tokenURI", args: [agentId] }))) {
       await send({ address: IDENTITY_REGISTRY, abi: identityAbi, functionName: "setAgentURI", args: [agentId, registrationUri(config, agentId)] });
@@ -198,7 +229,11 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
 
   const rotating = (agentId: string) => store.db.prepare("select 1 from wallet_rotations where agent_id = ?").get(agentId) !== undefined;
 
-  const ready = (row: AgentRow) => row.evidence !== null && recorded.get(row.agent_id) === row.evidence && !failing.has(row.agent_id) && !staleEvidence(row.evidence, enclave.composeHash) && !rotating(row.agent_id);
+  const attested = (row: AgentRow) => row.evidence !== null && recorded.get(row.agent_id) === row.evidence && !failing.has(row.agent_id) && !staleEvidence(row.evidence, enclave.composeHash) && !rotating(row.agent_id);
+
+  const ready = (row: AgentRow) => !reserved(row) && attested(row);
+  const boardReady = (row: AgentRow) => boardAgent(row) && row.status === "idle" && attested(row)
+    && !store.agents.list().some((other) => other.agent_id !== row.agent_id && reserved(other));
 
   /**
    * Moves an agent to a fresh enclave key (src/wallets.ts). The successor's name is recorded before anything moves, so
@@ -209,6 +244,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   async function rotate(agentId: string): Promise<Rotation> {
     const row = store.agents.get(agentId);
     if (!row) throw new Error(`No agent ${agentId}.`);
+    if (reserved(row)) throw Object.assign(new Error("The dedicated board wallet cannot rotate."), { code: "busy" });
     const at = Math.floor(Date.now() / 1000);
     store.tx(() => {
       const busy = store.tasks.forAgent(agentId).filter((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null));
@@ -235,6 +271,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     reader,
     deskWrites,
     attest,
+    dedicated,
+    boardReady,
     ready,
     rotate,
     /** Whether the agent's wallet is being rotated, which keeps it from new work. */
@@ -260,16 +298,17 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     /** Wallets waiting for gas from the treasury, as { wallet, kind }. */
     waiting: () => {
       let seats = seatRoom();
-      return store.pending.list().filter((p) => p.kind !== "seat" || seats-- > 0).map((p) => ({ wallet: p.wallet as Address, kind: p.kind }));
+      return store.pending.list().filter((p) => !boardWallet(p.wallet) && (p.kind !== "seat" || seats-- > 0)).map((p) => ({ wallet: p.wallet as Address, kind: p.kind }));
     },
     /**
-     * Keeps one pool agent and up to `idleSeats` free seat agents, within the total seat ceiling. A wallet without gas
-     * waits; it is reported by `waiting` and picked up on a later call once the treasury has funded it.
+     * Keeps a pool agent for the desk in addition to any dedicated board agent, and up to `idleSeats` free seats
+     * within the total seat ceiling. Unfunded wallets stay in `waiting` until the treasury supplies their gas.
      */
     async keep(): Promise<void> {
       for (const row of store.agents.list()) {
         if (row.status === "retired") continue;
         try {
+          if (reserved(row) && !boardAgent(row)) throw new Error("The board identity and wallet must match the dedicated pool agent.");
           if (!row.evidence) await spending({ purpose: "registration", agentId: row.agent_id }, () => finish(row));
           // Readers reject evidence older than 30 days or naming code other than what the CVM runs, so either is
           // renewed, as is evidence whose hash never reached the registry.
@@ -281,12 +320,12 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
         }
       }
       const wanted: AgentKind[] = [];
-      if (!store.agents.list().some((r) => r.kind === "pool" && r.status !== "retired")) wanted.push("pool");
-      const seats = Math.min(config.idleSeats - store.agents.idle("seat").length, seatRoom());
+      if (!store.agents.list().some((r) => r.kind === "pool" && r.status !== "retired" && !reserved(r))) wanted.push("pool");
+      const seats = Math.min(config.idleSeats - store.agents.idle("seat").filter((r) => !reserved(r)).length, seatRoom());
       for (let i = 0; i < seats; i++) wanted.push("seat");
       const seen = new Set<string>();
       for (const kind of wanted) {
-        const pending = store.pending.list().find((p) => p.kind === kind && !seen.has(p.key_name)) ?? pendingWallet(kind);
+        const pending = store.pending.list().find((p) => p.kind === kind && !boardWallet(p.wallet) && !seen.has(p.key_name)) ?? pendingWallet(kind);
         seen.add(pending.key_name);
         try {
           if ((await chains.reads.getBalance({ address: pending.wallet as Address })) < MIN_GAS) continue;

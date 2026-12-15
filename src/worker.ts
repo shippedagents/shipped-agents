@@ -374,7 +374,7 @@ export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unm
 export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; model?: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
 export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all">; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
   const now = clock;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -2015,7 +2015,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   function launch(task: TaskRow, kind: "fund" | "work" | "after" | "revise", fn: (task: TaskRow, agent: Agent) => Promise<unknown>): Promise<void> | null {
     if (inflight.has(task.id)) return null;
     const agent = pool.get(task.agent_id);
-    if (!agent) return null;
+    if (!agent || (pool.dedicated && (String(agent.id) === pool.dedicated.agentId || isAddressEqual(agent.account.address, pool.dedicated.wallet)))) return null;
     const model = kind === "work" || kind === "revise";
     if (model) running.set(agent.row.agent_id, task.id);
     const gate = kind === "work" ? gates.get(task.id) : undefined;

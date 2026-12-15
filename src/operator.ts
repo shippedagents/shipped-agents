@@ -377,7 +377,9 @@ export function opsRoutes({ board, config, chains, store, desk, till, pool, book
   });
   app.post("/resume", async (c) => {
     bodyOf(z.strictObject({}), await body(c));
-    if (board) throw new DeskError(409, "board_hold", "Release the board worker before resuming the desk.");
+    if (board && (!board.canResume?.() || (await funding()).length || !board.canResume())) {
+      throw new DeskError(409, "board_hold", "Release the board worker or verify both independent workers and fund the desk before resuming.");
+    }
     const was = paused().resume();
     if (was) log.info("ops: desk resumed: it takes new work again", { pausedSince: was.since, reason: was.reason });
     return c.json({ paused: null, resumed: was });

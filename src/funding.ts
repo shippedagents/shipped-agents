@@ -143,6 +143,12 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
       continue;
     }
     if (agent.row.kind !== "pool") continue;
+    if (pool.dedicated?.agentId === String(agent.id)) {
+      const reserve = pool.dedicated.reserve ?? 0n;
+      await short(tokenOf(chains.reads, USDG, agent.account.address), reserve > bondFloor ? reserve : bondFloor,
+        { ...usdg, address: agent.account.address, why: `agent ${agent.id}: reserve kept separate from the board bond` });
+      continue;
+    }
     const jobMax = `${formatUnits(config.prices.jobMax, 6)} USDG`;
     const why = bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as it may bond in a day` : `the worker bond on a job of ${jobMax} and one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
     await short(tokenOf(chains.reads, USDG, agent.account.address), bondFloor, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: ${why}` });

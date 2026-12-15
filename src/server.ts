@@ -1,3 +1,4 @@
+import { dedicatedBoard } from "./board/chain.ts";
 import { openBoard } from "./board/worker.ts";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -199,7 +200,8 @@ export async function boot(config: Config, options: BootOptions) {
   meterSends(gas.meter);
   const policy = deskPolicy(config, chains.registry);
   const books = openBooks(join(config.dataDir, "ledgers"));
-  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log });
+  const dedicated = dedicatedBoard(config.env ?? process.env);
+  const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log, dedicated });
   const limits = limiter(store.db);
   const metrics = openMetrics();
   const till = createTill({ db: store.db, tx: store.tx, reads: chains.reads, chainId: config.chainId, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit: submitter(chains, deskAccount), revenue: config.revenueWallet, log });
@@ -307,7 +309,8 @@ export async function boot(config: Config, options: BootOptions) {
       run("rpc", chain.rpc),
       run("registry", chain.registry),
       run("agent", async () => {
-        const agent = store.agents.list().find((a) => a.kind === "pool" && a.status !== "retired" && a.evidence);
+        const agent = dedicated ? pool.pick("pool")?.row
+          : store.agents.list().find((a) => a.kind === "pool" && a.status !== "retired" && a.evidence);
         return agent ? { ok: true, detail: `pool agent ${agent.agent_id}` } : { ok: false, detail: "No pool agent is registered and attested yet." };
       }),
       run("model", async () => (work === "scripted" ? { ok: true, detail: SCRIPTED } : config.model.apiKey ? { ok: true, detail: config.model.name } : { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set: the desk cannot review briefs or run agents, so it takes no work." })),

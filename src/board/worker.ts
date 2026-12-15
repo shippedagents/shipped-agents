@@ -12,7 +12,7 @@ import { claudeMessages, type MessagesApi } from "../model.ts";
 import type { Pause } from "../pause.ts";
 import { writeAtomic } from "../seal.ts";
 import { LIVE, type Store } from "../store.ts";
-import { boardChain, boardIdentity, boardSettings, requireBoard, type BoardChain, type BoardIdentity, type BoardSettings, type Call, type Operation } from "./chain.ts";
+import { boardChain, boardIdentity, boardSettings, dedicatedBoard, requireBoard, type BoardChain, type BoardIdentity, type BoardSettings, type Call, type Operation } from "./chain.ts";
 import { readBoardState } from "./file.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { reportReserve, validateReportInput, writeReport } from "./write.ts";
@@ -49,7 +49,13 @@ interface Journal {
 }
 
 type Context = { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause };
-export type BoardWorker = { agentId: string; run: (request: Request) => Promise<object> };
+export type BoardWorker = { agentId: string; run: (request: Request) => Promise<object>; canResume?: () => boolean };
+
+export function boardFloor(config: Config) {
+  const floor = poolFloor(config);
+  const dedicated = dedicatedBoard(config.env ?? process.env);
+  return dedicated && dedicated.reserve > floor.bondFloor ? { ...floor, bondFloor: dedicated.reserve } : floor;
+}
 
 export function openBoard(ctx: Context, chains: Chains): BoardWorker | undefined {
   const { config, pool, enclave } = ctx;
@@ -57,7 +63,7 @@ export function openBoard(ctx: Context, chains: Chains): BoardWorker | undefined
   if (raw === undefined) return;
   const s = boardSettings(raw);
   if ("mode" in s) return enrollmentWorker(ctx, s, boardIdentity(chains, pool, s, enclave.composeHash), createGateway(s).login);
-  const chain = boardChain(chains, pool, s, enclave.composeHash, poolFloor(config));
+  const chain = boardChain(chains, pool, s, enclave.composeHash, boardFloor(config));
   return boardWorker(ctx, s, chain, createGateway(s), claudeMessages(config));
 }
 
@@ -80,10 +86,20 @@ function exclusive(agentId: string, run: BoardWorker["run"]): BoardWorker {
   };
 }
 
-function checkRelease({ config, enclave }: Context, s: BoardSettings | BoardIdentity) {
+function checkRelease({ config, enclave, pool, store }: Context, s: BoardSettings | BoardIdentity) {
   requireBoard(!config.dev && config.operators.length === 1 && config.inviteOnly && config.paused && config.chainId === CHAIN_ID
     && enclave.mode === "tdx" && enclave.composeHash !== zeroHash,
     "The board needs a single operator and a paused invite-only measured desk.");
+  const worker = dedicatedBoard(config.env ?? process.env);
+  if (worker || pool.dedicated) {
+    requireBoard(worker && !("mode" in s) && s.reservedOnly && worker.agentId === String(s.agentId) && isAddressEqual(worker.wallet, s.wallet)
+      && pool.dedicated?.agentId === worker.agentId && isAddressEqual(pool.dedicated.wallet, worker.wallet), "Check the dedicated board assignment.");
+    const agent = boardAgent(pool, s);
+    requireBoard(agent.row.status === "idle" && !pool.rotating(worker.agentId) && !pool.ready(agent.row)
+      && !store.agents.list().some((row) => row.agent_id !== worker.agentId
+        && (BigInt(row.agent_id) === agent.id || row.wallet.toLowerCase() === worker.wallet.toLowerCase()))
+      && !hasDeskWork(store, worker.agentId), "Finish the board wallet's outstanding desk work or rotation before assigning it.");
+  }
   for (const address of [s.wallet, s.board, ...("poster" in s ? [s.poster] : [])]) {
     requireBoard(config.blockedWallets && config.blocked && ![...config.blockedWallets, ...config.blocked].some((w) => isAddressEqual(w, address)),
       "Check the board wallet policy.");
@@ -98,10 +114,16 @@ function boardAgent(pool: AgentPool, s: BoardSettings | BoardIdentity) {
   return agent;
 }
 
+function hasDeskWork(store: Store, id: string) {
+  return store.tasks.forAgent(id).some((t) => LIVE.includes(t.state)
+    || (t.job_id !== null && (t.outcome === null || (t.state === "paid" && t.released_at === null)))
+    || (t.state === "failed" && t.parent === null && t.engagement_id !== null && t.engagement_ended_at === null));
+}
+
 function idleAgent({ pool, pause, store }: Context, agent: Agent) {
-  requireBoard(agent.row.status === "idle" && pool.ready(agent.row) && pause.state()
-    && !store.tasks.forAgent(String(agent.id)).some((t) => LIVE.includes(t.state) || (t.state === "delivered" && t.job_id !== null && t.outcome === null)),
-    "The desk must stay paused with the dedicated pool wallet ready and idle.");
+  const ready = pool.dedicated ? pool.boardReady(agent.row) && !pool.ready(agent.row) : pool.ready(agent.row) && pause.state();
+  requireBoard(agent.row.status === "idle" && ready && !hasDeskWork(store, String(agent.id)),
+    "The board wallet must be ready and idle. Keep the desk paused unless it has a separate worker.");
 }
 
 const receiptSchema = z.strictObject({ enrolled: z.int().positive(), claimed: z.boolean() });
@@ -334,5 +356,14 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     return { row: result, transactions: journal.transactions };
   }
 
-  return exclusive(agentId, run);
+  const worker = exclusive(agentId, run);
+  if (pool.dedicated) {
+    worker.canResume = () => {
+      const agent = boardAgent(pool, s);
+      const other = pool.pick("pool");
+      return pool.boardReady(agent.row) && !pool.ready(agent.row) && !hasDeskWork(ctx.store, agentId)
+        && !!other && other.id !== agent.id && !isAddressEqual(other.account.address, s.wallet) && pool.ready(other.row);
+    };
+  }
+  return worker;
 }
