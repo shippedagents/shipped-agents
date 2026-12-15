@@ -28,7 +28,7 @@ import { injectSecrets, type Vault } from "./secrets.ts";
 import { checkRequests, checkSkillSpend, type LimitedSkill } from "./skills/limits.ts";
 import type { Store } from "./store.ts";
 import type { Line } from "./transcript.ts";
-import { signTyped, TYPED_DATA } from "./typed-data.ts";
+import { describeDomain, sameDomain, signTyped, TYPED_DATA, type DomainRef } from "./typed-data.ts";
 
 export interface ActiveSkill {
   name: string;
@@ -42,6 +42,8 @@ export interface ActiveSkill {
   limits?: { requests: number | null };
   /** The catalog product the skill belongs to, which decides the mark of a card bought for one of its hosts. */
   product?: { id: string; owner: Address } | null;
+  /** The EIP-712 domains the skill's steps sign typed data under, by name, version and salt. */
+  sign?: readonly DomainRef[];
 }
 
 export interface Delivery {
@@ -965,16 +967,17 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
     );
   }
 
-  // Signs with the agent's own wallet under a domain the desk lists, and under none that names a chain or a contract.
-  // The record keeps each call and its result whole: the domain, the primary type and the digest signed.
-  if (config.signDomains.length) {
-    const domains = config.signDomains.map((d) => `${JSON.stringify(d.name)} version ${JSON.stringify(d.version)} with salt ${d.salt}`).join("; ");
+  // Signs with the agent's own wallet under a domain both the desk and an active skill list, never one that names a
+  // chain or a contract, and only the message types the desk pins for it. The record keeps each call and its result
+  // whole: the domain, the primary type and the digest signed.
+  const signable = config.signDomains.filter((d) => ctx.skills.some((s) => s.sign?.some((ref) => sameDomain(d, ref))));
+  if (signable.length) {
     tools.push(
       tool({
         name: "sign_typed_data",
-        description: `Sign EIP-712 typed data with your own wallet, for an outside service that takes a signed message, such as an MCP server an active skill declares. Use it only when a skill's steps call for a signature. It signs under these domains alone, each exactly a name, a version and a salt: ${domains}. A domain with chainId, verifyingContract or any other field is refused, so it never signs a permit, a transfer authorization, a Safe transaction or an order, and nothing it signs moves money. Typed data only: no plain message and no raw hash. Pass it as eth_signTypedData_v4 takes it: domain, types (EIP712Domain may be left out), primaryType and message, with every field of the primary type and nothing else. Give an integer past 2^53 as a decimal string. You get the 65-byte signature, your address as signer and the EIP-712 digest. The record keeps the domain, the primary type and the digest of every signature.`,
+        description: `Sign EIP-712 typed data with your own wallet, for an outside service that takes a signed message, such as an MCP server an active skill declares. Use it only when a skill's steps call for a signature. It signs under these domains alone, each exactly a name, a version and a salt, and only the message types named for each, with exactly their fields: ${signable.map(describeDomain).join("; ")}. A domain with chainId, verifyingContract or any other field is refused, so no contract that binds its domain to a chain or an address accepts what it signs: not a permit, a transfer authorization, a Safe transaction or an order. Typed data only: no plain message and no raw hash. Pass it as eth_signTypedData_v4 takes it: domain, types (EIP712Domain may be left out), primaryType and message, with every field of the primary type and nothing else. Give an integer past 2^53 as a decimal string. You get the 65-byte signature, your address as signer and the EIP-712 digest. The record keeps the domain, the primary type and the digest of every signature.`,
         input: TYPED_DATA,
-        run: async (input) => signTyped(account, config.signDomains, input),
+        run: async (input) => signTyped(account, signable, input),
         recover: async () => ({ interrupted: true, signed: null, note: "This call was cut off by a restart before its signature came back. A signature does nothing until it is sent, so call sign_typed_data again if you still need one." }),
       }),
     );

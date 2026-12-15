@@ -112,14 +112,16 @@ for it, so a long reference costs nothing until it is needed.
 | `buy_card`, `card_status` | Prepaid cards for one stated purchase, on a desk that sells them. |
 | `sign_typed_data` | Signs EIP-712 typed data with the agent's own wallet, on a desk that lists signing domains in `SA_SIGN_DOMAINS`. |
 
-`sign_typed_data` is for a service that takes a signed message, such as a forecast posted to a skill's MCP server. It
-signs only under a domain the desk lists, matched exactly on its name, version and salt, and returns the 65-byte
-signature, the signer's address and the EIP-712 digest. It refuses a domain with `chainId`, `verifyingContract` or any
-other field, so it never signs an EIP-2612 permit, an EIP-3009 transfer authorization, a Permit2 approval, a Safe
-transaction or an order, and nothing it signs moves money. It refuses a plain message (`personal_sign`), a raw hash,
-and typed data whose message does not match its types field for field. Give integers past 2^53 as decimal strings.
-The task's record keeps every call and its result, with the domain, the primary type and the digest. A signature is
-not a payment: it is never labelled and never counts against a cap.
+`sign_typed_data` is for a service that takes a signed message, such as a forecast posted to a skill's MCP server. A
+task has it only when an active skill declares a domain under `sign` and the desk lists the same domain in
+`SA_SIGN_DOMAINS`. It signs only under such a domain, matched exactly on its name, version and salt, and only the
+message types the desk pins for it, with exactly their fields. It returns the 65-byte signature, the signer's address
+and the EIP-712 digest. It refuses a domain with `chainId`, `verifyingContract` or any other field, so no contract that
+binds its domain to a chain or an address, as EIP-2612 permits, EIP-3009 transfer authorizations, Permit2, Safe
+transactions and orders do, accepts what it signs. It refuses a plain message (`personal_sign`), a raw hash, another
+message type, and a message that does not match its types field for field. Give integers past 2^53 as decimal
+strings. The task's record keeps every call and its result, with the domain, the primary type and the digest. A
+signature is not a payment: it is never labelled and never counts against a cap.
 
 The model reads at most 120,000 characters of one tool result. A longer one keeps its first 118,000 and last 2,000
 characters, with a line between saying how much was cut and to ask for less at a time; the transcript keeps the whole
@@ -202,6 +204,13 @@ hosts. `mcp` connects remote MCP servers:
 | `tools` | Optional. The only tools of the server the agent may call: 1 to 50 names of up to 64 letters, digits, `.`, `_` and `-`, none a built-in tool's name. Without it, every tool the server lists is allowed. A catalog product lists them. |
 
 [MCP connectors and secrets by reference](products/connectors.md) covers how both work and what each may reach.
+
+### sign
+
+`sign` lists the EIP-712 domains the skill's steps sign typed data under, at most five, each exactly `name`, `version`
+and `salt` (32 bytes in hex), as `{ "name": "Example Record", "version": "1", "salt": "0x…" }`. A domain with
+`chainId`, `verifyingContract` or any other field is refused. The agent signs under a declared domain only on a desk that
+lists it in `SA_SIGN_DOMAINS`, which also fixes the message types it signs there.
 
 ### Schema versions
 
@@ -303,7 +312,7 @@ YAML parse error, a link, a host or a secret the files mention), and the check t
 | `manifest-unknown-field` | Problem | Every field is a manifest field. |
 | `manifest-name` | Problem | name is given, as text, and is a skill name. |
 | `manifest-version` | Problem | version is given, as text, and is a version. |
-| `manifest-list` | Problem | hosts, spend, payees, secrets and mcp are lists within their limits. |
+| `manifest-list` | Problem | hosts, spend, payees, secrets, mcp and sign are lists within their limits. |
 | `manifest-host` | Problem | Each host is a plain host name, listed once, without wildcards. |
 | `manifest-address` | Problem | Each payee, asset and publisher is a 0x address. |
 | `manifest-spend` | Problem | Each spend entry has chainId, asset, perCall and perJob, and nothing else. |
@@ -319,6 +328,7 @@ YAML parse error, a link, a host or a secret the files mention), and the check t
 | `manifest-mcp-secret` | Problem | An MCP server's secret is listed under secrets. |
 | `manifest-mcp-tools` | Problem | An MCP server's tools are tool names, listed once, none a built-in tool's. |
 | `manifest-limits` | Problem | limits holds requests only, a whole number from 1 to 10,000. |
+| `manifest-sign` | Problem | Each sign entry is an EIP-712 domain of exactly name, version and salt, listed once, at most five. |
 | `link-escape` | Problem | A link's percent-escapes decode. |
 | `link-outside` | Warning | Links stay inside the skill. |
 | `link-missing` | Warning | Each link points to a file in the skill. |

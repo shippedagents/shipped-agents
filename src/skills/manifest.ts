@@ -1,4 +1,5 @@
-import { getAddress, isAddress, zeroAddress, type Address } from "viem";
+import { getAddress, isAddress, zeroAddress, type Address, type Hex } from "viem";
+import { sameDomain, type DomainRef } from "../typed-data.ts";
 import type { Rule } from "./rules.ts";
 
 export const MANIFEST = "shipped.json";
@@ -10,6 +11,7 @@ export const MAX_PAYEES = 50;
 export const MAX_SECRETS = 10;
 export const MAX_MCP = 5;
 export const MAX_MCP_TOOLS = 50;
+export const MAX_SIGN = 5;
 export const MAX_REQUESTS = 10_000;
 
 /** Every tool the runtime gives the model. A skill's MCP tools cannot take these names. */
@@ -80,6 +82,11 @@ export interface Manifest {
   secrets: string[];
   mcp: McpServer[];
   limits: { requests: number | null };
+  /**
+   * The EIP-712 domains the skill's steps sign typed data under, each by name, version and salt. The agent signs under
+   * one only when the desk lists it too (SA_SIGN_DOMAINS). Left out of a manifest that declares none.
+   */
+  sign?: DomainRef[];
 }
 
 /** A manifest finding with its rule, and the top-level field it is about when there is one, so its line can be found. */
@@ -100,7 +107,7 @@ export interface ParsedManifest {
 }
 
 const FIELDS_1 = ["name", "version", "hosts", "spend", "payees", "publisher"];
-const FIELDS_2 = ["schema", ...FIELDS_1, "secrets", "mcp", "limits"];
+const FIELDS_2 = ["schema", ...FIELDS_1, "secrets", "mcp", "limits", "sign"];
 
 export function skillNameProblem(name: string, what = "name"): string | null {
   if (name.length === 0) return `${what} is empty.`;
@@ -307,11 +314,31 @@ export function parseManifest(raw: unknown): ParsedManifest {
     }
   }
 
+  const sign: DomainRef[] = [];
+  for (const [i, entry] of optionalList("sign", MAX_SIGN).entries()) {
+    const at = `sign ${i + 1}`;
+    if (!isObject(entry)) {
+      fail("manifest-sign", "sign", `${at} is an object with name, version and salt: an EIP-712 domain bound to no chain and no contract.`);
+      continue;
+    }
+    const extra = Object.keys(entry).filter((k) => !["name", "version", "salt"].includes(k));
+    if (extra.length > 0) fail("manifest-sign", "sign", `${at}: ${extra.join(", ")} is not a sign field. The fields are name, version and salt: the agent never signs under a domain bound to a chain or a contract.`);
+    const { name: domainName, version: domainVersion, salt } = entry;
+    if (typeof domainName !== "string" || !domainName.trim()) fail("manifest-sign", "sign", `${at}: name is the domain's name, as text.`);
+    if (typeof domainVersion !== "string" || !domainVersion.trim()) fail("manifest-sign", "sign", `${at}: version is the domain's version, as text, such as "1".`);
+    if (typeof salt !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(salt)) fail("manifest-sign", "sign", `${at}: salt is 32 bytes in hex, 0x and 64 hex digits.`);
+    else if (extra.length === 0 && typeof domainName === "string" && domainName.trim() && typeof domainVersion === "string" && domainVersion.trim()) {
+      const domain = { name: domainName, version: domainVersion, salt: salt.toLowerCase() as Hex };
+      if (sign.some((d) => sameDomain(d, domain))) fail("manifest-sign", "sign", `${at}: the domain is listed twice.`);
+      else sign.push(domain);
+    }
+  }
+
   if (spend.length > 0 && payees.length === 0) fail("manifest-payees-required", "payees", "A skill that spends has to name its payees. List every address it pays under payees.");
   if (secrets.length > 0 && hosts.length === 0) fail("manifest-secrets-need-hosts", "hosts", "The skill names secrets but no hosts. A secret is only ever sent to the skill's own hosts, so list them under hosts.");
 
   if (problems.length > 0 || name === null || version === null) return out;
-  out.manifest = { schema: SCHEMA, name, version, hosts, spend, payees, publisher, secrets, mcp, limits: { requests } };
+  out.manifest = { schema: SCHEMA, name, version, hosts, spend, payees, publisher, secrets, mcp, limits: { requests }, ...(sign.length ? { sign } : {}) };
   return out;
 }
 

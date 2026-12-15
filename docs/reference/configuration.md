@@ -189,7 +189,7 @@ dollars.
 
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
-| `SA_SIGN_DOMAINS` | Desk, measured | none | The EIP-712 domains agents may sign typed data under with sign_typed_data, as a JSON array: [{"name":"Example Record","version":"1","salt":"0x…"}]. Each has exactly a name, a version and a 32-byte salt. A domain with chainId or verifyingContract is refused, here and at signing, so agents never sign a permit, a transfer authorization, a Safe transaction or an order. Unset or empty, agents are not offered the tool. | `src/config.ts` |
+| `SA_SIGN_DOMAINS` | Desk, measured | none | The EIP-712 domains agents may sign typed data under with sign_typed_data, as a JSON array: [{"name":"Example Record","version":"1","salt":"0x…","types":{"Mail":"Mail(address to,string body)"}}]. Each has exactly a name, a version, a 32-byte salt and types, which maps each message type the domain signs to its EIP-712 type string. A task signs under a domain only when one of its active skills declares it too, and only those types, with exactly those fields. A domain with chainId or verifyingContract is refused, here and at signing, so no contract that binds its domain to a chain or an address accepts the signature. Unset or empty, agents are not offered the tool. | `src/config.ts` |
 
 ### Seats
 

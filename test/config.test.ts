@@ -158,24 +158,46 @@ test("a config keeps the settings it was loaded from, and no spread or JSON of i
   assert.equal(Object.keys(copy).includes("env"), false, "and keeps them out of a further copy too");
 });
 
-test("SA_SIGN_DOMAINS lists the domains agents sign typed data under, none by default, and a malformed one stops the desk", () => {
+test("SA_SIGN_DOMAINS lists the domains agents sign typed data under and the message types each signs, none by default, and a malformed one stops the desk", () => {
   const salt = `0x${"ab".repeat(32)}`;
-  const domain = { name: "Sample Record", version: "1", salt };
+  const types = { Mail: "Mail(Person from,string body)Person(address wallet,string name)" };
+  const domain = { name: "Sample Record", version: "1", salt, types };
   const domains = (value: unknown) => load({ SA_SIGN_DOMAINS: typeof value === "string" ? value : JSON.stringify(value) });
   for (const env of [{}, { SA_SIGN_DOMAINS: "" }, { SA_SIGN_DOMAINS: "[]" }] as Record<string, string>[]) assert.deepEqual(load(env)().signDomains, [], JSON.stringify(env));
-  assert.deepEqual(domains([{ ...domain, salt: salt.toUpperCase().replace("0X", "0x") }])().signDomains, [domain], "the salt kept in lower case");
-  const shape = "a JSON array of EIP-712 domains, each with exactly name, version, salt";
+  const [read] = domains([{ ...domain, salt: salt.toUpperCase().replace("0X", "0x") }])().signDomains;
+  assert.deepEqual([read!.name, read!.version, read!.salt], ["Sample Record", "1", salt], "the salt kept in lower case");
+  assert.deepEqual(read!.types.Mail, { encodeType: types.Mail, structs: { Mail: [{ name: "from", type: "Person" }, { name: "body", type: "string" }], Person: [{ name: "wallet", type: "address" }, { name: "name", type: "string" }] } });
+  const shape = "a JSON array of EIP-712 domains, each with exactly name, version, salt, types";
   assert.throws(domains("[{name: 1}]"), { message: `SA_SIGN_DOMAINS is not JSON. It is ${shape}.` });
   assert.throws(domains(domain), { message: `SA_SIGN_DOMAINS is ${shape}.` }, "one domain, not in an array");
   assert.throws(domains([domain, "Sample Record"]), { message: `SA_SIGN_DOMAINS domain 2 is not an object. SA_SIGN_DOMAINS is ${shape}.` });
   for (const bound of ["chainId", "verifyingContract"]) {
     assert.throws(domains([{ ...domain, [bound]: 1 }]), { message: `SA_SIGN_DOMAINS domain 1 has ${bound}. Agents never sign under a domain bound to a chain or a contract: those are the domains of permits, transfer authorizations, Safe transactions and orders.` });
   }
-  assert.throws(domains([{ ...domain, purpose: "forecasts" }]), { message: 'SA_SIGN_DOMAINS domain 1 has no field "purpose": its fields are name, version, salt.' });
+  assert.throws(domains([{ ...domain, purpose: "forecasts" }]), { message: 'SA_SIGN_DOMAINS domain 1 has no field "purpose": its fields are name, version, salt, types.' });
   const { salt: _salt, ...saltless } = domain;
   assert.throws(domains([saltless]), { message: "SA_SIGN_DOMAINS domain 1 has no salt." });
+  const { types: _types, ...typeless } = domain;
+  assert.throws(domains([typeless]), { message: "SA_SIGN_DOMAINS domain 1 has no types." });
   assert.throws(domains([{ ...domain, name: " " }]), /^Error: SA_SIGN_DOMAINS domain 1: name is the domain's name/);
   assert.throws(domains([{ ...domain, version: 1 }]), /^Error: SA_SIGN_DOMAINS domain 1: version is the domain's version/);
   for (const bad of [salt.slice(0, -2), salt.slice(2), `0x${"zz".repeat(32)}`, 7]) assert.throws(domains([{ ...domain, salt: bad }]), { message: "SA_SIGN_DOMAINS domain 1: salt is 32 bytes in hex, 0x and 64 hex characters." }, String(bad));
-  assert.throws(domains([domain, { ...domain, salt: salt.toUpperCase().replace("0X", "0x") }]), { message: "SA_SIGN_DOMAINS domain 2 is listed already." });
+  for (const empty of [{}, [], "Mail(string body)"]) assert.throws(domains([{ ...domain, types: empty }]), /^Error: SA_SIGN_DOMAINS domain 1: types maps each message type the domain signs to its EIP-712 type string/, JSON.stringify(empty));
+  // Each type string is exactly the one a verifier hashes for its primary type.
+  for (const [text, why] of [
+    [5, "it is not a string"],
+    ["Mail(string body)", "it starts with Mail, not Letter"],
+    ["Letter(string body", "from character 1 it is not a struct written Name(type name,type name)"],
+    ["Letter(string body) ", "from character 20 it is not a struct written Name(type name,type name)"],
+    ["Letter(string  body)", 'Letter has the member "string  body", which is not "type name"'],
+    ["Letter(string body,uint256 body)", "Letter has two members named body"],
+    ["Letter(uint body)", "Letter.body has type uint, which is neither a sized Solidity type nor a struct it defines"],
+    ["Letter(Person to)", "Letter.to has type Person, which is neither a sized Solidity type nor a struct it defines"],
+    ["Letter(Person to)Person(address wallet)Stamp(uint8 n)", "it defines Stamp, which Letter does not use"],
+    ["Letter(Stamp s,Person to)Stamp(uint8 n)Person(address wallet)", "the structs after Letter are not in alphabetical order, Person, Stamp"],
+    ["Letter(Person to)Person(address wallet)Person(address wallet)", "it defines Person twice"],
+  ] as [unknown, string][]) {
+    assert.throws(domains([{ ...domain, types: { Letter: text } }]), { message: `SA_SIGN_DOMAINS domain 1: types.Letter is not Letter's EIP-712 type string: ${why}.` }, String(text));
+  }
+  assert.throws(domains([domain, { ...domain, salt: salt.toUpperCase().replace("0X", "0x"), types: { Note: "Note(string body)" } }]), { message: "SA_SIGN_DOMAINS domain 2 is listed already: list every message type of a domain in its one entry." });
 });

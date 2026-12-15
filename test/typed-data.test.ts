@@ -5,7 +5,8 @@ import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from 
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { toolsFor } from "../src/model.ts";
 import { verifyLines } from "../src/transcript.ts";
-import { cleanup, context, output } from "./tool-world.ts";
+import type { ActiveSkill } from "../src/tools.ts";
+import { cleanup, context, dataSkill, output } from "./tool-world.ts";
 
 after(cleanup);
 
@@ -31,6 +32,16 @@ const BATCH = {
   ForecastEntry: ENTRY,
 };
 const MAX_UINT64 = "18446744073709551615";
+// The message types the desk pins for the record, each by its EIP-712 type string.
+const TYPE_STRINGS = {
+  Forecast: "Forecast(address forecaster,uint32 outcome,string market,string side,uint16 probabilityBps,uint64 time,uint64 nonce)",
+  ForecastBatch: "ForecastBatch(address forecaster,ForecastEntry[] forecasts,uint64 time,uint64 nonce)ForecastEntry(uint32 outcome,string market,string side,uint16 probabilityBps)",
+  Flags: "Flags(bool on,bytes32 tag,bytes blob,uint8[2] pair)",
+  Node: "Node(Node[] next)",
+};
+const listed = (domain: typeof DOMAIN, types: Record<string, string> = TYPE_STRINGS) => ({ ...domain, types });
+/** A skill whose steps sign under `sign`, as its manifest declares them. */
+const recordSkill = (sign: (typeof DOMAIN)[]): ActiveSkill => ({ name: "sample-record", builtIn: false, hosts: ["mcp.record.test"], payees: [], spend: [], sign });
 
 /** The agent's wallet, with every way it can sign counted. */
 function spied() {
@@ -46,11 +57,12 @@ function spied() {
   return { account, signed };
 }
 
-const deskWith = (domains: unknown[] = [DOMAIN]) => loadConfig({ ...DEV_PRICES, SA_SIGN_DOMAINS: JSON.stringify(domains) });
+const deskWith = (domains: unknown[]) => loadConfig({ ...DEV_PRICES, SA_SIGN_DOMAINS: JSON.stringify(domains) });
 
-function signer(domains?: unknown[]) {
+/** A task whose desk lists `desk` and whose active skill declares `declared`. */
+function signer({ desk = [listed(DOMAIN)], declared = [DOMAIN] }: { desk?: unknown[]; declared?: (typeof DOMAIN)[] } = {}) {
   const { account, signed } = spied();
-  const world = context({ config: deskWith(domains), account });
+  const world = context({ config: deskWith(desk), account, skills: [dataSkill, recordSkill(declared)] });
   return { ...world, account, signed };
 }
 
@@ -86,20 +98,81 @@ interface Out {
   primaryType: string;
 }
 
-test("a desk that lists no signing domain offers no sign_typed_data, and one that lists a domain names it to the model", () => {
-  for (const env of [{}, { SA_SIGN_DOMAINS: "" }, { SA_SIGN_DOMAINS: "[]" }]) {
-    const { tools } = context({ config: loadConfig({ ...DEV_PRICES, ...env }) });
-    assert.equal(tools.some((t) => t.name === "sign_typed_data"), false, JSON.stringify(env));
-    assert.ok(tools.some((t) => t.name === "deliver"));
+test("sign_typed_data is offered only on a task whose active skill declares a domain the desk lists, and names those domains alone", () => {
+  const other = { name: "Other Record", version: "1", salt: keccak256(toHex("other record")) };
+  const absent: [string, Parameters<typeof context>[0]][] = [
+    ["a desk with no domains", { skills: [dataSkill, recordSkill([DOMAIN])] }],
+    ["an empty setting", { config: loadConfig({ ...DEV_PRICES, SA_SIGN_DOMAINS: "" }), skills: [dataSkill, recordSkill([DOMAIN])] }],
+    ["an empty list", { config: deskWith([]), skills: [dataSkill, recordSkill([DOMAIN])] }],
+    ["a task with no skill that signs", { config: deskWith([listed(DOMAIN)]) }],
+    ["a skill that declares a domain the desk does not list", { config: deskWith([listed(DOMAIN)]), skills: [dataSkill, recordSkill([other])] }],
+  ];
+  for (const [what, overrides] of absent) {
+    const { tools } = context(overrides);
+    assert.equal(tools.some((t) => t.name === "sign_typed_data"), false, what);
+    assert.ok(tools.some((t) => t.name === "deliver"), what);
   }
-  const { tools } = signer();
+  const { tools } = signer({ desk: [listed(DOMAIN), listed(other)] });
   const spec = tools.find((t) => t.name === "sign_typed_data")!;
-  assert.ok(spec.description.includes(`"Sample Forecast Record" version "1" with salt ${SALT}`), spec.description);
-  assert.match(spec.description, /never signs a permit, a transfer authorization, a Safe transaction or an order/);
+  assert.ok(spec.description.includes(`"Sample Forecast Record" version "1" with salt ${SALT}, for Forecast and ForecastBatch and Flags and Node`), spec.description);
+  assert.equal(spec.description.includes("Other Record"), false, "a domain no active skill declares is not offered");
+  assert.match(spec.description, /no contract that binds its domain to a chain or an address accepts what it signs/);
   // The model reads the tool's input as JSON schema.
   const [schema] = toolsFor([spec], false) as unknown as [{ input_schema: { required: string[]; additionalProperties: boolean } }];
   assert.deepEqual([...schema.input_schema.required].sort(), ["domain", "message", "primaryType", "types"]);
   assert.equal(schema.input_schema.additionalProperties, false);
+});
+
+test("a domain the desk lists and no active skill declares is refused", async () => {
+  const other = { name: "Other Record", version: "1", salt: keccak256(toHex("other record")) };
+  const { call, account, signed } = signer({ desk: [listed(DOMAIN), listed(other)], declared: [DOMAIN] });
+  const result = await call("sign_typed_data", { domain: other, types: FORECAST, primaryType: "Forecast", message: forecast(account.address) });
+  assert.equal(output(result).error, "domain_not_listed");
+  assert.match(String(output(result).detail), /^This task signs typed data only under this domain: "Sample Forecast Record"/);
+  assert.deepEqual(signed, []);
+  const both = signer({ desk: [listed(DOMAIN), listed(other)], declared: [DOMAIN, other] });
+  const signedOther = await both.call("sign_typed_data", { domain: other, types: FORECAST, primaryType: "Forecast", message: forecast(both.account.address) });
+  assert.equal(signedOther.ok, true, JSON.stringify(signedOther.output));
+});
+
+test("a domain signs only the message types the desk pins for it, with exactly their fields", async () => {
+  const { call, account, signed } = signer();
+  const permit = await call("sign_typed_data", {
+    domain: DOMAIN,
+    types: { Permit: [{ name: "owner", type: "address" }, { name: "spender", type: "address" }, { name: "value", type: "uint256" }, { name: "nonce", type: "uint256" }, { name: "deadline", type: "uint256" }] },
+    primaryType: "Permit",
+    message: { owner: account.address, spender: TOKEN, value: "1", nonce: "0", deadline: "1765800000" },
+  });
+  assert.deepEqual(output(permit), { error: "type_not_listed", detail: 'The domain "Sample Forecast Record" signs Forecast and ForecastBatch and Flags and Node only, and Permit is not one of them. Nothing was signed.' });
+  const message = forecast(account.address);
+  const reshaped = [
+    { Forecast: FORECAST.Forecast.map((f) => (f.name === "probabilityBps" ? { ...f, type: "uint32" } : f)) },
+    { Forecast: [...FORECAST.Forecast].reverse() },
+    { Forecast: [...FORECAST.Forecast, { name: "amount", type: "uint256" }] },
+    { Forecast: FORECAST.Forecast.slice(0, -1) },
+    { Forecast: [...FORECAST.Forecast.slice(0, -1), { name: "nonce", type: "uint7" }] },
+  ];
+  for (const types of reshaped) {
+    const result = await call("sign_typed_data", { domain: DOMAIN, types, primaryType: "Forecast", message });
+    assert.deepEqual(output(result), { error: "type_not_listed", detail: `Forecast in types is not the one the domain signs: Forecast is signed as ${TYPE_STRINGS.Forecast}, with those fields in that order. Nothing was signed.` }, JSON.stringify(types));
+  }
+  // A listed name over another struct, inside a batch.
+  const entry = await call("sign_typed_data", { domain: DOMAIN, types: { ...BATCH, ForecastEntry: [...ENTRY, { name: "to", type: "address" }] }, primaryType: "ForecastBatch", message: batch(account.address) });
+  assert.match(String(output(entry).detail), /^ForecastEntry in types is not the one the domain signs/);
+  const missing = await call("sign_typed_data", { domain: DOMAIN, types: { ForecastBatch: BATCH.ForecastBatch }, primaryType: "ForecastBatch", message: batch(account.address) });
+  assert.equal(output(missing).error, "type_not_listed");
+  assert.deepEqual(signed, []);
+});
+
+test("a message field typed EIP712Domain is refused, so a domain cannot ride inside a message", async () => {
+  const { call, account, signed } = signer({ desk: [listed(DOMAIN, { ...TYPE_STRINGS })] });
+  const inner = { name: "Inner", version: "1", salt: SALT, chainId: 1, verifyingContract: TOKEN };
+  for (const type of ["EIP712Domain", "EIP712Domain[]", "EIP712Domain[2]"]) {
+    const result = await call("sign_typed_data", { domain: DOMAIN, types: { Forecast: [...FORECAST.Forecast, { name: "inner", type }] }, primaryType: "Forecast", message: { ...forecast(account.address), inner: type === "EIP712Domain" ? inner : [inner, inner] } });
+    assert.deepEqual(output(result), { error: "bad_typed_data", detail: `Forecast.inner has type ${type}. EIP712Domain is the domain's own type and never part of a message. Nothing was signed.` }, type);
+  }
+  assert.deepEqual(signed, []);
+  assert.throws(() => deskWith([listed(DOMAIN, { Forecast: "Forecast(EIP712Domain inner)EIP712Domain(string name)" })]), /it defines EIP712Domain, which is not a message struct's name/);
 });
 
 test("a forecast under an allowed domain is signed by the agent's own wallet, its uint64s given as decimal strings", async () => {
@@ -163,7 +236,7 @@ test("a domain bound to a chain or a contract, or with any field but name, versi
 
 test("an EIP-3009 transfer authorization and an EIP-2612 permit are refused, even when the desk lists the token's name and version", async () => {
   const token = { name: "Test Dollar", version: "2", salt: SALT };
-  const { call, account, signed } = signer([DOMAIN, token]);
+  const { call, account, signed } = signer({ desk: [listed(DOMAIN), listed(token, { Permit: "Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)", TransferWithAuthorization: "TransferWithAuthorization(address from,address to,uint256 value,uint256 validAfter,uint256 validBefore,bytes32 nonce)" })], declared: [DOMAIN, token] });
   const domain = { name: token.name, version: token.version, chainId: 4663, verifyingContract: TOKEN };
   const EIP712Domain = [{ name: "name", type: "string" }, { name: "version", type: "string" }, { name: "chainId", type: "uint256" }, { name: "verifyingContract", type: "address" }];
   const cases: { primaryType: string; fields: { name: string; type: string }[]; message: Record<string, string> }[] = [
@@ -210,7 +283,7 @@ test("a domain close to an allowed one is not it: another name, version or salt,
   ]) {
     const result = await call("sign_typed_data", { domain, types: FORECAST, primaryType: "Forecast", message });
     assert.equal(result.ok, false, JSON.stringify(domain));
-    assert.deepEqual(output(result), { error: "domain_not_listed", detail: `This desk signs typed data only under this domain: "Sample Forecast Record" version "1" with salt ${SALT}. The domain given is not that one: its name, version and salt each have to match exactly. Nothing was signed.` }, JSON.stringify(domain));
+    assert.deepEqual(output(result), { error: "domain_not_listed", detail: `This task signs typed data only under this domain: "Sample Forecast Record" version "1" with salt ${SALT}, for Forecast and ForecastBatch and Flags and Node. The domain given is not that one: its name, version and salt each have to match exactly. Nothing was signed.` }, JSON.stringify(domain));
   }
   assert.deepEqual(signed, []);
 });
@@ -228,9 +301,7 @@ test("typed data that does not encode under its types is refused before anything
   await refused({ primaryType: "Forecasts" }, /^primaryType is "Forecasts", which is not a struct in types/);
   await refused({ primaryType: "EIP712Domain", message: DOMAIN }, /^primaryType is "EIP712Domain"/);
   await refused({ types: {}, primaryType: "Forecast" }, /not a struct in types/);
-  await refused({ types: { Forecast: [...FORECAST.Forecast.slice(0, -1), { name: "nonce", type: "uint7" }] } }, /does not encode under its types/);
-  await refused({ types: { Forecast: [...FORECAST.Forecast.slice(0, -1), { name: "nonce", type: "uint" }] } }, /does not encode under its types/);
-  await refused({ types: { ...FORECAST, "Bad Name": [{ name: "x", type: "string" }] } }, /does not encode under its types/);
+  await refused({ types: { ...FORECAST, "Bad Name": [{ name: "x", type: "string" }] } }, /^types has a struct named "Bad Name"/);
   await refused({ types: { Forecast: [...FORECAST.Forecast, { name: "nonce", type: "uint64" }] } }, /^Forecast has two fields named nonce\./);
   await refused({ types: { Forecast: [...FORECAST.Forecast.slice(0, -1), { name: "nonce,uint256 extra", type: "uint64" }] } }, /^Forecast has a field named "nonce,uint256 extra"/);
   const { nonce: _nonce, ...noNonce } = message;
@@ -255,7 +326,6 @@ test("typed data that does not encode under its types is refused before anything
   await refused({ types: BATCH, primaryType: "ForecastBatch", message: { ...batched, forecasts: [first, sideless] } }, /^message\.forecasts\[1\] has no side\./);
   await refused({ types: BATCH, primaryType: "ForecastBatch", message: { ...batched, forecasts: [null] } }, /^message\.forecasts\[0\] has type ForecastEntry: give an object with outcome, market, side, probabilityBps\./);
   await refused({ types: BATCH, primaryType: "ForecastBatch", message: { ...batched, forecasts: [{ ...first, outcome: 2 ** 32 }] } }, /does not encode under its types/);
-  await refused({ types: { ...BATCH, ForecastBatch: [...BATCH.ForecastBatch.slice(0, 1), { name: "forecasts", type: "Missing[]" }, ...BATCH.ForecastBatch.slice(2)] }, primaryType: "ForecastBatch", message: batched }, /does not encode under its types/);
   // A decimal string is an integer at any depth, and signs as the number would.
   const asText = await call("sign_typed_data", { domain: DOMAIN, types: BATCH, primaryType: "ForecastBatch", message: { ...batched, forecasts: [{ ...first, probabilityBps: "6250" }, second] } });
   assert.equal((output(asText) as unknown as Out).digest, batchDigest(batched));

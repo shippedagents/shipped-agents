@@ -7,6 +7,7 @@ import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { boundedUsage, MIN_OUTPUT } from "./prices.ts";
 import { deskName } from "./signing.ts";
+import { sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 
 /** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
 function parsedAddress(address: string) {
@@ -338,40 +339,42 @@ function capsOf(value: string): AssetRule[] {
   });
 }
 
-/** An EIP-712 domain of exactly a name, a version and a salt: bound to no chain and no contract. */
-export interface SignDomain {
-  name: string;
-  version: string;
-  salt: Hex;
-}
+const SIGN_ENTRY_FIELDS = [...SIGN_DOMAIN_FIELDS, "types"] as const;
 
-export const SIGN_DOMAIN_FIELDS = ["name", "version", "salt"] as const;
-
-/** SA_SIGN_DOMAINS: a JSON array of domains, each with exactly a name, a version and a salt. Unset or empty: none. */
+/**
+ * SA_SIGN_DOMAINS: a JSON array of domains, each with exactly a name, a version, a salt and the message types it signs,
+ * each type by its EIP-712 type string. Unset or empty: none.
+ */
 function signDomainsOf(value: string | undefined): SignDomain[] {
   if (!value) return [];
-  const shape = `a JSON array of EIP-712 domains, each with exactly ${SIGN_DOMAIN_FIELDS.join(", ")}`;
+  const shape = `a JSON array of EIP-712 domains, each with exactly ${SIGN_ENTRY_FIELDS.join(", ")}`;
   const raw = json(value, "SA_SIGN_DOMAINS", shape);
   if (!Array.isArray(raw)) throw new Error(`SA_SIGN_DOMAINS is ${shape}.`);
-  const seen = new Set<string>();
-  return raw.map((domain: unknown, i) => {
+  const out: SignDomain[] = [];
+  for (const [i, domain] of (raw as unknown[]).entries()) {
     const at = `SA_SIGN_DOMAINS domain ${i + 1}`;
     if (!isObject(domain)) throw new Error(`${at} is not an object. SA_SIGN_DOMAINS is ${shape}.`);
     const bound = ["chainId", "verifyingContract"].find((k) => k in domain);
     if (bound) throw new Error(`${at} has ${bound}. Agents never sign under a domain bound to a chain or a contract: those are the domains of permits, transfer authorizations, Safe transactions and orders.`);
-    only(domain, SIGN_DOMAIN_FIELDS, at);
-    const missing = SIGN_DOMAIN_FIELDS.filter((k) => domain[k] === undefined);
+    only(domain, SIGN_ENTRY_FIELDS, at);
+    const missing = SIGN_ENTRY_FIELDS.filter((k) => domain[k] === undefined);
     if (missing.length) throw new Error(`${at} has no ${missing.join(", ")}.`);
-    const { name, version, salt } = domain;
+    const { name, version, salt, types } = domain;
     if (typeof name !== "string" || !name.trim()) throw new Error(`${at}: name is the domain's name, a string that is not empty.`);
     if (typeof version !== "string" || !version.trim()) throw new Error(`${at}: version is the domain's version, a string that is not empty, such as "1".`);
     if (typeof salt !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(salt)) throw new Error(`${at}: salt is 32 bytes in hex, 0x and 64 hex characters.`);
-    const entry = { name, version, salt: salt.toLowerCase() as Hex };
-    const key = JSON.stringify(entry);
-    if (seen.has(key)) throw new Error(`${at} is listed already.`);
-    seen.add(key);
-    return entry;
-  });
+    if (!isObject(types) || !Object.keys(types).length) throw new Error(`${at}: types maps each message type the domain signs to its EIP-712 type string, such as {"Mail":"Mail(address to,string body)"}.`);
+    const pinned: SignDomain["types"] = {};
+    for (const [primary, text] of Object.entries(types)) {
+      const structs = typeof text === "string" ? structsOfType(primary, text) : "it is not a string";
+      if (typeof structs === "string") throw new Error(`${at}: types.${primary} is not ${primary}'s EIP-712 type string: ${structs}.`);
+      pinned[primary] = { encodeType: text as string, structs };
+    }
+    const entry = { name, version, salt: salt.toLowerCase() as Hex, types: pinned };
+    if (out.some((d) => sameDomain(d, entry))) throw new Error(`${at} is listed already: list every message type of a domain in its one entry.`);
+    out.push(entry);
+  }
+  return out;
 }
 
 const list = (value: string | undefined): Address[] =>
