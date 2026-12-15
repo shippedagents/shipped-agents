@@ -29,7 +29,7 @@ There are two ways to pay, and both go through the policy:
 
 With the `buy` skill on a desk that sells prepaid cards, the agent can also buy a card from a merchant a skill
 declares, under the card limits below. No other tool can move money, and nothing an MCP server or a web page returns can
-make the agent sign.
+make the agent sign a payment.
 
 ## The checks, in order
 

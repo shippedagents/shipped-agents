@@ -10,6 +10,7 @@ import { shred, syncDir, writeAtomic, type Sealer } from "../seal.ts";
 import { checkSkill, readDir, SEALED, type Checked, type Entry, type Problem } from "./check.ts";
 import { connectorsOf, type Connector } from "./connectors.ts";
 import { compose, describe as describeLimits, type SkillSpend } from "./limits.ts";
+import type { DomainRef } from "../typed-data.ts";
 import type { McpServer } from "./manifest.ts";
 
 export const BUILTIN_DIR = fileURLToPath(new URL("../../skills/", import.meta.url));
@@ -53,6 +54,8 @@ export interface Skill {
   secrets: string[];
   mcp: McpServer[];
   limits: { requests: number | null };
+  /** The EIP-712 domains the skill signs under, by name, version and salt. */
+  sign?: DomainRef[];
   product: CatalogRef | null;
   /** "index": only the name and description are in the prompt, and the body loads through skill_read. */
   mode: "full" | "index";
@@ -198,6 +201,7 @@ function open(dir: string, name: string, source: Source, product: CatalogRef | n
     secrets: manifest.secrets,
     mcp: manifest.mcp,
     limits: manifest.limits,
+    ...(manifest.sign ? { sign: manifest.sign } : {}),
     product,
     mode: "full",
   };

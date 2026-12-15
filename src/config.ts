@@ -1,12 +1,13 @@
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { getAddress, isAddress, type Address } from "viem";
+import { getAddress, isAddress, type Address, type Hex } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { boundedUsage, MIN_OUTPUT } from "./prices.ts";
 import { deskName } from "./signing.ts";
+import { sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 
 /** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
 function parsedAddress(address: string) {
@@ -92,6 +93,8 @@ export interface Config {
   backups: { every: number; dir: string };
   /** Where what needs a person is also sent, as signed JSON, and the shared secret that signs it. */
   alerts: { webhook: string | null; secret: string | null };
+  /** The EIP-712 domains agents may sign typed data under (src/typed-data.ts). Empty: agents sign none. */
+  signDomains: SignDomain[];
   seats: SeatSettings;
   /**
    * The settings this config was loaded from. Every other setting the desk reads (the worker's, the model loop's, the
@@ -336,6 +339,44 @@ function capsOf(value: string): AssetRule[] {
   });
 }
 
+const SIGN_ENTRY_FIELDS = [...SIGN_DOMAIN_FIELDS, "types"] as const;
+
+/**
+ * SA_SIGN_DOMAINS: a JSON array of domains, each with exactly a name, a version, a salt and the message types it signs,
+ * each type by its EIP-712 type string. Unset or empty: none.
+ */
+function signDomainsOf(value: string | undefined): SignDomain[] {
+  if (!value) return [];
+  const shape = `a JSON array of EIP-712 domains, each with exactly ${SIGN_ENTRY_FIELDS.join(", ")}`;
+  const raw = json(value, "SA_SIGN_DOMAINS", shape);
+  if (!Array.isArray(raw)) throw new Error(`SA_SIGN_DOMAINS is ${shape}.`);
+  const out: SignDomain[] = [];
+  for (const [i, domain] of (raw as unknown[]).entries()) {
+    const at = `SA_SIGN_DOMAINS domain ${i + 1}`;
+    if (!isObject(domain)) throw new Error(`${at} is not an object. SA_SIGN_DOMAINS is ${shape}.`);
+    const bound = ["chainId", "verifyingContract"].find((k) => k in domain);
+    if (bound) throw new Error(`${at} has ${bound}. Agents never sign under a domain bound to a chain or a contract: those are the domains of permits, transfer authorizations, Safe transactions and orders.`);
+    only(domain, SIGN_ENTRY_FIELDS, at);
+    const missing = SIGN_ENTRY_FIELDS.filter((k) => domain[k] === undefined);
+    if (missing.length) throw new Error(`${at} has no ${missing.join(", ")}.`);
+    const { name, version, salt, types } = domain;
+    if (typeof name !== "string" || !name.trim()) throw new Error(`${at}: name is the domain's name, a string that is not empty.`);
+    if (typeof version !== "string" || !version.trim()) throw new Error(`${at}: version is the domain's version, a string that is not empty, such as "1".`);
+    if (typeof salt !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(salt)) throw new Error(`${at}: salt is 32 bytes in hex, 0x and 64 hex characters.`);
+    if (!isObject(types) || !Object.keys(types).length) throw new Error(`${at}: types maps each message type the domain signs to its EIP-712 type string, such as {"Mail":"Mail(address to,string body)"}.`);
+    const pinned: SignDomain["types"] = {};
+    for (const [primary, text] of Object.entries(types)) {
+      const structs = typeof text === "string" ? structsOfType(primary, text) : "it is not a string";
+      if (typeof structs === "string") throw new Error(`${at}: types.${primary} is not ${primary}'s EIP-712 type string: ${structs}.`);
+      pinned[primary] = { encodeType: text as string, structs };
+    }
+    const entry = { name, version, salt: salt.toLowerCase() as Hex, types: pinned };
+    if (out.some((d) => sameDomain(d, entry))) throw new Error(`${at} is listed already: list every message type of a domain in its one entry.`);
+    out.push(entry);
+  }
+  return out;
+}
+
 const list = (value: string | undefined): Address[] =>
   (value ?? "").split(",").map((v) => v.trim()).filter(Boolean).map((v) => {
     if (!isAddress(v, { strict: false })) throw new Error(`${v} is not an address.`);
@@ -451,6 +492,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     restore: restore === "1",
     backups: { every: backupEvery, dir: env.SA_BACKUP_DIR || join(dataDir, "backups") },
     alerts: { webhook, secret: webhookSecret },
+    signDomains: signDomainsOf(env.SA_SIGN_DOMAINS),
     seats: {
       grace: int(env, "SA_SEAT_GRACE", 7 * DAY, 3_600, SEAT_MONTH),
       renewWindow: int(env, "SA_SEAT_RENEW_WINDOW", 7 * DAY, 3_600, SEAT_MONTH),

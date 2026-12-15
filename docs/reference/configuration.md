@@ -42,7 +42,7 @@ The **Kind** column says where a setting comes from in a release:
 - Outside development mode it logs a warning when no trusted proxy (`SA_TRUSTED_PROXIES`) is set; `/ready` reports
   the operators and the proxies.
 - At any time the desk does not start when a setting has a value it does not take, and the message names the setting:
-  `SA_CAPS` and `SA_LIMITS` that are not JSON of their shape, or that have a field they do not know, `SA_TOPUP_MIN`
+  `SA_CAPS`, `SA_LIMITS` and `SA_SIGN_DOMAINS` that are not JSON of their shape, or that have a field they do not know, `SA_TOPUP_MIN`
   above `SA_TOPUP_MAX`, and `SA_IDLE_SEATS` above 25, among others.
 
 ## What the desk publishes
@@ -184,6 +184,12 @@ dollars.
 | `SA_NET_TIMEOUT_MS` | Desk, measured | `30000` | How long an agent's HTTP request may take, in milliseconds. | `src/net.ts` |
 | `SA_NET_IDLE_MS` | Desk, measured | `15000` | How long an agent's HTTP request may wait between bytes, in milliseconds. | `src/net.ts` |
 | `SA_NET_REQUESTS` | Desk, measured | `300` | The most HTTP requests one task may make. | `src/net.ts` |
+
+### Off-chain signatures by agents
+
+| Setting | Kind | Default | What it does | Read in |
+| --- | --- | --- | --- | --- |
+| `SA_SIGN_DOMAINS` | Desk, measured | none | The EIP-712 domains agents may sign typed data under with sign_typed_data, as a JSON array: [{"name":"Example Record","version":"1","salt":"0x…","types":{"Mail":"Mail(address to,string body)"}}]. Each has exactly a name, a version, a 32-byte salt and types, which maps each message type the domain signs to its EIP-712 type string. A task signs under a domain only when one of its active skills declares it too, and only those types, with exactly those fields. A domain with chainId or verifyingContract is refused, here and at signing, so no contract that binds its domain to a chain or an address accepts the signature. Unset or empty, agents are not offered the tool. | `src/config.ts` |
 
 ### Seats
 

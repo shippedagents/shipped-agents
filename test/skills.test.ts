@@ -568,3 +568,33 @@ test("skills check prints problems, warnings and the hash, and exits 0 only when
   assert.equal(await skillsMain(["check", good, "extra"]), 2);
   assert.equal(error.mock.callCount(), 4);
 });
+
+test("a manifest declares the EIP-712 domains its steps sign under, by name, version and salt alone, and a loaded skill carries them", () => {
+  const salt = `0x${"cd".repeat(32)}`;
+  const domain = { name: "Sample Record", version: "1", salt };
+  const checked = (sign: unknown) => checkSkill([file("SKILL.md", SKILL), file("shipped.json", manifest({ sign }))]);
+  const ok = checked([{ ...domain, salt: salt.toUpperCase().replace("0X", "0x") }]);
+  assert.equal(ok.ok, true, JSON.stringify(ok.problems));
+  assert.deepEqual(ok.manifest!.sign, [domain]);
+  assert.equal("sign" in checkSkill([file("SKILL.md", SKILL), file("shipped.json", manifest())]).manifest!, false, "left out when none is declared");
+  for (const [sign, why] of [
+    [[{ ...domain, chainId: 1 }], /sign 1: chainId is not a sign field/],
+    [[{ ...domain, verifyingContract: "0x00000000000000000000000000000000000000d1" }], /sign 1: verifyingContract is not a sign field/],
+    [[{ name: "Sample Record", version: "1" }], /sign 1: salt is 32 bytes in hex/],
+    [[{ ...domain, version: "" }], /sign 1: version is the domain's version/],
+    [[domain, domain], /sign 2: the domain is listed twice/],
+    ["Sample Record", /sign is a list in square brackets/],
+    [Array.from({ length: 6 }, (_, i) => ({ ...domain, version: String(i) })), /sign lists 6 entries; the most is 5/],
+  ] as [unknown, RegExp][]) {
+    const result = checked(sign);
+    assert.equal(result.ok, false, JSON.stringify(sign));
+    assert.match(result.problems.map((p) => p.message).join("\n"), why, JSON.stringify(sign));
+  }
+  const schemaOne = checkSkill([file("SKILL.md", SKILL), file("shipped.json", JSON.stringify({ name: "lookup", version: "1.0.0", hosts: ["api.example.com"], spend: [], payees: [], sign: [domain] }))]);
+  assert.match(schemaOne.problems.map((p) => p.message).join("\n"), /sign needs "schema": 2/);
+
+  const data = dir();
+  const installed = installSkill(data, "7", fromBundle(bundle([file("SKILL.md", SKILL), file("shipped.json", manifest({ sign: [domain] }))])), SEALER);
+  assert.equal(installed.ok, true, JSON.stringify(installed.problems));
+  assert.deepEqual(loadSkills({ dataDir: data, agentId: "7", sealer: SEALER }).active.find((s) => s.name === "lookup")!.sign, [domain]);
+});
