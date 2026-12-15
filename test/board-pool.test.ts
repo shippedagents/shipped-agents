@@ -75,7 +75,7 @@ test("board enrollment takes the worker out of desk quotes without replacing its
   assert.equal(store.quotes.accept(accepted.terms.quoteId), true);
 
   const pool = open(board);
-  assert.equal(store.quotes.get(existing.terms.quoteId)?.status, "expired");
+  assert.equal(store.quotes.get(existing.terms.quoteId)?.status, "open", "constructing an unverified pool cannot revoke quotes");
   assert.equal(store.quotes.get(accepted.terms.quoteId)?.status, "accepted");
   assert.equal(pool.boardReady(row), false);
   await pool.keep();

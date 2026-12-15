@@ -98,9 +98,26 @@ interface Out {
   primaryType: string;
 }
 
+test("a parallel desk signs only for the full catalog version pinned by the job", () => {
+  const pin = { id: "sample-record", version: 3, hash: SALT };
+  const skill: ActiveSkill = { ...recordSkill([DOMAIN]), mode: "full", source: "catalog", hash: SALT,
+    product: { id: pin.id, version: 3, owner: privateKeyToAccount(generatePrivateKey()).address } };
+  const available = (change: Partial<ActiveSkill>) => context({
+    config: deskWith([listed(DOMAIN)]), skills: [{ ...skill, ...change }], signingPins: [pin],
+  }).tools.some((tool) => tool.name === "sign_typed_data");
+  assert.ok(available({}));
+  assert.ok(!available({ mode: "index" }));
+  assert.ok(!available({ source: "upload" }));
+  assert.ok(!available({ hash: "different" }));
+  assert.ok(!available({ product: { ...skill.product!, version: 4 } }));
+  assert.ok(!available({ product: null }));
+});
+
 test("sign_typed_data is offered only on a task whose active skill declares a domain the desk lists, and names those domains alone", () => {
   const other = { name: "Other Record", version: "1", salt: keccak256(toHex("other record")) };
   const absent: [string, Parameters<typeof context>[0]][] = [
+    ["an index entry", { config: deskWith([listed(DOMAIN)]), skills: [{ ...recordSkill([DOMAIN]), mode: "index" }] }],
+    ["an unpinned task", { config: deskWith([listed(DOMAIN)]), skills: [recordSkill([DOMAIN])], signingPins: [] }],
     ["a desk with no domains", { skills: [dataSkill, recordSkill([DOMAIN])] }],
     ["an empty setting", { config: loadConfig({ ...DEV_PRICES, SA_SIGN_DOMAINS: "" }), skills: [dataSkill, recordSkill([DOMAIN])] }],
     ["an empty list", { config: deskWith([]), skills: [dataSkill, recordSkill([DOMAIN])] }],

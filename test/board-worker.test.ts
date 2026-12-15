@@ -190,14 +190,43 @@ test("a board assignment refuses outstanding desk tasks, a rotation or a differe
   assert.throws(() => open(), /assignment/);
 });
 
+test("parallel hiring requires a readable, current enrollment on the same board terms", async (t) => {
+  const { open, state, dataDir } = parallel(t);
+  const worker = open();
+  const canResume = () => worker.canResume!(async () => true);
+  assert.equal(await canResume(), false);
+  await worker.run(enroll);
+  assert.equal(await canResume(), true);
+  state.failed = "funds";
+  await assert.rejects(canResume(), { code: "board_hold" });
+  state.failed = "";
+  assert.equal(await worker.canResume!(async () => { state.ready = false; return true; }), false);
+  state.ready = true;
+  state.now--;
+  assert.equal(await canResume(), false);
+  state.now++;
+  await assert.rejects(open({ gasWei: "30000000" }).canResume!(async () => true), { code: "board_hold" });
+  writeFileSync(join(dataDir, "board.sealed"), "invalid");
+  await assert.rejects(canResume(), { code: "board_hold" });
+});
+
 test("the operator can resume only with a funded, separate worker and the board keeps its sealed enrollment", async (t) => {
   const original = setup(t, true);
   await original.run(enroll);
   const { ctx, state, row, open, pool, desk, wallet, tasks } = parallel(t, original);
   const board = open();
   let funded = false;
-  const app = opsRoutes({ ...ctx, board, gas: {}, chains: {}, till: {}, log: { info: () => {} },
-    funding: async () => funded ? [] : [{}], pause: { resume: () => { state.paused = false; return null; } },
+  let delay: Promise<void> | undefined;
+  const started = Promise.withResolvers<void>();
+  const app = opsRoutes({ ...ctx, board, gas: {}, chains: {}, till: {}, log: { info: () => {}, warn: () => {} },
+    funding: async () => {
+      if (delay) { started.resolve(); await delay; }
+      return funded ? [] : [{}];
+    },
+    pause: {
+      pause: () => { state.paused = true; return { since: state.now }; },
+      resume: () => { state.paused = false; return null; },
+    },
   } as never, async (_, next) => next());
   app.onError((error, c) => {
     assert.equal(Reflect.get(error, "code"), "board_hold");
@@ -215,7 +244,15 @@ test("the operator can resume only with a funded, separate worker and the board 
   state.ready = false;
   assert.equal(await resume(), 409);
   state.ready = true;
+  const checked = Promise.withResolvers<void>();
+  delay = checked.promise;
+  const stale = resume();
+  await started.promise;
+  assert.equal((await app.request("/pause", { method: "POST", body: JSON.stringify({ reason: "Stop new work" }) })).status, 200);
+  checked.resolve();
+  assert.equal(await stale, 409);
   assert.equal(state.paused, true);
+  assert.equal(await board.canResume!(async () => { desk.id = 9n; return true; }), false);
   assert.equal(await resume(), 200);
   assert.equal(state.paused, false);
   state.held = true;

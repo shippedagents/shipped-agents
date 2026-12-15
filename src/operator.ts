@@ -369,15 +369,18 @@ export function opsRoutes({ board, config, chains, store, desk, till, pool, book
     return c.json({ featured: await example().set(taskId) });
   });
   app.delete("/featured", (c) => c.json({ featured: null, cleared: example().clear() }));
+  let pauseVersion = 0;
   app.post("/pause", async (c) => {
     const { reason } = bodyOf(reasonBody, await body(c));
     const state = paused().pause(reason);
+    pauseVersion++;
     log.warn("ops: desk paused: no new quote, accept or paid hire is taken until ops resume", { since: state.since, reason });
     return c.json({ paused: state });
   });
   app.post("/resume", async (c) => {
+    const version = pauseVersion;
     bodyOf(z.strictObject({}), await body(c));
-    if (board && (!board.canResume?.() || (await funding()).length || !board.canResume())) {
+    if (board && (!await board.canResume?.(async () => !(await funding()).length) || version !== pauseVersion)) {
       throw new DeskError(409, "board_hold", "Release the board worker or verify both independent workers and fund the desk before resuming.");
     }
     const was = paused().resume();

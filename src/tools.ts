@@ -41,7 +41,10 @@ export interface ActiveSkill {
   /** Requests the skill may make in one task; null for no limit. */
   limits?: { requests: number | null };
   /** The catalog product the skill belongs to, which decides the mark of a card bought for one of its hosts. */
-  product?: { id: string; owner: Address } | null;
+  product?: { id: string; owner: Address; version?: number } | null;
+  mode?: "full" | "index";
+  hash?: string;
+  source?: "catalog" | "upload" | "built-in";
   /** The EIP-712 domains the skill's steps sign typed data under, by name, version and salt. */
   sign?: readonly DomainRef[];
 }
@@ -96,6 +99,7 @@ export interface ToolContext {
   book: Ledger;
   products: readonly Product[];
   skills: readonly ActiveSkill[];
+  signingPins?: readonly { id: string; version: number; hash: string }[];
   /**
    * Hosts of the hirer's own product (a commissioned run's docs). Payments made through their site are commissioned,
    * and so are payments to a catalog product with a host on it.
@@ -970,7 +974,10 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   // Signs with the agent's own wallet under a domain both the desk and an active skill list, never one that names a
   // chain or a contract, and only the message types the desk pins for it. The record keeps each call and its result
   // whole: the domain, the primary type and the digest signed.
-  const signable = config.signDomains.filter((d) => ctx.skills.some((s) => s.sign?.some((ref) => sameDomain(d, ref))));
+  const signingSkills = ctx.skills.filter((s) => s.mode !== "index" && (ctx.signingPins === undefined ||
+    (s.mode === "full" && s.source === "catalog" && ctx.signingPins.some((pin) =>
+      pin.id === s.product?.id && pin.version === s.product.version && pin.hash === s.hash))));
+  const signable = config.signDomains.filter((d) => signingSkills.some((s) => s.sign?.some((ref) => sameDomain(d, ref))));
   if (signable.length) {
     tools.push(
       tool({

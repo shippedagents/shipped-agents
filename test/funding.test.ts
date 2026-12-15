@@ -19,6 +19,37 @@ function world(usdg: bigint) {
 
 const desk = privateKeyToAccount(generatePrivateKey()).address;
 
+test("a dedicated board reserve stays separate while a verified job holds the desk's only bond", async () => {
+  const config = loadConfig({ ...DEV_PRICES, SA_PRICE_JOB_MAX: "5", SA_PRICE_JOB_MIN: "5", SA_BOND_DAY: "0.5", SA_CAPS: "[]" });
+  const { pool, agent, chains } = world(0n);
+  const job = { id: "9", client: desk, asset: USDG, worker: agent, amount: "5000000", workerBond: "500000", escrow: "5500000", state: "in_review" };
+  const [worker] = pool.all();
+  const task = { id: "a", job_id: "9", product: "job", client: desk, funded_at: 1, job_ended_at: null, outcome: null, state: "delivered" };
+  const payment = { agentId: "1", status: "settled", kind: "bond", chainId: config.chainId, asset: USDG,
+    scope: "task:a", amount: "500000", at: Math.floor(Date.now() / 1000) };
+  const books = (() => ({ payments: (filter: (e: typeof payment) => boolean) => [payment].filter(filter) })) as never;
+  const store = { tasks: { forAgent: () => [task] } } as never;
+  Object.assign(chains.reads, { getGasPrice: async () => 1n });
+  Object.assign(pool, { dedicated: { agentId: "2", wallet: desk, reserve: 15_000_000n }, all: () => [
+    { ...worker, shipped: { jobs: { get: async () => job } } }, { ...worker, id: 2n, account: { address: desk } },
+  ] });
+  const needs = async () => (await fundingNeeds({ config, chains, pool, desk, store, books })).map((n) => n.amount);
+  assert.deepEqual(await needs(), ["15"]);
+  job.escrow = "5000000";
+  assert.deepEqual(await needs(), ["0.5", "15"]);
+  job.escrow = "5500000";
+  job.worker = desk;
+  assert.deepEqual(await needs(), ["0.5", "15"]);
+  job.worker = agent;
+  payment.status = "sent";
+  assert.deepEqual(await needs(), ["0.5", "15"]);
+  payment.status = "settled";
+  payment.at -= 86_400;
+  assert.deepEqual(await needs(), ["0.5", "15"]);
+  Object.assign(chains.reads, { getGasPrice: async () => 0n });
+  await assert.rejects(needs(), /gas reserves/);
+});
+
 test("the pool agent's floor covers a bond on the largest job for every job it may bond in a day", async () => {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding" });
   assert.equal(config.prices.jobMax, 10_000_000n);

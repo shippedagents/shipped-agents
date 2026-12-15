@@ -555,10 +555,15 @@ To take invited work during a reserved board job, start paused with
 in the paid board settings. Keep the agreed board settings unchanged across upgrades
 so the worker can reopen its sealed journal. Finish any outstanding desk work and
 wallet rotation for that agent first. Its open quotes expire on startup.
+Only catalog skills pinned by the job can enable typed signing in this mode.
+Listing a skill in the index or uploading one to a seat cannot grant this access.
 
 The board wallet stays out of automatic and named hires. The desk prepares another
 pool wallet if needed. Use `ops agents` and `ops funding` to check registration,
-evidence and balances for both workers before `ops resume`. Check the board bond
+evidence and balances for both workers before `ops resume`. Complete enrollment
+first. When the daily bond limit covers exactly one bond and purchases are off,
+the desk counts that bond while the ledger and the live job both confirm it is
+locked within the last day. Check the board bond
 and gas budget separately. The board keeps at least the larger of the configured
 reserve and the pool floor in addition to its bond. The operator can pause new
 hires again while the board worker completes its report. Keep both workers on the

@@ -1189,6 +1189,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         book,
         products: products(),
         skills: set.active,
+        signingPins: pool.dedicated ? (terms.product === "job" ? terms.catalog ?? [] : []) : undefined,
         // A run's docs are the client's own site; no other product names one.
         ownHosts: terms.product === "run" && terms.docsUrl ? [new URL(terms.docsUrl).host] : [],
         // A run's brief is a first paid call: an offer it can pay comes before a call at no charge.

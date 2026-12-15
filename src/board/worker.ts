@@ -49,7 +49,7 @@ interface Journal {
 }
 
 type Context = { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause };
-export type BoardWorker = { agentId: string; run: (request: Request) => Promise<object>; canResume?: () => boolean };
+export type BoardWorker = { agentId: string; run: (request: Request) => Promise<object>; canResume?: (funded: () => Promise<boolean>) => Promise<boolean> };
 
 export function boardFloor(config: Config) {
   const floor = poolFloor(config);
@@ -358,11 +358,30 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
 
   const worker = exclusive(agentId, run);
   if (pool.dedicated) {
-    worker.canResume = () => {
+    const target = () => {
       const agent = boardAgent(pool, s);
       const other = pool.pick("pool");
-      return pool.boardReady(agent.row) && !pool.ready(agent.row) && !hasDeskWork(ctx.store, agentId)
-        && !!other && other.id !== agent.id && !isAddressEqual(other.account.address, s.wallet) && pool.ready(other.row);
+      if (!pool.boardReady(agent.row) || pool.ready(agent.row) || hasDeskWork(ctx.store, agentId)
+        || !other || other.id === agent.id || isAddressEqual(other.account.address, s.wallet) || !pool.ready(other.row)) return null;
+      return `${other.id}:${other.account.address}`;
+    };
+    worker.canResume = async (funded) => {
+      try {
+        const selected = target();
+        const journal = read();
+        const enrolled = journal?.enrolled;
+        if (!selected || !enrolled || !Number.isSafeInteger(enrolled) || enrolled < 1 || enrolled > now()) return false;
+        await chain.identity(boardAgent(pool, s));
+        if (journal.reservation) {
+          const job = await chain.job(journal.reservation.job);
+          if (job.paramsHash !== journal.reservation.paramsHash || job.paused || !job.termsMatch) return false;
+          if (job.status === 0) await chain.funded();
+          else if (job.worker !== s.wallet || ![1, 2, 3].includes(job.status) || await chain.allowance() !== 0n) return false;
+        } else await chain.funded();
+        return await funded() && selected === target() && JSON.stringify(journal) === JSON.stringify(read());
+      } catch {
+        throw new DeskError(409, "board_hold", "Verify the board journal, identity, balances and allowance before resuming.");
+      }
     };
   }
   return worker;

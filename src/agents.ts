@@ -100,11 +100,6 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
   const reserved = (row: AgentRow) => dedicated !== undefined && (BigInt(row.agent_id).toString() === dedicated.agentId || boardWallet(row.wallet));
   const boardAgent = (row: AgentRow) => row.kind === "pool" && row.agent_id === dedicated?.agentId && boardWallet(row.wallet);
 
-  // A quote from the previous release must not become payable again after the board assignment ends.
-  if (dedicated) {
-    for (const row of store.agents.list()) if (reserved(row)) store.quotes.expireFor(row.agent_id);
-  }
-
   function accountFor(row: AgentRow | PendingRow) {
     const account = keys.load(row.key_name);
     if (dedicated && account.address.toLowerCase() !== row.wallet.toLowerCase()) throw new Error("The agent key does not match the recorded wallet.");
