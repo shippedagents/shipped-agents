@@ -8,6 +8,8 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- An invite-only desk can dedicate a wallet to a reserved board job while a second pool agent takes hires.
+  The operator can resume after both workers have current evidence and the desk is funded.
 - A featured report: `GET /v1/featured` serves the one report an operator names with `ops feature <taskId>`, for
   Shipped Agents' home page to show as an example: what was asked, what came back, what it cost, the report's page and
   the command that checks it. Only a public job its reviewer accepted, or a public commissioned run, with its report

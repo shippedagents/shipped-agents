@@ -1,10 +1,11 @@
 import { erc20Abi, formatUnits, getAddress, keccak256, stringToBytes, type Address, type Hex } from "viem";
-import type { AgentPool } from "./agents.ts";
+import type { Agent, AgentPool } from "./agents.ts";
 import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas } from "./agents.ts";
 import { BUNDLE_MAX } from "./bundles.ts";
 import { on, USDG, type Chains } from "./chain.ts";
 import { assetOf, chainName, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
+import { DAY, type Books } from "./ledger.ts";
 import { bondRule, dayOfBonds } from "./policy.ts";
 import { plural } from "./plural.ts";
 import type { Store } from "./store.ts";
@@ -58,6 +59,23 @@ export function poolFloor(config: Config) {
   return { bondFloor, bonds, bond, cap };
 }
 
+// On a one-bond desk without purchases, a live job can already hold the entire daily allowance.
+async function lockedToday(agent: Agent, store: Store, books: Books, bond: bigint, chainId: number) {
+  const agentId = String(agent.id);
+  const now = Math.floor(Date.now() / 1000);
+  const payments = books(agentId).payments((e) => e.kind === "bond" && e.agentId === agentId && e.chainId === chainId
+    && getAddress(e.asset) === USDG && e.at > now - DAY && e.at <= now && BigInt(e.amount) === bond);
+  const posted = payments.filter((e) => e.status === "settled");
+  if (posted.length !== 1) return false;
+  const task = store.tasks.forAgent(agentId).find((t) => `task:${t.id}` === posted[0]!.scope);
+  if (!task?.job_id || task.product !== "job" || task.funded_at === null || task.job_ended_at !== null
+    || task.outcome !== null || !["working", "delivered"].includes(task.state)) return false;
+  const job = await agent.shipped.jobs.get(task.job_id).catch(() => null);
+  return job && job.id === task.job_id && getAddress(job.worker) === agent.account.address && getAddress(job.asset) === USDG
+    && getAddress(job.client) === getAddress(task.client) && ["in_progress", "in_review"].includes(job.state)
+    && BigInt(job.workerBond) === bond && BigInt(job.escrow) >= BigInt(job.amount) + bond;
+}
+
 /**
  * The least each wallet needs to do its next piece of work: gas for the desk and every agent, and for the pool agent
  * the worker bonds on as many of the largest jobs the desk will quote as it may bond in a day, and never less than one
@@ -70,7 +88,7 @@ export function poolFloor(config: Config) {
  * there (its per-payment cap), so it can make a purchase there; a held seat agent holds the same, up to what it may
  * still spend. `extra` adds needs other modules know, such as the card wallet's.
  */
-export async function fundingNeeds({ config, chains, pool, desk, store, usage, extra = [] }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; usage?: SeatUsage; extra?: Need[] }): Promise<Need[]> {
+export async function fundingNeeds({ config, chains, pool, desk, store, books, usage, extra = [] }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; books?: Books; usage?: SeatUsage; extra?: Need[] }): Promise<Need[]> {
   const needs: Need[] = [...extra];
   const registry: Registry = chains.registry ?? { chains: new Map(), pay: [] };
   const home = chainName(registry, config.chainId);
@@ -111,6 +129,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
     }
   };
   const fee = await gasFee(chains.reads).catch(() => 0n);
+  if (pool.dedicated && fee <= 0n) throw new Error("Cannot verify gas reserves for both workers.");
   const waiting = pool.waiting();
   const agents = pool.all().filter((a) => a.row.status !== "retired");
   const registering = waiting.length + agents.filter((a) => a.row.evidence === null).length;
@@ -143,9 +162,17 @@ export async function fundingNeeds({ config, chains, pool, desk, store, usage, e
       continue;
     }
     if (agent.row.kind !== "pool") continue;
+    if (pool.dedicated?.agentId === String(agent.id)) {
+      const reserve = pool.dedicated.reserve ?? 0n;
+      await short(tokenOf(chains.reads, USDG, agent.account.address), reserve > bondFloor ? reserve : bondFloor,
+        { ...usdg, address: agent.account.address, why: `agent ${agent.id}: reserve kept separate from the board bond` });
+      continue;
+    }
+    const locked = pool.dedicated && books && store && bond > 0n && config.bondDay === bond && !config.caps.length
+      && await lockedToday(agent, store, books, bond, config.chainId);
     const jobMax = `${formatUnits(config.prices.jobMax, 6)} USDG`;
     const why = bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as it may bond in a day` : `the worker bond on a job of ${jobMax} and one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
-    await short(tokenOf(chains.reads, USDG, agent.account.address), bondFloor, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: ${why}` });
+    await short(tokenOf(chains.reads, USDG, agent.account.address), locked ? bondFloor - bond : bondFloor, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: ${why}` });
     await float(agent.account.address, `agent ${agent.id}`);
   }
   return needs;

@@ -9,7 +9,7 @@
 // template mounts and a port the template does not route to. Values are written double-quoted, or single-quoted when
 // they hold a double quote, as JSON settings do. It prints the file's sha256; the compose hash itself is the one
 // `phala deploy --prepare-only` prints for this file, recorded next to it as compose-hash.txt.
-import { boardSettings } from "../src/board/chain.ts";
+import { boardSettings, dedicatedBoard } from "../src/board/chain.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -44,7 +44,7 @@ export const SETTINGS: ReadonlySet<string> = new Set(
    SA_EMAIL_DOMAIN_PER_DAY SA_EMAIL_WAKES_PER_DAY SA_EMAIL_WAKES_PER_HOUR SA_EMAIL_RETENTION_DAYS
    SA_CARD_SELLER SA_CARD_LASO_URL SA_CARD_LASO_PAY_TO SA_CARD_MAX SA_CARD_PER_JOB SA_CARD_PER_DAY
    SA_CARD_DESK_PER_DAY SA_CARD_WAIT_SECONDS
-   SA_REPORT_BOARD SA_OPERATORS SA_METRICS_TOKEN_SHA256 SA_ALERT_WEBHOOK_URL SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_PROXY_PROTOCOL SA_CORS_ORIGINS SA_LIMITS SA_RESTORE SA_BACKUP_EVERY SA_BACKUP_DIR`.split(/\s+/),
+   SA_REPORT_BOARD SA_BOARD_PARALLEL SA_BOARD_RESERVE_USDG SA_OPERATORS SA_METRICS_TOKEN_SHA256 SA_ALERT_WEBHOOK_URL SA_TRUSTED_PROXIES SA_CLIENT_IP_HEADER SA_PROXY_PROTOCOL SA_CORS_ORIGINS SA_LIMITS SA_RESTORE SA_BACKUP_EVERY SA_BACKUP_DIR`.split(/\s+/),
 );
 
 export interface Release {
@@ -75,6 +75,7 @@ export function renderCompose(template: string, release: Release): string {
   }
   const values = Object.fromEntries(settings);
   const config = loadConfig({ ...values, ...fixed });
+  dedicatedBoard(values);
   if (values.SA_REPORT_BOARD !== undefined) {
     boardSettings(values.SA_REPORT_BOARD);
     if (!config.inviteOnly || !config.paused || config.operators.length !== 1) throw new Error("SA_REPORT_BOARD needs one operator, SA_INVITE_ONLY and SA_PAUSED.");

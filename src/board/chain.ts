@@ -1,3 +1,4 @@
+import { usdgToUnits } from "@shippedcalls/sdk";
 import { encodeFunctionData, erc20Abi, getAddress, isAddressEqual, keccak256, parseAbi, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { z } from "zod";
 import { CHAIN_ID, IDENTITY_REGISTRY, sendGas, submit, USDG, type Chains } from "../chain.ts";
@@ -55,6 +56,22 @@ export function boardSettings(raw: string): BoardIdentity | BoardSettings {
   const config = { ...s, board };
   createGateway(config);
   return config;
+}
+
+export function dedicatedBoard(env: NodeJS.ProcessEnv) {
+  const flag = env.SA_BOARD_PARALLEL;
+  const amount = env.SA_BOARD_RESERVE_USDG;
+  const raw = env.SA_REPORT_BOARD;
+  if (flag === undefined || flag === "0") {
+    requireBoard(amount === undefined, "SA_BOARD_RESERVE_USDG needs SA_BOARD_PARALLEL=1.");
+    return;
+  }
+  requireBoard(flag === "1" && raw && amount, "Parallel work needs SA_BOARD_PARALLEL=1, SA_REPORT_BOARD and SA_BOARD_RESERVE_USDG.");
+  const s = boardSettings(raw);
+  requireBoard(!("mode" in s) && s.reservedOnly, "Parallel work requires a reservation for the board agent.");
+  const reserve = usdgToUnits(amount, "SA_BOARD_RESERVE_USDG");
+  requireBoard(reserve > 0n, "Set a positive board reserve.");
+  return { agentId: String(s.agentId), wallet: s.wallet, reserve };
 }
 
 export type Operation = "approve" | "accept" | "deliver" | "revoke";

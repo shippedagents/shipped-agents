@@ -6,13 +6,14 @@ import { join } from "node:path";
 import { keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { readBoardFile } from "../src/board/file.ts";
-import { boardSettings, type BoardChain } from "../src/board/chain.ts";
-import { boardRequest, boardWorker, enrollmentWorker, openBoard } from "../src/board/worker.ts";
+import { boardSettings, dedicatedBoard, type BoardChain } from "../src/board/chain.ts";
+import { boardFloor, boardRequest, boardWorker, enrollmentWorker, openBoard } from "../src/board/worker.ts";
 import type { Gateway } from "../src/board/gateway.ts";
 import { CHAIN_ID } from "../src/chain.ts";
 import { PRICED_MODELS } from "../src/prices.ts";
 import { sealer } from "../src/seal.ts";
-import { opsMain } from "../src/operator.ts";
+import { opsMain, opsRoutes } from "../src/operator.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
 
 const digest = (v: string) => keccak256(Buffer.from(v));
 const params = JSON.stringify({ d: "Report the change in completed orders.", t: "Order volume" });
@@ -139,6 +140,133 @@ function setup(t: TestContext, reservedOnly = false) {
   }
   return { state, config, ctx, row, open, run, prepare, raw, wallet, dataDir, identity, enrollment };
 }
+
+function parallel(t: TestContext, fixture = setup(t, true)) {
+  const { ctx, state, raw, wallet, config } = fixture;
+  const env = { SA_BOARD_PARALLEL: "1", SA_REPORT_BOARD: JSON.stringify(raw), SA_BOARD_RESERVE_USDG: "15" };
+  Object.assign(config, { env, caps: [] });
+  const desk = { id: 8n, account: { address: zeroAddress as Address }, row: { kind: "pool" } };
+  const pool = Object.assign(ctx.pool, {
+    dedicated: dedicatedBoard(env)!, boardReady: () => state.ready, rotating: (): boolean => false,
+    ready: (row: unknown) => row === desk.row, pick: () => desk as typeof desk | null,
+  });
+  const tasks: object[] = [];
+  Object.assign(ctx.store, { agents: { list: () => [] }, tasks: { forAgent: () => tasks } });
+  return { ...fixture, desk, pool, tasks, env };
+}
+
+test("parallel settings require paid, reserved terms and a separate reserve", (t) => {
+  const { env, raw, identity, wallet } = parallel(t);
+  assert.equal(dedicatedBoard({}), undefined);
+  assert.equal(dedicatedBoard({ SA_BOARD_PARALLEL: "0" }), undefined);
+  assert.deepEqual(dedicatedBoard(env), { agentId: "7", wallet, reserve: 15_000_000n });
+  for (const change of [{ SA_BOARD_PARALLEL: "true" }, { SA_BOARD_PARALLEL: "0" }, { SA_REPORT_BOARD: undefined },
+    { SA_REPORT_BOARD: JSON.stringify(identity) }, { SA_REPORT_BOARD: JSON.stringify({ ...raw, reservedOnly: false }) },
+    { SA_BOARD_RESERVE_USDG: undefined }, { SA_BOARD_RESERVE_USDG: "0" }, { SA_BOARD_RESERVE_USDG: "-1" }]) {
+    assert.throws(() => dedicatedBoard({ ...env, ...change }));
+  }
+  const config = loadConfig({ ...DEV_PRICES, ...env, SA_DEV: "1", SA_PRICE_JOB_MAX: "5", SA_PRICE_JOB_MIN: "5",
+    SA_BOND_DAY: "0.5", SA_CAPS: "[]", SA_ENGAGEMENT_REGISTRY: wallet });
+  assert.equal(boardFloor(config).bondFloor, 15_000_000n);
+  config.env!.SA_BOARD_RESERVE_USDG = "0.1";
+  assert.equal(boardFloor(config).bondFloor, 500_000n);
+});
+
+test("a board assignment refuses outstanding desk tasks, a rotation or a different wallet", (t) => {
+  const { open, tasks, pool, env } = parallel(t);
+  for (const task of [{ state: "working" }, { state: "delivered", job_id: "1", outcome: null },
+    { state: "failed", job_id: "1", outcome: null }, { state: "paid", job_id: "1", released_at: null }]) {
+    tasks.push(task);
+    assert.throws(() => open(), /outstanding desk work/);
+    tasks.pop();
+  }
+  assert.throws(() => open({ reservedOnly: false }), /assignment/);
+  pool.rotating = () => true;
+  assert.throws(() => open(), /rotation/);
+  pool.rotating = () => false;
+  pool.dedicated.wallet = zeroAddress;
+  assert.throws(() => open(), /assignment/);
+  Object.assign(env, { SA_BOARD_PARALLEL: undefined, SA_BOARD_RESERVE_USDG: undefined });
+  assert.throws(() => open(), /assignment/);
+});
+
+test("parallel hiring requires a readable, current enrollment on the same board terms", async (t) => {
+  const { open, state, dataDir } = parallel(t);
+  const worker = open();
+  const canResume = () => worker.canResume!(async () => true);
+  assert.equal(await canResume(), false);
+  await worker.run(enroll);
+  assert.equal(await canResume(), true);
+  state.failed = "funds";
+  await assert.rejects(canResume(), { code: "board_hold" });
+  state.failed = "";
+  assert.equal(await worker.canResume!(async () => { state.ready = false; return true; }), false);
+  state.ready = true;
+  state.now--;
+  assert.equal(await canResume(), false);
+  state.now++;
+  await assert.rejects(open({ gasWei: "30000000" }).canResume!(async () => true), { code: "board_hold" });
+  writeFileSync(join(dataDir, "board.sealed"), "invalid");
+  await assert.rejects(canResume(), { code: "board_hold" });
+});
+
+test("the operator can resume only with a funded, separate worker and the board keeps its sealed enrollment", async (t) => {
+  const original = setup(t, true);
+  await original.run(enroll);
+  const { ctx, state, row, open, pool, desk, wallet, tasks } = parallel(t, original);
+  const board = open();
+  let funded = false;
+  let delay: Promise<void> | undefined;
+  const started = Promise.withResolvers<void>();
+  const app = opsRoutes({ ...ctx, board, gas: {}, chains: {}, till: {}, log: { info: () => {}, warn: () => {} },
+    funding: async () => {
+      if (delay) { started.resolve(); await delay; }
+      return funded ? [] : [{}];
+    },
+    pause: {
+      pause: () => { state.paused = true; return { since: state.now }; },
+      resume: () => { state.paused = false; return null; },
+    },
+  } as never, async (_, next) => next());
+  app.onError((error, c) => {
+    assert.equal(Reflect.get(error, "code"), "board_hold");
+    return c.text("held", 409);
+  });
+  const resume = async () => (await app.request("/resume", { method: "POST", body: "{}" })).status;
+  assert.equal(await resume(), 409);
+  funded = true;
+  pool.pick = () => null;
+  assert.equal(await resume(), 409);
+  pool.pick = () => desk;
+  desk.account.address = wallet;
+  assert.equal(await resume(), 409);
+  desk.account.address = zeroAddress;
+  state.ready = false;
+  assert.equal(await resume(), 409);
+  state.ready = true;
+  const checked = Promise.withResolvers<void>();
+  delay = checked.promise;
+  const stale = resume();
+  await started.promise;
+  assert.equal((await app.request("/pause", { method: "POST", body: JSON.stringify({ reason: "Stop new work" }) })).status, 200);
+  checked.resolve();
+  assert.equal(await stale, 409);
+  assert.equal(state.paused, true);
+  assert.equal(await board.canResume!(async () => { desk.id = 9n; return true; }), false);
+  assert.equal(await resume(), 200);
+  assert.equal(state.paused, false);
+  state.held = true;
+  row.deadline = state.now + 72 * 3600;
+  tasks.push({ state: "working" });
+  await assert.rejects(board.run(draft), /ready and idle/);
+  tasks.pop();
+  const report = await board.run(draft);
+  const reviewHash = Reflect.get(report, "reviewHash");
+  await board.run({ action: "accept", job: 1, reviewHash });
+  await board.run({ action: "deliver", job: 1, reviewHash });
+  assert.equal(row.status, 2);
+  assert.equal(state.calls.filter((c) => c === "model").length, 1);
+});
 
 test("identity-only releases have no terms, model, contract writes or job actions", async (t) => {
   const { identity, config, ctx, raw, state, dataDir } = setup(t);
