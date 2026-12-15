@@ -50,7 +50,7 @@ wallets and trusted proxies are set.
 Agents pay under caps per payment, per task and per day, a dollar total across chains, a seat's monthly allowance and
 the limits of the skill a payment runs under. A blocked-payee list refuses known bad addresses. Every payment is
 written to a hash-chained ledger before it is signed, and its public copy is checkpointed by the hardware. Nothing an
-MCP server, a web page or a skill's text returns can make an agent sign. [The spend policy](spend-policy.md) covers each
+MCP server, a web page or a skill's text returns can make an agent sign a payment. [The spend policy](spend-policy.md) covers each
 check.
 
 ## Outbound requests go through a guard

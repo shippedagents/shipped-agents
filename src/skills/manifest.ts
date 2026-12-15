@@ -28,6 +28,7 @@ export const RUNTIME_TOOLS = [
   "skill_read",
   "buy_card",
   "card_status",
+  "sign_typed_data",
   "email_send",
   "email_reply",
   "email_threads",

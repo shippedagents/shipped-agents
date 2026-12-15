@@ -28,6 +28,7 @@ import { injectSecrets, type Vault } from "./secrets.ts";
 import { checkRequests, checkSkillSpend, type LimitedSkill } from "./skills/limits.ts";
 import type { Store } from "./store.ts";
 import type { Line } from "./transcript.ts";
+import { signTyped, TYPED_DATA } from "./typed-data.ts";
 
 export interface ActiveSkill {
   name: string;
@@ -960,6 +961,21 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
         description: "Read one of your cards from its seller again: whether a pending card is ready, and what is left on it. Call it after using a card, and report any unused balance in the delivery.",
         input: z.object({ cardId: z.string().regex(/^card_[0-9a-f]{16}$/, "a card id such as card_0123456789abcdef").describe("The card's id, as buy_card gave it") }),
         run: async ({ cardId }) => desk.refresh(cardId, { ...who, net }),
+      }),
+    );
+  }
+
+  // Signs with the agent's own wallet under a domain the desk lists, and under none that names a chain or a contract.
+  // The record keeps each call and its result whole: the domain, the primary type and the digest signed.
+  if (config.signDomains.length) {
+    const domains = config.signDomains.map((d) => `${JSON.stringify(d.name)} version ${JSON.stringify(d.version)} with salt ${d.salt}`).join("; ");
+    tools.push(
+      tool({
+        name: "sign_typed_data",
+        description: `Sign EIP-712 typed data with your own wallet, for an outside service that takes a signed message, such as an MCP server an active skill declares. Use it only when a skill's steps call for a signature. It signs under these domains alone, each exactly a name, a version and a salt: ${domains}. A domain with chainId, verifyingContract or any other field is refused, so it never signs a permit, a transfer authorization, a Safe transaction or an order, and nothing it signs moves money. Typed data only: no plain message and no raw hash. Pass it as eth_signTypedData_v4 takes it: domain, types (EIP712Domain may be left out), primaryType and message, with every field of the primary type and nothing else. Give an integer past 2^53 as a decimal string. You get the 65-byte signature, your address as signer and the EIP-712 digest. The record keeps the domain, the primary type and the digest of every signature.`,
+        input: TYPED_DATA,
+        run: async (input) => signTyped(account, config.signDomains, input),
+        recover: async () => ({ interrupted: true, signed: null, note: "This call was cut off by a restart before its signature came back. A signature does nothing until it is sent, so call sign_typed_data again if you still need one." }),
       }),
     );
   }

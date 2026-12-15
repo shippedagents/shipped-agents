@@ -320,8 +320,9 @@ test("once sealed, a closed tool's recovery of a call a restart cut off answers 
 test("every tool a run can be built with is on the open list or the closed one, and a new name is closed once sealed", BOUNDED, async () => {
   const s = await sealedWorld();
   const runtime = s.world.tools.map((t) => t.name);
-  // A seat's mail tools are built by the mail module; a run never has them, and they are closed all the same.
-  const built = [...runtime, "shell", "skill_read", "email_send", "email_reply", "email_threads", "email_read"];
+  // A seat's mail tools are built by the mail module; a run never has them, and they are closed all the same. Signing
+  // is built only on a desk that lists signing domains, and is closed too.
+  const built = [...runtime, "shell", "skill_read", "sign_typed_data", "email_send", "email_reply", "email_threads", "email_read"];
   assert.deepEqual(built.filter((name) => classify(name) === null), []);
   assert.deepEqual([...OPEN_WHEN_SEALED, ...CLOSED_WHEN_SEALED].filter((name) => !built.includes(name)), [], "no stale name on either list");
   assert.equal(classify("fresh_tool"), null);

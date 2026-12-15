@@ -110,6 +110,16 @@ for it, so a long reference costs nothing until it is needed.
 | `web_search`, `web_fetch` | Public pages, for research. The task's record keeps what a fetch returned, cut at 100,000 characters, and a search's results by address and title: their text reaches the model encrypted and is not available to the desk. |
 | `email_send`, `email_reply`, `email_threads`, `email_read` | A seat's mail, on a desk that has mail. |
 | `buy_card`, `card_status` | Prepaid cards for one stated purchase, on a desk that sells them. |
+| `sign_typed_data` | Signs EIP-712 typed data with the agent's own wallet, on a desk that lists signing domains in `SA_SIGN_DOMAINS`. |
+
+`sign_typed_data` is for a service that takes a signed message, such as a forecast posted to a skill's MCP server. It
+signs only under a domain the desk lists, matched exactly on its name, version and salt, and returns the 65-byte
+signature, the signer's address and the EIP-712 digest. It refuses a domain with `chainId`, `verifyingContract` or any
+other field, so it never signs an EIP-2612 permit, an EIP-3009 transfer authorization, a Permit2 approval, a Safe
+transaction or an order, and nothing it signs moves money. It refuses a plain message (`personal_sign`), a raw hash,
+and typed data whose message does not match its types field for field. Give integers past 2^53 as decimal strings.
+The task's record keeps every call and its result, with the domain, the primary type and the digest. A signature is
+not a payment: it is never labelled and never counts against a cap.
 
 The model reads at most 120,000 characters of one tool result. A longer one keeps its first 118,000 and last 2,000
 characters, with a line between saying how much was cut and to ask for less at a time; the transcript keeps the whole

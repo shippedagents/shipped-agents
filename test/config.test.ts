@@ -157,3 +157,25 @@ test("a config keeps the settings it was loaded from, and no spread or JSON of i
   assert.equal(copy.env, env, "configWith keeps them");
   assert.equal(Object.keys(copy).includes("env"), false, "and keeps them out of a further copy too");
 });
+
+test("SA_SIGN_DOMAINS lists the domains agents sign typed data under, none by default, and a malformed one stops the desk", () => {
+  const salt = `0x${"ab".repeat(32)}`;
+  const domain = { name: "Sample Record", version: "1", salt };
+  const domains = (value: unknown) => load({ SA_SIGN_DOMAINS: typeof value === "string" ? value : JSON.stringify(value) });
+  for (const env of [{}, { SA_SIGN_DOMAINS: "" }, { SA_SIGN_DOMAINS: "[]" }] as Record<string, string>[]) assert.deepEqual(load(env)().signDomains, [], JSON.stringify(env));
+  assert.deepEqual(domains([{ ...domain, salt: salt.toUpperCase().replace("0X", "0x") }])().signDomains, [domain], "the salt kept in lower case");
+  const shape = "a JSON array of EIP-712 domains, each with exactly name, version, salt";
+  assert.throws(domains("[{name: 1}]"), { message: `SA_SIGN_DOMAINS is not JSON. It is ${shape}.` });
+  assert.throws(domains(domain), { message: `SA_SIGN_DOMAINS is ${shape}.` }, "one domain, not in an array");
+  assert.throws(domains([domain, "Sample Record"]), { message: `SA_SIGN_DOMAINS domain 2 is not an object. SA_SIGN_DOMAINS is ${shape}.` });
+  for (const bound of ["chainId", "verifyingContract"]) {
+    assert.throws(domains([{ ...domain, [bound]: 1 }]), { message: `SA_SIGN_DOMAINS domain 1 has ${bound}. Agents never sign under a domain bound to a chain or a contract: those are the domains of permits, transfer authorizations, Safe transactions and orders.` });
+  }
+  assert.throws(domains([{ ...domain, purpose: "forecasts" }]), { message: 'SA_SIGN_DOMAINS domain 1 has no field "purpose": its fields are name, version, salt.' });
+  const { salt: _salt, ...saltless } = domain;
+  assert.throws(domains([saltless]), { message: "SA_SIGN_DOMAINS domain 1 has no salt." });
+  assert.throws(domains([{ ...domain, name: " " }]), /^Error: SA_SIGN_DOMAINS domain 1: name is the domain's name/);
+  assert.throws(domains([{ ...domain, version: 1 }]), /^Error: SA_SIGN_DOMAINS domain 1: version is the domain's version/);
+  for (const bad of [salt.slice(0, -2), salt.slice(2), `0x${"zz".repeat(32)}`, 7]) assert.throws(domains([{ ...domain, salt: bad }]), { message: "SA_SIGN_DOMAINS domain 1: salt is 32 bytes in hex, 0x and 64 hex characters." }, String(bad));
+  assert.throws(domains([domain, { ...domain, salt: salt.toUpperCase().replace("0X", "0x") }]), { message: "SA_SIGN_DOMAINS domain 2 is listed already." });
+});

@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { getAddress, isAddress, type Address } from "viem";
+import { getAddress, isAddress, type Address, type Hex } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
@@ -92,6 +92,8 @@ export interface Config {
   backups: { every: number; dir: string };
   /** Where what needs a person is also sent, as signed JSON, and the shared secret that signs it. */
   alerts: { webhook: string | null; secret: string | null };
+  /** The EIP-712 domains agents may sign typed data under (src/typed-data.ts). Empty: agents sign none. */
+  signDomains: SignDomain[];
   seats: SeatSettings;
   /**
    * The settings this config was loaded from. Every other setting the desk reads (the worker's, the model loop's, the
@@ -336,6 +338,42 @@ function capsOf(value: string): AssetRule[] {
   });
 }
 
+/** An EIP-712 domain of exactly a name, a version and a salt: bound to no chain and no contract. */
+export interface SignDomain {
+  name: string;
+  version: string;
+  salt: Hex;
+}
+
+export const SIGN_DOMAIN_FIELDS = ["name", "version", "salt"] as const;
+
+/** SA_SIGN_DOMAINS: a JSON array of domains, each with exactly a name, a version and a salt. Unset or empty: none. */
+function signDomainsOf(value: string | undefined): SignDomain[] {
+  if (!value) return [];
+  const shape = `a JSON array of EIP-712 domains, each with exactly ${SIGN_DOMAIN_FIELDS.join(", ")}`;
+  const raw = json(value, "SA_SIGN_DOMAINS", shape);
+  if (!Array.isArray(raw)) throw new Error(`SA_SIGN_DOMAINS is ${shape}.`);
+  const seen = new Set<string>();
+  return raw.map((domain: unknown, i) => {
+    const at = `SA_SIGN_DOMAINS domain ${i + 1}`;
+    if (!isObject(domain)) throw new Error(`${at} is not an object. SA_SIGN_DOMAINS is ${shape}.`);
+    const bound = ["chainId", "verifyingContract"].find((k) => k in domain);
+    if (bound) throw new Error(`${at} has ${bound}. Agents never sign under a domain bound to a chain or a contract: those are the domains of permits, transfer authorizations, Safe transactions and orders.`);
+    only(domain, SIGN_DOMAIN_FIELDS, at);
+    const missing = SIGN_DOMAIN_FIELDS.filter((k) => domain[k] === undefined);
+    if (missing.length) throw new Error(`${at} has no ${missing.join(", ")}.`);
+    const { name, version, salt } = domain;
+    if (typeof name !== "string" || !name.trim()) throw new Error(`${at}: name is the domain's name, a string that is not empty.`);
+    if (typeof version !== "string" || !version.trim()) throw new Error(`${at}: version is the domain's version, a string that is not empty, such as "1".`);
+    if (typeof salt !== "string" || !/^0x[0-9a-fA-F]{64}$/.test(salt)) throw new Error(`${at}: salt is 32 bytes in hex, 0x and 64 hex characters.`);
+    const entry = { name, version, salt: salt.toLowerCase() as Hex };
+    const key = JSON.stringify(entry);
+    if (seen.has(key)) throw new Error(`${at} is listed already.`);
+    seen.add(key);
+    return entry;
+  });
+}
+
 const list = (value: string | undefined): Address[] =>
   (value ?? "").split(",").map((v) => v.trim()).filter(Boolean).map((v) => {
     if (!isAddress(v, { strict: false })) throw new Error(`${v} is not an address.`);
@@ -451,6 +489,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     restore: restore === "1",
     backups: { every: backupEvery, dir: env.SA_BACKUP_DIR || join(dataDir, "backups") },
     alerts: { webhook, secret: webhookSecret },
+    signDomains: signDomainsOf(env.SA_SIGN_DOMAINS),
     seats: {
       grace: int(env, "SA_SEAT_GRACE", 7 * DAY, 3_600, SEAT_MONTH),
       renewWindow: int(env, "SA_SEAT_RENEW_WINDOW", 7 * DAY, 3_600, SEAT_MONTH),

@@ -16,7 +16,7 @@ export { LOST, NEVER_STARTED };
 export const OPEN_WHEN_SEALED: readonly string[] = ["shell", "deliver", "notes_list", "notes_read", "notes_write", "time_left", "wallet_status", "job_status"];
 
 /** The runtime's other tools, each closed once a run is sealed. A test fails on any tool in neither list. */
-export const CLOSED_WHEN_SEALED: readonly string[] = ["http_request", "pay_transfer", "buy_card", "card_status", "job_evidence", "shipped_record", "skill_read", "email_send", "email_reply", "email_threads", "email_read"];
+export const CLOSED_WHEN_SEALED: readonly string[] = ["http_request", "pay_transfer", "buy_card", "card_status", "job_evidence", "shipped_record", "skill_read", "sign_typed_data", "email_send", "email_reply", "email_threads", "email_read"];
 
 export const OUTBOUND_CLOSED = "This run has used its workroom, so every tool that reaches outside the desk is closed for the rest of it. Work with shell and your notes, then deliver.";
 
