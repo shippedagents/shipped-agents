@@ -209,7 +209,7 @@ test("discovery states invitation requirements and shows fixed job prices once",
   const { cards } = setup({ SA_INVITE_ONLY: "1", SA_REQUEST_ACCESS_URL: "https://example.com/apply", SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "5", SA_CAPS: "[]" });
   for (const text of [cards.llmsTxt(), cards.skillMd(), JSON.stringify(cards.agentCard()), cards.registration("12")!.description]) {
     assert.match(text, /invite-only/);
-    assert.ok(text.includes("https://example.com/apply"));
+    assert.equal(/Request access at (\S+) before asking/.exec(text)?.[1], "https://example.com/apply");
     assert.doesNotMatch(text, /5 to 5 USDG/);
   }
   for (const text of [cards.llmsTxt(), cards.skillMd()]) {
