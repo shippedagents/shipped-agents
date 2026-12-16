@@ -1,5 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,11 +12,14 @@ import { createClient, DeskRefusal } from "../src/client.ts";
 import { CatalogError, catalogPage, mountCatalog, openCatalog, productPage, submitHash, withdrawHash, type Catalog, type ProductInput } from "../src/catalog.ts";
 import { publicView } from "../src/config.ts";
 import { markOf } from "../src/marks.ts";
+import { sealer } from "../src/seal.ts";
 import { checkSkill, fromBundle, toBundle, type Entry } from "../src/skills/check.ts";
 import { loadSkills } from "../src/skills/load.ts";
 import { imitates } from "../src/skills/names.ts";
+import { seatSkills } from "../src/skills/seat.ts";
 import { catalogMessage } from "../src/skills/signed.ts";
 import { payeeReleaseTypedData, payeeTypedData } from "../src/signing.ts";
+import type { DomainRef } from "../src/typed-data.ts";
 import { fakeDesk } from "./fake-desk.ts";
 import { spellings } from "./spellings.ts";
 
@@ -43,10 +47,10 @@ let clock = 1_800_000_000;
 const now = () => clock;
 
 const file = (path: string, content: string): Entry => ({ path, kind: "file", executable: false, bytes: Buffer.from(content) });
-function skill(id: string, { payees = [P1], publisher, hosts = [`${id}.example.com`, `api.${id}.example.com`], mcp = [] as unknown[], spend = true, body = "Call the API." } = {} as { payees?: Address[]; publisher?: Address; hosts?: string[]; mcp?: unknown[]; spend?: boolean; body?: string }) {
+function skill(id: string, { payees = [P1], publisher, hosts = [`${id}.example.com`, `api.${id}.example.com`], mcp = [] as unknown[], sign, spend = true, body = "Call the API." } = {} as { payees?: Address[]; publisher?: Address; hosts?: string[]; mcp?: unknown[]; sign?: DomainRef[]; spend?: boolean; body?: string }) {
   return toBundle([
     file("SKILL.md", `---\nname: ${id}\ndescription: Buys ${id} data for the brief.\n---\n\n# ${id}\n\n${body}\n`),
-    file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts, spend: spend ? [{ chainId: 4663, asset: USDG, perCall: "1000000", perJob: "5000000" }] : [], payees, mcp, ...(publisher ? { publisher } : {}) })),
+    file("shipped.json", JSON.stringify({ schema: 2, name: id, version: "1.0.0", hosts, spend: spend ? [{ chainId: 4663, asset: USDG, perCall: "1000000", perJob: "5000000" }] : [], payees, mcp, sign, ...(publisher ? { publisher } : {}) })),
   ]);
 }
 const product = (id: string, owner: PrivateKeyAccount, over: Partial<ProductInput> = {}): ProductInput => ({ id, name: id[0]!.toUpperCase() + id.slice(1), description: `${id} sells clean daily data that agents can buy per request.`, site: `https://${id}.example.com`, owner: owner.address, payees: [P1], ...over });
@@ -126,6 +130,57 @@ test("an update needs review again while the listed version stays live, and old 
   // The owner paying an old payee through a hired agent is still its own product.
   assert.equal(markOf(P1, hirer, catalog.products()).mark, "commissioned");
   assert.equal(markOf(P2, { client: P3, own: [] }, catalog.products()).mark, "earned");
+});
+
+test("removing a signing domain stops new hires and old quotes without losing approved records", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const options = { db: new DatabaseSync(":memory:"), dataDir: dir(), desk: DESK_URL, chainId: 31337, now };
+  const domain: DomainRef = { name: "Sample Record", version: "1", salt: `0x${"ab".repeat(32)}` };
+  const listed = openCatalog({ ...options, signDomains: [domain] });
+  const signed = skill("acme", { sign: [domain] });
+  const queued = await listed.submit(await body(owner, product("acme", owner), signed));
+  const first = listed.approve(queued.id);
+  const pin = { id: first.id, version: first.version, skillVersion: first.skill.version, hash: first.skill.hash };
+  const plain = skill("zeta", { payees: [], spend: false });
+  listed.approve((await listed.submit(await body(owner, product("zeta", owner, { payees: [] }), plain))).id);
+
+  const catalog = openCatalog(options);
+  assert.deepEqual(catalog.list().map((p) => p.id), ["zeta"]);
+  assert.deepEqual(catalog.resolve(["acme", "zeta"]).missing, ["acme"]);
+  assert.equal(catalog.skillAt(pin.id, pin.version), null, "an outstanding quote must fail its pin check");
+  assert.equal(catalog.skillAt(pin.id, pin.version, true)?.hash, pin.hash);
+  assert.equal(catalog.submission(queued.id)?.state, "approved");
+  assert.deepEqual(catalog.products(), listed.products());
+  const app = new Hono();
+  mountCatalog(app, { catalog, requireOperator: async (c) => c.text("Forbidden", 403) });
+  for (const path of ["/catalog/acme", "/v1/catalog/acme", "/v1/catalog/acme/bundle"]) assert.equal((await app.request(path)).status, 404, path);
+  assert.deepEqual(await (await app.request("/v1/catalog/acme/bundle?version=1")).json(), signed);
+  assert.doesNotMatch(await (await app.request("/catalog")).text(), /acme/i);
+  const skills = seatSkills({ ...options, catalog, sealer: sealer(randomBytes(32)) });
+  const job = { product: "job" as const, agent_id: "3", engagement_id: "30" };
+  assert.ok(skills.gone({ catalog: [pin] }));
+  assert.deepEqual(skills.load(job).active.filter((s) => s.source === "catalog").map((s) => s.name), ["zeta"]);
+  assert.match(skills.load(job, { catalog: [pin] }).prompt, /acme/);
+  assert.equal(openCatalog({ ...options, signDomains: [domain] }).get("acme")?.skill.hash, pin.hash);
+});
+
+test("every declared signing domain must match when listing and when rechecking an earlier version", async () => {
+  const owner = privateKeyToAccount(generatePrivateKey());
+  const options = { db: new DatabaseSync(":memory:"), dataDir: dir(), desk: DESK_URL, chainId: 31337, now };
+  const one: DomainRef = { name: "Sample Record", version: "1", salt: `0x${"ab".repeat(32)}` };
+  const two = { ...one, version: "2" };
+  const full = openCatalog({ ...options, signDomains: [one, two] });
+  const partial = openCatalog({ ...options, signDomains: [one] });
+  const submission = await body(owner, product("acme", owner), skill("acme", { sign: [one, two] }));
+  await assert.rejects(partial.submit(submission), refusal(/signing domain/));
+  const queued = await full.submit(submission);
+  assert.throws(() => partial.approve(queued.id), refusal(/signing domain/));
+  full.approve(queued.id);
+  assert.equal(partial.get("acme"), null);
+  full.approve((await full.submit(await body(owner, product("acme", owner), skill("acme", { sign: [] })))).id);
+  assert.equal(partial.get("acme")?.version, 2);
+  assert.equal(partial.skillAt("acme", 1), null);
+  assert.equal(partial.skillAt("acme", 2)?.product.version, 2);
 });
 
 test("a withdrawn product leaves the listing and keeps its payees for the labels", async () => {

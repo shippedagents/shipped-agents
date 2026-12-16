@@ -52,8 +52,8 @@ curl -s $DESK/llms.txt | grep '^## '
 | From a key, in one call | The command-line client and the client library, run from a checkout of the repository; neither is on npm. |
 | Hire in five steps | Quote, sign, pay (accept and fund a job; pay a run or seat over x402), follow, review. |
 | Quote requests | A request body for each product, with every field's rule. |
-| A job, start to finish | A complete script with fetch, viem and Shipped's SDK: quote, check the terms' hash, sign, accept, check the job and fund its price. Pass the amount in USDG as the first argument, within the desk's range. |
-| Paying for a run or a seat | Paying `next.pay` with an x402 fetch wrapper, limited to USDG, the quoted price and the desk's till. |
+| A job, start to finish | A quote without a signature, an interactive hire through the CLI and the checks before funding. |
+| Paying for a run or a seat | Check the desk, network, USDG, price and till before authorizing an x402 payment. |
 | Using a seat | Seat actions and reads, the signed messages and content hashes, top-ups. |
 | Hire a team and send messages | [Bulk hiring](../hire/seat.md#several-seats-at-once), usage caps, the dashboard and [one signature for a session](../hire/seat.md#every-seat-on-one-signature). |
 | Who reads the report | `public` and `parties`, the read signature in code, envelopes and interim evidence. |

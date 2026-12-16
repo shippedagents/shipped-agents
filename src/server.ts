@@ -207,7 +207,7 @@ export async function boot(config: Config, options: BootOptions) {
   const till = createTill({ db: store.db, tx: store.tx, reads: chains.reads, chainId: config.chainId, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit: submitter(chains, deskAccount), revenue: config.revenueWallet, log });
   // No product may name a wallet Shipped Agents runs, or a token, as its payee.
   const reserved = (): Address[] => [deskAccount.address, tillAccount.address, USDG, DEEDS, ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null), ...store.agents.list().map((a) => getAddress(a.wallet))];
-  const catalog = openCatalog({ db: store.db, dataDir: config.dataDir, reserved, blocked: () => policy.blocked, verify: verifier(chains.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(chains.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId });
+  const catalog = openCatalog({ db: store.db, dataDir: config.dataDir, signDomains: config.signDomains, reserved, blocked: () => policy.blocked, verify: verifier(chains.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(chains.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId });
   const vault = openVault(config.dataDir, enclave.sealer);
   const cardsSet = cardSettings(env);
   const cards: CardDesk | null = cardsSet.seller ? cardDesk({ account: keys.loadOrCreate("cards"), chains, dataDir: config.dataDir, sealer: enclave.sealer, settings: cardsSet, registry: chains.registry! }) : null;
@@ -346,7 +346,11 @@ export async function boot(config: Config, options: BootOptions) {
 
   // A development harness sets this when the chain under the desk fails it, so a client following a hire hears why.
   const chainState = { notice: null as string | null };
-  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null };
+  const refreshJobFunds = async () => {
+    if (pause.state() || (config.inviteOnly && !invites.count())) return;
+    await desk.refreshJobFunds();
+  };
+  const booted = { ...parts, worker, seats, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
   const board = openBoard({ config, enclave, pool, store, pause }, chains);
@@ -398,9 +402,9 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { refreshJobFunds?: () => Promise<void>; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
-  const { till, alerts } = booted;
+  const { till, alerts, refreshJobFunds } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
   const loop = (parts: [string, () => Promise<unknown>][]) => {
     let current: Promise<void> | null = null;
@@ -436,6 +440,7 @@ export function loops(booted: { desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "i
       ["pool", () => booted.pool.keep()],
       ...(booted.gas && booted.chains ? [["gas", () => booted.gas!.reconcile(booted.chains!)] as [string, () => Promise<unknown>]] : []),
     ]),
+    ...(refreshJobFunds ? [loop([["job-funds", refreshJobFunds]])] : []),
     ...(till ? [loop([["till", () => till.push()]])] : []),
     ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),
   ];

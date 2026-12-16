@@ -7,10 +7,10 @@ import type { Bucket, Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Limiter } from "./limits.ts";
 import { address, quoteRequest } from "./quote.ts";
-import type { Advice, Draft, Unreviewed } from "./screen.ts";
+import type { Advice, Draft, DraftAccess, Unreviewed } from "./screen.ts";
 import { BRIEF_WINDOW, briefsMessage } from "./signing.ts";
 
-export type Advise = (draft: Draft, admit: () => Unreviewed | null) => Promise<Advice>;
+export type Advise = (draft: Draft, access: DraftAccess) => Promise<Advice>;
 
 const [job, run, seat] = quoteRequest.options;
 const client = address.optional().describe("The wallet that will sign, when it is known. Its own limit applies on top of the address's.");
@@ -38,7 +38,7 @@ export const adviceSchema = z.strictObject({
   by: z.enum(["rules", "model"]),
   complete: z.boolean().describe("True when the brief went through every check a draft can take: the fixed rules and, on a desk with a model, its review. The deadline, the price and the skills are reviewed with the terms at signing, and that review decides."),
   unreviewed: z
-    .strictObject({ code: z.enum(["no_model", "scripted", "check_limit", "checks_busy", "not_invited", "unsigned", "review_unavailable", "review_unclear"]), reason: z.string(), retryAfter: z.number().int().nullable().describe("Seconds before a full review is worth asking for again, or null when asking again does not help.") })
+    .strictObject({ code: z.enum(["no_model", "scripted", "check_limit", "checks_busy", "not_invited", "unsigned", "screen_budget", "review_unavailable", "review_unclear"]), reason: z.string(), retryAfter: z.number().int().nullable().describe("Seconds before a full review is worth asking for again, or null when asking again does not help.") })
     .nullable()
     .describe("Why the model did not read a brief the fixed rules passed. Null when it did, or when the rules declined it."),
 });
@@ -59,21 +59,16 @@ export function draftOf(request: DraftRequest, { prices, workerBondBps }: Pricin
   return { product: "seat", title: "Monthly seat", brief: request.brief, docsUrl: null, own: [prices.seat] };
 }
 
-/** While the desk is invite only: who is on its list, where anyone else asks for access, and how a signature is checked. */
-export interface PrivateBeta {
-  invited: (wallet: string) => boolean;
+export interface BriefAccess {
+  /** A public desk accepts any signing wallet. A private desk also checks its invite list. */
+  invited: ((wallet: string) => boolean) | null;
   requestAccessUrl: string;
   desk: string;
   signedBy: (address: Address, message: string, signature: Hex) => Promise<boolean>;
   now?: () => number;
 }
 
-/**
- * The wallet a private beta lets the model review for: the one the check names, or failing that the signer, when it is
- * invited and its signature over `briefsMessage` in X-Wallet headers is under an hour old. Anything less gets the rules
- * alone with the reason, never an error, so drafting never waits on a signature.
- */
-async function invitedSigner(beta: PrivateBeta, headers: Headers, client: string | undefined): Promise<{ wallet: string } | Unreviewed> {
+async function reviewer(access: BriefAccess, headers: Headers, client: string | undefined): Promise<{ wallet: string } | Unreviewed> {
   let proof: Proof | null = null;
   try {
     proof = proofOf(headers);
@@ -82,13 +77,13 @@ async function invitedSigner(beta: PrivateBeta, headers: Headers, client: string
     if (!(error instanceof DeskError)) throw error;
   }
   const wallet = client ?? proof?.address.toLowerCase();
-  if (!wallet || !beta.invited(wallet)) return { code: "not_invited", reason: `Shipped Agents is in private beta, so only the desk's fixed rules read briefs from wallets not on its invite list. Request access at ${beta.requestAccessUrl}.`, retryAfter: null };
-  const unsigned = { code: "unsigned", reason: `A full review needs this invited wallet's signature, so only the fixed rules read the brief. Sign the four lines "Shipped Agents", "Review briefs for one hour", "Desk ${beta.desk}" and "At <unix seconds>" with it (personal_sign), and send X-Wallet, X-Wallet-At and X-Wallet-Signature with each check for the hour.`, retryAfter: null };
-  if (!proof || proof.address.toLowerCase() !== wallet) return unsigned;
-  const age = (beta.now ?? (() => Math.floor(Date.now() / 1000)))() - proof.at;
+  if (access.invited && (!wallet || !access.invited(wallet))) return { code: "not_invited", reason: `Shipped Agents is in private beta, so only the desk's fixed rules read briefs from wallets not on its invite list. Request access at ${access.requestAccessUrl}.`, retryAfter: null };
+  const unsigned = { code: "unsigned", reason: `A full review needs ${access.invited ? "this invited wallet's" : "your wallet's"} signature, so only the fixed rules read the brief. Sign the four lines "Shipped Agents", "Review briefs for one hour", "Desk ${access.desk}" and "At <unix seconds>" with it (personal_sign), and send X-Wallet, X-Wallet-At and X-Wallet-Signature with each check for the hour.`, retryAfter: null };
+  if (!proof || !wallet || proof.address.toLowerCase() !== wallet) return unsigned;
+  const age = (access.now ?? (() => Math.floor(Date.now() / 1000)))() - proof.at;
   if (age > BRIEF_WINDOW || age < -READ_WINDOW) return unsigned;
   try {
-    return (await beta.signedBy(proof.address, briefsMessage(beta.desk, proof.at), proof.signature)) ? { wallet } : unsigned;
+    return (await access.signedBy(proof.address, briefsMessage(access.desk, proof.at), proof.signature)) ? { wallet } : unsigned;
   } catch (error) {
     if (!(error instanceof DeskError)) throw error;
     // A signature in a form wallets do not return is refused like a wrong one; only a chain that cannot be read is
@@ -104,10 +99,9 @@ const wait = (s: number) => (s < 120 ? `${s} seconds` : `${Math.ceil(s / 60)} mi
  * POST /v1/briefs/check: the desk's advice on a brief before any quote or signature. The fixed rules always answer.
  * The model reviews a brief they pass while the asking address, the wallet it names and the desk as a whole each have
  * reviews left in their own buckets, kept apart from the reviews a wallet's signatures spend; past any of them the
- * rules answer alone and say why. In a private beta the wallet must also be invited and prove it signed, so nobody
- * else can use the model's reviews up; with the beta off, the X-Wallet headers are not read.
+ * rules answer alone and say why. Full reviews require a signature and, in private beta, an invite.
  */
-export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf, pricing, privateBeta = null }: { advise: Advise; limits: Limiter; buckets: Pick<Config["limits"], "briefIp" | "briefClient" | "briefAll">; callerOf: (c: Context) => string; pricing: Pricing; privateBeta?: PrivateBeta | null }) {
+export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf, pricing, access }: { advise: Advise; limits: Limiter; buckets: Pick<Config["limits"], "briefIp" | "briefClient" | "briefAll">; callerOf: (c: Context) => string; pricing: Pricing; access: BriefAccess }) {
   app.post("/v1/briefs/check", async (c) => {
     const body: unknown = await c.req.json().catch(() => {
       throw new DeskError(400, "bad_request", "The body is not JSON.");
@@ -116,11 +110,15 @@ export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf, pric
     if (!parsed.success) throw new DeskError(400, "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "));
     const request = parsed.data;
     if (request.product === "run" && request.client && request.ownPayees.includes(request.client)) throw new DeskError(400, "bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
-    const beta = privateBeta ? await invitedSigner(privateBeta, c.req.raw.headers, request.client?.toLowerCase()) : null;
-    const who = beta && "wallet" in beta ? beta.wallet : request.client?.toLowerCase();
+    const signer = await reviewer(access, c.req.raw.headers, request.client?.toLowerCase());
+    const draft = draftOf(request, pricing);
+    if ("code" in signer) return c.json(await advise(draft, signer));
     const admit = (): Unreviewed | null => {
-      if (beta && "code" in beta) return beta;
-      const checks: [string, Bucket, string | null][] = [[`brief-ip:${callerOf(c)}`, buckets.briefIp, "This address"], ...(who ? [[`brief-client:${who}`, buckets.briefClient, "This wallet"] as [string, Bucket, string]] : []), ["brief-all", buckets.briefAll, null]];
+      const checks: [string, Bucket, string | null][] = [
+        [`brief-ip:${callerOf(c)}`, buckets.briefIp, "This address"],
+        [`brief-client:${signer.wallet}`, buckets.briefClient, "This wallet"],
+        ["brief-all", buckets.briefAll, null],
+      ];
       for (const [key, bucket, asker] of checks) {
         const take = limits.take(key, bucket);
         if (take.ok) continue;
@@ -129,6 +127,6 @@ export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf, pric
       }
       return null;
     };
-    return c.json(await advise(draftOf(request, pricing), admit));
+    return c.json(await advise(draft, { wallet: signer.wallet, admit }));
   });
 }

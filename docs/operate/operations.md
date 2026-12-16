@@ -416,14 +416,15 @@ service.
 
 The blocked-wallet list is checked first, for the client and the reviewer alike, and a pause refuses before both, with
 its own sentence. A job's reviewer wallet is not gated, and neither is the holder of a seat: its messages, top-ups and
-renewal go on as under the pause. A brief check, which anyone may ask for, is read by the model only for a wallet on the
-list that signed for it: the four lines "Shipped Agents", "Review briefs for one hour", "Desk <publicUrl>" and "At <unix
-seconds>" (personal_sign), sent in the X-Wallet, X-Wallet-At and X-Wallet-Signature headers. One signature serves every
-check for an hour from its signed time; a wallet named in `client` must be the one that signed. Naming an invited
-address is not enough, since the list is readable on chain and at `/v1/invites/check`. A check without that signature
-is never refused: it gets the fixed rules alone, with `unreviewed.code` `unsigned` for an invited wallet and
-`not_invited` for any other, and uses up none of the model's reviews. The message reads as no other signed request here,
-and no other signature passes for it. With invite only off the desk does not read those headers. `/v1/config` shows `inviteOnly` and `requestAccessUrl`, and the web app says so at the top of the build
+renewal go on as under the pause.
+
+Any caller can check a draft against the fixed rules. A [full review](../hiring.md#check-a-brief-before-you-ask-for-a-quote)
+requires a signed wallet on every desk, including after public opening. During private beta that wallet must also be
+on the invite list. Naming an address alone gives no access to the model. A guest receives the rules alone with
+`unreviewed.code` set to `unsigned`, or `not_invited` if the private desk cannot identify an invited wallet. This uses
+none of the model's reviews. Draft signatures last one hour and grant no permission to hire or pay.
+
+`/v1/config` shows `inviteOnly` and `requestAccessUrl`, and the web app says so at the top of the build
 sheet and at its Terms and Review steps, with nothing to sign for a connected wallet that is not on the list. A
 connected invited wallet sees none of it.
 

@@ -487,7 +487,15 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return true;
   }
   const invites = ops.invites;
-  mountBriefs(app, { advise, limits, buckets: config.limits, callerOf, pricing: config, privateBeta: config.inviteOnly === true && invites ? { invited: (wallet) => invites.invited(wallet), requestAccessUrl: config.requestAccessUrl, desk: config.publicUrl, signedBy: (address, message, signature) => verifier(reads)({ address, message, signature }) } : null });
+  mountBriefs(app, {
+    advise, limits, buckets: config.limits, callerOf, pricing: config,
+    access: {
+      invited: config.inviteOnly ? (wallet) => invites?.invited(wallet) ?? false : null,
+      requestAccessUrl: config.requestAccessUrl,
+      desk: config.publicUrl,
+      signedBy: (address, message, signature) => verifier(reads)({ address, message, signature }),
+    },
+  });
   mountHires(app, { store, db: store.db, reads, publicUrl: config.publicUrl });
 
   // A hire picked up again after a restart: the quote as it was issued, where it stands, and the task it became.

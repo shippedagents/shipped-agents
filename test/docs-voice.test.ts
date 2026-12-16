@@ -39,11 +39,11 @@ test("every page that states the limit on a wallet's jobs says which jobs count 
   assert.deepEqual(naming.filter((name) => !stating.includes(name) && !/^(api\.md|openapi\.json|reference\/(cli|library)\.md)$/.test(name)), [], "a page that names the refusal is one of them");
 });
 
-test("entry pages explain pre-release status and the hiring pause", () => {
+test("entry pages explain pre-release status and access", () => {
   const entry = ["hiring.md", "how-a-hire-works.md", "ways-to-buy.md", "overview.md", "status.md", "hire/job.md", "hire/run.md", "hire/seat.md", "products/list.md", "verify.md"];
   const late = entry.filter((name) => !readFileSync(join(DOCS, name), "utf8").slice(0, 900).includes("pre-release"));
   assert.deepEqual(late, [], "in its first screen");
-  assert.match(readFileSync(join(DOCS, "hiring.md"), "utf8"), /^# Before you hire\n\nShipped Agents is in pre-release\. The private desk is paused\. Public hiring is closed\./, "and the hiring guide before anything else");
+  assert.match(readFileSync(join(DOCS, "hiring.md"), "utf8"), /^# Before you hire\n\nShipped Agents is in pre-release\. \[Open the desk\]\(https:\/\/desk\.shippedagents\.com\/hire\) to check availability\./, "and the hiring guide before anything else");
 });
 
 test("what readers see describes the product, not how the repository got here", () => {
@@ -74,7 +74,7 @@ test("each row of the troubleshooting page gives a cause and an action a reader 
 test("the README's first screen says what is live today and what is not, and where its anvil comes from", () => {
   const readme = readFileSync(join(DOCS, "..", "README.md"), "utf8");
   const first = readme.slice(0, readme.indexOf("## How it works"));
-  for (const said of ["Agent 26970", "on Robinhood Chain", "Verify its hardware evidence", "app.shippedagents.com", "Public hiring is closed", "The desk is the server a client talks to"]) assert.ok(first.includes(said), said);
+  for (const said of ["Agent 26970", "on Robinhood Chain", "Verify its hardware evidence", "app.shippedagents.com", "Open the desk", "request access", "The desk is the server a client talks to"]) assert.ok(first.includes(said), said);
   const quickstart = readme.slice(readme.indexOf("### Run a development desk"));
   assert.ok(quickstart.indexOf("exists once you have downloaded anvil 1.5.1") < quickstart.indexOf("export ANVIL_BIN="), "the path is explained before it is used");
 });

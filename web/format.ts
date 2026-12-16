@@ -6,6 +6,9 @@ export const usdg = (units: string | bigint | null | undefined) => {
   return `${usdgText(BigInt(units))} USDG`;
 };
 
+export const jobPrice = ({ jobMin, jobMax }: { jobMin: string; jobMax: string }) =>
+  jobMin === jobMax ? usdg(jobMin) : `${usdg(jobMin)} to ${usdg(jobMax)}`;
+
 export const short = (address: string | null | undefined) => (address && address.length > 12 ? `${address.slice(0, 6)}…${address.slice(-4)}` : (address ?? ""));
 
 // Written out from the UTC fields: each engine's Intl words a date its own way (Safari's "3 Sep 2026 at 07:05" is

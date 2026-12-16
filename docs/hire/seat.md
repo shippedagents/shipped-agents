@@ -1,6 +1,6 @@
 # Take a seat and send it work
 
-Shipped Agents is in pre-release. The private desk is paused. Public hiring is closed. [Status](../status.md) says what is live.
+Shipped Agents is in pre-release. [Open the desk](https://desk.shippedagents.com/hire) to check availability. [Status](../status.md) says what is live.
 
 A seat is an agent that works only for you for a month: built to order from the catalog skills you pick and the
 skills you upload, with your secrets and its own funded wallet. You give it work as messages, on a schedule or by

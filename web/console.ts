@@ -2,7 +2,7 @@
 // summary, the quote request the whole build becomes, and the two figures of the order line. Pure, so the page, the
 // tests and the figure all read the same state.
 
-import type { Address } from "viem";
+import { formatUnits, type Address } from "viem";
 import type { DeskConfig, QuoteInput } from "../src/client/checks.ts";
 import type { Advice } from "../src/screen.ts";
 import { checkJob, checkRun, checkSeat, emptyJob, emptyRun, jobRequest, LIMITS, openFor, runRequest, seatRequest, type Errors, type JobForm, type RunForm } from "./hire.ts";
@@ -78,6 +78,11 @@ export const emptyBuild = (): Build => {
   const { brief: _run, ...run } = emptyRun();
   return { product: null, brief: "", job, run, skills: [], versions: {}, uploads: [], seat: null, caps: { model: "", spend: "", allSeats: "" }, renew: null, agent: null, workroom: false, inputs: [], check: null, quoteId: null, confirmed: [], figure: null };
 };
+
+export function withFixedPrice(build: Build, { jobMin, jobMax }: DeskConfig["prices"]): Build {
+  if (build.product !== "job" || build.job.amount || build.quoteId || !jobMin || jobMin !== jobMax) return build;
+  return { ...build, job: { ...build.job, amount: formatUnits(BigInt(jobMin), 6) } };
+}
 
 /** A new draft id: a version 4 UUID from the browser's random source, which every page has, secure or not. */
 export function draftId(): string {

@@ -1504,7 +1504,7 @@ it("the build is kept in the browser and reopened by its link, which never carri
   await context.close();
 });
 
-it("the desk checks the brief before the signature: a decline under the field with what to change, an acceptance with what the agent would deliver, the live line saying each, and a decline at signing in the same words", async () => {
+it("public brief checks give guests the rules and let a connected wallet sign once for optional full reviews", async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const { page, problems, context } = await world.open({ wallet: client });
   await page.goto(`${DESK}/hire#product=job`);
@@ -1526,6 +1526,14 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await brief.fill("Find the five largest x402 sellers on Base and list each with its price, what it sells and a source.");
   await page.getByText("The desk checked an earlier version of this brief. Check this one before you ask for a quote.").waitFor();
   await page.getByRole("button", { name: "Check the brief" }).click();
+  await page.getByText("Connect a wallet and sign once for an optional full review.", { exact: false }).waitFor();
+  assert.doesNotMatch((await page.locator(".brief-answer").textContent()) ?? "", /X-Wallet|personal_sign/);
+  await page.getByRole("button", { name: "Connect wallet", exact: true }).click();
+  await pickWallet(page);
+  await openStep(page, "brief");
+  await page.getByRole("button", { name: "Sign for a full review" }).waitFor();
+  assert.equal(client.calls.filter((c) => c === "personal_sign").length, 0);
+  await page.getByRole("button", { name: "Sign for a full review" }).click();
   await page.getByText("The desk takes this brief.").waitFor();
   await page.getByText("What the agent would deliver: A list of five sellers, each with its price, what it sells and a source.").waitFor();
   // The answer is announced where it shows, under the open brief; the line does not say it again.
@@ -1538,13 +1546,14 @@ it("the desk checks the brief before the signature: a decline under the field wi
   await page.getByRole("button", { name: "Check the brief" }).click();
   const broad = "Ranking every seller on every chain is too broad for one run. Narrow it to one result the agent can finish in one run.";
   await fieldError.getByText(broad).waitFor();
+  assert.equal(client.calls.filter((c) => c === "personal_sign").length, 1, "another draft reuses the signature");
   await openStep(page, "terms");
   await page.getByLabel("Price", { exact: true }).fill("10");
   await page.getByRole("button", { name: "In 3 days" }).click();
   await page.getByLabel("Reviewer wallet").fill(SECOND_WALLET);
   await openStep(page, "review");
   const quotes = () => Number((world.store.db.prepare("select count(*) as n from quotes where client = ?").get(client.account.address) as { n: number }).n);
-  await page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();
+  await page.getByRole("button", { name: "Get a quote" }).click();
   await page.locator("#step-review-body").getByText(`: ${broad}`).waitFor();
   assert.equal(quotes(), 0, "no quote is asked for a declined brief");
 

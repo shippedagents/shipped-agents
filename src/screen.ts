@@ -94,6 +94,8 @@ export interface Draft {
   own: readonly bigint[];
 }
 
+export type DraftAccess = Unreviewed | { wallet: string; admit: () => Unreviewed | null };
+
 /** Why the model did not read a brief the fixed rules passed, and when asking again is worth it. */
 export interface Unreviewed {
   code: string;
@@ -499,7 +501,7 @@ const sentence = (text: string) => {
  * ends in `retry`: the desk never takes a brief nobody reviewed.
  *
  * `advise` answers on a draft before any quote, with the same rules and the same review. It records nothing: its
- * verdicts are kept in memory for ten minutes, by the hash of the draft, so asking again unchanged costs no review.
+ * verdicts are kept in memory for ten minutes, by wallet and draft hash, so asking again unchanged costs no review.
  * `scripted`: the desk's script stands in for the model, and the rules are the whole review.
  */
 export function createScreen({ db, api, policy, settings = screenSettings(), margin = 900, maxSeconds = 7_200, scripted = false, log = () => {}, now = () => Math.floor(Date.now() / 1000) }: { db: DatabaseSync; api: ScreenApi | null; policy: Policy; settings?: ScreenSettings; margin?: number; maxSeconds?: number; scripted?: boolean; log?: Note; now?: () => number }) {
@@ -597,7 +599,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     return { ...base, decision: "decline", code: a.category === "fits" ? "unclear" : a.category, reason: sentence(a.reason) };
   }
 
-  const draftKey = (draft: Draft) => hashJson({ v: VERSION, model: settings.model, product: draft.product, title: draft.title, brief: draft.brief, docsUrl: draft.docsUrl, own: draft.own.map(String), policy: describePolicy(policy).assets, maxSeconds });
+  const draftKey = (draft: Draft, wallet: string) => hashJson({ v: VERSION, wallet, model: settings.model, product: draft.product, title: draft.title, brief: draft.brief, docsUrl: draft.docsUrl, own: draft.own.map(String), policy: describePolicy(policy).assets, maxSeconds });
 
   function remembered(key: string): Advice | null {
     const hit = advised.get(key);
@@ -651,17 +653,18 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
      * limit says no: the advice then comes from the rules alone and says so. Nothing is charged to the client's own
      * allowance of reviews at signing.
      */
-    async advise(draft: Draft, admit: () => Unreviewed | null): Promise<Advice> {
+    async advise(draft: Draft, access: DraftAccess): Promise<Advice> {
       const ctx = { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() };
       const found = check({ product: draft.product, brief: draft.brief, deadline: null, own: draft.own }, ctx);
       if (typeof found !== "boolean") return adviceOf(found);
       if (!api) return scripted ? rulesOnly(SCRIPTED, true) : rulesOnly(KEYLESS, false);
-      const key = draftKey(draft);
+      if ("code" in access) return rulesOnly(access, false);
+      const key = draftKey(draft, access.wallet);
       const hit = remembered(key);
       if (hit) return hit;
       const running = advising.get(key);
       if (running) return running;
-      const limited = admit();
+      const limited = access.admit();
       if (limited) return rulesOnly(limited, false);
       const work = review({ ...draft, skills: [] }, ctx).then((verdict) => {
         if (verdict.decision === "retry") return rulesOnly(verdict.code === "screen_budget" ? { code: verdict.code, reason: verdict.reason, retryAfter: verdict.retryAfter } : verdict.code === "screen_unclear" ? UNCLEAR : UNANSWERED, false);

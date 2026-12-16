@@ -17,10 +17,10 @@ export function inviteMessage(code: string, desk: string, at: number): string {
   if (!isInviteCode(code)) throw new Error("That is not an invite code.");
   return `Shipped Agents\nRedeem invite ${code}\nDesk ${desk}\nAt ${at}`;
 }
-/** How long, in seconds from its signed time, an invited wallet's signature over `briefsMessage` lasts. */
+/** How long, in seconds from its signed time, a wallet's signature over `briefsMessage` lasts. */
 export const BRIEF_WINDOW = 3_600;
 /**
- * What an invited wallet signs, once an hour, for full reviews of its draft briefs while a desk is invite only. Its
+ * What a wallet signs, once an hour, for full reviews of its draft briefs. Its
  * second line starts unlike any other message here, so it reads as nothing else and nothing else reads as it.
  */
 export const briefsMessage = (desk: string, at: number) => `Shipped Agents\nReview briefs for one hour\nDesk ${desk}\nAt ${at}`;

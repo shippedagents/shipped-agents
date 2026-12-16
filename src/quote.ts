@@ -386,6 +386,8 @@ function registryRefusal(error: CallsError, { fee, bps }: { fee: bigint; bps: nu
  */
 export const visibilityOf = (request: QuoteRequest): Visibility => request.visibility ?? "parties";
 
+export const jobBond = (price: bigint, config: Config) => (price * BigInt(config.workerBondBps)) / 10_000n;
+
 export function priceOf(request: QuoteRequest, config: Config): bigint {
   if (request.product === "run") return config.prices.run;
   if (request.product === "seat") return config.prices.seat;
@@ -446,7 +448,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   if (request.ownPayees.some((payee) => payee === request.client)) throw new QuoteError("bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
 
   const quoteId = randomUUID();
-  const bond = (price * BigInt(config.workerBondBps)) / 10_000n;
+  const bond = jobBond(price, config);
   const uploads = request.product === "seat" ? request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) : [];
   const part: PrivateTerms = {
     format: "shipped-agents/terms-private/v1",

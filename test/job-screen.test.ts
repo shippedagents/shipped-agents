@@ -5,6 +5,7 @@ import type { Address, Hash } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { changeFor, createScreen, screenSettings, type Screen, type ScreenApi } from "../src/screen.ts";
+import { briefsMessage } from "../src/signing.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 
 /** A refusal as the desk words it: what happened, that nothing was charged, then what to change. `worded` ends with the change. */
@@ -174,14 +175,18 @@ test("model reviews are limited per wallet by the hour and the day; a reused ver
 
 test("the check before signing declines in the words the decline at signing uses, and the review at signing still binds", async () => {
   type Advice = { decision: string; code: string; reason: string; change: string | null; by: string };
-  const check = async (brief: string) => (await (await d.post("/v1/briefs/check", { product: "job", title: "Market scan", brief })).json()) as Advice;
+  const reviewer = privateKeyToAccount(generatePrivateKey());
+  const at = Math.floor(Date.now() / 1000);
+  const proof = { "x-wallet": reviewer.address, "x-wallet-at": String(at), "x-wallet-signature": await reviewer.signMessage({ message: briefsMessage(d.config.publicUrl, at) }) };
+  const check = async (brief: string, headers = proof as Record<string, string>) => (await (await d.post("/v1/briefs/check", { product: "job", title: "Market scan", brief }, headers)).json()) as Advice;
   const phone = "Call the support line of each seller and ask for its prices, then list them.";
-  const ruled = await check(phone);
+  const ruled = await check(phone, {});
   assert.deepEqual([ruled.decision, ruled.code, ruled.by], ["declined", "no_phone", "rules"]);
   assert.equal((await accept(phone)).body.detail, `${ruled.reason} Nothing was charged. ${ruled.change}`);
 
   answer = () => verdict({ decision: "decline", category: "too_broad", reason: "Ranking every seller on every chain is too broad for one run.", caps: "cover" });
   const broad = "Rank every x402 seller on every chain by price and uptime, with sources.";
+  assert.equal((await check(broad, {})).by, "rules");
   const reviewedBroad = await check(broad);
   assert.deepEqual([reviewedBroad.decision, reviewedBroad.code, reviewedBroad.by], ["declined", "too_broad", "model"]);
   assert.equal((await accept(broad)).body.detail, `${reviewedBroad.reason} Nothing was charged. ${reviewedBroad.change}`);

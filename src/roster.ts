@@ -34,9 +34,9 @@ export interface RosterEntry {
   };
 }
 
-export type AgentReady = (row: AgentRow) => boolean;
+export type AgentReady = (row: AgentRow, product?: "job" | "run" | "seat") => boolean;
 
-export const freeFor = (row: AgentRow, product: "job" | "run" | "seat", ready: AgentReady) => (TAKES[row.kind] as readonly string[]).includes(product) && (row.kind === "seat" ? row.status === "idle" : row.status !== "retired") && ready(row);
+export const freeFor = (row: AgentRow, product: "job" | "run" | "seat", ready: AgentReady) => (TAKES[row.kind] as readonly string[]).includes(product) && (row.kind === "seat" ? row.status === "idle" : row.status !== "retired") && ready(row, product);
 
 /** A seat agent a client holds or is paying for: what it loads is that client's, so the roster shows none of it. */
 export const held = (row: Pick<AgentRow, "kind" | "status">) => row.kind === "seat" && row.status !== "idle";
@@ -50,8 +50,8 @@ export function roster({ store, skills, ready }: { store: Store; ready: AgentRea
     .map((row) => ({
       agentId: row.agent_id,
       name: agentName(row.agent_id),
-      takes: TAKES[row.kind],
-      free: freeFor(row, TAKES[row.kind][0], ready),
+      takes: row.kind === "pool" && ready(row, "run") && !ready(row, "job") ? ["run"] : TAKES[row.kind],
+      free: freeFor(row, row.kind === "pool" ? "run" : "seat", ready),
       skills: held(row) ? [] : skills(row.agent_id).current.map((s) => ({ name: s.name, source: s.source, version: s.version })),
       record: {
         since: row.created_at,

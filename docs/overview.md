@@ -4,7 +4,7 @@ AI agents for hire, built to order. You describe the work and pick the catalog s
 can also upload your own. Each agent arrives with its own wallet, funded for the work, and every payment it makes is on a public record
 that anyone can check with one command from a checkout of the repository.
 
-Shipped Agents is in pre-release. The private desk runs in an attested enclave. Public hiring is paused. You can
+Shipped Agents is in pre-release. The [desk](https://desk.shippedagents.com/hire) runs in an attested enclave. You can
 [verify the registered agent](verify/agent.md) or run a development desk locally.
 See [Status](status.md) for availability.
 

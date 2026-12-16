@@ -303,6 +303,8 @@ test("the index opens on this desk's own agents: each one's name, what it takes,
   assert.ok(page.includes(`Shipped Agent ${ids.tdx} A monthly seat Free now shop , pay 0 seat months`), "a seat agent, its skills and its months");
   assert.match(page, /0 jobs accepted, 0 jobs refunded, 0 runs delivered/);
   assert.ok(page.includes("This list as JSON"));
+  const limited = text(await build({ agentReady: (_row, product) => product !== "job" }).agentsIndex());
+  assert.ok(limited.includes(`Shipped Agent ${ids.dev} Commissioned runs Free now`));
   const stale = text(await build({ agentReady: () => false }).agentsIndex());
   assert.ok(stale.includes(`Shipped Agent ${ids.tdx} A monthly seat Not taking work shop , pay`), "an idle seat while its runtime is being verified belongs to no client");
   store.agents.setStatus(ids.tdx, "active");

@@ -12,9 +12,11 @@ import type { Product } from "./marks.ts";
 import { escape, hireWith, layout, productDocument, RECORD_HEADERS, REPOSITORY } from "./pages.ts";
 import { checkSkill, fromBundle, readDir, toBundle, type Bundle, type Checked, type Problem } from "./skills/check.ts";
 import { BUILTIN_DIR, pathClash, writeSkill, type CatalogSkill } from "./skills/load.ts";
+import type { Manifest } from "./skills/manifest.ts";
 import { imitates } from "./skills/names.ts";
 import { answer, bodyOf, catalogMessage, HttpError, signatures, signedBody, type Verify } from "./skills/signed.ts";
 import { payeeReleaseTypedData, payeeTypedData } from "./signing.ts";
+import { sameDomain, type DomainRef } from "./typed-data.ts";
 
 const SCHEMA = `
 create table if not exists catalog_products (
@@ -149,6 +151,8 @@ export interface CatalogOptions {
   /** Where approved bundles are written: `<dataDir>/catalog/<id>/v<version>/<id>`. */
   dataDir: string;
   builtinDir?: string;
+  /** All domains a product declares must be available before the desk offers it for hire. */
+  signDomains?: readonly DomainRef[];
   /** Addresses no product may name as a payee: the desk, the agents, the revenue wallet, token contracts. */
   reserved?: () => readonly Address[];
   /**
@@ -187,7 +191,7 @@ function payeeProblem(address: Address, reserved: readonly Address[]): string | 
  * has signed for the product (the owner's own wallet needs no second signature), so a product cannot take over the
  * sales of a wallet it does not control.
  */
-export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = () => [], blocked = () => [], verify, verifyTyped = ({ address, typed, signature }) => verifyTypedData({ address, ...typed, signature } as never), desk, chainId, now = () => Math.floor(Date.now() / 1000) }: CatalogOptions) {
+export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, signDomains = [], reserved = () => [], blocked = () => [], verify, verifyTyped = ({ address, typed, signature }) => verifyTypedData({ address, ...typed, signature } as never), desk, chainId, now = () => Math.floor(Date.now() / 1000) }: CatalogOptions) {
   db.exec(SCHEMA);
   const signed = signatures(db, { verify, now });
   const builtins = existsSync(builtinDir) ? readdirSync(builtinDir).filter((n) => !n.startsWith(".")) : [];
@@ -212,7 +216,26 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
   const approvedOf = (id: string) => all<SubmissionRow>("select * from catalog_submissions where product = ? and state = 'approved' order by version", id);
   const liveRow = (p: ProductRow) => (p.live === null ? undefined : one<SubmissionRow>("select * from catalog_submissions where product = ? and version = ?", p.id, p.live));
   const dirOf = (id: string, version: number) => join(root, id, `v${version}`, id);
-  const secretsRead = new Map<string, string[]>();
+  const manifests = new Map<string, Manifest>();
+  const canSign = (manifest: Manifest) => (manifest.sign ?? []).every((ref) => signDomains.some((domain) => sameDomain(domain, ref)));
+
+  // Approved files are immutable. Recheck their hash once per version on each desk start, and keep availability
+  // separate from approval so a configuration change never rewrites a paid hire's record.
+  function offered(row: SubmissionRow): boolean {
+    const key = `${row.product}@${row.version}`;
+    const known = manifests.get(key);
+    if (known) return canSign(known);
+    let checked: Checked;
+    try {
+      checked = checkSkill(readDir(dirOf(row.product, row.version!)));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw error;
+    }
+    if (!checked.ok || !checked.manifest || checked.hash !== row.skill_hash) return false;
+    manifests.set(key, checked.manifest);
+    return canSign(checked.manifest);
+  }
 
   const lastStatement = (product: string, payee: string) => one<{ owner: string | null }>("select owner from catalog_payee_statements where product = ? and payee = ? order by rowid desc limit 1", product, getAddress(payee));
 
@@ -297,6 +320,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       if (problem) add("product.payees", problem);
     }
     if (manifest) {
+      if (!canSign(manifest)) add("shipped.json", "This desk does not support every signing domain the skill declares.");
       const declared = new Set(manifest.payees);
       const given = new Set(payees);
       if (declared.size !== given.size || [...declared].some((p) => !given.has(p))) add("product.payees", "The product's payees and the payees in shipped.json have to be the same list, so every payment under the skill is labelled with this product.");
@@ -364,7 +388,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       const out: Listing[] = [];
       for (const p of all<ProductRow>("select * from catalog_products where live is not null")) {
         const live = liveRow(p);
-        if (live) out.push(listing(p, live));
+        if (live && offered(live)) out.push(listing(p, live));
       }
       return out.sort((a, b) => a.name.localeCompare(b.name, "en", { sensitivity: "base" }) || a.id.localeCompare(b.id));
     },
@@ -372,7 +396,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
     get(id: string): ProductDetail | null {
       const p = productRow(id);
       const live = p && liveRow(p);
-      if (!p || !live) return null;
+      if (!p || !live || !offered(live)) return null;
       return {
         ...listing(p, live),
         versions: approvedOf(id).map((r) => ({ version: r.version!, skillVersion: r.skill_version, hash: r.skill_hash as Hex, approvedAt: r.reviewed_at!, supersededAt: r.superseded_at })),
@@ -385,7 +409,7 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       const p = productRow(id);
       if (!p || p.live === null) return null;
       const row = one<SubmissionRow>("select * from catalog_submissions where product = ? and version = ? and state = 'approved'", id, version ?? p.live);
-      if (!row) return null;
+      if (!row || (version === undefined && !offered(row))) return null;
       return toBundle(readDir(dirOf(id, row.version!)));
     },
 
@@ -535,19 +559,14 @@ export function openCatalog({ db, dataDir, builtinDir = BUILTIN_DIR, reserved = 
       const p = productRow(id);
       if (!p || (p.live === null && !agreed)) return null;
       const row = one<SubmissionRow>("select * from catalog_submissions where product = ? and version = ? and state = 'approved'", id, version);
-      if (!row) return null;
+      if (!row || (!agreed && !offered(row))) return null;
       return { product: { id, name: row.name, version, site: row.site, owner: getAddress(p.owner) }, skillVersion: row.skill_version, hash: row.skill_hash as Hex, dir: dirOf(id, version) };
     },
 
     /** The seat secrets an approved version's skill names: a job has no vault to hold them. Read once per version. */
     secretsOf(id: string, version: number): string[] {
-      const key = `${id}@${version}`;
-      const known = secretsRead.get(key);
-      if (known) return known;
-      const at = catalog.skillAt(id, version);
-      const secrets = at ? (checkSkill(readDir(at.dir)).manifest?.secrets ?? []) : [];
-      secretsRead.set(key, secrets);
-      return secrets;
+      if (!catalog.skillAt(id, version)) return [];
+      return manifests.get(`${id}@${version}`)!.secrets;
     },
 
     /** Splits names (a seat quote's `skills`) into listed products and names nothing is listed under. */

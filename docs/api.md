@@ -103,15 +103,15 @@ Answers:
 - `400` A field needs changing; detail names it.
 - `403` This wallet gets no new quotes.
 - `404` A renewal for a seat this wallet does not hold.
-- `409` The seat cannot be renewed now: it was ended, its renewal is not open yet, or its month ends in minutes, and detail says when.
+- `409` The chosen agent is unavailable or the seat cannot be renewed now. See detail.
 - `413` The body is over the size this route reads.
 - `429` Too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
-- `503` No agent is free (no_agent), or the desk is paused and takes no new work (paused); ask again after Retry-After.
+- `503` No agent is free (no_agent), the agent cannot take the job (agent_unavailable), or the desk is paused (paused). Follow Retry-After when present.
 
 ### `POST /v1/briefs/check`
 
-Check a brief before asking for a quote: the fixed rules, then the model's review where the desk has a model key. Advice only: nothing is recorded or charged, and the review when the client signs is the one that binds. While the desk is invite only, the model reviews only for an invited wallet that signed the four lines "Shipped Agents", "Review briefs for one hour", "Desk <publicUrl>" and "At <unix seconds>" (personal_sign) within the hour, sent as X-Wallet, X-Wallet-At and X-Wallet-Signature; any other check gets the fixed rules, with unreviewed.code unsigned or not_invited, and is never refused for it.
+Check a draft before a quote. The fixed rules need no wallet. For optional model review sign the four lines "Shipped Agents", "Review briefs for one hour", "Desk <publicUrl>" and "At <unix seconds>" (personal_sign) and send X-Wallet, X-Wallet-At and X-Wallet-Signature for up to an hour. The signer must match client if supplied and must be invited in private beta. Guests get the rules alone, with unsigned or not_invited when the rules pass. No hire or charge is made. The review at signing decides.
 
 Body:
 

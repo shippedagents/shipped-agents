@@ -6,11 +6,11 @@ import type { RosterEntry } from "../../src/roster.ts";
 import { formatUnits, type Address } from "viem";
 import { LEGEND } from "../../src/marks.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsewhere, roomy, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
+import { adviceOf, arrival, capsOf, seatCapsOf, changedOf, chosenAt, pinnedElsewhere, roomy, takesSkills, declinedAtSigning, draftOf, linkFor, dueNow, emptyBuild, withFixedPrice, hasContent, nextStep, problemsOf, progressLine, progressOf, readyToQuote, requestOf, sameRequest, spendLater, statusOf, STEPS, stepOf, SKILL_LIMIT, draftFigureOf, unitsOf, withFigure, withLink, type Build, type Cap, type Change, type Progress, type Status, type StepKey } from "../console.ts";
 import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
-import { chainName, dateTime, plural, relative, short, usdg } from "../format.ts";
+import { chainName, dateTime, jobPrice, plural, relative, short, usdg } from "../format.ts";
 import { councilShort, fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, toLocalInput, type Errors, type Store } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, Copy, described, Field, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
@@ -90,7 +90,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   const { config, session, saved, navigate, anon } = useApp();
   const now = useNow(30_000);
   const [arrived] = useState(() => startBuild(renew, fragment));
-  const [build, setBuild] = useState<Build>(arrived.build);
+  const [draftBuild, setBuild] = useState<Build>(arrived.build);
+  const build = useMemo(() => withFixedPrice(draftBuild, config.prices), [draftBuild, config.prices]);
   const [offer, setOffer] = useState<Offer>(arrived.offer);
   const [hire, setHire] = useState<Hire | null>(() => (build.quoteId ? saved.hire(build.quoteId) : null));
   const [phase, setPhase] = useState<Phase>("terms");
@@ -195,7 +196,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   usePage(title);
 
   function update(patch: Partial<Build>) {
-    setBuild((b) => ({ ...b, ...patch }));
+    setBuild((b) => ({ ...withFixedPrice(b, config.prices), ...patch }));
   }
 
   const confirm = (key: StepKey) => {
@@ -221,7 +222,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
 
   /**
    * Asks the desk about the brief as it stands. Its answer is kept with the draft it read; a later edit sets it aside.
-   * In a private beta a connected wallet's checks go through its reader, which sends the wallet's signature for full
+   * A connected wallet's checks go through its reader, which sends the wallet's signature for full
    * reviews once it has one; `sign` asks the wallet for it, after the client chose to.
    */
   const checkBrief = async (sign = false): Promise<Advice | null> => {
@@ -232,8 +233,8 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     setCheckProblem(null);
     try {
       const request = { ...draft, ...(session ? { client: session.account } : {}) };
-      const answer = config.inviteOnly === true && session ? await session.reader.checkBrief(request, { sign }) : await anon.checkBrief(request);
-      setBuild((b) => (JSON.stringify(draftOf(b)) === key ? { ...b, check: { for: draft, advice: answer } } : b));
+      const answer = session ? await session.reader.checkBrief(request, { sign }) : await anon.checkBrief(request);
+      setBuild((b) => (JSON.stringify(draftOf(withFixedPrice(b, config.prices))) === key ? { ...b, check: { for: draft, advice: answer } } : b));
       return answer;
     } catch (e) {
       // A signature the client turned down leaves the answer the desk already gave.
@@ -473,7 +474,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
           <OrderNews progress={progress} open={open} />
           <ol class="build-sheet" aria-label="Build sheet">
             {step("engagement", <EngagementStep build={build} update={update} locked={locked} err={err} />)}
-            {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} onSign={config.inviteOnly === true && session ? () => void checkBrief(true) : null} locked={locked} />} />)}
+            {step("brief", <BriefStep build={build} update={update} locked={locked} err={err} answer={<BriefAnswer advice={advice} earlier={build.check !== null && !advice} checking={checking === draftKey} problem={checkProblem} onCheck={checkNow} onSign={session ? () => void checkBrief(true) : null} locked={locked} />} />)}
             {step("skills", <>{unsent && <Notice tone="ink" role="alert" title="Your skill's files did not reach the desk"><p>Add it again here, then ask for the quote again.</p></Notice>}<SkillsStep build={build} update={update} locked={locked} err={err} catalog={catalog} reach={reach} conflicts={conflicts} filters={filters} onFilters={setFilters} sheet={sheet} onSheet={setSheet} onReread={reread} uploads={<UploadPanel uploads={build.uploads} checked={checked} onChecked={onChecked} onRemove={removeUpload} locked={locked} conflicts={conflicts} />} /></>)}
             {step("terms", <TermsStep build={build} update={update} locked={locked} err={err} now={now} />)}
             {step("wallet", <WalletStep build={build} update={update} locked={locked} err={err} />)}
@@ -544,7 +545,7 @@ function termsSummary(b: Build, now: number) {
 }
 
 function walletSummary(caps: Cap[]) {
-  if (!caps.length) return "The desk publishes no spending caps";
+  if (!caps.length) return "Agent purchases are off";
   return `Up to ${perChain(caps, (c) => c.perPayment, "a payment")}`;
 }
 
@@ -707,8 +708,8 @@ function EntryNotice({ build }: { build: Build }) {
 function EngagementStep({ build, update, locked, err }: StepProps) {
   const { config } = useApp();
   const options: { product: Product; body: string; price: string; paid: string }[] = [
-    { product: "job", body: "A piece of work, delivered by a deadline you set. You fund it, and the money goes to the agent only when your reviewer accepts the work.", price: `${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}`, paid: "On acceptance" },
-    { product: "run", body: "An agent uses your own product from its public docs, with real money, the way a new customer would. You get the report of the whole run.", price: usdg(config.prices.run), paid: "Up front, held until delivery" },
+    { product: "job", body: "A piece of work, delivered by a deadline you set. You fund it, and the money goes to the agent only when your reviewer accepts the work.", price: jobPrice(config.prices), paid: "On acceptance" },
+    { product: "run", body: config.caps.length ? "An agent tries your product using its public docs and records each step and payment." : "An agent tests the free steps in your public docs and reports where it gets stuck. Purchases are off.", price: usdg(config.prices.run), paid: "Up front, held until delivery" },
     { product: "seat", body: "An agent that works only for you for a month. You send it work by message or on a schedule, and it keeps notes you can export.", price: `${usdg(config.prices.seat)} a month`, paid: "Up front, for the month" },
   ];
   const error = err("product");
@@ -818,7 +819,8 @@ function BriefAnswer({ advice, earlier, checking, problem, onCheck, onSign, lock
     );
   }
   if (advice?.decision === "declined") return null;
-  const signable = advice?.unreviewed?.code === "unsigned" && onSign !== null;
+  const unsigned = advice?.unreviewed?.code === "unsigned";
+  const signable = unsigned && onSign !== null;
   if (advice) {
     return (
       <div class="stack-sm brief-answer" role="status">
@@ -829,9 +831,10 @@ function BriefAnswer({ advice, earlier, checking, problem, onCheck, onSign, lock
             </p>
             {advice.deliverable && <p>What the agent would deliver: {advice.deliverable}</p>}
           </>
-        ) : signable ? (
+        ) : unsigned ? (
           <p>
-            <strong>{advice.reason}</strong> Sign once with your wallet, and for the next hour the desk also tells you whether it takes each brief and what the agent would deliver.
+            <strong>{advice.reason}</strong>{" "}
+            {signable ? "Sign once with your wallet, and for the next hour the desk also tells you whether it takes each brief and what the agent would deliver." : "Connect a wallet and sign once for an optional full review. You can continue without it."}
           </p>
         ) : (
           <p>
@@ -846,7 +849,7 @@ function BriefAnswer({ advice, earlier, checking, problem, onCheck, onSign, lock
             </div>
           )
         ) : (
-          !advice.complete && ask("Check the brief again")
+          !unsigned && !advice.complete && ask("Check the brief again")
         )}
       </div>
     );
@@ -1039,12 +1042,14 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
   const bond = `${config.workerBondBps / 100}%`;
   // Shown as soon as it applies: it comes from the desk's rule, so waiting for the step to be confirmed only hides it.
   const amountError = err("amount") ?? councilShort(job, config);
+  const fixed = config.prices.jobMin === config.prices.jobMax;
+  const priceNote = fixed ? `The fixed price is ${jobPrice(config.prices)}.` : `Choose a price from ${jobPrice(config.prices)}.`;
   return (
     <fieldset disabled={locked} class="stack">
       <legend class="visually-hidden">Terms</legend>
-      <Field id="c-amount" label="Price" hint={`The whole price, from ${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}. You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. Once your payment is in, the agent posts a bond of ${bond} of it.`} error={amountError}>
+      <Field id="c-amount" label="Price" hint={`${priceNote} You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. Once your payment is in, the agent posts a bond of ${bond} of it.`} error={amountError}>
         <div class="input-suffix">
-          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: amountError })} value={job.amount} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder="10" autoComplete="off" />
+          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: amountError })} value={job.amount} readOnly={fixed && unitsOf(job.amount) === BigInt(config.prices.jobMin)} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder="10" autoComplete="off" />
           <span>USDG</span>
         </div>
       </Field>
@@ -1120,7 +1125,7 @@ function WalletStep({ build, update, locked, err }: StepProps) {
     <div class="stack">
       <p>The agent pays for what the work needs from its own wallet, which the desk funds. These are the most it may spend. They are the desk's limits and apply to every hire{build.product === "seat" ? "." : "; there is nothing to set here."}</p>
       {caps.length === 0 ? (
-        <p class="muted">This desk publishes no spending caps, so its agents make no payments.</p>
+        <p class="muted">Purchases are off. The agent can use free services only.</p>
       ) : (
         <dl class="terms" aria-label="The most the agent may spend">
           {caps.map((c) => (
