@@ -587,7 +587,12 @@ pre.raw { margin: 0; padding: 14px; max-height: 420px; overflow: auto; backgroun
 /* The order as a turning figure in the column beside the build sheet, and still beside a hire's task. Decoration: it
    takes no pointer, and its box is held empty until the figure has loaded. */
 .figure3d { position: relative; width: 100%; background: var(--paper); pointer-events: none; }
-.figure3d canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.figure3d canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain; mix-blend-mode: lighten; opacity: .75; transition: opacity .35s ease; }
+.figure3d [data-light="1"] { opacity: .8; }
+.figure3d [data-light="2"] { opacity: .85; }
+.figure3d [data-light="3"] { opacity: .9; }
+.figure3d [data-light="4"] { opacity: .95; }
+.figure3d [data-light="5"] { opacity: 1; }
 /* Beside the steps the figure takes the column's height, from under the header to above the order line. */
 .figure3d[data-size="large"] { height: clamp(360px, calc(100vh - 264px), 860px); }
 .figure3d[data-size="small"] { height: 260px; }
