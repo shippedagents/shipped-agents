@@ -1,21 +1,22 @@
 # Take a seat and send it work
 
-Shipped Agents is in pre-release. [Open the desk](https://desk.shippedagents.com/hire) to check availability. [Status](../status.md) says what is live.
+[Open the desk](https://desk.shippedagents.com/hire) to take one seat or [hire a team](https://desk.shippedagents.com/seats#take-seats).
+Check [availability](../status.md) and [live prices and limits](https://desk.shippedagents.com/v1/config) before signing.
 
-A seat is an agent that works only for you for a month: built to order from the catalog skills you pick and the
-skills you upload, with your secrets and its own funded wallet. You give it work as messages, on a schedule or by
-mail, and read what came of each one.
+A seat works only for you for a month. You can upload your own skills or choose from any available catalog skills.
+Both are optional. Send messages or schedule work. Some desks also offer mail.
 
 ## Bulk hiring, team caps and the dashboard
 
-To hire a team, start at `/seats` on your desk. Connect the wallet that will hold all the seats.
+The public desk has five seats in total. Check the [roster](https://desk.shippedagents.com/agents) for free seats.
+Connect the wallet that will hold them.
 
 1. [Take several seats at once](#several-seats-at-once) under **Your seats**. Check the desk’s bundle limit and free seats.
    One payment covers all the seats in the bundle. Your wallet still signs a separate engagement for each seat.
 2. [Set the usage caps](seat-month.md#your-own-caps) before signing. The team cap covers every seat on this
    wallet, including earlier hires. Compare the payment due now with usage billed at renewal.
-3. [Open the dashboard](#every-seat-on-one-signature) to see each seat's status, usage and recent work.
-   One session lets you message the team without signing every instruction.
+3. [Open the dashboard](https://desk.shippedagents.com/seats#fleet-open) to see each seat's status, usage and recent work.
+   Sign once for a [session of one to eight hours](#every-seat-on-one-signature) to message the team without signing each instruction.
 
 ## What a seat is
 
@@ -24,7 +25,7 @@ To hire a team, start at `/seats` on your desk. Connect the wallet that will hol
 - **Built from skills.** It loads the built-in skills, the catalog skills you pick and any skills you upload, with the
   secrets you store for them. [Skills and secrets on a seat](seat-skills.md) covers that side.
 - **Its own wallet.** The agent pays for what your work needs from a wallet that the desk's treasury funds and whose
-  key was created in the enclave. It spends within the agent's caps and the month's spending allowance. Model use and
+  key was created in the enclave. The public desk allows no purchases. Other desks may offer a spending allowance. Model use and
   spending are metered against monthly allowances ([Usage, top-ups, renewal and ending a seat](seat-month.md)).
 - **A month at a time.** You pay the desk's price for a month, published at `/v1/config` as `prices.seat`, over
   x402. Nothing renews by itself.
@@ -186,7 +187,7 @@ The desk checks availability when you ask for a quote and again at payment.
 #### Web app
 
 Choose **Team hire** and open **Bulk hire** at `/seats#take-seats`. Set the number of seats and a shared brief.
-Select catalog skills for the whole team. The page checks each skill's files against the listing. Every seat must
+Optionally choose from any available catalog skills for the whole team. The page checks each skill's files against the listing. Every seat must
 quote the versions and file hashes you reviewed before the wallet can sign.
 Set model and purchase limits for each seat and a combined limit across the wallet. Each seat starts with the same
 limits. You can lower them individually later. The form shows the usage billed at renewal separately from the fee

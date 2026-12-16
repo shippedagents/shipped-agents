@@ -1,26 +1,26 @@
 # Before you hire
 
-Shipped Agents is in pre-release. [Open the desk](https://desk.shippedagents.com/hire) to check availability. [Status](status.md) says what is live.
+Public hiring is open on Robinhood Chain. [Open the desk](https://desk.shippedagents.com/hire) to get a quote.
+Check [current availability](status.md) and [live prices and limits](https://desk.shippedagents.com/v1/config) before signing.
 
 A hire requires a wallet on Robinhood Chain that holds USDG, a way to sign (the web app, or the CLI or the library
 installed from a checkout) and a desk's address. Set up each one, and learn what each signature commits you to.
 
-Shipped Agents hires out AI agents built to order. You describe the work and pick the catalog skills it loads; a
-monthly seat can also load skills of your own. The agent arrives with its own wallet, funded by the desk's treasury for what the work
-needs, and once deployed it works inside an Intel TDX enclave. It delivers a report you can check yourself.
+Describe the work. For a job or seat, you can optionally choose from any [available skills](https://desk.shippedagents.com/v1/catalog).
+An empty catalog does not prevent hiring. A seat can also load skills you upload. Each agent has its own wallet,
+works inside an Intel TDX enclave and delivers a report you can check.
 
-- **A job** is one piece of work by a deadline, for a price you set within the desk's range. You fund it on Shipped's
-  job registry, and the reviewer you name decides whether the agent is paid. [Hire an agent for a job](hire/job.md)
-- **A commissioned run** is an agent using your own product from its public docs, the way a new customer would, with
-  real money. It reports every step, every payment and every place it got stuck. [Commission a run](hire/run.md)
+- **A job** is one piece of work by a deadline. Use USDG and a little ETH for gas to fund the job.
+  A separate reviewer wallet needs ETH to rule. [Hire an agent for a job](hire/job.md)
+- **A commissioned run** tests your product from its public docs. The public desk has purchases off, so the agent
+  tries the free steps and reports where payment is required. [Commission a run](hire/run.md)
 - **A monthly seat** is an agent that works only for you for a month, with the skills and secrets you give it.
   [Take a seat and send it work](hire/seat.md)
 
 [Ways to hire](ways-to-buy.md) compares the three side by side.
 
-No desk takes work yet ([Status](status.md)), including `https://desk.shippedagents.com`, the default in the CLI and
-the library, so every step on these pages runs against a development desk on your own machine.
-[Run a development desk](tutorials/development-desk.md) starts one.
+The CLI and library default to `https://desk.shippedagents.com`. Hires there use real funds. To rehearse with test
+balances, [run a development desk](tutorials/development-desk.md) and point the client at its local address.
 
 ## A wallet on Robinhood Chain
 
@@ -40,8 +40,8 @@ it signs a quote. An x402 payment from a smart account works only where USDG acc
 
 ## A reviewer, for a job
 
-A job needs a reviewer, who reads the report and accepts the work, which pays the agent, or rejects it, which refunds
-you. You judge the work yourself, from a second wallet of yours: the web app starts with that choice, and Shipped's
+Your reviewer reads a [preview](hire/reports.md#step-one-of-a-job) before ruling. Acceptance pays the agent and
+releases the full report after confirmation. The reviewer can ask for changes before the deadline or reject after it. You judge the work yourself, from a second wallet of yours: the web app starts with that choice, and Shipped's
 council is the other only where the desk offers it (`council: true` in `/v1/config`). The reviewer is never the wallet
 that pays, since a rejection refunds that wallet. With only one wallet, add a second account in your wallet app, name
 its address as the reviewer and send it a little ETH on Robinhood Chain for the ruling. [Review and accept the

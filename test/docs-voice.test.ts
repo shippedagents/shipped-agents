@@ -39,11 +39,32 @@ test("every page that states the limit on a wallet's jobs says which jobs count 
   assert.deepEqual(naming.filter((name) => !stating.includes(name) && !/^(api\.md|openapi\.json|reference\/(cli|library)\.md)$/.test(name)), [], "a page that names the refusal is one of them");
 });
 
-test("entry pages explain pre-release status and access", () => {
-  const entry = ["hiring.md", "how-a-hire-works.md", "ways-to-buy.md", "overview.md", "status.md", "hire/job.md", "hire/run.md", "hire/seat.md", "products/list.md", "verify.md"];
-  const late = entry.filter((name) => !readFileSync(join(DOCS, name), "utf8").slice(0, 900).includes("pre-release"));
-  assert.deepEqual(late, [], "in its first screen");
-  assert.match(readFileSync(join(DOCS, "hiring.md"), "utf8"), /^# Before you hire\n\nShipped Agents is in pre-release\. \[Open the desk\]\(https:\/\/desk\.shippedagents\.com\/hire\) to check availability\./, "and the hiring guide before anything else");
+test("hiring entry points link to the public desk and explain where to check availability", () => {
+  const entry = ["../README.md", "README.md", "hiring.md", "how-a-hire-works.md", "ways-to-buy.md", "overview.md", "status.md", "hire/job.md", "hire/run.md", "hire/seat.md", "products/list.md", "verify.md"];
+  for (const name of entry) {
+    const markdown = readFileSync(join(DOCS, name), "utf8");
+    const first = name === "../README.md" ? markdown.split("## How it works")[0]! : markdown.slice(0, 900);
+    assert.ok(first.includes("(https://desk.shippedagents.com/hire)"), name);
+    if (name === "status.md") {
+      assert.ok(first.includes("(https://desk.shippedagents.com/agents)"));
+      assert.ok(first.includes("(https://desk.shippedagents.com/v1/config)"));
+    } else {
+      assert.match(first, /\]\((?:\.\.\/|docs\/)?status\.md\)/, name);
+    }
+  }
+  const home = readFileSync(join(DOCS, "../docs-site/src/components/PageTitle.astro"), "utf8");
+  assert.ok(home.includes('href="https://desk.shippedagents.com/hire"') && home.includes('href="/status/"'));
+  for (const name of ["hiring.md", "ways-to-buy.md", "status.md"]) {
+    assert.ok(readFileSync(join(DOCS, name), "utf8").includes("(https://desk.shippedagents.com/v1/config)"), name);
+  }
+  assert.match(readFileSync(join(DOCS, "products/list.md"), "utf8"), /Public catalog submissions are closed\./);
+});
+
+test("published guides do not contradict public hiring", () => {
+  const stale = /pre-release|no desk (?:takes|accepts) (?:work|hires)|no prices are published/i;
+  for (const page of [...pages, ...["README.md", "docs-site/src/components/PageTitle.astro", "docs-site/pages/index.mdx"].map((name) => join(DOCS, "..", name))]) {
+    assert.doesNotMatch(readFileSync(page, "utf8").replace(/\s+/g, " "), stale, relative(DOCS, page));
+  }
 });
 
 test("what readers see describes the product, not how the repository got here", () => {
@@ -74,7 +95,7 @@ test("each row of the troubleshooting page gives a cause and an action a reader 
 test("the README's first screen says what is live today and what is not, and where its anvil comes from", () => {
   const readme = readFileSync(join(DOCS, "..", "README.md"), "utf8");
   const first = readme.slice(0, readme.indexOf("## How it works"));
-  for (const said of ["Agent 26970", "on Robinhood Chain", "Verify its hardware evidence", "app.shippedagents.com", "Open the desk", "request access", "The desk is the server a client talks to"]) assert.ok(first.includes(said), said);
+  for (const said of ["Agent 26970", "on Robinhood Chain", "Verify its hardware evidence", "app.shippedagents.com", "Open the desk", "Public hiring is open", "The desk is the server a client talks to"]) assert.ok(first.includes(said), said);
   const quickstart = readme.slice(readme.indexOf("### Run a development desk"));
   assert.ok(quickstart.indexOf("exists once you have downloaded anvil 1.5.1") < quickstart.indexOf("export ANVIL_BIN="), "the path is explained before it is used");
 });
