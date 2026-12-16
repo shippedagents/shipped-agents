@@ -51,18 +51,8 @@ const it = (name: string, run: () => Promise<void>) =>
     }
   });
 
-/**
- * Waits for the figure module to load and draw into its canvas under `within`: a drawing buffer sized to its box. Where
- * the browser draws no WebGL 2, as Firefox on CI does not, the figure's box stays empty and the page goes on without it.
- */
-async function figureDrawn(page: import("playwright-core").Page, within: string) {
-  if (!(await page.evaluate("Boolean(document.createElement('canvas').getContext('webgl2'))"))) {
-    await page.locator(`${within} .figure3d`).waitFor();
-    return;
-  }
-  const canvas = page.locator(`${within} .figure3d canvas`);
-  await until(async () => (await canvas.count()) > 0 && (await canvas.first().evaluate((c) => (c as unknown as { width: number }).width > 300 && (c as unknown as { height: number }).height > 150)), "the figure drawn", 30_000);
-}
+const figureDrawn = (page: import("playwright-core").Page, within: string) =>
+  page.locator(`${within} .figure3d[data-whole=true] canvas`).waitFor({ timeout: 30_000 });
 
 it("a new job's Terms step starts on a second wallet of the client's, says what it is for and what to do with one, and offers Shipped's council", async () => {
   const { page, problems, context } = await world.open();
@@ -141,7 +131,7 @@ it("the Terms step says the lowest price Shipped's council reviews on this desk 
 it("a job from the form to funded, then accepted by the reviewer wallet", async () => {
   const client = await world.wallet({ usdgUnits: 50_000_000n });
   const reviewer = await world.wallet();
-  const { page, problems, context } = await world.open({ wallet: client, figure: true });
+  const { page, problems, context } = await world.open({ wallet: client });
   await fillJob(page, { reviewer: reviewer.account.address });
   const quoteId = await getQuote(page);
   assert.match(await page.getByText(`Agent ${world.store.quotes.get(quoteId)!.agent_id}'s record`).getAttribute("href") ?? "", /^\/agents\/\d+$/);
@@ -171,8 +161,15 @@ it("a job from the form to funded, then accepted by the reviewer wallet", async 
   assert.match(stepOne, /Where the agent got stuckThe second vendor's prices need an account\./);
   assert.doesNotMatch((await page.locator("body").textContent()) ?? "", /The work, in full/, "nothing of the report");
   assert.equal(await page.getByRole("link", { name: "Back to the task to rule on it" }).count(), 0, "only the reviewer is sent back to rule");
-  const reviewing = await world.open({ wallet: reviewer });
+  const reviewing = await world.open({ wallet: reviewer, motion: "no-preference" });
+  const media: string[] = [];
+  reviewing.page.on("request", (r) => {
+    if (/\.(webp|mp4)$/.test(r.url())) media.push(r.url());
+  });
   await reviewing.page.goto(`${DESK}/tasks/${id}`);
+  await figureDrawn(reviewing.page, ".aside");
+  assert.ok(media.some((url) => url.endsWith(".webp")), "the task shows the still even with motion allowed");
+  assert.ok(!media.some((url) => url.endsWith(".mp4")), "the task never downloads footage");
   // A browser that did not start the hire shows the product's title: the client's words reach the reviewer in the report.
   await heading(reviewing.page, "Shipped Agents job");
   await reviewing.page.getByRole("button", { name: "Connect wallet" }).click();
@@ -1362,7 +1359,7 @@ it("a seat hired on a quote from before skills were staged still uploads them af
 });
 
 it("the console shows the order as a figure beside the sheet once the page is idle, hidden from screen readers and pointers; on a phone it is absent and the first field stays above the order line", async () => {
-  const { page, problems, context } = await world.open({ figure: true });
+  const { page, problems, context } = await world.open();
   await page.goto(`${DESK}/hire#product=job`);
   await heading(page, "Hire an agent for a job");
   const box = page.locator(".aside .figure3d");
@@ -1443,7 +1440,7 @@ it("a field typed while the page takes in a link opened on it is kept", async ()
 });
 
 it("a link naming a version no longer drawn, or the earlier field, opens the build sheet with a new figure at the current version", async () => {
-  const { page, problems, context } = await world.open({ figure: true });
+  const { page, problems, context } = await world.open();
   const named = crypto.randomUUID();
   await page.goto(`${DESK}/hire#product=job&figure=${named}&kit=31`);
   await heading(page, "Hire an agent for a job");

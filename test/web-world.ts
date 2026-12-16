@@ -57,8 +57,7 @@ export async function launch(): Promise<Browser | null> {
     return null;
   }
   if (!existsSync(pw[ENGINE].executablePath())) return null;
-  // On a Mac, Chromium draws WebGL on the GPU through Metal; elsewhere, as on CI, it draws it in software (SwiftShader).
-  return pw[ENGINE].launch({ headless: true, args: ENGINE === "chromium" && process.platform === "darwin" ? ["--use-angle=metal"] : [] });
+  return pw[ENGINE].launch({ headless: true });
 }
 
 const PROVIDER = `(() => {
@@ -208,15 +207,10 @@ export async function webWorld({ browser, jobs = [] as JobCall[], mail = null, d
     await page.addInitScript(PROVIDER);
   }
 
-  /**
-   * A page wired to the desk, in a new browser context or as another tab of `tab`'s. With `figure`, the order's figure is
-   * drawn even where WebGL is drawn in software, as on CI, which the page otherwise leaves out.
-   */
-  async function open({ wallet, width = 1440, height = 1000, tab, motion = "reduce", figure = false }: { wallet?: TestWallet; width?: number; height?: number; tab?: Awaited<ReturnType<Browser["newContext"]>>; motion?: "reduce" | "no-preference"; figure?: boolean } = {}) {
+  /** A page wired to the desk, in a new browser context or another tab of `tab`'s. */
+  async function open({ wallet, width = 1440, height = 1000, tab, motion = "reduce" }: { wallet?: TestWallet; width?: number; height?: number; tab?: Awaited<ReturnType<Browser["newContext"]>>; motion?: "reduce" | "no-preference" } = {}) {
     const context = tab ?? (await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1, reducedMotion: motion }));
     const page = await context.newPage();
-    // The switch `web/figure3d.tsx` reads (DRAW_ON_SOFTWARE).
-    if (figure) await page.addInitScript(`try { localStorage.setItem("sa:figure:software", "draw"); } catch {}`);
     const problems: string[] = [];
     page.on("pageerror", (error) => problems.push(`pageerror: ${error.message}`));
     // What the page still has on the way. WebKit refuses a request a page starts while it is being left, with a console

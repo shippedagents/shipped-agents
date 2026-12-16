@@ -77,15 +77,19 @@ const swapJobs = (path: string): Plugin => ({
 
 export const TARGET = ["es2022", "chrome111", "firefox114", "safari16.4"];
 
-/**
- * The turning figure beside the build sheet: `web/figure3d/` and three.js as one module of its own, which the app
- * fetches only once the page is idle. The app is built knowing its name and its sha384, and preloads it with that
- * integrity, so the browser checks it as it checks the app's own script.
- */
+function footage(ext: "mp4" | "webp") {
+  const bytes = readFileSync(join(ROOT, "web", "figure3d", `turn.${ext}`));
+  return { name: `turn.${sha(bytes).slice(0, 8)}.${ext}`, bytes };
+}
+
+/** Only the idle-loaded player names the clip and its still, so neither competes with the build sheet. */
 async function figureModule() {
+  const clip = footage("mp4");
+  const still = footage("webp");
   const result = await build({
     absWorkingDir: ROOT,
     entryPoints: { figure3d: "web/figure3d/index.js" },
+    define: { MECH_CLIP: JSON.stringify(`/web/${clip.name}`), MECH_STILL: JSON.stringify(`/web/${still.name}`) },
     bundle: true,
     write: false,
     outdir: "dist",
@@ -100,7 +104,7 @@ async function figureModule() {
     charset: "utf8",
     logLevel: "warning",
   });
-  return moduleOf(result.outputFiles);
+  return { ...moduleOf(result.outputFiles), clip, still };
 }
 
 function moduleOf([file]: { path: string; contents: Uint8Array }[]) {
@@ -284,7 +288,7 @@ export async function buildWeb({ out = join(ROOT, "web", "dist"), jobs }: { out?
 
   const files = new Map<string, Uint8Array>();
   for (const file of result.outputFiles) files.set(relative(join(ROOT, "dist"), file.path).split("\\").join("/"), file.contents);
-  files.set(figure.name, figure.bytes);
+  for (const file of [figure, figure.clip, figure.still]) files.set(file.name, file.bytes);
   files.set(workroom.name, workroom.bytes);
   files.set(team.name, team.bytes);
   files.set(checker.name, checker.bytes);

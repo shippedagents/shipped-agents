@@ -1,12 +1,9 @@
-// The picture beside the build sheet takes its shape from the order: the brief brings the torso once it is written and
-// the head once the desk accepts it, the skills step the arms and the shoulder guards, the terms the hips and the legs,
-// and money in lights the core. A declined brief or a step with a problem brings nothing. The picture is decoration;
-// the build sheet's steps say where the order stands.
+// The build sheet explains the state. The mech brightens with the brief, skills and terms.
 
 import type { Errors } from "./hire.ts";
 import type { Build, StepKey } from "./console.ts";
 
-/** The figure module's pose: one scalar per part, 0 absent and 1 seated, and the core lit at `paid` 1. */
+/** The figure module's pose: each answered step adds light, with full brightness once paid. */
 export interface Pose {
   torso: number;
   head: number;
@@ -44,7 +41,7 @@ export function poseOf({ build, problems, verdict, recorded, paid }: PoseInput):
   return { torso: written, head: accepted, armL: skills, armR: skills, shoulderL: skills, shoulderR: skills, hips: terms, legL: terms, legR: terms, paid: paid ? 1 : 0 };
 }
 
-/** A hire's figure as its task shows it: whole, its core lit while the money is in. */
+/** A hire's figure as its task shows it: complete, at full brightness while the money is in. */
 export const wholePose = (paid: boolean): Pose => ({ torso: 1, head: 1, armL: 1, armR: 1, shoulderL: 1, shoulderR: 1, hips: 1, legL: 1, legR: 1, paid: paid ? 1 : 0 });
 
 /** The figure module's 128-bit seed from a draft's id: the UUID's 32 hex digits. */

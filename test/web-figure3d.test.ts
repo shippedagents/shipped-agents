@@ -3,10 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { inflateSync } from "node:zlib";
-import { FIGURE_VERSION } from "../src/figure/version.ts";
 import { DESK, fillJob, heading, openStep, SECOND_WALLET } from "./web-flows.ts";
 import { until } from "./desk-world.ts";
-import { launch, webWorld, type WebWorld } from "./web-world.ts";
+import { launch, MISSING, webWorld, type WebWorld } from "./web-world.ts";
 
 /**
  * The turning figure beside the build sheet: fetched only once the page is idle, checked by its hash, never in the
@@ -25,15 +24,51 @@ after(async () => {
 
 type Page = import("playwright-core").Page;
 
-const it = (name: string, run: () => Promise<void>) => test(name, { skip: browser ? false : "Playwright's Chromium is not in the local cache (npx playwright-core install chromium)", timeout: 120_000 }, run);
+const it = (name: string, run: () => Promise<void>) => test(name, { skip: browser ? false : MISSING, timeout: 120_000 }, run);
 const MODULE = /\/web\/figure3d\.[A-Z0-9]+\.js$/;
 
-const drawn = (page: Page) => until(async () => Boolean(await page.evaluate("(() => { const c = document.querySelector('.figure3d canvas'); return Boolean(c && c.width > 300); })()")), "the figure drawn", 30_000);
+const drawn = (page: Page) => page.locator(".figure3d[data-whole=true] canvas").waitFor({ timeout: 30_000 });
+
+function footage(page: Page) {
+  const sources = new Set<string>();
+  page.on("request", (r) => {
+    if (/\.(mp4|webp)$/.test(r.url())) sources.add(r.url());
+  });
+  return sources;
+}
+
+function onlyStill(sources: Set<string>) {
+  assert.equal(sources.size, 1, [...sources].join(", "));
+  const url = new URL([...sources][0]!);
+  assert.equal(url.origin, DESK);
+  assert.match(url.pathname, /^\/web\/turn\.[a-z0-9]+\.webp$/i);
+}
+
+const canTurn = (page: Page) => page.evaluate(`Boolean(HTMLVideoElement.prototype.requestVideoFrameCallback && document.createElement('video').canPlayType('video/mp4; codecs="avc1.640032"'))`);
+
+// Exercise motion without WebGL, regardless of how many cores the CI runner has.
+const normalDevice = `
+  Object.defineProperties(navigator, {
+    hardwareConcurrency: { value: 8, configurable: true },
+    deviceMemory: { value: 8, configurable: true },
+  });
+  const get = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+    return kind.startsWith('webgl') ? null : get.call(this, kind, ...args);
+  };
+  window.__videos = [];
+  const play = HTMLMediaElement.prototype.play;
+  HTMLMediaElement.prototype.play = function () {
+    window.__videos.push(this);
+    return play.call(this);
+  };`;
+
 /** The figure's box as pixels, encoded the same way each time, so two equal images are equal bytes. */
 const shot = (page: Page) => page.locator(".figure3d").screenshot({ animations: "allow" });
 
 it("the figure is fetched only after the page has loaded and gone idle, checked by its hash, and the form works while it is on its way", async () => {
-  const { page, problems, context } = await world.open({ figure: true });
+  const { page, problems, context } = await world.open();
+  const sources = footage(page);
   let release!: () => void;
   const held = new Promise<void>((done) => (release = done));
   await page.route(MODULE, async (route) => {
@@ -47,8 +82,10 @@ it("the figure is fetched only after the page has loaded and gone idle, checked 
   await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).fill("Supplier price check");
   assert.equal(await page.locator(".figure3d canvas").count(), 0, "nothing drawn before the module arrives");
+  assert.equal(sources.size, 0, "no footage before the lazy module arrives");
   release();
   await drawn(page);
+  onlyStill(sources);
 
   const timing = (await page.evaluate(`(() => {
     const nav = performance.getEntriesByType("navigation")[0];
@@ -69,7 +106,7 @@ it("the accessibility tree is the same with the figure and without it, and its b
   // Both pages read one clock, so a due date picked from it is the same in each, whenever the two loads happen.
   const at = Date.now();
   const tree = async (block: boolean) => {
-    const { page, problems, context } = await world.open({ figure: true });
+    const { page, problems, context } = await world.open();
     await page.clock.setFixedTime(at);
     if (block) await page.route(MODULE, (route) => route.abort());
     await fillJob(page);
@@ -88,30 +125,44 @@ it("the accessibility tree is the same with the figure and without it, and its b
   assert.deepEqual(shown.box, { hidden: "true", pointer: "none" });
 });
 
-it("reduced motion holds one view still, and without it the figure turns", async () => {
-  const twoFrames = async (motion: "reduce" | "no-preference") => {
-    // A smaller window keeps each screenshot of the figure quick.
-    const { page, problems, context } = await world.open({ figure: true, motion, width: 1024, height: 720 });
-    await fillJob(page);
-    await drawn(page);
-    // Held still, the figure is compared once it is whole: built a part at a time, it changes until then, for seconds
-    // where WebGL is drawn in software. Turning, it differs from frame to frame whether whole or not.
-    if (motion === "reduce") await page.locator(".figure3d[data-whole=true]").waitFor({ timeout: 60_000 });
-    await page.waitForTimeout(2_500);
+it("reduced motion shows the bundled still, and allowing motion turns the mech where H.264 is supported", async () => {
+  const { page, problems, context } = await world.open({ width: 1024, height: 720 });
+  const sources = footage(page);
+  await page.addInitScript(normalDevice);
+  await fillJob(page);
+  await drawn(page);
+  await page.waitForTimeout(500);
+  const still = await shot(page);
+  await page.waitForTimeout(500);
+  assert.ok(still.equals(await shot(page)), "no motion with the preference set");
+  onlyStill(sources);
+
+  const playable = await canTurn(page);
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  if (playable) {
+    await until(async () => Boolean(await page.evaluate("window.__videos.some(v => !v.paused && v.readyState >= 2 && v.currentTime > 2.3)")), "a decoded turn", 15_000);
+    const clip = [...sources].find((url) => url.endsWith(".mp4"));
+    assert.ok(clip);
+    assert.equal(new URL(clip).origin, DESK);
+    assert.match(new URL(clip).pathname, /^\/web\/turn\.[a-z0-9]+\.mp4$/i);
     const first = await shot(page);
-    await page.waitForTimeout(1_000);
-    const second = await shot(page);
-    assert.deepEqual(problems, []);
-    await context.close();
-    return first.equals(second);
-  };
-  assert.equal(await twoFrames("reduce"), true, "two frames a second apart are the same");
-  assert.equal(await twoFrames("no-preference"), false, "the figure turns");
+    await page.waitForTimeout(600);
+    assert.ok(!first.equals(await shot(page)), "the canvas shows successive video frames");
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await until(async () => Boolean(await page.evaluate("window.__videos.every(v => v.paused)")), "playback paused");
+  } else {
+    await page.waitForTimeout(500);
+    onlyStill(sources);
+  }
+  assert.ok(still.equals(await shot(page)), "the poster remains available without motion");
+  assert.deepEqual(problems, []);
+  await context.close();
 });
 
 it("a blocked module, or one that is not the build's, leaves the page whole and shows nothing", async () => {
   for (const how of ["blocked", "altered"] as const) {
-    const { page, problems, context } = await world.open({ figure: true });
+    const { page, problems, context } = await world.open();
+    const sources = footage(page);
     await page.route(MODULE, async (route) => {
       if (how === "blocked") return route.abort();
       const file = new URL(route.request().url()).pathname.replace(/^\/web\//, "");
@@ -120,6 +171,7 @@ it("a blocked module, or one that is not the build's, leaves the page whole and 
     await fillJob(page);
     await page.waitForTimeout(3_000);
     assert.equal(await page.locator(".figure3d canvas").count(), 0, how);
+    assert.equal(sources.size, 0, how);
     await openStep(page, "review");
     await page.getByRole("button", { name: "Connect a wallet and get a quote" }).waitFor();
     assert.equal(await page.getByText("This page stopped").count(), 0);
@@ -131,26 +183,24 @@ it("a blocked module, or one that is not the build's, leaves the page whole and 
   }
 });
 
-it("leaving the page releases the figure: twenty visits to the build sheet and away leave no WebGL context behind", async () => {
-  const { page, problems, context } = await world.open({ figure: true });
-  const warnings: string[] = [];
-  page.on("console", (m) => {
-    if (/too many active webgl contexts|context lost/i.test(m.text())) warnings.push(m.text());
-  });
+it("leaving the build sheet stops playback and releases the video source on every visit", async () => {
+  const { page, problems, context } = await world.open({ motion: "no-preference" });
+  await page.addInitScript(normalDevice);
   await page.goto(`${DESK}/hire#product=job`);
-  await heading(page, "Hire an agent for a job");
-  await drawn(page);
-  for (let i = 0; i < 20; i++) {
+  const playable = await canTurn(page);
+  for (let i = 0; i < 5; i++) {
+    await heading(page, "Hire an agent for a job");
+    await drawn(page);
+    if (playable) await until(async () => Boolean(await page.evaluate("window.__videos.some(v => v.hasAttribute('src') && !v.paused)")), "playback started");
+    assert.equal(await page.locator(".figure3d canvas").count(), 1);
     await page.getByRole("link", { name: "Your work" }).first().click();
     await page.waitForURL(/\/work$/);
     assert.equal(await page.locator(".figure3d").count(), 0);
+    await until(async () => Boolean(await page.evaluate("window.__videos.every(v => v.paused && !v.hasAttribute('src'))")), "all videos released");
     await page.goBack();
-    await heading(page, "Hire an agent for a job");
-    await drawn(page);
   }
+  await drawn(page);
   assert.equal(await page.locator(".figure3d canvas").count(), 1);
-  // Chromium warns once more than sixteen contexts are alive, and drops the oldest; each visit's was released.
-  assert.deepEqual(warnings, []);
   assert.deepEqual(problems, []);
   await context.close();
 });
@@ -209,23 +259,21 @@ function extent(png: Buffer, floor = 40) {
   return { height: top < 0 ? 0 : bottom - top + 1, brightest };
 }
 
-it("at 1440 by 900 the figure stands whole from the first frame, faint until the order fills it, most of the window's height and within the column", async () => {
-  const { page, problems, context } = await world.open({ figure: true, width: 1440, height: 900 });
-  // One seed, so the figure's own height does not vary from run to run.
-  await page.goto(`${DESK}/hire#product=job&figure=8a3f1c2e-5b7d-4e9a-8c1f-2d3e4f5a6b7c&version=${FIGURE_VERSION}`);
+it("at 1440 by 900 the mech fits in the column from the first frame and brightens as the order fills in", async () => {
+  const { page, problems, context } = await world.open({ width: 1440, height: 900 });
+  await page.goto(`${DESK}/hire#product=job`);
   await heading(page, "Hire an agent for a job");
-  // Built a part at a time in idle slices: measured once whole.
-  await page.locator(".figure3d[data-whole=true]").waitFor({ timeout: 60_000 });
-  await page.waitForTimeout(1_000);
+  await drawn(page);
+  const canvas = page.locator(".figure3d canvas");
+  assert.equal(await canvas.getAttribute("width"), "624");
+  assert.equal(await canvas.getAttribute("height"), "1120");
+  assert.equal(await page.evaluate("getComputedStyle(document.querySelector('.figure3d canvas')).objectFit"), "contain");
   const box = (await page.locator(".aside .figure3d").boundingBox())!;
   const header = (await page.locator(".site-header").boundingBox())!;
   const line = (await page.locator(".order-line").boundingBox())!;
   assert.ok(box.y >= header.y + header.height && box.y + box.height <= line.y, `the figure's box (${box.y} to ${box.y + box.height}) sits between the header and the order line (${line.y})`);
   const empty = extent(await shot(page), 12);
-  // The form's secondary text, the brightest the empty order's figure may be.
-  const secondary = (await page.evaluate("(() => { const c = getComputedStyle(document.querySelector('.lede')).color.match(/\\d+/g).map(Number); return 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]; })()")) as number;
   assert.ok(empty.height > box.height * 0.6, `the whole figure shows before anything is answered: ${empty.height} of ${box.height} px`);
-  assert.ok(empty.brightest <= secondary, `the empty order's figure (${Math.round(empty.brightest)}) is no brighter than the secondary text (${Math.round(secondary)})`);
 
   await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).fill("Market scan of x402 sellers");
@@ -237,7 +285,7 @@ it("at 1440 by 900 the figure stands whole from the first frame, faint until the
   await page.getByLabel("Reviewer wallet").fill(SECOND_WALLET);
   await openStep(page, "skills");
   await page.locator("#step-skills-body").getByRole("button", { name: "Continue" }).click();
-  await page.waitForTimeout(2_500);
+  await page.waitForTimeout(500);
   const whole = extent(await shot(page));
   assert.ok(whole.height >= 900 * 0.58 && whole.height <= box.height, `the answered figure is ${whole.height} px tall in a window 900 px high and a box ${box.height} px high`);
   assert.ok(whole.brightest > empty.brightest, "the order fills it with light");
@@ -245,27 +293,58 @@ it("at 1440 by 900 the figure stands whole from the first frame, faint until the
   await context.close();
 });
 
-it("a device that reports few cores or little memory does without the figure: nothing fetched, nothing drawn, the page whole", async () => {
-  for (const [what, field] of [["two cores", "hardwareConcurrency"], ["2 GB of memory", "deviceMemory"]] as const) {
-    const { page, problems, context } = await world.open({ figure: true });
-    const asked: string[] = [];
-    page.on("request", (r) => {
-      if (MODULE.test(r.url())) asked.push(r.url());
-    });
-    await page.addInitScript(`Object.defineProperty(Navigator.prototype, ${JSON.stringify(field)}, { get: () => 2 })`);
+it("limited devices and browsers without video support get just the local still, even without WebGL", async () => {
+  const cases = {
+    "two cores": "Object.defineProperty(navigator, 'hardwareConcurrency', { value: 2 })",
+    "low memory": "Object.defineProperty(navigator, 'deviceMemory', { value: 2 })",
+    "save data": "Object.defineProperty(navigator, 'connection', { value: Object.assign(new EventTarget(), { saveData: true }) })",
+    "reduced data": "const media = window.matchMedia; window.matchMedia = q => media(q.includes('prefers-reduced-data') ? 'all' : q)",
+    "no codec": "HTMLMediaElement.prototype.canPlayType = () => ''",
+    "no frame callbacks": "HTMLVideoElement.prototype.requestVideoFrameCallback = undefined",
+  };
+  for (const [what, script] of Object.entries(cases)) {
+    const { page, problems, context } = await world.open({ motion: "no-preference" });
+    const sources = footage(page);
+    await page.addInitScript(`${normalDevice}
+${script};`);
     await fillJob(page);
-    await page.waitForTimeout(3_000);
-    assert.deepEqual(asked, [], `${what}: the module is not fetched`);
-    assert.equal(await page.locator(".figure3d canvas").count(), 0, what);
+    await drawn(page);
     await openStep(page, "review");
     await page.getByRole("button", { name: "Connect a wallet and get a quote" }).waitFor();
-    assert.deepEqual(problems, []);
+    assert.ok(extent(await shot(page)).height > 300, what);
+    onlyStill(sources);
+    assert.equal(await page.evaluate("window.__videos.length"), 0, what);
+    assert.deepEqual(problems, [], what);
     await context.close();
   }
 });
 
-test("no task of more than 50 ms runs between the form becoming usable and the figure being whole", { timeout: 120_000 }, async (t) => {
-  if (!browser) return t.skip("Playwright's Chromium is not in the local cache (npx playwright-core install chromium)");
+it("denied playback leaves the complete still and a working hire form", async () => {
+  const { page, problems, context } = await world.open({ motion: "no-preference" });
+  const sources = footage(page);
+  await page.addInitScript(`
+    ${normalDevice}
+    HTMLMediaElement.prototype.canPlayType = () => 'probably';
+    HTMLMediaElement.prototype.play = function () {
+      window.__videos.push(this);
+      return Promise.reject(new DOMException('Playback denied', 'NotAllowedError'));
+    };`);
+  await fillJob(page);
+  await drawn(page);
+  await until(async () => Boolean(await page.evaluate("window.__videos.length")), "playback attempted");
+  await page.waitForTimeout(500);
+  const first = await shot(page);
+  assert.ok(extent(first).height > 300);
+  assert.ok([...sources].some((url) => url.endsWith(".webp")));
+  await page.waitForTimeout(500);
+  assert.ok(first.equals(await shot(page)));
+  await openStep(page, "review");
+  await page.getByRole("button", { name: "Connect a wallet and get a quote" }).waitFor();
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
+it("no task of more than 50 ms runs between the form becoming usable and the figure being whole", async () => {
   const { page, problems, context } = await world.open({ width: 1440, height: 900 });
   // Every long task the page runs, from its first moment; Chromium reports them, other engines do not.
   await page.addInitScript(`window.__long = []; try { new PerformanceObserver((list) => { for (const e of list.getEntries()) window.__long.push([Math.round(e.startTime), Math.round(e.duration)]); }).observe({ type: "longtask", buffered: true }); } catch {}`);
@@ -274,39 +353,10 @@ test("no task of more than 50 ms runs between the form becoming usable and the f
   await openStep(page, "brief");
   await page.getByLabel("Title", { exact: true }).waitFor();
   const usable = (await page.evaluate("performance.now()")) as number;
-  const renderer = (await page.evaluate("(() => { const gl = document.createElement('canvas').getContext('webgl2'); const e = gl && gl.getExtension('WEBGL_debug_renderer_info'); return e ? gl.getParameter(e.UNMASKED_RENDERER_WEBGL) : ''; })()")) as string;
-  if (/SwiftShader/i.test(renderer)) {
-    await context.close();
-    // Drawn in software, each part's first draw holds the main thread for hundreds of milliseconds: the budget is a GPU's.
-    return t.skip("WebGL is drawn in software here (SwiftShader); the 50 ms budget holds where a GPU draws it");
-  }
-  await page.locator(".figure3d[data-whole=true]").waitFor({ timeout: 60_000 });
+  await drawn(page);
   const whole = (await page.evaluate("performance.now()")) as number;
   const long = ((await page.evaluate("window.__long")) as [number, number][]).filter(([start, length]) => start + length > usable && start < whole);
   if (browser!.browserType().name() === "chromium") assert.deepEqual(long.filter(([, length]) => length > 50), [], `between ${Math.round(usable)} and ${Math.round(whole)} ms`);
   assert.deepEqual(problems, []);
   await context.close();
-});
-
-it("where WebGL is drawn in software, or only with a major performance caveat, the page leaves the figure out: nothing fetched, nothing drawn", async () => {
-  const cases = {
-    // A renderer string naming a software rasteriser, as SwiftShader and llvmpipe report themselves.
-    "a software renderer": `(() => { const get = WebGL2RenderingContext.prototype.getParameter; WebGL2RenderingContext.prototype.getParameter = function (p) { const info = this.getExtension("WEBGL_debug_renderer_info"); return info && p === info.UNMASKED_RENDERER_WEBGL ? "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)" : get.call(this, p); }; })()`,
-    // A browser that honours failIfMajorPerformanceCaveat and has only a slow path.
-    "a major performance caveat": `(() => { const get = HTMLCanvasElement.prototype.getContext; HTMLCanvasElement.prototype.getContext = function (kind, options) { return options && options.failIfMajorPerformanceCaveat ? null : get.call(this, kind, options); }; })()`,
-  };
-  for (const [what, script] of Object.entries(cases)) {
-    const { page, problems, context } = await world.open();
-    const asked: string[] = [];
-    page.on("request", (r) => {
-      if (MODULE.test(r.url())) asked.push(r.url());
-    });
-    await page.addInitScript(script);
-    await fillJob(page);
-    await page.waitForTimeout(3_000);
-    assert.deepEqual(asked, [], `${what}: the module is not fetched`);
-    assert.equal(await page.locator(".figure3d canvas").count(), 0, what);
-    assert.deepEqual(problems, []);
-    await context.close();
-  }
 });

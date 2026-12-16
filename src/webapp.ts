@@ -32,6 +32,7 @@ const TYPES: Record<string, string> = {
   svg: "image/svg+xml",
   ttf: "font/ttf",
   webp: "image/webp",
+  mp4: "video/mp4",
   json: "application/json; charset=utf-8",
 };
 
@@ -51,6 +52,7 @@ export function contentSecurityPolicy({ rpc, publicUrl }: Pick<WebappOptions, "r
     "script-src 'self'",
     "style-src 'self'",
     "img-src 'self' data:",
+    "media-src 'self'",
     "font-src 'self'",
     `connect-src 'self'${connect.length ? ` ${connect.join(" ")}` : ""}`,
     "manifest-src 'self'",
@@ -87,6 +89,23 @@ interface Asset {
   cache: string;
 }
 
+/** Safari probes the first two bytes before playing. Ignore multi-range requests and validators we cannot match. */
+function sendVideo(c: Context, bytes: Uint8Array, extra: Record<string, string>) {
+  const size = bytes.length;
+  const range = c.req.method === "GET" && !c.req.header("if-range") ? c.req.header("range") : undefined;
+  const match = range?.trim().match(/^bytes=(\d*)-(\d*)$/i);
+  const headers = { ...extra, "accept-ranges": "bytes" };
+  if (!match || (!match[1] && !match[2])) return c.body(bytes as Uint8Array<ArrayBuffer>, 200, { ...headers, "content-length": String(size) });
+  const start = match[1] ? Number(match[1]) : Math.max(0, size - Number(match[2]));
+  const end = match[1] && match[2] ? Math.min(Number(match[2]), size - 1) : size - 1;
+  if (start > end) return c.body(null, 416, { ...headers, "cache-control": "no-store", "content-range": `bytes */${size}`, "content-length": "0" });
+  return c.body(bytes.subarray(start, end + 1) as Uint8Array<ArrayBuffer>, 206, {
+    ...headers,
+    "content-range": `bytes ${start}-${end}/${size}`,
+    "content-length": String(end - start + 1),
+  });
+}
+
 const IMMUTABLE = "public, max-age=31536000, immutable";
 /** The record pages' stylesheet names each font without its hash, so those names are kept for a day, not a year. */
 const FONT_ALIAS = "public, max-age=86400";
@@ -118,16 +137,20 @@ export function mountWebapp(app: Hono, options: WebappOptions): boolean {
   const settings = JSON.stringify({ rpc: [...options.rpc] });
 
   const send = (c: Context, asset: Asset, extra: Record<string, string>) => {
-    const accepts = c.req.header("accept-encoding") ?? "";
-    const [body, encoding] = asset.br && /\bbr\b/.test(accepts) ? [asset.br, "br"] : asset.gz && /\bgzip\b/.test(accepts) ? [asset.gz, "gzip"] : [asset.body, null];
-    return c.body(body as Uint8Array<ArrayBuffer>, 200, {
+    const headers = {
       "content-type": asset.type,
-      "content-length": String(body.length),
-      ...(encoding ? { "content-encoding": encoding } : {}),
-      ...(asset.br || asset.gz ? { vary: "accept-encoding" } : {}),
       "x-content-type-options": "nosniff",
       "cross-origin-resource-policy": "same-origin",
       ...extra,
+    };
+    if (asset.type === "video/mp4") return sendVideo(c, asset.body, headers);
+    const accepts = c.req.header("accept-encoding") ?? "";
+    const [body, encoding] = asset.br && /\bbr\b/.test(accepts) ? [asset.br, "br"] : asset.gz && /\bgzip\b/.test(accepts) ? [asset.gz, "gzip"] : [asset.body, null];
+    return c.body(body as Uint8Array<ArrayBuffer>, 200, {
+      ...headers,
+      "content-length": String(body.length),
+      ...(encoding ? { "content-encoding": encoding } : {}),
+      ...(asset.br || asset.gz ? { vary: "accept-encoding" } : {}),
     });
   };
 

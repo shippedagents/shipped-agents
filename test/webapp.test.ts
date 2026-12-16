@@ -17,6 +17,10 @@ import { CHROME_CSS } from "../web/chrome.ts";
 const root = mkdtempSync(join(tmpdir(), "sa-webapp-"));
 let first: Built;
 let second: Built;
+const TURN = {
+  mp4: "d30cb258daf1a49cff4d633a2316311c756611b02a4bae6638d5583d24acc11d",
+  webp: "b8219dd5079d26220238370916c63776c102fc1ff22bfecb94bc7c49963aaa6e",
+};
 const RPC = ["https://rpc.mainnet.chain.robinhood.com", "https://robinhood.drpc.org/path"];
 
 before(async () => {
@@ -66,7 +70,7 @@ test("index.html runs no inline code and loads only its own hashed files, each p
  */
 const FIRST_LOAD = { raw: 1_149_952, brotli: 278_528 };
 
-test("the first load stays within its budget, carries English alone of zod's error messages, and holds nothing of the figure or three.js", () => {
+test("the first load stays within its budget, carries English alone of zod's error messages, and leaves the figure and its footage for later", () => {
   const size = (path: string) => statSync(join(first.out, path)).size;
   const raw = size(first.entry.js) + size(first.entry.css);
   const brotli = size(`${first.entry.js}.br`) + size(`${first.entry.css}.br`);
@@ -80,10 +84,16 @@ test("the first load stays within its budget, carries English alone of zod's err
   assert.doesNotMatch(app, /Circular reference not resolved/);
   const figure = first.files.find((f) => /^figure3d\.[A-Z0-9]+\.js$/.test(f.path))!;
   assert.ok(figure, "the figure is a file of its own");
-  assert.doesNotMatch(app, /__THREE__/, "three.js is not in the app's script");
-  assert.match(readFileSync(join(first.out, figure.path), "utf8"), /__THREE__/);
+  const player = readFileSync(join(first.out, figure.path), "utf8");
+  assert.doesNotMatch(player, /__THREE__|MECH_CLIP|MECH_STILL|https?:\/\//);
+  for (const [ext, sha256] of Object.entries(TURN)) {
+    const path = `turn.${sha256.slice(0, 8)}.${ext}`;
+    assert.equal(first.files.find((f) => f.path === path)?.sha256, sha256, path);
+    assert.ok(player.includes(`/web/${path}`), path);
+    assert.ok(!app.includes(path), path);
+  }
   assert.ok(app.includes(`/web/${figure.path}`) && app.includes(`sha384-${createHash("sha384").update(readFileSync(join(first.out, figure.path))).digest("base64")}`), "the app knows the figure by name and hash");
-  assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /figure3d/, "the page does not ask for it");
+  assert.doesNotMatch(readFileSync(join(first.out, "index.html"), "utf8"), /figure3d|turn\.[a-f0-9]{8}\./, "the page does not ask for it");
 });
 
 test("the workroom's parts are a module of their own that imports nothing, which the app knows by name and hash and the page does not ask for", () => {
@@ -167,6 +177,7 @@ test("the policy forbids inline script, eval and every foreign origin but the RP
   assert.deepEqual(directives.get("connect-src"), ["'self'", "https://robinhood.drpc.org", "https://rpc.mainnet.chain.robinhood.com"]);
   assert.deepEqual(directives.get("frame-ancestors"), ["'none'"]);
   assert.deepEqual(directives.get("img-src"), ["'self'", "data:"]);
+  assert.deepEqual(directives.get("media-src"), ["'self'"]);
   assert.ok(directives.has("upgrade-insecure-requests"));
   assert.doesNotMatch(csp, /unsafe-inline|unsafe-eval|\*|https:(?!\/\/)/);
   assert.doesNotMatch(contentSecurityPolicy({ rpc: [], publicUrl: "http://localhost:8080" }), /upgrade-insecure-requests/);
@@ -248,6 +259,52 @@ test("assets are content-hashed, cached for a year, and served compressed when t
   assert.deepEqual(await (await get("/web/settings.json")).json(), { rpc: RPC });
   assert.equal((await get("/web/index.html")).status, 404, "the page itself is only served at the app's paths");
   assert.equal((await get("/web/nothing.js")).status, 404);
+});
+
+test("the desk serves the site's still and video unchanged and supports single byte ranges for playback", async () => {
+  const { get, app } = desk(first.out);
+  const clip = `/web/turn.${TURN.mp4.slice(0, 8)}.mp4`;
+  const still = `/web/turn.${TURN.webp.slice(0, 8)}.webp`;
+  const video = await get(clip, { "accept-encoding": "br, gzip" });
+  const image = await get(still, { range: "bytes=0-1" });
+  assert.equal(image.headers.get("content-type"), "image/webp");
+  assert.equal(video.headers.get("content-type"), "video/mp4");
+  assert.equal(video.headers.get("accept-ranges"), "bytes");
+  for (const response of [video, image]) {
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("content-encoding"), null);
+    assert.equal(response.headers.get("cache-control"), "public, max-age=31536000, immutable");
+    assert.equal(response.headers.get("cross-origin-resource-policy"), "same-origin");
+  }
+  assert.equal(createHash("sha256").update(Buffer.from(await image.arrayBuffer())).digest("hex"), TURN.webp);
+  const bytes = Buffer.from(await video.arrayBuffer());
+  assert.equal(createHash("sha256").update(bytes).digest("hex"), TURN.mp4);
+  const n = bytes.length;
+  for (const [range, start, end] of [["0-1", 0, 1], ["42-99", 42, 99], ["-7", n - 7, n - 1], [`${n - 3}-`, n - 3, n - 1], [`${n - 1}-${n}`, n - 1, n - 1]] as const) {
+    const part = await get(clip, { range: `bytes=${range}` });
+    assert.equal(part.status, 206, range);
+    assert.equal(part.headers.get("content-type"), "video/mp4");
+    assert.equal(part.headers.get("accept-ranges"), "bytes");
+    assert.equal(part.headers.get("content-range"), `bytes ${start}-${end}/${n}`);
+    assert.equal(part.headers.get("content-length"), String(end - start + 1));
+    assert.equal(part.headers.get("cross-origin-resource-policy"), "same-origin");
+    assert.deepEqual(Buffer.from(await part.arrayBuffer()), bytes.subarray(start, end + 1));
+  }
+  for (const range of [`bytes=${n}-`, "bytes=8-5", "bytes=-0"]) {
+    const bad = await get(clip, { range });
+    assert.equal(bad.status, 416);
+    assert.equal(bad.headers.get("cache-control"), "no-store");
+    assert.equal(bad.headers.get("content-range"), `bytes */${n}`);
+    assert.equal((await bad.arrayBuffer()).byteLength, 0);
+  }
+  for (const range of ["bytes=0-1,4-6", "items=0-1", "bytes=nonsense"]) assert.equal((await get(clip, { range })).status, 200);
+  const stale = await get(clip, { range: "bytes=0-1", "if-range": '"earlier"' });
+  assert.equal(stale.status, 200);
+  assert.equal(stale.headers.get("content-length"), String(n));
+  const head = await app.request(clip, { method: "HEAD", headers: { range: "bytes=0-1" } });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get("content-length"), String(n));
+  assert.equal((await head.arrayBuffer()).byteLength, 0);
 });
 
 test("each font is also served under its name without the hash, for the record pages' stylesheet", async () => {

@@ -219,16 +219,17 @@ it("a job hired with the keyboard alone: every step reached in order with a visi
 });
 
 it("every error is tied to its field: each field marked invalid is described by its error, and no error stands alone", async () => {
-  const { page, problems, context } = await world.open();
   for (const product of ["job", "run", "seat"] as const) {
+    const { page, problems, context } = await world.open();
     await page.goto(`${DESK}/hire#product=${product}`);
     await page.locator("h1").waitFor();
-    await page.evaluate("localStorage.clear(); sessionStorage.clear()");
-    await page.reload();
-    await page.locator("h1").waitFor();
+    const stepWithError = product === "seat" ? "wallet" : "terms";
+    await openStep(page, stepWithError);
+    if (product === "run") await page.getByRole("textbox", { name: "Payment addresses" }).fill("invalid");
+    if (product === "seat") await page.getByRole("textbox", { name: "Model use a month" }).fill("0");
     await openStep(page, "review");
     await page.getByRole("button", { name: /get a quote$/i }).click();
-    for (const step of ["brief", "terms"] as const) {
+    for (const step of ["brief", stepWithError] as const) {
       await openStep(page, step);
       const tied = (await page.evaluate(`(() => {
         const out = [];
@@ -245,9 +246,9 @@ it("every error is tied to its field: each field marked invalid is described by 
       })()`)) as string[];
       assert.deepEqual(tied, [], `${product} ${step}`);
     }
+    assert.deepEqual(problems, []);
+    await context.close();
   }
-  assert.deepEqual(problems, []);
-  await context.close();
 });
 
 it("the accessibility tree of the build sheet: six steps by name with their state, the open step's fields by label, and the live line", async () => {

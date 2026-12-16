@@ -98,17 +98,10 @@ A build with a quote or a seat is never changed by a link. A skill's own page in
 this site as plain text. A seat's own skill whose files are not in the tab any more (another tab, or a browser
 that kept the build but not the files) stops the quote until its folder is dropped again or it is removed.
 
-Beside the build sheet, in the column from the top of the page, the order is shown as a figure turning slowly, drawn
-from the build's own seed. It is a picture of the order and nothing more. The whole figure is there from the first
-frame, faint; the order fills it with light as it takes shape (the brief written and then accepted by the desk, skills
-chosen, terms set, each bringing its share), and its core lights once the money is in. A declined brief or a step with a
-problem adds nothing. It runs in the module's calm: dimmed, turning once in 32 seconds. It is hidden from screen
-readers, and the form never waits on it. It takes no pointer events and carries no text. It takes the
-column's height between the header and the order line: at 1440 by 900 its box is 636 px high and the answered figure
-about 550 px, some 61% of the window, and the empty order's figure is no brighter than the page's secondary text. With
-reduced motion it holds one three-quarter view still. On a screen narrower than 960 pixels there is none: beside the
-title on a phone it pushed the first field below the order line (at 360 by 800, the field ended at 673 px against a
-line at 625; without it, at 588), and the column it stands in is not there.
+The build sheet uses the same turning mech as the homepage. Its whole silhouette is visible
+from the start. It brightens as the brief, skills and terms are filled in and reaches full
+brightness when the hire is funded. The figure is decorative, ignores pointer events and stays
+out of the accessibility tree. Below 960 pixels wide the sheet gives the space to the form.
 
 The build sheet says where the order stands: each step's heading carries its summary and its state, and a declined
 brief is explained under the field. For a screen reader, one polite line says each change once the build has been still
@@ -124,29 +117,15 @@ and the order line never cover (the page scrolls a focused field clear of both).
 field (`aria-describedby`, `aria-invalid`). The wallet prompt is a modal dialog that holds focus until it closes, and
 Escape closes it. With reduced motion the page moves nothing for longer than a frame.
 
-The picture's seed is the draft's id, a random UUID the build takes on its first visit, kept with the build in the
-browser and pinned to the figure version of that moment (`figure` in `sa:build:console`, `src/figure/version.ts`). The quote request carries
-both, the desk copies them into the terms, whose hash the engagement signs, and the task page draws the same figure from
-the terms. Any number of hires may show one picture: the seed makes each build's its own,
-and nothing enforces it. A renewal keeps the picture of the seat it renews. **Start a new build** draws a new one.
+The build keeps a random draft id and a figure version in `sa:build:console`. The quote
+carries both into the engagement terms. The id sets a small variation in turn speed.
+All new builds show the same mech. The task page holds the three-quarter view still.
 
-The figure is `web/figure3d/`, one ES module on three.js 0.186.1 from the figure lab (its README there says which
-commit), built on its own as `figure3d.<hash>.js`: 617 KB, 136 KB with brotli. Nothing of it is in the first load. The
-page asks for it once it has loaded and the browser is idle, and draws it only where WebGL 2 does. Beside the build
-sheet it is built a part at a time in idle slices of a few milliseconds (the module's `deferBuild`), each part showing
-when it is ready, so typing is never held up: with a GPU, no task of more than 50 ms runs between the form becoming
-usable and the figure being whole. A device that reports fewer than four cores or under 4 GB of memory, asks for
-reduced data, or draws WebGL in software does without it. The last is asked once, of a throwaway canvas whose context
-is released at once: a WebGL 2 context refused with `failIfMajorPerformanceCaveat`, or a renderer that names
-SwiftShader, llvmpipe or another software rasteriser. Virtual desktops, remote sessions and locked-down machines draw
-that way, and there a part's first draw holds the page for up to a second and the figure takes up to a minute. The
-same rule covers the task page's still. `sa:figure:software` set to `draw` in the browser's storage draws it anyway;
-the browser tests set it where they exercise the figure on CI's software renderer. The page preloads the module with its sha384, which the build writes into the app, so
-the browser checks it as it checks the app's own script. It runs
-under the same policy as the rest of the page: no eval, no inline code, no workers, no network calls. A module that
-does not load, or does not match its hash, leaves an empty box and nothing else, and the page is whole without it. The
-task page shows the hire's figure the same way, whole and still, its core lit while the money is in. The agent's record
-page shows none.
+The page waits until load and an idle interval to request `figure3d.<hash>.js`, checking
+its SHA-384 against the value in the app. A failed module leaves the form usable. The desk
+serves the still and clip itself. The player pauses when the figure leaves the viewport or
+the tab is hidden. It keeps the still for reduced motion, reduced data, low memory, fewer than
+four cores or unavailable playback. Leaving the page releases the video.
 
 **Start a new build**, at the top of the page, clears this tab's build after one more click. A hire signed in this
 browser and not recorded yet, from any tab, is listed at the top as "Signed and not finished" with a link to its quote,
@@ -204,7 +183,7 @@ node ops/build-web.ts --audit      # bundle bytes by package
 The build is esbuild 0.28.2 bundling `web/main.tsx` (Preact 11.2.0, JSX) and `web/styles.css` with the client, viem
 and the x402 libraries. Separate modules hold the figure, workroom controls, team controls, skill checker and run check.
 The output includes `app.<hash>.js`, `styles.<hash>.css`, `figure3d.<hash>.js`, `workroom.<hash>.js`, `team.<hash>.js`, `checker.<hash>.js`,
-`run-check.<hash>.js`, the five fonts and the icon under content hashes,
+`run-check.<hash>.js`, the five fonts, the icon, the mech still and the clip under content hashes,
 `index.html` with subresource integrity on the script and the stylesheet, a brotli and a gzip copy of each text file,
 and `manifest.json`: every file with its sha256, the routes, and `tree`, the sha256 of that list.
 
@@ -367,22 +346,11 @@ of the build it serves.
 - `test/web-uploads.test.ts`: a folder staged or not, a corrected folder replacing only its skill, built-in and
   catalog name clashes, findings with the checker's rule and line, a dropped folder read in batches, the secrets asked
   for after signing, and the template passing the check.
-- `test/web-figure.test.ts`: the figure's pose for each kind of build and hire, each step bringing its parts only once
-  it is answered without a problem and the core lit only once the money is in; the live line, each change once in the build sheet's words and nothing for what was only typed; the link (what goes into it, what comes back from it, and that the brief, a job's title and a run's docs address
+- `test/web-figure.test.ts`: how a completed step changes the figure's lighting; the live line, each change once in the build sheet's words and nothing for what was only typed; the link (what goes into it, what comes back from it, and that the brief, a job's title and a run's docs address
   never do), and the draft id and version that pin the figure, kept through a reload, a link, the quote request
   and back.
-- `test/web-figure3d.test.ts`: the figure fetched only after the page has loaded and gone idle, by the name and hash
-  the build gave it, with the form in use while it is on its way; the accessibility tree the same with it and without
-  it; reduced motion holding one view still (two frames a second apart the same) and the figure turning without it; a
-  blocked or altered module leaving the page whole with nothing drawn; twenty visits to the build sheet and away leaving
-  no WebGL context alive; and, at 1440 by 900, the figure's box between the header and the order line, the whole
-  figure faint before anything is answered and no brighter than the secondary text, and the answered figure at least
-  58% of the window's height; a device with two cores or 2 GB of memory fetching and drawing none of it; and, where
-  a GPU draws WebGL, no task of more than 50 ms between the form becoming usable and the figure being whole (skipped
-  where WebGL is drawn in software, as on CI); and a software renderer, or a context refused for a major performance
-  caveat, leaving the figure out. These tests, and three of `test/web-browser.test.ts` (a job from the form to funded,
-  the figure in the column, a link naming an earlier version), open their pages with the figure drawn on a software
-  renderer too.
+- `test/web-figure3d.test.ts` checks deferred loading and integrity, the form while the figure
+  loads, accessibility, motion preferences, the still, progress lighting and cleanup on navigation.
 - `test/figures.test.ts`: hires from one shared link, two racing for one picture, and two seats paid over x402 with one
   picture are all recorded with the picture they asked for; a picture at a version the web app no longer draws is quoted
   as asked. `test/seats.test.ts` holds a renewal to its seat's picture.
