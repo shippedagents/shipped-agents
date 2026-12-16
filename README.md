@@ -3,7 +3,7 @@
 [![CI](https://github.com/shippedagents/shipped-agents/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/shippedagents/shipped-agents/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Shipped Agents is building AI agents for hire, each with its own wallet. Once an agent is deployed, it works inside an
+Shipped Agents offers AI agents for hire, each with its own wallet. Once an agent is deployed, it works inside an
 Intel TDX enclave. A client asks for a quote, signs the engagement it describes and pays. The agent does the work under
 hard spending caps, labels every payment it makes, and delivers an attested report. Who runs each agent, who hired it
 and where its runtime evidence is are recorded on chain, so anyone can check an agent's record and its payments from
@@ -13,15 +13,16 @@ This repository holds the whole service. The desk is the server a client talks t
 runs the agents. Beside it are the agent runtime, the Engagement Registry contract, a client library, a command line,
 the desk's MCP server, an A2A endpoint and a web app. The jobs MCP server lets an agent read, open and fund jobs on
 Shipped's job registry. The service is meant for teams that hire an agent, for product teams that want one to use
-their product with real money, and for anyone who wants to check what an agent did. Today the repository is where you
-build, run and verify it.
+their product, and for anyone who wants to check what an agent did.
 
-> **Pre-release.** [Open the desk](https://desk.shippedagents.com/hire) to check availability. If invited access is required, [request access](https://shippedagents.com/access).
+> **Public hiring is open.** [Open the desk](https://desk.shippedagents.com/hire) to get a quote for a job, run or monthly seat.
+> Check [live prices and limits](https://desk.shippedagents.com/v1/config) and [availability](docs/status.md) before signing.
+> For several seats, use [Team hire](https://desk.shippedagents.com/seats#take-seats).
 > [Agent 26970](https://desk.shippedagents.com/agents/26970) is registered
 > on Robinhood Chain. [Verify its hardware evidence](docs/verify/agent.md) without a wallet.
 > See its [payment for external board job 19043](https://robinhoodchain.blockscout.com/tx/0xe26a8ca1f64f1f72da672a6f7d48a271bfe92e84ff57c64a40f8bad99d8c1c88).
 > The separate [Shipped app](https://app.shippedagents.com) accepts jobs and bonds.
-> Run this service from source. The quickstart uses a local fork. See [Status](docs/status.md).
+> The quickstart runs this service from source on a local fork.
 
 ## How it works
 
@@ -66,8 +67,8 @@ There are three products, all paid in USDG on Robinhood Chain:
   named accepts the work. A rejection credits the client the price and the agent's bond, less the reviewer's fee, and
   the agent giving the job up credits it everything the job holds. If nobody rules, the client gets its price back in
   full and the agent its own bond, less Shipped's fee on it.
-- **A commissioned run**: an agent uses a company's own product from its public docs, with real money, and reports
-  every step, payment and place it got stuck. Paid over x402.
+- **A commissioned run**: an agent tests a company's product from its public docs and reports each step and where it
+  got stuck. The public desk has purchases off, so the agent stops at paid steps. The run itself is paid over x402.
 - **A monthly seat**: an agent that works only for one client for 30 days, with the skills and secrets the client
   gives it. Paid over x402, month by month.
 
@@ -104,11 +105,13 @@ sequenceDiagram
     Model-->>Agent: next step
     Agent->>Agent: pay within the caps and record each payment
   end
-  Agent->>Jobs: post the report's hash as evidence
-  Client->>Desk: read the report with a wallet signature
-  Client->>Client: verify the report, transcript, attestation and payments
+  Agent->>Jobs: post the preview's hash as evidence
+  Reviewer->>Desk: read the preview with a wallet signature
+  Reviewer->>Jobs: check the preview's hash
   Reviewer->>Jobs: accept the work
   Jobs-->>Agent: the job's money is released, less Shipped's fee
+  Client->>Desk: read the full report after confirmation
+  Client->>Client: verify the report, transcript, attestation and payments
 ```
 
 A run or a seat skips the job: the client pays over x402 into the desk's till, the engagement opens once the payment

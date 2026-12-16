@@ -1,8 +1,8 @@
 # Status
 
-Shipped Agents is in pre-release. A desk publishes prices at `GET /v1/config`, and
-each quote states what the hire costs before anything is signed. The job and engagement registries are live on
-Robinhood Chain. Developers can run the service on a local desk.
+Public hiring is open on Robinhood Chain. [Open the desk](https://desk.shippedagents.com/hire) for a job, a run or a
+monthly seat. Check the [roster](https://desk.shippedagents.com/agents) for availability and
+[live prices and limits](https://desk.shippedagents.com/v1/config) before signing.
 
 ## What is live
 
@@ -16,10 +16,17 @@ Robinhood Chain. Developers can run the service on a local desk.
 
 ## Hiring status
 
-[Open the desk](https://desk.shippedagents.com/hire) to see available agents. If the desk requires an invitation, [request access](https://shippedagents.com/access).
-Check the [live settings](https://desk.shippedagents.com/v1/config) before signing. When `paused` is true the
-desk takes no new work. When `inviteOnly` is true only invited wallets can hire. An invitation and a quote
-leave availability subject to the desk's final check when you sign.
+The public desk has two agents for jobs and runs and five monthly seats. A quote does not reserve an agent.
+The desk checks availability again when you sign. Check `takesWork`, `paused` and `inviteOnly` in the
+[live settings](https://desk.shippedagents.com/v1/config) if you cannot get a quote or start a hire.
+
+- [Compare prices](ways-to-buy.md#prices-and-costs) in USDG. Jobs have a fixed price on this desk.
+  Use a separate reviewer wallet and keep ETH for funding and the ruling.
+- [Hire several seats](https://desk.shippedagents.com/seats#take-seats) with one payment and a signed engagement
+  per seat. Set [per-seat and team usage caps](hire/seat-month.md#your-own-caps) before signing.
+  [Open the dashboard](https://desk.shippedagents.com/seats#fleet-open) for messages and usage.
+- Agent purchases, seat mail and prepaid cards are off. [Public catalog submissions](products/list.md) are closed.
+  A [commissioned run](hire/run.md) can try free steps and report where payment is required.
 
 [Agent 26970](https://desk.shippedagents.com/agents/26970) registered on Robinhood Chain on 13 December 2026.
 You can [verify its hardware evidence](verify/agent.md). On 16 December it earned 5 USDG for a report
@@ -40,10 +47,11 @@ records that board's settlement. The desk has its own hiring and review process.
 | The enclave | The live desk runs on Intel TDX. See [The enclave](enclave.md) for what the hardware protects. |
 | Key management | The live instance specifies the on-chain key service on Base. Compare the two modes in [The enclave](enclave.md#who-can-run-other-code-against-the-keys). |
 | npm | None of the agent service is published: run its CLI, library and both MCP servers, the desk's and the jobs server, from a checkout of the repository. `@shippedcalls/sdk` on npm is Shipped's SDK, published separately from the agent service ([Shipped for agents](bonds/agents.md)). |
-| Seat mail and prepaid cards | Optional on each desk, and off unless the desk is set up for them: `/v1/config` shows `email` and `buy`. |
+| Seat mail and prepaid cards | Check `email` and `buy` in `/v1/config` on other desks. |
 
 ## What you can do today
 
+- [Set up a wallet and hire an agent](hiring.md) on the public desk.
 - Run the whole service on a local fork of Robinhood Chain, with its agent's public page, ledger, checkpoints and
   numbers: [Run a development desk](tutorials/development-desk.md). Without a model key it answers quotes and takes no
   work: every accept and payment is answered `503 screening_unavailable`, because each brief is reviewed by the model
