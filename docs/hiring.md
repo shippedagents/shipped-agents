@@ -1,6 +1,6 @@
 # Before you hire
 
-Shipped Agents is in pre-release. The private desk is paused. Public hiring is closed. [Status](status.md) says what is live.
+Shipped Agents is in pre-release. Hiring is by invitation. [Request access](https://shippedagents.com/access). [Status](status.md) says what is live.
 
 A hire requires a wallet on Robinhood Chain that holds USDG, a way to sign (the web app, or the CLI or the library
 installed from a checkout) and a desk's address. Set up each one, and learn what each signature commits you to.
@@ -287,10 +287,10 @@ work: a brief the fixed rules refuse is still declined, every other accept and p
 
 ### Check a brief before you ask for a quote
 
-`POST /v1/briefs/check` runs the same review on what you have written so far, before any quote or signature: the fixed
-rules, then the model where the desk has a model key. Send the product and the brief, with a job's `title` (and its
-`amount` once you have set it) or a run's `docsUrl` (and its `ownPayees`, if you like), and `client` once you know the
-wallet that will sign:
+`POST /v1/briefs/check` checks a draft against the desk's fixed rules without a wallet. A full review also asks the
+model what it could deliver and requires a separate wallet signature. You can request a quote without signing for a
+draft review. Send the product and the brief, with a job's `title` (and its `amount` once you have set it) or a run's
+`docsUrl` (and its `ownPayees`, if you like), and `client` once you know the wallet that will sign.
 
 ```text
 POST /v1/briefs/check
@@ -308,30 +308,40 @@ advice: nothing is recorded against you, and the review when you sign is the one
 the terms as well, so it can still decline a brief the check took. Its decline reads exactly as the check's:
 `422 declined` with the reason and what to change.
 
-The web app, the CLI and the client library run this check before the wallet signs. On a decline they stop there and
-show the reason and what to change; the wallet signs nothing.
+The web app, the CLI and the client library run this check before the wallet signs the hire. On a decline they stop
+there and show the reason and what to change.
 
-On a desk in private beta only an invited wallet gets a full review (whether the desk takes the brief and what the
-agent would deliver), and only once it has signed for one in the past hour: the four lines "Shipped Agents", "Review
-briefs for one hour", "Desk <publicUrl>" and "At <unix seconds>" (personal_sign), sent with the check as X-Wallet,
-X-Wallet-At and X-Wallet-Signature. A contract wallet signs as it signs the desk's other requests. One signature serves
-every check for the hour, and it grants nothing else. Without it the fixed rules answer, with `unreviewed.code`
-`unsigned`. The web app offers the signature under the answer and asks for it only when you choose to; the library
-sends it with `checkBrief(draft, { sign: true })` and keeps it for about an hour; a hire from the CLI or the local MCP
-server, which sign with a local key, signs it without a prompt. A2A has no brief check: its quotes are screened when the client signs.
+For a full review, sign the following four lines with `personal_sign`, using the desk's `publicUrl` from `/v1/config`
+and the current Unix time in seconds.
 
-The fixed rules answer every check. The model reads a brief they pass while the asking address and the wallet the
-check names each have reviews left: a burst of 6, then one every five minutes, and 60 at once for the whole desk, then
-one a minute. These are counted apart from the reviews your signatures cause. The same draft checked again within ten
-minutes is answered from memory and costs no review. Past a limit, or when the model does not answer, the rules answer
-alone with `by: "rules"`, `complete: false` and `unreviewed` saying why and when to ask again:
+```text
+Shipped Agents
+Review briefs for one hour
+Desk <publicUrl>
+At <unix seconds>
+```
+
+Send the signing wallet address, timestamp and signature as `X-Wallet`, `X-Wallet-At` and `X-Wallet-Signature`.
+A contract wallet signs as it signs the desk's other requests. The signature covers brief checks for one hour and
+grants nothing else. The signer must match `client` if supplied. In private beta it must also be on the invite list.
+The web app asks for this signature only when you choose **Sign for a full review**. The library sends it with
+`checkBrief(draft, { sign: true })` and keeps it for about an hour. A hire from the CLI or local MCP server using a
+local key signs it without a prompt. A2A checks the quote when the client signs.
+
+The fixed rules answer every check. A full review counts against the network address and signing wallet, even when
+the check omits `client`. By default each gets a burst of 6, then one every five minutes. The desk allows 60 at once,
+then one a minute. These limits are separate from the limits at signing. The desk's model budget covers both.
+For ten minutes a signed check of the same draft can reuse the answer without spending a review. Guests see only the
+fixed rules, even for a draft already reviewed. When only the rules pass, the answer includes `by: "rules"`,
+`complete: false` and an `unreviewed` reason.
 
 | `unreviewed.code` | Why the model did not read the brief |
 | --- | --- |
 | `check_limit` | This address or this wallet asked for many reviews in a short time. |
 | `checks_busy` | The desk is reviewing many briefs for everyone right now. |
 | `not_invited` | The desk is in private beta, and the check names no wallet on its invite list. |
-| `unsigned` | The desk is in private beta, and the invited wallet has not signed for full reviews within the hour (see above). |
+| `unsigned` | The desk needs a valid signature for this wallet and desk within the hour. |
+| `screen_budget` | The desk's model budget cannot cover another review right now. |
 | `review_unavailable` | The model did not answer in time, or the desk could not check a contract wallet's signature just then. |
 | `review_unclear` | The model's answer could not be read twice in a row. |
 | `no_model` | The desk has no model key, so it takes no work. |

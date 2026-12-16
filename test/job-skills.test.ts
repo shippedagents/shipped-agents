@@ -89,7 +89,7 @@ test("a newer version listed after the quote leaves the quoted one in place, and
   await withdraw("reef-ledger");
   const refused = await d.post(`/v1/quotes/${kept.quoteId}/accept`, { signature: await d.sign(client, kept) });
   assert.equal(refused.status, 409);
-  assert.deepEqual(await body(refused), { error: "skill_changed", detail: "This quote names the catalog skill reef-ledger, which was withdrawn from the catalog. Nothing was recorded or charged. Ask for a new quote without it." });
+  assert.deepEqual(await body(refused), { error: "skill_changed", detail: "This quote names the catalog skill reef-ledger, which the desk no longer offers. Nothing was recorded or charged. Ask for a new quote without it." });
   assert.equal(d.store.tasks.forQuote(kept.quoteId), undefined, "nothing recorded");
 });
 

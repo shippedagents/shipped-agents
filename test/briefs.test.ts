@@ -7,7 +7,7 @@ import { USDG } from "../src/chain.ts";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import { verifyMessage, type Address, type Hex } from "viem";
 import { partyOf, verifier } from "../src/access.ts";
-import { mountBriefs, type PrivateBeta } from "../src/briefs.ts";
+import { mountBriefs, type BriefAccess } from "../src/briefs.ts";
 import { DEFAULT_LIMITS, type Limits } from "../src/config.ts";
 import { DeskError } from "../src/errors.ts";
 import { limiter } from "../src/limits.ts";
@@ -17,15 +17,15 @@ import { BRIEF_WINDOW, briefsMessage, hiresMessage, inviteMessage, readMessage, 
 
 const policy: Policy = { rules: [{ chainId: 4663, asset: USDG, symbol: "USDG", decimals: 6, perPayment: 5_000_000n, perJob: 20_000_000n, perDay: 50_000_000n }], blocked: [] };
 const BRIEF = "Compare the three cheapest x402 data sellers for token prices on Base and report their prices, uptime and response format, with links.";
-const WALLET = "0x00000000000000000000000000000000000000c1";
 const DESK = "https://desk.example";
 const NOW = 1_764_400_000;
 const INVITED = privateKeyToAccount(generatePrivateKey());
+const WALLET = INVITED.address.toLowerCase();
 
 const take = (over: Record<string, unknown> = {}) => ({ content: [{ type: "text", text: JSON.stringify({ decision: "take", category: "fits", reason: "The brief asks for a short comparison with sources, which a reviewer can check.", deliverable: "A table of three sellers with price, uptime and format, each with a link.", caps: "cover", ...over }) }], stop_reason: "end_turn" }) as unknown as BetaMessage;
 
 /** The route on its own, with the desk's error shape, a real limiter and a screen whose model is a stub. */
-function desk({ api = "model" as "model" | "keyless" | "scripted", limits = {} as Partial<Limits>, reply = (_brief: string): BetaMessage | Promise<BetaMessage> => take(), privateBeta = null as PrivateBeta | null } = {}) {
+function desk({ api = "model" as "model" | "keyless" | "scripted", limits = {} as Partial<Limits>, reply = (_brief: string): BetaMessage | Promise<BetaMessage> => take(), privateBeta = null as BriefAccess | null } = {}) {
   const db = new DatabaseSync(":memory:");
   let clock = 1_764_400_000;
   const reviewed: string[] = [];
@@ -40,9 +40,10 @@ function desk({ api = "model" as "model" | "keyless" | "scripted", limits = {} a
   const app = new Hono();
   app.onError((error, c) => (error instanceof DeskError ? c.json({ error: error.code, detail: error.message }, error.status as 400) : c.json({ error: "internal" }, 500)));
   const callerOf = (c: Context) => c.req.header("x-test-ip") ?? "203.0.113.7";
-  mountBriefs(app, { advise: screen.advise, limits: limiter(db, () => clock), buckets: { ...DEFAULT_LIMITS, ...limits }, callerOf, privateBeta, pricing: { prices: { jobMin: 1_000_000n, jobMax: 1_500_000_000n, run: 1_500_000_000n, seat: 3_000_000n }, workerBondBps: 1_000 } });
-  const check = async (body: unknown, ip = "203.0.113.7", headers: Record<string, string> = {}) => {
-    const res = await app.request("/v1/briefs/check", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": ip, ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
+  mountBriefs(app, { advise: screen.advise, limits: limiter(db, () => clock), buckets: { ...DEFAULT_LIMITS, ...limits }, callerOf, access: privateBeta ?? beta({ invited: null }), pricing: { prices: { jobMin: 1_000_000n, jobMax: 1_500_000_000n, run: 1_500_000_000n, seat: 3_000_000n }, workerBondBps: 1_000 } });
+  const check = async (body: unknown, ip = "203.0.113.7", headers?: Record<string, string>) => {
+    const auth = headers ?? (privateBeta ? {} : await proof(INVITED, briefsMessage(DESK, NOW)));
+    const res = await app.request("/v1/briefs/check", { method: "POST", headers: { "content-type": "application/json", "x-test-ip": ip, ...auth }, body: typeof body === "string" ? body : JSON.stringify(body) });
     return { status: res.status, body: (await res.json()) as Advice & { error?: string; detail?: string } };
   };
   return { check, reviewed, db, later: (seconds: number) => (clock += seconds) };
@@ -92,7 +93,7 @@ test("a brief the rules pass is reviewed once, and the answer says what the agen
   assert.match(d.reviewed[2]!, /^Product: commissioned run\nTitle: Commissioned run of docs\.example\.com\nThe client's product docs: https:\/\/docs\.example\.com\/start\n/);
 });
 
-const beta = (over: Partial<PrivateBeta> = {}): PrivateBeta => ({ invited: (wallet) => wallet === INVITED.address.toLowerCase(), requestAccessUrl: "https://shippedagents.com/access", desk: DESK, signedBy: (address, message, signature) => verifyMessage({ address, message, signature }), now: () => NOW, ...over });
+const beta = (over: Partial<BriefAccess> = {}): BriefAccess => ({ invited: (wallet) => wallet === INVITED.address.toLowerCase(), requestAccessUrl: "https://shippedagents.com/access", desk: DESK, signedBy: (address, message, signature) => verifyMessage({ address, message, signature }), now: () => NOW, ...over });
 const proof = async (account: PrivateKeyAccount, message: string, at = NOW) => ({ "x-wallet": account.address, "x-wallet-at": String(at), "x-wallet-signature": await account.signMessage({ message }) });
 
 test("while the desk is invite only, the model reads a brief only for an invited wallet that signed for it within the hour; anyone else gets the fixed rules and uses up nothing", async () => {
@@ -186,13 +187,58 @@ test("a brief signature is not a read proof: the task's report refuses it", asyn
   await assert.rejects(read(await proof(INVITED, briefsMessage(DESK, NOW))), (e: DeskError) => e.code === "bad_signature");
 });
 
-test("with invite only off, a check reads no X-Wallet headers: malformed ones change nothing", async () => {
-  const plain = desk();
-  const bare = await plain.check({ ...job(), client: WALLET });
-  const other = desk();
-  const odd = await other.check({ ...job(), client: WALLET }, "203.0.113.7", { "x-wallet": "nobody", "x-wallet-at": "soon", "x-wallet-signature": "0x12" });
-  assert.deepEqual([odd.status, odd.body], [bare.status, bare.body]);
-  assert.equal(odd.body.by, "model");
+test("on a public desk only a wallet's own valid proof can spend a review, with or without a named client", async () => {
+  const d = desk({ limits: { briefAll: { burst: 1, perMinute: 0.001 } } });
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  const signed = await proof(stranger, briefsMessage(DESK, NOW));
+  const named = job(BRIEF, { client: WALLET });
+  for (const [body, headers] of [
+    [job(), {}],
+    [named, {}],
+    [named, { "x-wallet": "nobody", "x-wallet-at": "soon", "x-wallet-signature": "0x12" }],
+    [named, signed],
+    [job(), await proof(stranger, briefsMessage("https://other.example", NOW))],
+    [job(), await proof(stranger, briefsMessage(DESK, NOW - BRIEF_WINDOW - 1), NOW - BRIEF_WINDOW - 1)],
+  ] as const) {
+    const { status, body: answer } = await d.check(body, undefined, headers);
+    assert.deepEqual([status, answer.by, answer.complete, answer.unreviewed?.code], [200, "rules", false, "unsigned"]);
+    assert.doesNotMatch(answer.unreviewed!.reason, /invited/);
+  }
+  assert.equal((await d.check(job("Summarize everything now, please."), undefined, {})).body.code, "too_short");
+  assert.equal(d.reviewed.length, 0);
+  assert.deepEqual(d.db.prepare("select key from rate_buckets").all(), []);
+  assert.equal((await d.check(job(), undefined, signed)).body.by, "model");
+  assert.equal((await d.check(job(BRIEF, { client: stranger.address }), undefined, signed)).body.by, "model");
+  assert.equal(d.reviewed.length, 1);
+});
+
+test("a draft review stays with the wallet that signed for it", async () => {
+  const d = desk();
+  const other = privateKeyToAccount(generatePrivateKey());
+  const signed = await proof(other, briefsMessage(DESK, NOW));
+  await d.check(job());
+  await d.check(job(), undefined, signed);
+  await d.check(job(BRIEF, { client: other.address }), undefined, signed);
+  assert.equal(d.reviewed.length, 2);
+  assert.ok(d.reviewed.every((prompt) => !prompt.toLowerCase().includes(other.address.toLowerCase())));
+});
+
+test("guests cannot join a running review or read its cached answer on either desk", async () => {
+  for (const privateBeta of [null, beta()]) {
+    const started = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<BetaMessage>();
+    const d = desk({ privateBeta, reply: () => { started.resolve(); return pending.promise; } });
+    const signed = d.check(job(), undefined, await proof(INVITED, briefsMessage(DESK, NOW)));
+    await started.promise;
+    const guest = d.check(job(), undefined, {});
+    await new Promise((resolve) => setImmediate(resolve));
+    pending.resolve(take());
+    assert.equal((await signed).body.by, "model");
+    for (const { body } of [await guest, await d.check(job(), undefined, {})]) {
+      assert.deepEqual([body.by, body.complete, body.deliverable, body.unreviewed?.code], ["rules", false, null, privateBeta ? "not_invited" : "unsigned"]);
+    }
+    assert.equal(d.reviewed.length, 1);
+  }
 });
 
 test("nothing is recorded against the client: no quote, no kept verdict, no call against the reviews signing allows", async () => {
@@ -201,7 +247,7 @@ test("nothing is recorded against the client: no quote, no kept verdict, no call
   const count = (table: string) => Number((d.db.prepare(`select count(*) as n from ${table}`).get() as { n: number }).n);
   assert.deepEqual([count("screen_verdicts"), count("screen_calls")], [0, 0]);
   const keys = (d.db.prepare("select key from rate_buckets order by key").all() as { key: string }[]).map((r) => r.key);
-  assert.deepEqual(keys, ["brief-all", "brief-client:0x00000000000000000000000000000000000000c1", "brief-ip:203.0.113.7"], "only the advice's own buckets move");
+  assert.deepEqual(keys, ["brief-all", `brief-client:${WALLET}`, "brief-ip:203.0.113.7"], "only the advice's own buckets move");
 });
 
 test("the model's decline names its category and what to change; a refusal has nothing to change", async () => {
@@ -250,7 +296,9 @@ test("model reviews are limited per address, per wallet and for the whole desk; 
   const wallet = await byWallet.check({ ...variant(2), client: WALLET }, "198.51.100.9");
   assert.equal(wallet.body.unreviewed?.code, "check_limit");
   assert.match(wallet.body.unreviewed!.reason, /^This wallet has asked for many reviews/);
-  assert.equal((await byWallet.check(variant(2), "198.51.100.9")).body.by, "model", "a draft that names no wallet counts only against its address");
+  assert.equal((await byWallet.check(variant(2), "198.51.100.9")).body.unreviewed?.code, "check_limit", "omitting client still charges the signed wallet");
+  const other = privateKeyToAccount(generatePrivateKey());
+  assert.equal((await byWallet.check(variant(2), "198.51.100.9", await proof(other, briefsMessage(DESK, NOW)))).body.by, "model", "another signing wallet has its own bucket");
 
   const all = desk({ limits: { briefAll: { burst: 1, perMinute: 1 } } });
   await all.check(variant(1));

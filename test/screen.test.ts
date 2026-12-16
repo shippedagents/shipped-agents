@@ -132,7 +132,7 @@ test("missing and invalid review usage retain the full reservation", async () =>
 test("a zero review budget leaves advice explicitly unreviewed without calling the model", async () => {
   const run = setup([], { modelCapNanos: 0 });
   assert.equal((await run.screen.screen(terms())).code, "screen_budget");
-  const advice = await run.screen.advise({ product: "job", title: "Comparison", brief: BRIEF, docsUrl: null, own: [] }, () => null);
+  const advice = await run.screen.advise({ product: "job", title: "Comparison", brief: BRIEF, docsUrl: null, own: [] }, { wallet: "client", admit: () => null });
   assert.equal(advice.complete, false);
   assert.equal(advice.unreviewed?.code, "screen_budget");
   assert.equal(run.requests.length, 0);

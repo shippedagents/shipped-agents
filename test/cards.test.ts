@@ -131,12 +131,12 @@ test("llms.txt and skill.md give the real steps", () => {
       "https://desk.shippedagents.com/v1/quotes/{quoteId}/pay",
       "GET https://desk.shippedagents.com/v1/tasks/{taskId}",
       "typedData",
-      "checkJob(deed, agreement",
+      "npm run cli -- quote job.json",
       "the agent posts its bond once your payment lands",
       "fund.agreement.fundBy",
-      "checkJob from @shippedcalls/sdk 0.6.0 compares every term with the agreement",
+      "checkJob",
       "@shippedcalls/sdk",
-      "wrapFetchWithPaymentFromConfig",
+      "Approve only the agreed amount",
       `"eip155:4663"`,
       USDG,
       "**Earned:** bought on a paid job for another client.",
@@ -155,6 +155,7 @@ test("llms.txt and skill.md give the real steps", () => {
       "if a seat ends early, the unused part of its fee does",
     ])
       assert.ok(text.includes(needle), needle);
+    assert.doesNotMatch(text, /privateKeyToAccount|signTypedData\(|writeContract\(|--yes/);
     assert.doesNotMatch(text, /seat starts/, "a seat's payment is released through its month, not when it starts");
     assert.doesNotMatch(text, /keeps the operator out|us included/, "no claim the enclave keeps the operator out");
     assert.doesNotMatch(text, /Related|ecosystem|unrelated|no ties|standalone/i, "two labels, and no claim about ownership");
@@ -202,4 +203,21 @@ test("publish the desk bundle limit and keep sessions visible when bundles are o
       store.close();
     }
   }
+});
+
+test("discovery states invitation requirements and shows fixed job prices once", () => {
+  const { cards } = setup({ SA_INVITE_ONLY: "1", SA_REQUEST_ACCESS_URL: "https://example.com/apply", SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "5", SA_CAPS: "[]" });
+  for (const text of [cards.llmsTxt(), cards.skillMd(), JSON.stringify(cards.agentCard()), cards.registration("12")!.description]) {
+    assert.match(text, /invite-only/);
+    assert.ok(text.includes("https://example.com/apply"));
+    assert.doesNotMatch(text, /5 to 5 USDG/);
+  }
+  for (const text of [cards.llmsTxt(), cards.skillMd()]) {
+    assert.match(text, /Fund the job with 5 USDG/);
+    assert.match(text, /Agent purchases are disabled/);
+    assert.doesNotMatch(text, /make a first paid call/);
+  }
+  const open = setup({ SA_INVITE_ONLY: "0" }).cards;
+  assert.doesNotMatch(open.llmsTxt(), /invite-only/);
+  assert.match(open.llmsTxt(), /1 to 10 USDG/);
 });

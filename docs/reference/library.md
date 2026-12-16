@@ -40,7 +40,7 @@ agent 26705: seat, idle, run by Shipped Agents, runtime dev
 
 A script elsewhere can import `src/client.ts` by its path; the library's own imports still resolve from the checkout,
 and your script's imports (such as `viem/accounts`) need those packages in your project. The default desk,
-`https://desk.shippedagents.com`, is [paused](../status.md). Pass `desk` to test hires locally.
+`https://desk.shippedagents.com`, requires an [invitation](../status.md). Pass `desk` to test hires locally.
 [Examples](examples.md) has complete programs for each integration.
 
 ## `createClient(options)`
@@ -161,7 +161,9 @@ next }`. It needs no wallet. `request` is the quote request:
 
 ### `checkBrief(draft, signal?)`
 
-Asks the desk about a brief before any quote with `POST /v1/briefs/check`, and needs no wallet. `draft` is the product,
+Asks the desk about a brief before any quote with `POST /v1/briefs/check`. The fixed rules need no wallet.
+Pass `{ sign: true, signal }` in place of the optional signal to sign for a full review. The client reuses this
+signature for about an hour. In private beta the wallet must also be invited. `draft` is the product,
 the brief and a job's `title` or a run's `docsUrl` (with its `ownPayees`, if you like), plus `client` when you know the
 wallet that will sign. It returns `{ decision, code, reason, change, deliverable, by, complete, unreviewed }`: accepted or
 declined, why, what to change, and what the agent would deliver. Nothing is recorded or charged, and the review when

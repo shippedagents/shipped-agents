@@ -1648,7 +1648,7 @@ export function createClient(options: ClientOptions = {}) {
   /**
    * The desk's advice on a brief before any quote: accepted or declined, with the reason, what to change and what the
    * agent would deliver. Nothing is recorded or charged; the review when the client signs is the one that binds. A desk
-   * in private beta reviews in full only for an invited wallet that signed `briefsMessage` within the hour, and answers
+   * reviews in full only for a wallet that signed `briefsMessage` within the hour and, in private beta, is invited. It answers
    * `unreviewed.code` `unsigned` until it has: with `sign`, the wallet then signs once, and this client sends that
    * signature with every check for the hour. Without `sign` it never asks the wallet.
    */

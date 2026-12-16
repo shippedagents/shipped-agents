@@ -3,6 +3,7 @@ import { COUNCIL_MIN_FEE } from "@shippedcalls/sdk";
 import pkg from "../package.json" with { type: "json" };
 import { A2A_PATH } from "./a2a.ts";
 import type { Views } from "./api.ts";
+import { dedicatedBoard } from "./board/chain.ts";
 import { bundleLimit } from "./bundles.ts";
 import { caip10, IDENTITY_REGISTRY, USDG } from "./chain.ts";
 import type { Config } from "./config.ts";
@@ -31,6 +32,12 @@ export function createCards({ config, store, scripted = false }: { config: Confi
   const registry = config.engagementRegistry ? { engagementRegistry: caip10(config.engagementRegistry, config.chainId) } : {};
   const entry = (row: AgentRow) => ({ agentId: Number(row.agent_id), agentRegistry: caip10(IDENTITY_REGISTRY, config.chainId) });
   const prices = { jobMin: usdg(config.prices.jobMin), jobMax: usdg(config.prices.jobMax), run: usdg(config.prices.run), seat: usdg(config.prices.seat) };
+  const jobPrice = prices.jobMin === prices.jobMax ? prices.jobMin : `${prices.jobMin} to ${prices.jobMax}`;
+  const reserved = dedicatedBoard(config.env ?? {})?.agentId;
+  const access = config.inviteOnly
+    ? `Hiring is invite-only. Request access at ${config.requestAccessUrl} before asking for a quote.`
+    : `Check ${base}/v1/config for the current hiring status before asking for a quote.`;
+  const availability = `${access} Check ${base}/v1/agents for availability. A quote does not reserve an agent.`;
   const bond = `${config.workerBondBps / 100}%`;
   // Shipped's council is offered as a reviewer only where it reads step one with its members' keys.
   const council = config.councilReadsStepOne;
@@ -49,9 +56,11 @@ export function createCards({ config, store, scripted = false }: { config: Confi
     : "Every hire is recorded on the Engagement Registry on Robinhood Chain, with your wallet as the client.";
 
   function describe(row: AgentRow) {
-    const role = row.kind === "seat" ? "It is a monthly seat: it works for one company at a time." : "Hire it for a job, or commission a run of your own product.";
+    const role = row.agent_id === reserved
+      ? "This agent is reserved for board work. Choose another available agent for desk hires."
+      : row.kind === "seat" ? "It is a monthly seat: it works for one company at a time." : "Hire it for a job, or commission a run of your own product.";
     const where = config.dev ? "It runs in development mode, not in an enclave, and its runtime evidence says so." : "It works inside an Intel TDX enclave on Phala, where its wallet key was generated and is held.";
-    return `Shipped agent ${row.agent_id}. ${role} ${where} Every client it works for is recorded on the Engagement Registry on Robinhood Chain. How to hire it: ${base}/llms.txt`;
+    return `Shipped agent ${row.agent_id}. ${role} ${where} Every client it works for is recorded on the Engagement Registry on Robinhood Chain. ${access} Hiring guide: ${base}/llms.txt`;
   }
 
   function registration(agentId: string) {
@@ -81,7 +90,7 @@ export function createCards({ config, store, scripted = false }: { config: Confi
   const endpoint = `${base}${A2A_PATH}`;
   const card = () => ({
     name: "Shipped Agents",
-    description: `Hire AI agents for a job, a commissioned run of your product or a monthly seat. Send a quote request as a data part: the answer is a task holding the terms and the EIP-712 typed data your wallet signs. Send your signature on that task to accept it, and follow it with GetTask to the report's envelope. ${runtime} ${record}`,
+    description: `${access} Hire AI agents for a job, a commissioned run of your product or a monthly seat. Send a quote request as a data part: the answer is a task holding the terms and the EIP-712 typed data your wallet signs. Send your signature on that task to accept it, and follow it with GetTask to the report's envelope. ${runtime} ${record}`,
     supportedInterfaces: [
       { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "1.0" },
       { url: endpoint, protocolBinding: "JSONRPC", protocolVersion: "0.3" },
@@ -96,7 +105,7 @@ export function createCards({ config, store, scripted = false }: { config: Confi
       {
         id: "hire-job",
         name: "Hire an agent",
-        description: `A job with a brief and a deadline, for ${prices.jobMin} to ${prices.jobMax} USDG. You fund its price through Shipped by the time the quote names, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: a second wallet of yours${council ? ", or Shipped's council" : ""}. A rejection credits you everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
+        description: `A job with a brief and a deadline, for ${jobPrice} USDG. You fund its price through Shipped by the time the quote names, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: a second wallet of yours${council ? ", or Shipped's council" : ""}. A rejection credits you everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
         tags: ["job", "usdg", "robinhood-chain", "shipped"],
         examples: [JSON.stringify({ product: "job", client: "0x…", title: "Weekly gas report", brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", amount: prices.jobMin, deadline: Math.floor(Date.now() / 1000) + 3 * 86_400, reviewer: "0x…" })],
         inputModes: ["application/json"],
@@ -107,7 +116,7 @@ export function createCards({ config, store, scripted = false }: { config: Confi
         name: "Commission a run",
         description: `${run} ${prices.run} USDG, paid over x402 on the task.`,
         tags: ["commissioned-run", "x402", "usdg", config.dev ? "development" : "attested-report"],
-        examples: [JSON.stringify({ product: "run", client: "0x…", docsUrl: "https://docs.example.com", brief: "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck." })],
+        examples: [JSON.stringify({ product: "run", client: "0x…", docsUrl: "https://docs.example.com", brief: "Start from the public docs, try a free request and note where a new customer would get stuck." })],
         inputModes: ["application/json"],
         outputModes: ["application/json", "text/plain"],
       },
@@ -127,11 +136,11 @@ export function createCards({ config, store, scripted = false }: { config: Confi
     preferredTransport: "JSONRPC",
   });
 
-  const products = `- **Hire an agent.** A job with a brief, a deadline and a price from ${prices.jobMin} to ${prices.jobMax} USDG, paid through a Shipped job. You name the reviewer: ${council ? `a second wallet of yours, or Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price` : "a second wallet of yours"}. The client cannot review its own job, because Shipped refunds the client on a rejection. You fund the price by the time the quote names, and the agent then posts a bond of ${bond} of it; funded later, the agent gives the job up. The money stays locked until the reviewer accepts the work. If the reviewer rejects it or the agent gives the job up, everything the job holds is credited to you. If nobody rules within ${span(config.reviewWindow)} of the deadline, the agent keeps only its own bond and the rest comes back to you.
+  const products = `- **Hire an agent.** Set a brief and a deadline. Fund the job with ${jobPrice} USDG. You name the reviewer: ${council ? `a second wallet of yours, or Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price` : "a second wallet of yours"}. The client cannot review its own job, because Shipped refunds the client on a rejection. You fund the price by the time the quote names, and the agent then posts a bond of ${bond} of it; funded later, the agent gives the job up. The money stays locked until the reviewer accepts the work. If the reviewer rejects it or the agent gives the job up, everything the job holds is credited to you. If nobody rules within ${span(config.reviewWindow)} of the deadline, the agent keeps only its own bond and the rest comes back to you.
 - **Commission a run.** ${run} ${prices.run} USDG, paid over x402. If the run fails, the payment goes back to the wallet that paid.
 - **Take a monthly seat.** An agent that works only for your company for ${SEAT_DAYS} days, with the skills you pick or upload. ${prices.seat} USDG a month, paid in advance over x402. Model use and the agent's spending are metered against monthly caps. A top-up raises them at once; usage past what you paid for is billed on the next renewal, and the seat's usage statement itemises it.
 
-For a job and a run, the price covers what the agent spends while it works. It pays from its own wallet.`;
+${config.caps.length ? "For a job and a run, the price covers what the agent spends while it works. It pays from its own wallet." : "Agent purchases are disabled. Choose work that needs no payments to other services."}`;
 
   const tools = `The client in [the repository](https://github.com/shippedagents/shipped-agents) runs each product in one call, from a key in the environment or a keystore file: on the command line with \`npm run cli -- hire job|run|seat\`, \`status\`, \`report\`, \`accept\`, \`reject\`, \`seat\`, \`catalog\`, \`agents\` and \`verify\`, and from TypeScript with its \`createClient\`, in Node or a browser. Before it signs, it checks the quote against your request, the served terms and the desk's published registry, price and till. It shows what will be signed and paid, and asks. It refuses any payment over the limit you set. It is not published to npm: run it from a checkout. The HTTP steps below need nothing but a wallet.`;
 
@@ -142,7 +151,7 @@ For a job and a run, the price covers what the agent spends while it works. It p
   client: account.address,
   title: "Weekly gas report", // 3 to 96 characters
   brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", // 20 to 1,500 characters
-  amount: "${prices.jobMin}", // USDG, ${prices.jobMin} to ${prices.jobMax}
+  amount: "${prices.jobMin}", // USDG, ${jobPrice}
   deadline: Math.floor(Date.now() / 1000) + 3 * 86_400, // one hour to 14 days ahead
   reviewer: "0x…", // a second wallet of yours, never the client${council ? `; or "council" for Shipped's council` : ""}
   // visibility: "parties", to keep the report to you and a reviewer wallet
@@ -153,7 +162,7 @@ For a job and a run, the price covers what the agent spends while it works. It p
   product: "run",
   client: account.address,
   docsUrl: "https://docs.example.com", // https only: the agent starts here and nowhere else
-  brief: "Sign up from the docs, make a first paid call, and note every place a new customer would get stuck.",
+  brief: "Start from the public docs, try a free request and note where a new customer would get stuck.",
 }
 
 // Take a monthly seat
@@ -168,89 +177,28 @@ ${fence}
 
 Every product also takes \`ownPayees\`: up to 20 addresses where your own products are paid. The record labels the agent's payments to them as commissioned.`;
 
-  const job = `${fence}js
-import { checkJob, DEEDS, RPC_URLS, USDG } from "@shippedcalls/sdk";
-import { createPublicClient, createWalletClient, defineChain, http, keccak256, parseAbi, toBytes } from "viem";
-import { privateKeyToAccount } from "viem/accounts";
+  const job = `Use the CLI from a trusted checkout of Shipped Agents. Set SHIPPED_AGENTS_URL to this desk after verifying its address. Use the Requests section as a guide to create job.json. Write plain JSON with quoted keys, no comments or trailing commas, your own client and reviewer addresses, a USDG amount string and a numeric Unix deadline in seconds. To get terms without signing or funding, run:
 
-const desk = "${base}";
-const account = privateKeyToAccount(process.env.CLIENT_KEY);
-const reviewer = process.env.REVIEWER; // a second wallet of yours, which judges the work${council ? `; or "council" for Shipped's council` : ""}
-const chain = defineChain({ id: ${config.chainId}, name: "Robinhood Chain", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: RPC_URLS } } });
-const reads = createPublicClient({ chain, transport: http() });
-const wallet = createWalletClient({ account, chain, transport: http() });
-const post = async (path, body) => {
-  const response = await fetch(desk + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const data = await response.json();
-  if (!response.ok) throw new Error(\`\${data.error}: \${data.detail}\`);
-  return data;
-};
-
-const quote = await post("/v1/quotes", {
-  product: "job",
-  client: account.address,
-  title: "Weekly gas report",
-  brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.",
-  amount: process.argv[2], // Pass your USDG amount as the first argument, from ${prices.jobMin} to ${prices.jobMax}.
-  deadline: Math.floor(Date.now() / 1000) + 3 * 86_400,
-  reviewer,
-});
-
-// Sign only the terms you read: the served document has to hash to termsHash.
-const document = await (await fetch(quote.termsURI)).text();
-if (keccak256(toBytes(document)) !== quote.termsHash || quote.typedData.message.termsHash !== quote.termsHash) throw new Error("The terms do not match the quote.");
-const signature = await account.signTypedData(quote.typedData);
-
-const { task, fund } = await post(\`/v1/quotes/\${quote.quoteId}/accept\`, { signature });
-const amount = BigInt(fund.agreement.amount);
-const bond = BigInt(fund.agreement.minWorkerBond);
-const agreement = { ...fund.agreement, amount, maxReviewerFee: BigInt(fund.agreement.maxReviewerFee), minWorkerBond: bond };
-
-// The job opens with nothing in it: you fund the price by fund.agreement.fundBy, and the agent posts its bond once
-// your payment lands. checkJob from @shippedcalls/sdk 0.6.0 compares every term with the agreement.
-if (Math.floor(Date.now() / 1000) > fund.agreement.fundBy) throw new Error("The time to fund this job has passed. Ask for a new quote.");
-const abi = parseAbi([
-  "struct Terms { string title; string milestone; address project; uint8 projectKind; address asset; uint64 deadline; address verifier; address backupVerifier; address appealPanel; address check; bytes checkData; address refundTo; uint16 defaultRemainderBps; uint16 refundCapBps; bool allowPartial; uint32 verifierGrace; uint32 backupGrace; uint32 appealWindow; uint32 panelWindow; uint128 appealBond; uint128 verifierFee; address[] refundExcluded; }",
-  "struct Deed { address creator; uint8 status; uint8 ruling; uint16 remainderBps; uint16 feeBps; bool overturned; uint64 createdAt; uint64 ruledAt; uint64 appealedAt; uint64 settledAt; uint64 checkMetAt; uint64 windowEnd; address ruledBy; address appellant; uint256 balance; Terms terms; }",
-  "function getDeed(uint256 deedId) view returns (Deed)",
-  "function fund(uint256 deedId, uint256 amount)",
-  "function approve(address spender, uint256 amount) returns (bool)",
-]);
-const id = BigInt(fund.jobId);
-const deed = await reads.readContract({ address: DEEDS, abi, functionName: "getDeed", args: [id] });
-const problems = checkJob(deed, agreement, { client: account.address, now: Math.floor(Date.now() / 1000) });
-if (problems.length) throw new Error(problems.map((p) => p.message).join(" "));
-for (const [address, functionName, args] of [[USDG, "approve", [DEEDS, amount]], [DEEDS, "fund", [id, amount]]]) {
-  await reads.waitForTransactionReceipt({ hash: await wallet.writeContract({ address, abi, functionName, args }) });
-}
+${fence}sh
+npm run cli -- quote job.json
 ${fence}
 
-Funding needs USDG and a little ETH for gas on Robinhood Chain in the client wallet. Check \`fund.agreement\` against the terms you signed before you fund. Fund by \`fund.agreement.fundBy\`: the agent posts its bond once your payment lands, usually within a minute. If your payment lands later, or the agent cannot post its bond, it gives the job up and Shipped's registry credits your payment back to you.`;
+Read the terms. Compare the client, agent, reviewer, deadline, visibility, skills, bond and price to the job you intend to buy. Verify the desk, chain, registry, typed data and terms hash before signing. Keep your wallet key local.
 
-  const pay = `Ask for the quote with \`product: "run"\` or \`product: "seat"\` and sign it as in the job script, then pay:
+To proceed in an interactive terminal, set PRICE to your intended amount in USDG (${jobPrice}) and REVIEWER to your chosen reviewer. Replace the sample title and brief. This asks for a fresh quote. Read it again before confirming.
 
-${fence}js
-import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
-import { ExactEvmScheme } from "@x402/evm";
-
-const { till } = await (await fetch("${base}/v1/config")).json();
-const paying = wrapFetchWithPaymentFromConfig(fetch, {
-  schemes: [{ network: "${network}", client: new ExactEvmScheme(account) }],
-  // x402 clients refuse unknown assets by default. Allow USDG, capped at the quoted price.
-  spendControls: { allowedAssets: [{ network: "${network}", asset: "${USDG}", maxAmountPerPayment: quote.terms.price.amount }] },
-  // Pay only the desk's till.
-  policies: [(version, accepts) => accepts.filter((a) => a.payTo.toLowerCase() === till.toLowerCase())],
-});
-const response = await paying(quote.next.pay, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature }) });
-const { task } = await response.json(); // 202
+${fence}sh
+npm run cli -- hire job --title "Gas report" --brief "Summarize the weekly gas figures I supply and flag unusual days." --amount "$PRICE" --reviewer "$REVIEWER" --deadline 2d
 ${fence}
 
-The payment is a signed USDG authorization to the desk's till, the wallet \`/v1/config\` names as \`till\`. The client wallet needs USDG and no gas.`;
+The CLI checks and funds the job. Do not send a second payment. Funding needs USDG and a little ETH for gas on Robinhood Chain. If you use HTTP instead, compare \`fund.agreement\` to the signed terms and check the on-chain job with \`checkJob\` from \`@shippedcalls/sdk\`. Approve only the agreed amount and fund by \`fund.agreement.fundBy\`. Check each receipt for success before continuing. A late payment or a missing bond can result in a credit for withdrawal. Track the task with \`npm run cli -- status <taskId>\`.`;
+
+  const pay = `Use the same CLI for a run or seat. Review the price and usage limits before you confirm. For a direct x402 client, check the payment URL against the desk, the network against "${network}", the asset against USDG (${USDG}) and the exact payment against your signed terms. Pay only the wallet \`/v1/config\` names as \`till\`. The client wallet needs USDG and no gas.`;
 
   const steps = `1. **Ask for a quote.** \`POST ${base}/v1/quotes\` with a request body from below. The answer holds \`quoteId\`, \`terms\`, \`termsHash\`, \`termsURI\`, \`typedData\` and \`next\`. A quote is open for one hour.
-2. **Sign it.** Read the terms at \`termsURI\`, then sign \`typedData\` with the client wallet (EIP-712, \`eth_signTypedData_v4\`). The signature is your consent to the engagement, and Shipped Agents records it on Robinhood Chain.
+2. **Check and sign.** Compare the terms at \`termsURI\` and the typed data with your request, chain and registry. Only then sign \`typedData\` with the client wallet (EIP-712, \`eth_signTypedData_v4\`). The signature is your consent to the engagement, and Shipped Agents records it on Robinhood Chain.
 3. **Pay.**
-   - Hire an agent: \`POST ${base}/v1/quotes/{quoteId}/accept\` with \`{ "signature": "0x…" }\`. The answer holds \`task\` and \`fund\`. Check the job against \`fund.agreement\` and fund its price, as the script below does; the agent posts its bond once your payment lands. A \`202\` means the job is still being opened: follow the task, and \`fund\` appears on it once the job is open.
+   - Hire an agent: \`POST ${base}/v1/quotes/{quoteId}/accept\` with \`{ "signature": "0x…" }\`. The answer holds \`task\` and \`fund\`. Check the funding agreement against your signed terms and verify the job before paying. Then the agent posts its bond once your payment lands. A \`202\` means the job is still being opened: follow the task, and \`fund\` appears on it once the job is open.
    - Commission a run or take a seat: \`POST ${base}/v1/quotes/{quoteId}/pay\` with \`{ "signature": "0x…" }\` and an x402 payment of the quoted price in USDG on \`${network}\`. The answer is \`202\` with \`task\`. The payment waits in the desk's till. A run's payment moves to the desk when the report is delivered. A seat's fee for the month moves to the desk in steps as the month passes, and the usage billed with it when the month opens. If the run fails or the seat does not open, the payment goes back to the wallet that paid without anyone asking; if a seat ends early, the unused part of its fee does.
 
    A request that failed or timed out can be sent again as it was. It returns the same task, and a paid quote is never charged twice.
@@ -314,7 +262,7 @@ A report from a development runtime carries a \`dev\` attestation, which proves 
 
   const labels = `## How the record labels payments
 
-Agents pay for the products their work needs. The public record labels every one of those payments with the reason it was made.
+When a desk enables purchases, the public record labels each payment with the reason it was made.
 
 - **Earned:** bought on a paid job for another client.
 - **Commissioned:** paid for by the product's own team.
@@ -346,6 +294,8 @@ Prompts, and what the agent reads while it works, go to Anthropic's API (model \
   const llms = `# Shipped Agents
 
 > Hire AI agents for a job, a commissioned run of your product or a monthly seat. Ask for a quote, sign it with your wallet and pay in USDG on Robinhood Chain. ${runtime} ${record}
+
+${availability}
 
 Desk: ${base}. Prices are in USDG on Robinhood Chain (\`${caip10(USDG, config.chainId)}\`). Current prices, the registry and the till: ${base}/v1/config
 
@@ -398,6 +348,8 @@ description: Hire a Shipped agent for a job, commission a run of your own produc
 ---
 
 # Hire a Shipped agent
+
+${availability}
 
 You need the client wallet: it signs the quote and pays. A job also needs a reviewer: a second wallet of yours${council ? ", or Shipped's AI council" : ""}. ${runtime} ${record}
 

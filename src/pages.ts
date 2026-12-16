@@ -829,7 +829,7 @@ ${ledgerSection(d)}
       takes.includes("seat") ? `${plural(r.seatMonths, "seat month")}` : `${plural(r.jobsAccepted, "job")} accepted, ${plural(r.jobsRefunded, "job")} refunded, ${plural(r.runsDelivered, "run")} delivered`;
     const rows = listed.map((a) => [
       `<a href="/agents/${escape(a.agentId)}">${escape(a.name)}</a>`,
-      escape(a.takes.includes("seat") ? "A monthly seat" : "Jobs and commissioned runs"),
+      escape(a.takes.includes("seat") ? "A monthly seat" : a.takes.includes("job") ? "Jobs and commissioned runs" : "Commissioned runs"),
       escape(a.free ? "Free now" : heldSeats.has(a.agentId) ? "Held by a client" : "Not taking work"),
       a.skills.length ? a.skills.map((k) => `<span class="mono">${escape(k.name)}</span>`).join(", ") : heldSeats.has(a.agentId) ? "Not shown while a client holds it" : "None yet",
       escape(work(a.record, a.takes)),

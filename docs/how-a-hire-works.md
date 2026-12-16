@@ -1,6 +1,6 @@
 # How a hire works
 
-Shipped Agents is in pre-release. The private desk is paused. Public hiring is closed. [Status](status.md) says what is live.
+Shipped Agents is in pre-release. Hiring is by invitation. [Request access](https://shippedagents.com/access). [Status](status.md) says what is live.
 
 You describe the work, the desk answers with an agent and terms for it, and you check every term before your wallet
 signs.

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, type Address, type Hash, type Hex, type PublicClient } from "viem";
+import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { CallsError, canonical, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
 import { gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
@@ -18,14 +18,15 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
-import { buildQuote, COUNCIL_UNAVAILABLE, messageFromJson, messageToJson, onChainJob, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, termsOf as termsOfRow, type CatalogPin, type Quote, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, COUNCIL_UNAVAILABLE, jobBond, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
 import { bundlePartId, exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
 import { bundleLimit, bundleRequest, bundleSeat, openBundles } from "./bundles.ts";
-import { LAPSE_RULE, LIVE, outcomeOf, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
+import { LAPSE_RULE, LIVE, outcomeOf, type AgentRow, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { hasDelivery } from "./runs.ts";
+import { PUBLIC_TITLES } from "./terms-shape.ts";
 import { sent, workerSettings } from "./worker.ts";
 import { shellSettings } from "./workroom/launcher.ts";
 import type { SeatUsage } from "./usage.ts";
@@ -123,7 +124,7 @@ export interface DeskDeps {
 
 export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {} }: DeskDeps) {
   const reads = chains.reads as PublicClient;
-  const termsURI = (quote: QuoteRow) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
+  const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
   const termsOf = (task: TaskRow) => termsOfRow(store.quotes.get(baseOf(task).quote_id)!);
   const busy = new Set<string>();
@@ -224,12 +225,24 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * Jobs and runs go to the pool agent. A seat goes to the idle seat agent with the fewest open quotes on it. A client
    * that chose an agent gets that one if it is free for the product, and is told which are otherwise.
    */
-  function agentFor(request: { product: "job" | "run" | "seat"; client: Address; agentId?: string; agent?: string }): Agent {
+  function agentFor(request: QuoteRequest): Agent {
+    const price = request.product === "job" ? priceOf(request, config) : null;
+    const blocked: (number | null)[] = [];
+    const available = (row: AgentRow) => {
+      if (!freeFor(row, request.product, pool.ready)) return false;
+      if (price === null) return true;
+      const retryAt = jobBlocked(row, price);
+      if (retryAt === undefined) return true;
+      blocked.push(retryAt);
+      return false;
+    };
     if (request.agent !== undefined) {
       if (request.product === "seat" && request.agentId) throw new DeskError(400, "bad_request", "A renewal keeps its seat's agent. Leave agent out.");
       const chosen = pool.get(request.agent);
-      if (chosen && freeFor(chosen.row, request.product, pool.ready)) return chosen;
-      const free = store.agents.list().filter((row) => freeFor(row, request.product, pool.ready)).map((row) => row.agent_id);
+      if (chosen && available(chosen.row)) return chosen;
+      const refusal = blocked[0];
+      const free = store.agents.list().filter((row) => row.agent_id !== request.agent && available(row)).map((row) => row.agent_id);
+      if (refusal !== undefined && !free.length) refuseJob([refusal]);
       const which = free.length ? ` Free for a ${request.product} now: ${free.join(", ")}.` : ` No agent is free for a ${request.product} now. Ask again in a few minutes.`;
       throw new DeskError(409, "agent_unavailable", `${chosen ? `Agent ${request.agent} is not free for a ${request.product} now.` : `This desk has no agent ${request.agent}.`}${which} Nothing was signed.`, free.length ? null : 300);
     }
@@ -246,7 +259,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (!agent) throw new DeskError(503, "no_agent", "No seat is free right now. Ask again in a few minutes.", 300);
       return agent;
     }
-    const agent = pool.pick("pool");
+    const row = price !== null && store.agents.list().find(available);
+    if (!row && blocked.length) refuseJob(blocked);
+    const agent = price === null ? pool.pick("pool") : row && pool.get(row.agent_id);
     if (!agent) throw new DeskError(503, "no_agent", "No agent is free for this right now. Ask again in a few minutes.", 300);
     return agent;
   }
@@ -282,11 +297,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       }
       for (const l of found) pins.push({ id: l.id, version: l.version, skillVersion: l.skill.version, hash: l.skill.hash });
     }
-    const agent = agentFor(request);
-    const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
-    const own = seat ? seatFigure(agent.row.agent_id) : null;
-    const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
     try {
+      const agent = agentFor(request);
+      const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
+      const own = seat ? seatFigure(agent.row.agent_id) : null;
+      const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, ...(own ? { figure: own } : {}) });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
@@ -351,7 +366,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const at = catalog?.skillAt(pin.id, pin.version);
       if (at && at.hash.toLowerCase() === pin.hash.toLowerCase()) continue;
       const now = catalog?.resolve([pin.id]).found[0];
-      if (!now) throw new DeskError(409, "skill_changed", `This quote names the catalog skill ${pin.id}, which was withdrawn from the catalog. Nothing was recorded or charged. Ask for a new quote without it.`);
+      if (!now) throw new DeskError(409, "skill_changed", `This quote names the catalog skill ${pin.id}, which the desk no longer offers. Nothing was recorded or charged. Ask for a new quote without it.`);
       throw new DeskError(409, "skill_changed", `This quote names the catalog skill ${pin.id} at version ${pin.version}, which is no longer offered. Version ${now.version} is listed now. Nothing was recorded or charged. Read version ${now.version} in the catalog, then ask for a new quote.`);
     }
   }
@@ -363,37 +378,62 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** What the agent holds to take jobs with: ETH for gas at what gas costs now, and USDG for the bonds. */
-  async function balances(agent: Agent, bond: bigint) {
+  async function balances(address: Address, bond: bigint, rate = gasFee(reads)) {
     const [gas, held, fee] = await Promise.all([
-      reads.getBalance({ address: agent.account.address }),
-      bond > 0n ? reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] }) : Promise.resolve(0n),
-      gasFee(reads),
+      reads.getBalance({ address }),
+      bond > 0n ? reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] }) : Promise.resolve(0n),
+      rate,
     ]);
     return { gas, held, fee };
+  }
+
+  type Funds = Awaited<ReturnType<typeof balances>>;
+  let jobFunds: { at: number; wallets: Map<Address, Funds> } | null = null;
+
+  // One background pass for the whole desk. Neither a roster read nor a quote triggers RPC traffic.
+  async function refreshJobFunds() {
+    const next = { at: now(), wallets: new Map<Address, Funds>() };
+    const poolRows = store.agents.list().filter((row) => freeFor(row, "job", pool.ready));
+    if (!poolRows.length) {
+      jobFunds = next;
+      return;
+    }
+    const rate = gasFee(reads);
+    const maximum = jobBond(config.prices.jobMax, config);
+    const results = await Promise.allSettled(poolRows.map(async (row) => {
+      const address = getAddress(row.wallet);
+      next.wallets.set(address, await balances(address, maximum, rate));
+    }));
+    jobFunds = next;
+    const failed = results.find((result) => result.status === "rejected");
+    if (failed) throw failed.reason;
   }
 
   /**
    * Why the agent cannot take on these jobs from what it holds, or null when it can: the gas each can still take of it
    * (`jobGas`), and their bonds.
    */
-  function short(agent: Agent, { gas, held, fee }: { gas: bigint; held: bigint; fee: bigint }, jobs: { bond: bigint; gas: bigint }[]): string | null {
+  function short(agentId: string, { gas, held, fee }: Funds, jobs: { bond: bigint; gas: bigint }[]): string | null {
     const units = jobs.reduce((sum, j) => sum + j.gas, 0n);
     const total = jobs.reduce((sum, j) => sum + j.bond, 0n);
-    if (gas < units * fee) return `agent ${agent.id} holds ${gas} wei of ETH for the ${units * fee} its jobs can take in gas`;
-    if (held < total) return `agent ${agent.id} holds ${usdg(held)} for ${usdg(total)} in bonds`;
+    if (gas < units * fee) return `agent ${agentId} holds ${gas} wei of ETH for the ${units * fee} its jobs can take in gas`;
+    if (held < total) return `agent ${agentId} holds ${usdg(held)} for ${usdg(total)} in bonds`;
     return null;
   }
 
-  /**
-   * The gas a job can still take of its agent: opening it, for what the registry will hold of its title and brief, unless
-   * it is open, then the bond, the evidence and a concession. Before the engagement is recorded its number is not
-   * known, so the longest one stands in for it.
-   */
-  function jobGas(terms: Terms, quote: QuoteRow, engagementId: string | null, open: boolean) {
-    if (open) return JOB_GAS;
-    const job = onChainJob(terms, engagementId ?? "9".repeat(20), termsURI(quote));
-    const milestone = jobMilestone(job.brief, BigInt(terms.price.amount), BigInt(terms.review!.workerBond));
+  // Every new quote has v2 terms. Its public title and the lengths of its hash and longest engagement id
+  // are known before choosing an agent. Signed jobs still use the actual terms, including older formats.
+  const longestId = "9".repeat(20);
+  const quotedJob = onChainJob({ format: TERMS_V2, title: PUBLIC_TITLES.job }, longestId, termsURI({ terms_hash: zeroHash }));
+  function jobGas(price: bigint, bond: bigint, job = quotedJob) {
+    const milestone = jobMilestone(job.brief, price, bond);
     return JOB_GAS + openGas(Buffer.byteLength(job.title) + Buffer.byteLength(milestone));
+  }
+
+  function owed(agentId: string) {
+    return store.tasks.forAgent(agentId)
+      .filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t))
+      .map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
   }
 
   /**
@@ -430,7 +470,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** The bond a job's agent posts, as its ledger authorizes it. */
-  const bondAuth = (agent: Agent, taskId: string, client: string, bond: bigint) => ({ kind: "bond" as const, agentId: agent.row.agent_id, scope: `task:${taskId}`, client: getAddress(client), mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS });
+  const bondAuth = (agentId: string, bond: bigint, task?: Pick<TaskRow, "id" | "client">) => ({ kind: "bond" as const, agentId, scope: task ? `task:${task.id}` : "quote", client: task ? getAddress(task.client) : null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS });
 
   /** Whether the agent's bond is in the task's job, as its ledger records it. */
   const bonded = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "settled");
@@ -444,6 +484,37 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       .forAgent(agentId)
       .filter((t) => t.product === "job" && (t.state === "opening" || t.state === "awaiting_funds") && t.job_ended_at === null && !books(t.agent_id).payments((e) => e.scope === `task:${t.id}` && e.kind === "bond").some((e) => e.status !== "failed"))
       .reduce((sum, t) => sum + BigInt(termsOf(t).review?.workerBond ?? 0), 0n);
+
+  /** Undefined when available, null for a full book with no known release time, otherwise the next check. */
+  function jobBlocked(row: AgentRow, price: bigint): number | null | undefined {
+    const bond = jobBond(price, config);
+    const address = getAddress(row.wallet);
+    if (bond > 0n) {
+      try {
+        books(row.agent_id).previewBond(policy, address, bondAuth(row.agent_id, bond), promised(row.agent_id));
+      } catch (error) {
+        if (error instanceof PolicyError) return error.at;
+        throw error;
+      }
+    }
+    // A standalone dev desk can run without the server loops. A live desk waits for a successful pass.
+    if (!jobFunds && config.dev) return undefined;
+    const available = jobFunds?.wallets.get(address);
+    if (!jobFunds || !available || now() - jobFunds.at >= 45) return now() + 15;
+    if (short(row.agent_id, available, [{ bond, gas: jobGas(price, bond) }, ...owed(row.agent_id)])) return now() + 15;
+    return undefined;
+  }
+
+  function refuseJob(blocked: (number | null)[]): never {
+    const at = Math.min(...blocked.filter((time) => time !== null));
+    const retry = Number.isFinite(at) ? Math.max(1, at - now()) : null;
+    const when = retry ? ` Ask again after ${new Date(at * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}.` : " Ask for a new quote later.";
+    throw new DeskError(503, "agent_unavailable", `No available agent can cover this job's bond and gas right now. Nothing was signed.${when}`, retry);
+  }
+
+  function agentReady(row: AgentRow, product?: QuoteRequest["product"]) {
+    return pool.ready(row) && (product !== "job" || jobBlocked(row, config.prices.jobMin) === undefined);
+  }
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
   const fundedWaiting = (agentId: string) => store.tasks.forAgent(agentId).some((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
@@ -459,7 +530,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const terms = termsOfRow(row);
     await screened(terms);
     const bond = BigInt(terms.review!.workerBond);
-    const [held, wallet] = await Promise.all([balances(agent, bond), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
+    const [held, wallet] = await Promise.all([balances(agent.account.address, bond), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
     const id = randomUUID();
     const won = store.tx(() => {
       if (!store.quotes.accept(quoteId)) return false;
@@ -470,7 +541,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       // bonds frees up with time; a bond over the largest one the desk quotes now does not.
       if (bond > 0n) {
         try {
-          books(agent.id).previewBond(policy, agent.account.address, bondAuth(agent, id, row.client, bond), promised(row.agent_id));
+          books(agent.id).previewBond(policy, agent.account.address, bondAuth(row.agent_id, bond, { id, client: row.client }), promised(row.agent_id));
         } catch (error) {
           if (error instanceof PolicyError && error.code === "over_bond_day_cap") {
             log.warn("desk: the agent's bonds for the day are taken", { agent: agent.row.agent_id, error });
@@ -494,9 +565,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       // This job and the agent's funded jobs still waiting for their bond each need the bond and its gas, so accepts at
       // the same moment do not count the same money twice. A job accepted and not funded reserves nothing: the worker
       // posts a bond only when the agent can, and gives up unbonded a funded job it cannot start.
-      const waiting = store.tasks.forAgent(row.agent_id).filter((t) => t.product === "job" && t.state === "awaiting_funds" && t.funded_at !== null && t.job_ended_at === null && !bonded(t));
-      const owed = waiting.map((t) => ({ bond: BigInt(termsOf(t).review!.workerBond), gas: JOB_GAS }));
-      const why = short(agent, held, [{ bond, gas: jobGas(terms, row, null, false) }, ...owed]);
+      const gas = jobGas(BigInt(terms.price.amount), bond, onChainJob(terms, longestId, termsURI(row)));
+      const why = short(row.agent_id, held, [{ bond, gas }, ...owed(row.agent_id)]);
       if (why) {
         log.warn("desk: agent cannot take a job", { agent: agent.row.agent_id, why });
         throw new DeskError(503, "agent_unavailable", "The agent cannot open this job right now. Ask again in a few minutes.", 300);
@@ -871,13 +941,14 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // The job opens on the terms the client signed. Under today's terms nothing is locked, and the agent posts its bond
     // once the client has funded (src/worker.ts), so it has to be able to then; terms signed before lock the bond now.
     const later = terms.review!.bondAfterFunding === true;
-    const why = short(agent, await balances(agent, bond), [{ bond, gas: jobGas(terms, quote, task.engagement_id, false) }]);
+    const gas = jobGas(BigInt(terms.price.amount), bond, onChainJob(terms, task.engagement_id ?? longestId, termsURI(quote)));
+    const why = short(task.agent_id, await balances(agent.account.address, bond), [{ bond, gas }]);
     if (why) throw new Unfunded(`The agent cannot open the job yet: ${why}.`);
     const block = await reads.getBlockNumber();
     let seq: number | null = null;
     if (!later && bond > 0n) {
       try {
-        seq = book.authorize(policy, agent.account.address, bondAuth(agent, task.id, task.client, bond)).seq;
+        seq = book.authorize(policy, agent.account.address, bondAuth(task.agent_id, bond, task)).seq;
       } catch (error) {
         log.error("desk: the bond is refused by the agent's policy", { task: task.id, error });
         throw new Permanent("The agent cannot post the bond for this job.");
@@ -1234,7 +1305,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, agentReady: pool.ready, quote, quoteBundle, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, agentReady, refreshJobFunds, quote, quoteBundle, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

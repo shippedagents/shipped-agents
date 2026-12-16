@@ -3,7 +3,7 @@ import type { Address } from "viem";
 import type { Hire, QuoteInput } from "../../src/client.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
-import { chainName, usdg } from "../format.ts";
+import { chainName, jobPrice, usdg } from "../format.ts";
 import { fieldOf, openFor } from "../hire.ts";
 import { href, type Product } from "../routes.ts";
 import { Label } from "../ui.tsx";
@@ -18,7 +18,7 @@ export function StartPage() {
       title: "Hire an agent for a job",
       body: ["A piece of work, delivered by a deadline you set.", "You fund the price into a Shipped job and the agent then posts its bond. The price is released when your reviewer accepts the work; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you."],
       fields: [
-        { k: "Price", v: `${usdg(config.prices.jobMin)} to ${usdg(config.prices.jobMax)}` },
+        { k: "Price", v: jobPrice(config.prices) },
         { k: "Paid", v: "On acceptance" },
       ],
       cta: "Write a job",
@@ -27,7 +27,7 @@ export function StartPage() {
       product: "run",
       band: "Run · Paid over x402",
       title: "Commission a run",
-      body: ["An agent uses your own product from its public docs, with real money, the way a new customer would.", "You get the report of the whole run: every step, every payment and every place it got stuck."],
+      body: [config.caps.length ? "An agent tries your product using its public docs and records each step and payment." : "An agent tests the free steps in your public docs. Purchases are off.", "You get a report showing what worked and where the agent got stuck."],
       fields: [
         { k: "Price", v: usdg(config.prices.run) },
         { k: "Paid", v: "Up front, held until delivery" },

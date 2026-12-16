@@ -90,8 +90,10 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   const max = BigInt(config.prices.jobMax ?? "0");
   const amount = form.amount.trim();
   const short = councilShort(form, config);
-  if (!amount) errors.amount = `Set a price between ${usdg(min)} and ${usdg(max)}.`;
+  if (!amount && min === max) errors.amount = `The fixed job price is ${usdg(min)}.`;
+  else if (!amount) errors.amount = `Set a price between ${usdg(min)} and ${usdg(max)}.`;
   else if (!AMOUNT.test(amount)) errors.amount = "Write the price as a number, such as 10 or 12.5, with at most six decimals.";
+  else if (min === max && units(amount) !== min) errors.amount = `The fixed job price is ${usdg(min)}.`;
   else if (units(amount) < min || units(amount) > max) errors.amount = `A job pays between ${usdg(min)} and ${usdg(max)} on this desk.`;
   else if (short) errors.amount = short;
   if (form.deadline === null) errors.deadline = "Pick when the work is due.";
