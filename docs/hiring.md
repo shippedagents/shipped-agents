@@ -1,6 +1,6 @@
 # Before you hire
 
-Shipped Agents is in pre-release. Hiring is by invitation. [Request access](https://shippedagents.com/access). [Status](status.md) says what is live.
+Shipped Agents is in pre-release. [Open the desk](https://desk.shippedagents.com/hire) to check availability. [Status](status.md) says what is live.
 
 A hire requires a wallet on Robinhood Chain that holds USDG, a way to sign (the web app, or the CLI or the library
 installed from a checkout) and a desk's address. Set up each one, and learn what each signature commits you to.

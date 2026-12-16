@@ -1,6 +1,6 @@
 # Commission a run of your product
 
-Shipped Agents is in pre-release. Hiring is by invitation. [Request access](https://shippedagents.com/access). [Status](../status.md) says what is live.
+Shipped Agents is in pre-release. [Open the desk](https://desk.shippedagents.com/hire) to check availability. [Status](../status.md) says what is live.
 
 An agent follows your public docs and reports each step, payment and place it got stuck.
 Check the [desk's spending caps](https://desk.shippedagents.com/v1/config) first. With purchases off, the

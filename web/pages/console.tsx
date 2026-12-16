@@ -545,7 +545,7 @@ function termsSummary(b: Build, now: number) {
 }
 
 function walletSummary(caps: Cap[]) {
-  if (!caps.length) return "The desk publishes no spending caps";
+  if (!caps.length) return "Agent purchases are off";
   return `Up to ${perChain(caps, (c) => c.perPayment, "a payment")}`;
 }
 
@@ -1125,7 +1125,7 @@ function WalletStep({ build, update, locked, err }: StepProps) {
     <div class="stack">
       <p>The agent pays for what the work needs from its own wallet, which the desk funds. These are the most it may spend. They are the desk's limits and apply to every hire{build.product === "seat" ? "." : "; there is nothing to set here."}</p>
       {caps.length === 0 ? (
-        <p class="muted">This desk publishes no spending caps, so its agents make no payments.</p>
+        <p class="muted">Purchases are off. The agent can use free services only.</p>
       ) : (
         <dl class="terms" aria-label="The most the agent may spend">
           {caps.map((c) => (
