@@ -1083,7 +1083,7 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
             <label class="choice">
               <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
               <strong>Shipped's council</strong>
-              <span class="muted">Shipped runs the council. Its members read step one with their own keys and rule on it, and its fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price. The report is released to you on an acceptance.</span>
+              <span class="muted">Shipped runs the council. Its three members judge with models from OpenAI, Anthropic and xAI, so step one goes to all three companies; your brief and the report never do. A ruling needs two of the three, and each vote's opinion is public. The fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price, and the report is released to you on an acceptance.</span>
             </label>
           </div>
         ) : (
