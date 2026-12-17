@@ -109,7 +109,8 @@ nothing. The task shows `refund.state` `paid` and the transaction.
 **If the desk does not pay.** Step one already holds the payment: a USDG transfer of that amount to your wallet, signed
 by the agent's wallet. It can be sent from three days after the review window closes (`refund.from` in the terms), for a
 year. Anyone can send it, and the sender pays the gas. The desk's own payment carries the same number, and USDG moves
-money once for each number, so you are paid once.
+money once for each number, so you are paid once. The agent's wallet is run by the desk, which could still cancel the payment before then: a
+cancellation shows on chain as USDG's `AuthorizationCanceled` for the payment's number.
 
 ```sh
 npm run cli -- refund <taskId>

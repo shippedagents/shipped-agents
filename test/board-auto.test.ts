@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { keccak256, stringToBytes, verifyMessage, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
@@ -1404,7 +1405,7 @@ test("a sweep keeps what automatic board work needs, and waits while the wallet 
     const app = opsRoutes({
       boardAuto, config: loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_TREASURY: `0x${"78".repeat(20)}` }), chains: { reads }, gas: {}, till: {},
       pool: { get: () => ({ account: { address: agent.wallet }, row: { kind: "pool", status: "idle", agent_id: String(agent.agentId) } }) },
-      pause: { state: () => ({}) }, store: { tasks: { forAgent: () => [] }, quotes: { openFor: () => [] } }, log: { info: () => {}, warn: () => {} },
+      pause: { state: () => ({}) }, store: { tasks: { forAgent: () => [] }, quotes: { openFor: () => [] }, db: new DatabaseSync(":memory:") }, log: { info: () => {}, warn: () => {} },
     } as never, (async (_: unknown, next: () => Promise<void>) => next()) as never);
     app.onError((error, c) => c.json({ code: Reflect.get(error, "code") }, Reflect.get(error, "status") ?? 500));
     const response = await app.request(`/agents/${agent.agentId}/sweep`, { method: "POST", body: "{}", headers: { "content-type": "application/json" } });
