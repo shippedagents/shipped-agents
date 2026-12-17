@@ -355,6 +355,8 @@ async function givesUp(driver: Driver, before?: () => Promise<void>) {
     }
     assert.equal(hire.task().state, "failed", hire.task().error ?? "");
     assert.equal(hire.job().ended, "conceded", "the client has its whole payment and the bond");
+    await worker.tick();
+    assert.equal(hire.task().outcome, "conceded", "and the desk has seen the registry settle it");
     return { strikes: d.store.tasks.lapsed(hire.client.address), lost: pool.bonding(hire.client.address, 0n).held, taken: (await asks(hire.client.address)).status, why: hire.task().error ?? "" };
   } finally {
     model = delivers;
