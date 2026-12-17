@@ -261,7 +261,8 @@ the unused part comes back to you. Then run the seat with npm run cli -- seat.
   --trade <file>        Attach the trade skill with a trading mandate, from a JSON file: account (your Hyperliquid
                         account), markets, maxPosition, maxTotal, maxLossDay and maxLossMonth in USDC, maxLeverage,
                         maxOrdersHour, and ends (a date such as 2027-01-10). The agent trades your own account within
-                        it through a key you approve on Hyperliquid. The mandate is shown in words before you sign.
+                        it through a key the desk makes for the seat once it opens, which you approve on Hyperliquid.
+                        The mandate is shown in words before you sign.
                         A seat that trades stays private to you.
   --visibility <who>    parties, the default: you read the brief and the seat's reports, which the desk holds.
                         public: anyone with the link reads them.
@@ -423,11 +424,12 @@ Usage: npm run cli -- seat <command> <agentId> [arguments]
                                         for this seat, --all-seats-cap for every seat your wallet holds. A cap only
                                         goes lower here; a top-up raises one.
   cancel-renewal <agentId>              Take back a paid renewal before its month starts.
-  trading <agentId>                     The seat's trading: its mandate, every order, cancel and refusal, the
-                                        agent's fills, and the account read now.
-  stop-trading <agentId>                Stop the seat's trading: cancel the agent's orders and close the mandate's
-                                        positions. After that the agent can only cancel its own orders. Revoke the
-                                        key on the venue to end its access too.
+  trading <agentId>                     The seat's trading: its mandate, the key to approve, every order, cancel
+                                        and refusal, the agent's fills, and the account read now.
+  stop-trading <agentId>                Stop the seat's trading until you resume: cancel the agent's orders and
+                                        close every position in the mandate's markets. After that the agent can
+                                        only cancel its own orders. Revoke the key on the venue to end its access too.
+  resume-trading <agentId>              Let the agent trade again within its mandate after a stop.
   delete-data <agentId>                 Wipe what the seat holds now: notes, memory, mail and mail contacts,
                                         skills, secrets, schedules, and the text and results of its messages.
                                         The seat keeps running, empty, until its month ends.

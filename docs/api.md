@@ -102,8 +102,8 @@ With `product` "seat":
 | `trading.maxLeverage` | integer | yes | The most the total may be, as a multiple of the account's value. 1 means no borrowing. |
 | `trading.maxLossDay` | string | yes | The most the account may lose in a UTC day, in USDC, measured from its value; at the limit no new position opens until the next day. |
 | `trading.maxLossMonth` | string | yes | The most the account may lose in the seat's month, in USDC, measured from its value; at the limit no new position opens until the next month. |
-| `trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes. Cancels and reduce-only orders are not counted. |
-| `trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel and reduce. |
+| `trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted. |
+| `trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions. |
 | `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 | `figure.seed` | string | yes | Matches `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. |
 | `figure.version` | integer | yes |  |
@@ -377,8 +377,8 @@ Body:
 | `request.trading.maxLeverage` | integer | yes | The most the total may be, as a multiple of the account's value. 1 means no borrowing. |
 | `request.trading.maxLossDay` | string | yes | The most the account may lose in a UTC day, in USDC, measured from its value; at the limit no new position opens until the next day. |
 | `request.trading.maxLossMonth` | string | yes | The most the account may lose in the seat's month, in USDC, measured from its value; at the limit no new position opens until the next month. |
-| `request.trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes. Cancels and reduce-only orders are not counted. |
-| `request.trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel and reduce. |
+| `request.trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted. |
+| `request.trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions. |
 | `request.figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 | `request.figure.seed` | string | yes | Matches `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. |
 | `request.figure.version` | integer | yes |  |
@@ -1246,7 +1246,7 @@ Use **seat** or **seatSession** or **session**.
 
 Answers:
 
-- `200` The trading record. Fields: `mandate`, `stopped`, `actions`, `fills`, `links`, `live`, `error`.
+- `200` The trading record. Fields: `mandate`, `key`, `stopped`, `actions`, `fills`, `links`, `live`, `error`.
 - `400` The read proof is malformed.
 - `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
 - `403` That wallet, or the session's, does not hold the seat.
@@ -1257,7 +1257,7 @@ Answers:
 
 ### `POST /v1/seats/{agentId}/trading/stop`
 
-Stop the seat's trading: the desk cancels the orders the agent placed, closes the positions in the mandate's markets with immediate orders and leaves spot balances as they are. From then on the agent can only cancel its own orders under this mandate. Sign hashJson({ action: "trading.stop" }).
+Stop the seat's trading until the holder resumes it, renewals included: the desk cancels the orders the agent placed, closes every position in the mandate's markets with immediate orders, the holder's own there included, and leaves spot balances as they are. From then on the agent can only cancel its own orders. Works through the seat's grace, on its latest mandate. Sign hashJson({ action: "trading.stop" }).
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
@@ -1272,11 +1272,39 @@ Body:
 
 Answers:
 
-- `200` When trading stopped, what was cancelled and closed, and the record after. Fields: `stopped`, `cancelled`, `closed`, `error`, `record`.
+- `200` When trading stopped, what was cancelled and closed in the last round, how many rounds it took, and the record after. Fields: `stopped`, `cancelled`, `closed`, `rounds`, `error`, `record`.
 - `400` A field needs changing; detail names it.
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.
-- `409` The seat's month carries no trading mandate, or that signature was already used.
+- `409` The seat has carried no trading mandate, or that signature was already used.
+- `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
+
+### `POST /v1/seats/{agentId}/trading/resume`
+
+Lift the seat's stop: the agent may trade again within its mandate. Nothing else lifts a stop. Sign hashJson({ action: "trading.resume" }).
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `agentId` | path | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `at` | integer | yes |  |
+| `signature` | string | yes | Matches `^0x[0-9a-fA-F]{130,}$`. |
+
+Answers:
+
+- `200` When trading resumed, when it had stopped, and the record after. Fields: `resumed`, `stoppedAt`, `record`.
+- `400` A field needs changing; detail names it.
+- `401` Not the holder's signature, or the signed time is off.
+- `404` No client holds that seat.
+- `409` The seat has carried no trading mandate, its trading is not stopped (`not_stopped`), or that signature was already used.
 - `410` The seat's month ended or the seat was ended early; detail says whether it can still be renewed.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.

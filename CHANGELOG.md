@@ -11,12 +11,14 @@ All notable changes to this project are recorded here. The format follows
 - Trading on a seat, on Hyperliquid's testnet. A seat quote can carry a trading mandate: the client's own Hyperliquid
   account, the markets (perpetuals, stock perpetuals such as `xyz:TSLA`, spot pairs quoted in USDC, and outcome
   markets), the most one position and all of them may be worth, the most as a multiple of the account's value, loss
-  limits for the UTC day and the seat's month, orders an hour, and an end. The client approves a key the desk generates
-  for the agent and account as an API wallet on Hyperliquid; the key cannot withdraw, and the desk's guard signs only
-  orders, cancels and margin settings with it, each checked against the account read at that moment. A buy more than
-  10% above the price now, or a sale more than 10% below it (0.05 on an outcome), is refused. `seat stop-trading` and
-  the MCP tool `seat_stop_trading` cancel the agent's orders and close the mandate's positions; `seat trading` reads
-  the record. Off unless a desk sets `SA_TRADING=1`; mainnet takes `SA_TRADING_MAINNET=1` as well, which no release
+  limits for the UTC day and the seat's month, orders an hour, and an end. Once the seat is paid, the desk makes a key
+  for that seat and account, and the client approves it as an API wallet on Hyperliquid; the key cannot withdraw, and
+  the desk's guard signs only orders, cancels and margin settings with it, each checked against the account read at
+  that moment. A buy more than 10% above the price now, or a sale more than 10% below it (0.05 on an outcome), is
+  refused. `seat stop-trading` and the MCP tool `seat_stop_trading` cancel the agent's orders and close the positions
+  in the mandate's markets, and the stop holds until `seat resume-trading` or `seat_resume_trading`; `seat trading`
+  reads the record. When the mandate's last month ends, the desk cancels the agent's resting orders, and it retires the
+  key when the seat is released. Off unless a desk sets `SA_TRADING=1`; mainnet takes `SA_TRADING_MAINNET=1` as well, which no release
   file may set. `npm run trading:testnet` checks an approved key against Hyperliquid's testnet
   ([Trading on a seat](docs/hire/trading.md)).
 

@@ -381,7 +381,7 @@ Hints: idempotent.
 
 ### `seat_trading`
 
-**Read a seat's trading.** A seat's trading: its mandate in words, every order, cancel and refusal, the agent's fills with links, and the account read now, with what the mandate leaves and the account's change over the day and the month.
+**Read a seat's trading.** A seat's trading: its mandate in words, the key the user approves on the venue's API page, every order, cancel and refusal, the agent's fills with links, and the account read now, with what the mandate leaves and the account's change over the day and the month.
 
 Hints: readOnly, openWorld.
 
@@ -391,9 +391,19 @@ Hints: readOnly, openWorld.
 
 ### `seat_stop_trading`
 
-**Stop a seat's trading.** Stop trading on a seat this wallet holds: the desk cancels the orders the agent placed, closes the positions in the mandate's markets with immediate orders and leaves spot balances as they are. From then on the agent can only cancel its own orders under this mandate. To end the key's access on the venue too, revoke it there.
+**Stop a seat's trading.** Stop trading on a seat this wallet holds, until seat_resume_trading: the desk cancels the orders the agent placed, closes every position in the mandate's markets with immediate orders, the user's own there included, and leaves spot balances as they are. From then on the agent can only cancel its own orders, renewals included. Works until the seat is released. To end the key's access on the venue too, revoke it there.
 
 Hints: destructive, idempotent, openWorld.
+
+| Parameter | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `agentId` | string | yes | The agent's number, such as 12. A seat's id is its agent's id. |
+
+### `seat_resume_trading`
+
+**Resume a seat's trading.** Lift a stop on a seat this wallet holds: the agent may trade again within its mandate. Nothing else lifts a stop.
+
+Hints: openWorld.
 
 | Parameter | Type | Required | Notes |
 | --- | --- | --- | --- |

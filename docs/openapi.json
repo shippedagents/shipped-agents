@@ -1169,13 +1169,13 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 600,
-                            "description": "The most orders the agent may place in any 60 minutes. Cancels and reduce-only orders are not counted."
+                            "description": "The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."
                           },
                           "ends": {
                             "type": "integer",
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991,
-                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel and reduce."
+                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."
                           }
                         },
                         "required": [
@@ -2171,11 +2171,6 @@
                                   "pattern": "^0x[0-9a-fA-F]{40}$",
                                   "description": "The client's account on the venue."
                                 },
-                                "agent": {
-                                  "type": "string",
-                                  "pattern": "^0x[0-9a-fA-F]{40}$",
-                                  "description": "The key the desk signs with, generated in the enclave for this agent and account: the address the client approves on the venue."
-                                },
                                 "markets": {
                                   "minItems": 1,
                                   "maxItems": 50,
@@ -2226,7 +2221,6 @@
                                 "venue",
                                 "network",
                                 "account",
-                                "agent",
                                 "markets",
                                 "maxPosition",
                                 "maxTotal",
@@ -4255,11 +4249,6 @@
                                       "pattern": "^0x[0-9a-fA-F]{40}$",
                                       "description": "The client's account on the venue."
                                     },
-                                    "agent": {
-                                      "type": "string",
-                                      "pattern": "^0x[0-9a-fA-F]{40}$",
-                                      "description": "The key the desk signs with, generated in the enclave for this agent and account: the address the client approves on the venue."
-                                    },
                                     "markets": {
                                       "minItems": 1,
                                       "maxItems": 50,
@@ -4310,7 +4299,6 @@
                                     "venue",
                                     "network",
                                     "account",
-                                    "agent",
                                     "markets",
                                     "maxPosition",
                                     "maxTotal",
@@ -5951,11 +5939,6 @@
                           "pattern": "^0x[0-9a-fA-F]{40}$",
                           "description": "The client's account on the venue."
                         },
-                        "agent": {
-                          "type": "string",
-                          "pattern": "^0x[0-9a-fA-F]{40}$",
-                          "description": "The key the desk signs with, generated in the enclave for this agent and account: the address the client approves on the venue."
-                        },
                         "markets": {
                           "minItems": 1,
                           "maxItems": 50,
@@ -6006,7 +5989,6 @@
                         "venue",
                         "network",
                         "account",
-                        "agent",
                         "markets",
                         "maxPosition",
                         "maxTotal",
@@ -8289,13 +8271,13 @@
                             "type": "integer",
                             "minimum": 1,
                             "maximum": 600,
-                            "description": "The most orders the agent may place in any 60 minutes. Cancels and reduce-only orders are not counted."
+                            "description": "The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."
                           },
                           "ends": {
                             "type": "integer",
                             "minimum": -9007199254740991,
                             "maximum": 9007199254740991,
-                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel and reduce."
+                            "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."
                           }
                         },
                         "required": [
@@ -9314,11 +9296,6 @@
                                         "pattern": "^0x[0-9a-fA-F]{40}$",
                                         "description": "The client's account on the venue."
                                       },
-                                      "agent": {
-                                        "type": "string",
-                                        "pattern": "^0x[0-9a-fA-F]{40}$",
-                                        "description": "The key the desk signs with, generated in the enclave for this agent and account: the address the client approves on the venue."
-                                      },
                                       "markets": {
                                         "minItems": 1,
                                         "maxItems": 50,
@@ -9369,7 +9346,6 @@
                                       "venue",
                                       "network",
                                       "account",
-                                      "agent",
                                       "markets",
                                       "maxPosition",
                                       "maxTotal",
@@ -16990,11 +16966,6 @@
                                       "pattern": "^0x[0-9a-fA-F]{40}$",
                                       "description": "The client's account on the venue."
                                     },
-                                    "agent": {
-                                      "type": "string",
-                                      "pattern": "^0x[0-9a-fA-F]{40}$",
-                                      "description": "The key the desk signs with, generated in the enclave for this agent and account: the address the client approves on the venue."
-                                    },
                                     "markets": {
                                       "minItems": 1,
                                       "maxItems": 50,
@@ -17064,7 +17035,6 @@
                                     "venue",
                                     "network",
                                     "account",
-                                    "agent",
                                     "markets",
                                     "maxPosition",
                                     "maxTotal",
@@ -17080,6 +17050,14 @@
                                 {
                                   "type": "null"
                                 }
+                              ],
+                              "description": "The month's mandate now, or the seat's latest one once no month carries it."
+                            },
+                            "key": {
+                              "description": "The key the desk signs with for this mandate's account: the address to approve on the venue's API page, and to revoke there when the seat ends.",
+                              "type": [
+                                "string",
+                                "null"
                               ]
                             },
                             "stopped": {
@@ -17096,7 +17074,8 @@
                                       "type": "string",
                                       "enum": [
                                         "agent",
-                                        "client"
+                                        "client",
+                                        "desk"
                                       ]
                                     }
                                   },
@@ -17109,7 +17088,8 @@
                                 {
                                   "type": "null"
                                 }
-                              ]
+                              ],
+                              "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
                             },
                             "actions": {
                               "type": "array",
@@ -17125,9 +17105,10 @@
                                     "type": "string",
                                     "enum": [
                                       "agent",
-                                      "client"
+                                      "client",
+                                      "desk"
                                     ],
-                                    "description": "agent: the agent's own tools; client: Stop trading."
+                                    "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
                                   },
                                   "kind": {
                                     "type": "string",
@@ -17371,7 +17352,18 @@
                                       "description": "Whether the agent's key is still approved for the account on the venue."
                                     },
                                     "value": {
-                                      "type": "string"
+                                      "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
+                                    },
+                                    "unvalued": {
+                                      "description": "Why the account could not be valued, when it could not.",
+                                      "type": [
+                                        "string",
+                                        "null"
+                                      ]
                                     },
                                     "positions": {
                                       "type": "array",
@@ -17452,104 +17444,112 @@
                                       }
                                     },
                                     "room": {
-                                      "type": "object",
-                                      "properties": {
-                                        "value": {
-                                          "type": "string",
-                                          "description": "USDC as a decimal amount, such as 1,250.5."
-                                        },
-                                        "exposure": {
-                                          "type": "string",
-                                          "description": "Every position and resting opening order, at the larger of the mark and its price."
-                                        },
-                                        "exposureLeft": {
-                                          "type": "string",
-                                          "description": "USDC as a decimal amount, such as 1,250.5."
-                                        },
-                                        "leverageLeft": {
-                                          "type": "string",
-                                          "description": "USDC as a decimal amount, such as 1,250.5."
-                                        },
-                                        "lossToday": {
-                                          "type": "string",
-                                          "description": "USDC as a decimal amount, such as 1,250.5."
-                                        },
-                                        "lossTodayLeft": {
-                                          "type": "string",
-                                          "description": "USDC as a decimal amount, such as 1,250.5."
-                                        },
-                                        "lossMonth": {
-                                          "type": "string",
-                                          "description": "USDC as a decimal amount, such as 1,250.5."
-                                        },
-                                        "lossMonthLeft": {
-                                          "type": "string",
-                                          "description": "USDC as a decimal amount, such as 1,250.5."
-                                        },
-                                        "ordersThisHour": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "ordersLeft": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "endsAt": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "stopped": {
-                                          "anyOf": [
-                                            {
-                                              "type": "object",
-                                              "properties": {
-                                                "at": {
-                                                  "type": "integer",
-                                                  "minimum": -9007199254740991,
-                                                  "maximum": 9007199254740991
-                                                },
-                                                "by": {
-                                                  "type": "string",
-                                                  "enum": [
-                                                    "agent",
-                                                    "client"
-                                                  ]
-                                                }
-                                              },
-                                              "required": [
-                                                "at",
-                                                "by"
-                                              ],
-                                              "additionalProperties": false
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "value": {
+                                              "type": "string",
+                                              "description": "USDC as a decimal amount, such as 1,250.5."
                                             },
-                                            {
-                                              "type": "null"
+                                            "exposure": {
+                                              "type": "string",
+                                              "description": "Every position and resting opening order in the mandate's markets, at the larger of the price now and its own."
+                                            },
+                                            "exposureLeft": {
+                                              "type": "string",
+                                              "description": "USDC as a decimal amount, such as 1,250.5."
+                                            },
+                                            "leverageLeft": {
+                                              "type": "string",
+                                              "description": "USDC as a decimal amount, such as 1,250.5."
+                                            },
+                                            "lossToday": {
+                                              "type": "string",
+                                              "description": "USDC as a decimal amount, such as 1,250.5."
+                                            },
+                                            "lossTodayLeft": {
+                                              "type": "string",
+                                              "description": "USDC as a decimal amount, such as 1,250.5."
+                                            },
+                                            "lossMonth": {
+                                              "type": "string",
+                                              "description": "USDC as a decimal amount, such as 1,250.5."
+                                            },
+                                            "lossMonthLeft": {
+                                              "type": "string",
+                                              "description": "USDC as a decimal amount, such as 1,250.5."
+                                            },
+                                            "ordersThisHour": {
+                                              "type": "integer",
+                                              "minimum": -9007199254740991,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "ordersLeft": {
+                                              "type": "integer",
+                                              "minimum": -9007199254740991,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "endsAt": {
+                                              "type": "integer",
+                                              "minimum": -9007199254740991,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "stopped": {
+                                              "anyOf": [
+                                                {
+                                                  "type": "object",
+                                                  "properties": {
+                                                    "at": {
+                                                      "type": "integer",
+                                                      "minimum": -9007199254740991,
+                                                      "maximum": 9007199254740991
+                                                    },
+                                                    "by": {
+                                                      "type": "string",
+                                                      "enum": [
+                                                        "agent",
+                                                        "client",
+                                                        "desk"
+                                                      ]
+                                                    }
+                                                  },
+                                                  "required": [
+                                                    "at",
+                                                    "by"
+                                                  ],
+                                                  "additionalProperties": false
+                                                },
+                                                {
+                                                  "type": "null"
+                                                }
+                                              ]
+                                            },
+                                            "ended": {
+                                              "type": "boolean"
                                             }
-                                          ]
+                                          },
+                                          "required": [
+                                            "value",
+                                            "exposure",
+                                            "exposureLeft",
+                                            "leverageLeft",
+                                            "lossToday",
+                                            "lossTodayLeft",
+                                            "lossMonth",
+                                            "lossMonthLeft",
+                                            "ordersThisHour",
+                                            "ordersLeft",
+                                            "endsAt",
+                                            "stopped",
+                                            "ended"
+                                          ],
+                                          "additionalProperties": false
                                         },
-                                        "ended": {
-                                          "type": "boolean"
+                                        {
+                                          "type": "null"
                                         }
-                                      },
-                                      "required": [
-                                        "value",
-                                        "exposure",
-                                        "exposureLeft",
-                                        "leverageLeft",
-                                        "lossToday",
-                                        "lossTodayLeft",
-                                        "lossMonth",
-                                        "lossMonthLeft",
-                                        "ordersThisHour",
-                                        "ordersLeft",
-                                        "endsAt",
-                                        "stopped",
-                                        "ended"
-                                      ],
-                                      "additionalProperties": false
+                                      ]
                                     },
                                     "pnl": {
                                       "type": "object",
@@ -17644,6 +17644,7 @@
                                   "required": [
                                     "approved",
                                     "value",
+                                    "unvalued",
                                     "positions",
                                     "orders",
                                     "room",
@@ -17665,6 +17666,7 @@
                           },
                           "required": [
                             "mandate",
+                            "key",
                             "stopped",
                             "actions",
                             "fills",
@@ -18941,11 +18943,6 @@
                               "pattern": "^0x[0-9a-fA-F]{40}$",
                               "description": "The client's account on the venue."
                             },
-                            "agent": {
-                              "type": "string",
-                              "pattern": "^0x[0-9a-fA-F]{40}$",
-                              "description": "The key the desk signs with, generated in the enclave for this agent and account: the address the client approves on the venue."
-                            },
                             "markets": {
                               "minItems": 1,
                               "maxItems": 50,
@@ -19015,7 +19012,6 @@
                             "venue",
                             "network",
                             "account",
-                            "agent",
                             "markets",
                             "maxPosition",
                             "maxTotal",
@@ -19031,6 +19027,14 @@
                         {
                           "type": "null"
                         }
+                      ],
+                      "description": "The month's mandate now, or the seat's latest one once no month carries it."
+                    },
+                    "key": {
+                      "description": "The key the desk signs with for this mandate's account: the address to approve on the venue's API page, and to revoke there when the seat ends.",
+                      "type": [
+                        "string",
+                        "null"
                       ]
                     },
                     "stopped": {
@@ -19047,7 +19051,8 @@
                               "type": "string",
                               "enum": [
                                 "agent",
-                                "client"
+                                "client",
+                                "desk"
                               ]
                             }
                           },
@@ -19060,7 +19065,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
                     },
                     "actions": {
                       "type": "array",
@@ -19076,9 +19082,10 @@
                             "type": "string",
                             "enum": [
                               "agent",
-                              "client"
+                              "client",
+                              "desk"
                             ],
-                            "description": "agent: the agent's own tools; client: Stop trading."
+                            "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
                           },
                           "kind": {
                             "type": "string",
@@ -19322,7 +19329,18 @@
                               "description": "Whether the agent's key is still approved for the account on the venue."
                             },
                             "value": {
-                              "type": "string"
+                              "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "unvalued": {
+                              "description": "Why the account could not be valued, when it could not.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
                             },
                             "positions": {
                               "type": "array",
@@ -19403,104 +19421,112 @@
                               }
                             },
                             "room": {
-                              "type": "object",
-                              "properties": {
-                                "value": {
-                                  "type": "string",
-                                  "description": "USDC as a decimal amount, such as 1,250.5."
-                                },
-                                "exposure": {
-                                  "type": "string",
-                                  "description": "Every position and resting opening order, at the larger of the mark and its price."
-                                },
-                                "exposureLeft": {
-                                  "type": "string",
-                                  "description": "USDC as a decimal amount, such as 1,250.5."
-                                },
-                                "leverageLeft": {
-                                  "type": "string",
-                                  "description": "USDC as a decimal amount, such as 1,250.5."
-                                },
-                                "lossToday": {
-                                  "type": "string",
-                                  "description": "USDC as a decimal amount, such as 1,250.5."
-                                },
-                                "lossTodayLeft": {
-                                  "type": "string",
-                                  "description": "USDC as a decimal amount, such as 1,250.5."
-                                },
-                                "lossMonth": {
-                                  "type": "string",
-                                  "description": "USDC as a decimal amount, such as 1,250.5."
-                                },
-                                "lossMonthLeft": {
-                                  "type": "string",
-                                  "description": "USDC as a decimal amount, such as 1,250.5."
-                                },
-                                "ordersThisHour": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "ordersLeft": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "endsAt": {
-                                  "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
-                                },
-                                "stopped": {
-                                  "anyOf": [
-                                    {
-                                      "type": "object",
-                                      "properties": {
-                                        "at": {
-                                          "type": "integer",
-                                          "minimum": -9007199254740991,
-                                          "maximum": 9007199254740991
-                                        },
-                                        "by": {
-                                          "type": "string",
-                                          "enum": [
-                                            "agent",
-                                            "client"
-                                          ]
-                                        }
-                                      },
-                                      "required": [
-                                        "at",
-                                        "by"
-                                      ],
-                                      "additionalProperties": false
+                              "anyOf": [
+                                {
+                                  "type": "object",
+                                  "properties": {
+                                    "value": {
+                                      "type": "string",
+                                      "description": "USDC as a decimal amount, such as 1,250.5."
                                     },
-                                    {
-                                      "type": "null"
+                                    "exposure": {
+                                      "type": "string",
+                                      "description": "Every position and resting opening order in the mandate's markets, at the larger of the price now and its own."
+                                    },
+                                    "exposureLeft": {
+                                      "type": "string",
+                                      "description": "USDC as a decimal amount, such as 1,250.5."
+                                    },
+                                    "leverageLeft": {
+                                      "type": "string",
+                                      "description": "USDC as a decimal amount, such as 1,250.5."
+                                    },
+                                    "lossToday": {
+                                      "type": "string",
+                                      "description": "USDC as a decimal amount, such as 1,250.5."
+                                    },
+                                    "lossTodayLeft": {
+                                      "type": "string",
+                                      "description": "USDC as a decimal amount, such as 1,250.5."
+                                    },
+                                    "lossMonth": {
+                                      "type": "string",
+                                      "description": "USDC as a decimal amount, such as 1,250.5."
+                                    },
+                                    "lossMonthLeft": {
+                                      "type": "string",
+                                      "description": "USDC as a decimal amount, such as 1,250.5."
+                                    },
+                                    "ordersThisHour": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "ordersLeft": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "endsAt": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "stopped": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "at": {
+                                              "type": "integer",
+                                              "minimum": -9007199254740991,
+                                              "maximum": 9007199254740991
+                                            },
+                                            "by": {
+                                              "type": "string",
+                                              "enum": [
+                                                "agent",
+                                                "client",
+                                                "desk"
+                                              ]
+                                            }
+                                          },
+                                          "required": [
+                                            "at",
+                                            "by"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "ended": {
+                                      "type": "boolean"
                                     }
-                                  ]
+                                  },
+                                  "required": [
+                                    "value",
+                                    "exposure",
+                                    "exposureLeft",
+                                    "leverageLeft",
+                                    "lossToday",
+                                    "lossTodayLeft",
+                                    "lossMonth",
+                                    "lossMonthLeft",
+                                    "ordersThisHour",
+                                    "ordersLeft",
+                                    "endsAt",
+                                    "stopped",
+                                    "ended"
+                                  ],
+                                  "additionalProperties": false
                                 },
-                                "ended": {
-                                  "type": "boolean"
+                                {
+                                  "type": "null"
                                 }
-                              },
-                              "required": [
-                                "value",
-                                "exposure",
-                                "exposureLeft",
-                                "leverageLeft",
-                                "lossToday",
-                                "lossTodayLeft",
-                                "lossMonth",
-                                "lossMonthLeft",
-                                "ordersThisHour",
-                                "ordersLeft",
-                                "endsAt",
-                                "stopped",
-                                "ended"
-                              ],
-                              "additionalProperties": false
+                              ]
                             },
                             "pnl": {
                               "type": "object",
@@ -19595,6 +19621,7 @@
                           "required": [
                             "approved",
                             "value",
+                            "unvalued",
                             "positions",
                             "orders",
                             "room",
@@ -19616,6 +19643,7 @@
                   },
                   "required": [
                     "mandate",
+                    "key",
                     "stopped",
                     "actions",
                     "fills",
@@ -19704,7 +19732,7 @@
     },
     "/v1/seats/{agentId}/trading/stop": {
       "post": {
-        "summary": "Stop the seat's trading: the desk cancels the orders the agent placed, closes the positions in the mandate's markets with immediate orders and leaves spot balances as they are. From then on the agent can only cancel its own orders under this mandate. Sign hashJson({ action: \"trading.stop\" }).",
+        "summary": "Stop the seat's trading until the holder resumes it, renewals included: the desk cancels the orders the agent placed, closes every position in the mandate's markets with immediate orders, the holder's own there included, and leaves spot balances as they are. From then on the agent can only cancel its own orders. Works through the seat's grace, on its latest mandate. Sign hashJson({ action: \"trading.stop\" }).",
         "tags": [
           "seats"
         ],
@@ -19747,7 +19775,7 @@
         },
         "responses": {
           "200": {
-            "description": "When trading stopped, what was cancelled and closed, and the record after.",
+            "description": "When trading stopped, what was cancelled and closed in the last round, how many rounds it took, and the record after.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19765,7 +19793,8 @@
                           "type": "string",
                           "enum": [
                             "agent",
-                            "client"
+                            "client",
+                            "desk"
                           ]
                         }
                       },
@@ -19837,6 +19866,12 @@
                         "additionalProperties": false
                       }
                     },
+                    "rounds": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991,
+                      "description": "Rounds of reading the account and sending what was left, at most 3."
+                    },
                     "error": {
                       "type": [
                         "string",
@@ -19892,11 +19927,6 @@
                                   "type": "string",
                                   "pattern": "^0x[0-9a-fA-F]{40}$",
                                   "description": "The client's account on the venue."
-                                },
-                                "agent": {
-                                  "type": "string",
-                                  "pattern": "^0x[0-9a-fA-F]{40}$",
-                                  "description": "The key the desk signs with, generated in the enclave for this agent and account: the address the client approves on the venue."
                                 },
                                 "markets": {
                                   "minItems": 1,
@@ -19967,7 +19997,6 @@
                                 "venue",
                                 "network",
                                 "account",
-                                "agent",
                                 "markets",
                                 "maxPosition",
                                 "maxTotal",
@@ -19983,6 +20012,14 @@
                             {
                               "type": "null"
                             }
+                          ],
+                          "description": "The month's mandate now, or the seat's latest one once no month carries it."
+                        },
+                        "key": {
+                          "description": "The key the desk signs with for this mandate's account: the address to approve on the venue's API page, and to revoke there when the seat ends.",
+                          "type": [
+                            "string",
+                            "null"
                           ]
                         },
                         "stopped": {
@@ -19999,7 +20036,8 @@
                                   "type": "string",
                                   "enum": [
                                     "agent",
-                                    "client"
+                                    "client",
+                                    "desk"
                                   ]
                                 }
                               },
@@ -20012,7 +20050,8 @@
                             {
                               "type": "null"
                             }
-                          ]
+                          ],
+                          "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
                         },
                         "actions": {
                           "type": "array",
@@ -20028,9 +20067,10 @@
                                 "type": "string",
                                 "enum": [
                                   "agent",
-                                  "client"
+                                  "client",
+                                  "desk"
                                 ],
-                                "description": "agent: the agent's own tools; client: Stop trading."
+                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
                               },
                               "kind": {
                                 "type": "string",
@@ -20274,7 +20314,18 @@
                                   "description": "Whether the agent's key is still approved for the account on the venue."
                                 },
                                 "value": {
-                                  "type": "string"
+                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "unvalued": {
+                                  "description": "Why the account could not be valued, when it could not.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
                                 },
                                 "positions": {
                                   "type": "array",
@@ -20355,104 +20406,112 @@
                                   }
                                 },
                                 "room": {
-                                  "type": "object",
-                                  "properties": {
-                                    "value": {
-                                      "type": "string",
-                                      "description": "USDC as a decimal amount, such as 1,250.5."
-                                    },
-                                    "exposure": {
-                                      "type": "string",
-                                      "description": "Every position and resting opening order, at the larger of the mark and its price."
-                                    },
-                                    "exposureLeft": {
-                                      "type": "string",
-                                      "description": "USDC as a decimal amount, such as 1,250.5."
-                                    },
-                                    "leverageLeft": {
-                                      "type": "string",
-                                      "description": "USDC as a decimal amount, such as 1,250.5."
-                                    },
-                                    "lossToday": {
-                                      "type": "string",
-                                      "description": "USDC as a decimal amount, such as 1,250.5."
-                                    },
-                                    "lossTodayLeft": {
-                                      "type": "string",
-                                      "description": "USDC as a decimal amount, such as 1,250.5."
-                                    },
-                                    "lossMonth": {
-                                      "type": "string",
-                                      "description": "USDC as a decimal amount, such as 1,250.5."
-                                    },
-                                    "lossMonthLeft": {
-                                      "type": "string",
-                                      "description": "USDC as a decimal amount, such as 1,250.5."
-                                    },
-                                    "ordersThisHour": {
-                                      "type": "integer",
-                                      "minimum": -9007199254740991,
-                                      "maximum": 9007199254740991
-                                    },
-                                    "ordersLeft": {
-                                      "type": "integer",
-                                      "minimum": -9007199254740991,
-                                      "maximum": 9007199254740991
-                                    },
-                                    "endsAt": {
-                                      "type": "integer",
-                                      "minimum": -9007199254740991,
-                                      "maximum": 9007199254740991
-                                    },
-                                    "stopped": {
-                                      "anyOf": [
-                                        {
-                                          "type": "object",
-                                          "properties": {
-                                            "at": {
-                                              "type": "integer",
-                                              "minimum": -9007199254740991,
-                                              "maximum": 9007199254740991
-                                            },
-                                            "by": {
-                                              "type": "string",
-                                              "enum": [
-                                                "agent",
-                                                "client"
-                                              ]
-                                            }
-                                          },
-                                          "required": [
-                                            "at",
-                                            "by"
-                                          ],
-                                          "additionalProperties": false
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "value": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
                                         },
-                                        {
-                                          "type": "null"
+                                        "exposure": {
+                                          "type": "string",
+                                          "description": "Every position and resting opening order in the mandate's markets, at the larger of the price now and its own."
+                                        },
+                                        "exposureLeft": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "leverageLeft": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "lossToday": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "lossTodayLeft": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "lossMonth": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "lossMonthLeft": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "ordersThisHour": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "ordersLeft": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "endsAt": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "stopped": {
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "at": {
+                                                  "type": "integer",
+                                                  "minimum": -9007199254740991,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "by": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "agent",
+                                                    "client",
+                                                    "desk"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "at",
+                                                "by"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "ended": {
+                                          "type": "boolean"
                                         }
-                                      ]
+                                      },
+                                      "required": [
+                                        "value",
+                                        "exposure",
+                                        "exposureLeft",
+                                        "leverageLeft",
+                                        "lossToday",
+                                        "lossTodayLeft",
+                                        "lossMonth",
+                                        "lossMonthLeft",
+                                        "ordersThisHour",
+                                        "ordersLeft",
+                                        "endsAt",
+                                        "stopped",
+                                        "ended"
+                                      ],
+                                      "additionalProperties": false
                                     },
-                                    "ended": {
-                                      "type": "boolean"
+                                    {
+                                      "type": "null"
                                     }
-                                  },
-                                  "required": [
-                                    "value",
-                                    "exposure",
-                                    "exposureLeft",
-                                    "leverageLeft",
-                                    "lossToday",
-                                    "lossTodayLeft",
-                                    "lossMonth",
-                                    "lossMonthLeft",
-                                    "ordersThisHour",
-                                    "ordersLeft",
-                                    "endsAt",
-                                    "stopped",
-                                    "ended"
-                                  ],
-                                  "additionalProperties": false
+                                  ]
                                 },
                                 "pnl": {
                                   "type": "object",
@@ -20547,6 +20606,7 @@
                               "required": [
                                 "approved",
                                 "value",
+                                "unvalued",
                                 "positions",
                                 "orders",
                                 "room",
@@ -20568,6 +20628,7 @@
                       },
                       "required": [
                         "mandate",
+                        "key",
                         "stopped",
                         "actions",
                         "fills",
@@ -20583,6 +20644,7 @@
                     "stopped",
                     "cancelled",
                     "closed",
+                    "rounds",
                     "error",
                     "record"
                   ],
@@ -20622,7 +20684,933 @@
             }
           },
           "409": {
-            "description": "The seat's month carries no trading mandate, or that signature was already used.",
+            "description": "The seat has carried no trading mandate, or that signature was already used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "410": {
+            "description": "The seat's month ended or the seat was ended early; detail says whether it can still be renewed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/seats/{agentId}/trading/resume": {
+      "post": {
+        "summary": "Lift the seat's stop: the agent may trade again within its mandate. Nothing else lifts a stop. Sign hashJson({ action: \"trading.resume\" }).",
+        "tags": [
+          "seats"
+        ],
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^\\d+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "at": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "signature": {
+                    "type": "string",
+                    "pattern": "^0x[0-9a-fA-F]{130,}$"
+                  }
+                },
+                "required": [
+                  "at",
+                  "signature"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "When trading resumed, when it had stopped, and the record after.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "resumed": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "stoppedAt": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "record": {
+                      "type": "object",
+                      "properties": {
+                        "mandate": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "skill": {
+                                  "type": "object",
+                                  "properties": {
+                                    "name": {
+                                      "type": "string",
+                                      "const": "trade"
+                                    },
+                                    "version": {
+                                      "type": "string",
+                                      "maxLength": 32
+                                    },
+                                    "hash": {
+                                      "type": "string",
+                                      "pattern": "^0x[0-9a-f]{64}$"
+                                    }
+                                  },
+                                  "required": [
+                                    "name",
+                                    "version",
+                                    "hash"
+                                  ],
+                                  "additionalProperties": false,
+                                  "description": "The trade skill the seat loads, at the version and hash the desk ships."
+                                },
+                                "venue": {
+                                  "type": "string",
+                                  "enum": [
+                                    "hyperliquid"
+                                  ]
+                                },
+                                "network": {
+                                  "type": "string",
+                                  "enum": [
+                                    "testnet",
+                                    "mainnet"
+                                  ]
+                                },
+                                "account": {
+                                  "type": "string",
+                                  "pattern": "^0x[0-9a-fA-F]{40}$",
+                                  "description": "The client's account on the venue."
+                                },
+                                "markets": {
+                                  "minItems": 1,
+                                  "maxItems": 50,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "pattern": "^[#@]?[A-Za-z0-9][A-Za-z0-9:/._-]{0,47}$"
+                                  }
+                                },
+                                "maxPosition": {
+                                  "type": "string",
+                                  "pattern": "^[1-9]\\d{0,17}$",
+                                  "description": "USDC in base units: 6 decimals, so 1 USDC is 1000000."
+                                },
+                                "maxTotal": {
+                                  "type": "string",
+                                  "pattern": "^[1-9]\\d{0,17}$",
+                                  "description": "USDC in base units: 6 decimals, so 1 USDC is 1000000."
+                                },
+                                "maxLeverage": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 50
+                                },
+                                "maxLossDay": {
+                                  "type": "string",
+                                  "pattern": "^[1-9]\\d{0,17}$",
+                                  "description": "USDC in base units: 6 decimals, so 1 USDC is 1000000."
+                                },
+                                "maxLossMonth": {
+                                  "type": "string",
+                                  "pattern": "^[1-9]\\d{0,17}$",
+                                  "description": "USDC in base units: 6 decimals, so 1 USDC is 1000000."
+                                },
+                                "maxOrdersHour": {
+                                  "type": "integer",
+                                  "minimum": 1,
+                                  "maximum": 600
+                                },
+                                "ends": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "words": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "label": {
+                                        "type": "string"
+                                      },
+                                      "text": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "label",
+                                      "text"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": [
+                                "skill",
+                                "venue",
+                                "network",
+                                "account",
+                                "markets",
+                                "maxPosition",
+                                "maxTotal",
+                                "maxLeverage",
+                                "maxLossDay",
+                                "maxLossMonth",
+                                "maxOrdersHour",
+                                "ends",
+                                "words"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The month's mandate now, or the seat's latest one once no month carries it."
+                        },
+                        "key": {
+                          "description": "The key the desk signs with for this mandate's account: the address to approve on the venue's API page, and to revoke there when the seat ends.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "stopped": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "at": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "by": {
+                                  "type": "string",
+                                  "enum": [
+                                    "agent",
+                                    "client",
+                                    "desk"
+                                  ]
+                                }
+                              },
+                              "required": [
+                                "at",
+                                "by"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
+                        },
+                        "actions": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "at": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "by": {
+                                "type": "string",
+                                "enum": [
+                                  "agent",
+                                  "client",
+                                  "desk"
+                                ],
+                                "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
+                              },
+                              "kind": {
+                                "type": "string",
+                                "enum": [
+                                  "order",
+                                  "cancel",
+                                  "margin"
+                                ],
+                                "description": "margin: the market's margin setting, set to the mandate's multiple of the account's value before the agent's first position there."
+                              },
+                              "market": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "side": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "buy",
+                                      "sell"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "size": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "price": {
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "type": {
+                                "description": "Gtc rests, Ioc fills now or cancels, Alo only rests.",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "reduceOnly": {
+                                "type": [
+                                  "boolean",
+                                  "null"
+                                ]
+                              },
+                              "leverage": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "oid": {
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "decision": {
+                                "type": "string",
+                                "enum": [
+                                  "refused",
+                                  "signed"
+                                ],
+                                "description": "refused: the guard held it outside the mandate and nothing was signed."
+                              },
+                              "refusal": {
+                                "anyOf": [
+                                  {
+                                    "type": "object",
+                                    "properties": {
+                                      "code": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "reason": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      }
+                                    },
+                                    "required": [
+                                      "code",
+                                      "reason"
+                                    ],
+                                    "additionalProperties": false
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ]
+                              },
+                              "outcome": {
+                                "anyOf": [
+                                  {
+                                    "type": "string",
+                                    "enum": [
+                                      "resting",
+                                      "filled",
+                                      "done",
+                                      "error",
+                                      "unknown"
+                                    ]
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "What the venue answered to a signed action; unknown when its answer was lost."
+                              },
+                              "venue": {
+                                "description": "The venue's answer, as it gave it."
+                              }
+                            },
+                            "required": [
+                              "at",
+                              "by",
+                              "kind",
+                              "market",
+                              "side",
+                              "size",
+                              "price",
+                              "type",
+                              "reduceOnly",
+                              "leverage",
+                              "oid",
+                              "decision",
+                              "refusal",
+                              "outcome",
+                              "venue"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "fills": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "at": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "market": {
+                                "type": "string"
+                              },
+                              "side": {
+                                "type": "string",
+                                "enum": [
+                                  "buy",
+                                  "sell"
+                                ]
+                              },
+                              "size": {
+                                "type": "string"
+                              },
+                              "price": {
+                                "type": "string"
+                              },
+                              "fee": {
+                                "type": "string"
+                              },
+                              "closedPnl": {
+                                "type": "string"
+                              },
+                              "oid": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "link": {
+                                "description": "The fill's transaction in the venue's explorer.",
+                                "type": "string"
+                              }
+                            },
+                            "required": [
+                              "at",
+                              "market",
+                              "side",
+                              "size",
+                              "price",
+                              "fee",
+                              "closedPnl",
+                              "oid"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "description": "Fills of the orders the agent placed."
+                        },
+                        "links": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "account": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "account"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "live": {
+                          "anyOf": [
+                            {
+                              "type": "object",
+                              "properties": {
+                                "approved": {
+                                  "type": "boolean",
+                                  "description": "Whether the agent's key is still approved for the account on the venue."
+                                },
+                                "value": {
+                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "unvalued": {
+                                  "description": "Why the account could not be valued, when it could not.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "positions": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "market": {
+                                        "type": "string"
+                                      },
+                                      "size": {
+                                        "type": "string",
+                                        "description": "Signed: negative is short."
+                                      },
+                                      "entry": {
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "value": {
+                                        "type": "string"
+                                      },
+                                      "unrealized": {
+                                        "type": "string"
+                                      }
+                                    },
+                                    "required": [
+                                      "market",
+                                      "size",
+                                      "entry",
+                                      "value",
+                                      "unrealized"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "orders": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "market": {
+                                        "type": "string"
+                                      },
+                                      "oid": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "buy": {
+                                        "type": "boolean"
+                                      },
+                                      "size": {
+                                        "type": "string"
+                                      },
+                                      "price": {
+                                        "type": "string"
+                                      },
+                                      "reduceOnly": {
+                                        "type": "boolean"
+                                      },
+                                      "placedAt": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      }
+                                    },
+                                    "required": [
+                                      "market",
+                                      "oid",
+                                      "buy",
+                                      "size",
+                                      "price",
+                                      "reduceOnly",
+                                      "placedAt"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "room": {
+                                  "anyOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "value": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "exposure": {
+                                          "type": "string",
+                                          "description": "Every position and resting opening order in the mandate's markets, at the larger of the price now and its own."
+                                        },
+                                        "exposureLeft": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "leverageLeft": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "lossToday": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "lossTodayLeft": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "lossMonth": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "lossMonthLeft": {
+                                          "type": "string",
+                                          "description": "USDC as a decimal amount, such as 1,250.5."
+                                        },
+                                        "ordersThisHour": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "ordersLeft": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "endsAt": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "stopped": {
+                                          "anyOf": [
+                                            {
+                                              "type": "object",
+                                              "properties": {
+                                                "at": {
+                                                  "type": "integer",
+                                                  "minimum": -9007199254740991,
+                                                  "maximum": 9007199254740991
+                                                },
+                                                "by": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "agent",
+                                                    "client",
+                                                    "desk"
+                                                  ]
+                                                }
+                                              },
+                                              "required": [
+                                                "at",
+                                                "by"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ]
+                                        },
+                                        "ended": {
+                                          "type": "boolean"
+                                        }
+                                      },
+                                      "required": [
+                                        "value",
+                                        "exposure",
+                                        "exposureLeft",
+                                        "leverageLeft",
+                                        "lossToday",
+                                        "lossTodayLeft",
+                                        "lossMonth",
+                                        "lossMonthLeft",
+                                        "ordersThisHour",
+                                        "ordersLeft",
+                                        "endsAt",
+                                        "stopped",
+                                        "ended"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "null"
+                                    }
+                                  ]
+                                },
+                                "pnl": {
+                                  "type": "object",
+                                  "properties": {
+                                    "day": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "from": {
+                                              "type": "integer",
+                                              "minimum": -9007199254740991,
+                                              "maximum": 9007199254740991,
+                                              "description": "When the period's value mark was taken."
+                                            },
+                                            "start": {
+                                              "type": "string",
+                                              "description": "USDC as a decimal amount, such as 1,250.5."
+                                            },
+                                            "movedIn": {
+                                              "type": "string",
+                                              "description": "What was moved into the account since, less what was moved out."
+                                            },
+                                            "change": {
+                                              "type": "string",
+                                              "description": "The account's value now, less its value at the mark and what was moved in since."
+                                            }
+                                          },
+                                          "required": [
+                                            "from",
+                                            "start",
+                                            "movedIn",
+                                            "change"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "month": {
+                                      "anyOf": [
+                                        {
+                                          "type": "object",
+                                          "properties": {
+                                            "from": {
+                                              "type": "integer",
+                                              "minimum": -9007199254740991,
+                                              "maximum": 9007199254740991,
+                                              "description": "When the period's value mark was taken."
+                                            },
+                                            "start": {
+                                              "type": "string",
+                                              "description": "USDC as a decimal amount, such as 1,250.5."
+                                            },
+                                            "movedIn": {
+                                              "type": "string",
+                                              "description": "What was moved into the account since, less what was moved out."
+                                            },
+                                            "change": {
+                                              "type": "string",
+                                              "description": "The account's value now, less its value at the mark and what was moved in since."
+                                            }
+                                          },
+                                          "required": [
+                                            "from",
+                                            "start",
+                                            "movedIn",
+                                            "change"
+                                          ],
+                                          "additionalProperties": false
+                                        },
+                                        {
+                                          "type": "null"
+                                        }
+                                      ]
+                                    },
+                                    "closedOnAgentFills": {
+                                      "type": "string",
+                                      "description": "Profit or loss the venue booked on the agent's fills this month, less their fees."
+                                    }
+                                  },
+                                  "required": [
+                                    "day",
+                                    "month",
+                                    "closedOnAgentFills"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "approved",
+                                "value",
+                                "unvalued",
+                                "positions",
+                                "orders",
+                                "room",
+                                "pnl"
+                              ],
+                              "additionalProperties": false
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "error": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "mandate",
+                        "key",
+                        "stopped",
+                        "actions",
+                        "fills",
+                        "links",
+                        "live",
+                        "error"
+                      ],
+                      "additionalProperties": false,
+                      "description": "A seat's trading as its holder reads it: the mandate, every order, cancel and refusal, the agent's fills, and the account read now. Nobody else can read it."
+                    }
+                  },
+                  "required": [
+                    "resumed",
+                    "stoppedAt",
+                    "record"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field needs changing; detail names it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not the holder's signature, or the signed time is off.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No client holds that seat.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The seat has carried no trading mandate, its trading is not stopped (`not_stopped`), or that signature was already used.",
             "content": {
               "application/json": {
                 "schema": {
@@ -32515,11 +33503,6 @@
                         "pattern": "^0x[0-9a-fA-F]{40}$",
                         "description": "The client's account on the venue."
                       },
-                      "agent": {
-                        "type": "string",
-                        "pattern": "^0x[0-9a-fA-F]{40}$",
-                        "description": "The key the desk signs with, generated in the enclave for this agent and account: the address the client approves on the venue."
-                      },
                       "markets": {
                         "minItems": 1,
                         "maxItems": 50,
@@ -32570,7 +33553,6 @@
                       "venue",
                       "network",
                       "account",
-                      "agent",
                       "markets",
                       "maxPosition",
                       "maxTotal",
@@ -33150,13 +34132,13 @@
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 600,
-                    "description": "The most orders the agent may place in any 60 minutes. Cancels and reduce-only orders are not counted."
+                    "description": "The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted."
                   },
                   "ends": {
                     "type": "integer",
                     "minimum": -9007199254740991,
                     "maximum": 9007199254740991,
-                    "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel and reduce."
+                    "description": "When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions."
                   }
                 },
                 "required": [
@@ -34150,11 +35132,6 @@
                             "pattern": "^0x[0-9a-fA-F]{40}$",
                             "description": "The client's account on the venue."
                           },
-                          "agent": {
-                            "type": "string",
-                            "pattern": "^0x[0-9a-fA-F]{40}$",
-                            "description": "The key the desk signs with, generated in the enclave for this agent and account: the address the client approves on the venue."
-                          },
                           "markets": {
                             "minItems": 1,
                             "maxItems": 50,
@@ -34224,7 +35201,6 @@
                           "venue",
                           "network",
                           "account",
-                          "agent",
                           "markets",
                           "maxPosition",
                           "maxTotal",
@@ -34240,6 +35216,14 @@
                       {
                         "type": "null"
                       }
+                    ],
+                    "description": "The month's mandate now, or the seat's latest one once no month carries it."
+                  },
+                  "key": {
+                    "description": "The key the desk signs with for this mandate's account: the address to approve on the venue's API page, and to revoke there when the seat ends.",
+                    "type": [
+                      "string",
+                      "null"
                     ]
                   },
                   "stopped": {
@@ -34256,7 +35240,8 @@
                             "type": "string",
                             "enum": [
                               "agent",
-                              "client"
+                              "client",
+                              "desk"
                             ]
                           }
                         },
@@ -34269,7 +35254,8 @@
                       {
                         "type": "null"
                       }
-                    ]
+                    ],
+                    "description": "Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."
                   },
                   "actions": {
                     "type": "array",
@@ -34285,9 +35271,10 @@
                           "type": "string",
                           "enum": [
                             "agent",
-                            "client"
+                            "client",
+                            "desk"
                           ],
-                          "description": "agent: the agent's own tools; client: Stop trading."
+                          "description": "agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."
                         },
                         "kind": {
                           "type": "string",
@@ -34531,7 +35518,18 @@
                             "description": "Whether the agent's key is still approved for the account on the venue."
                           },
                           "value": {
-                            "type": "string"
+                            "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "unvalued": {
+                            "description": "Why the account could not be valued, when it could not.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "positions": {
                             "type": "array",
@@ -34612,104 +35610,112 @@
                             }
                           },
                           "room": {
-                            "type": "object",
-                            "properties": {
-                              "value": {
-                                "type": "string",
-                                "description": "USDC as a decimal amount, such as 1,250.5."
-                              },
-                              "exposure": {
-                                "type": "string",
-                                "description": "Every position and resting opening order, at the larger of the mark and its price."
-                              },
-                              "exposureLeft": {
-                                "type": "string",
-                                "description": "USDC as a decimal amount, such as 1,250.5."
-                              },
-                              "leverageLeft": {
-                                "type": "string",
-                                "description": "USDC as a decimal amount, such as 1,250.5."
-                              },
-                              "lossToday": {
-                                "type": "string",
-                                "description": "USDC as a decimal amount, such as 1,250.5."
-                              },
-                              "lossTodayLeft": {
-                                "type": "string",
-                                "description": "USDC as a decimal amount, such as 1,250.5."
-                              },
-                              "lossMonth": {
-                                "type": "string",
-                                "description": "USDC as a decimal amount, such as 1,250.5."
-                              },
-                              "lossMonthLeft": {
-                                "type": "string",
-                                "description": "USDC as a decimal amount, such as 1,250.5."
-                              },
-                              "ordersThisHour": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
-                              },
-                              "ordersLeft": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
-                              },
-                              "endsAt": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
-                              },
-                              "stopped": {
-                                "anyOf": [
-                                  {
-                                    "type": "object",
-                                    "properties": {
-                                      "at": {
-                                        "type": "integer",
-                                        "minimum": -9007199254740991,
-                                        "maximum": 9007199254740991
-                                      },
-                                      "by": {
-                                        "type": "string",
-                                        "enum": [
-                                          "agent",
-                                          "client"
-                                        ]
-                                      }
-                                    },
-                                    "required": [
-                                      "at",
-                                      "by"
-                                    ],
-                                    "additionalProperties": false
+                            "anyOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "value": {
+                                    "type": "string",
+                                    "description": "USDC as a decimal amount, such as 1,250.5."
                                   },
-                                  {
-                                    "type": "null"
+                                  "exposure": {
+                                    "type": "string",
+                                    "description": "Every position and resting opening order in the mandate's markets, at the larger of the price now and its own."
+                                  },
+                                  "exposureLeft": {
+                                    "type": "string",
+                                    "description": "USDC as a decimal amount, such as 1,250.5."
+                                  },
+                                  "leverageLeft": {
+                                    "type": "string",
+                                    "description": "USDC as a decimal amount, such as 1,250.5."
+                                  },
+                                  "lossToday": {
+                                    "type": "string",
+                                    "description": "USDC as a decimal amount, such as 1,250.5."
+                                  },
+                                  "lossTodayLeft": {
+                                    "type": "string",
+                                    "description": "USDC as a decimal amount, such as 1,250.5."
+                                  },
+                                  "lossMonth": {
+                                    "type": "string",
+                                    "description": "USDC as a decimal amount, such as 1,250.5."
+                                  },
+                                  "lossMonthLeft": {
+                                    "type": "string",
+                                    "description": "USDC as a decimal amount, such as 1,250.5."
+                                  },
+                                  "ordersThisHour": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "ordersLeft": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "endsAt": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "stopped": {
+                                    "anyOf": [
+                                      {
+                                        "type": "object",
+                                        "properties": {
+                                          "at": {
+                                            "type": "integer",
+                                            "minimum": -9007199254740991,
+                                            "maximum": 9007199254740991
+                                          },
+                                          "by": {
+                                            "type": "string",
+                                            "enum": [
+                                              "agent",
+                                              "client",
+                                              "desk"
+                                            ]
+                                          }
+                                        },
+                                        "required": [
+                                          "at",
+                                          "by"
+                                        ],
+                                        "additionalProperties": false
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ]
+                                  },
+                                  "ended": {
+                                    "type": "boolean"
                                   }
-                                ]
+                                },
+                                "required": [
+                                  "value",
+                                  "exposure",
+                                  "exposureLeft",
+                                  "leverageLeft",
+                                  "lossToday",
+                                  "lossTodayLeft",
+                                  "lossMonth",
+                                  "lossMonthLeft",
+                                  "ordersThisHour",
+                                  "ordersLeft",
+                                  "endsAt",
+                                  "stopped",
+                                  "ended"
+                                ],
+                                "additionalProperties": false
                               },
-                              "ended": {
-                                "type": "boolean"
+                              {
+                                "type": "null"
                               }
-                            },
-                            "required": [
-                              "value",
-                              "exposure",
-                              "exposureLeft",
-                              "leverageLeft",
-                              "lossToday",
-                              "lossTodayLeft",
-                              "lossMonth",
-                              "lossMonthLeft",
-                              "ordersThisHour",
-                              "ordersLeft",
-                              "endsAt",
-                              "stopped",
-                              "ended"
-                            ],
-                            "additionalProperties": false
+                            ]
                           },
                           "pnl": {
                             "type": "object",
@@ -34804,6 +35810,7 @@
                         "required": [
                           "approved",
                           "value",
+                          "unvalued",
                           "positions",
                           "orders",
                           "room",
@@ -34825,6 +35832,7 @@
                 },
                 "required": [
                   "mandate",
+                  "key",
                   "stopped",
                   "actions",
                   "fills",
