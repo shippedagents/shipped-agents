@@ -125,9 +125,13 @@ function flag(value: boolean, what: string): boolean {
   return value;
 }
 
+const CLOID = /^0x[0-9a-f]{32}$/;
+
 function orderWire(o: OrderIntent) {
   if (!TIFS.includes(o.tif)) throw new VenueError("bad_order", `${JSON.stringify(o.tif)} is not a time in force: use Gtc, Ioc or Alo.`);
-  return { a: asset(o.market), b: flag(o.buy, "buy"), p: wire(o.price), s: wire(o.size), r: flag(o.reduceOnly, "reduceOnly"), t: { limit: { tif: o.tif } } };
+  if (o.cloid !== undefined && (typeof o.cloid !== "string" || !CLOID.test(o.cloid))) throw new VenueError("bad_order", `${JSON.stringify(o.cloid)} is not a client order id: 0x and 32 lowercase hex characters.`);
+  // The client order id goes last, as the SDK adds it.
+  return { a: asset(o.market), b: flag(o.buy, "buy"), p: wire(o.price), s: wire(o.size), r: flag(o.reduceOnly, "reduceOnly"), t: { limit: { tif: o.tif } }, ...(o.cloid ? { c: o.cloid } : {}) };
 }
 
 function refuse(action: never): never {
@@ -138,7 +142,7 @@ function refuse(action: never): never {
 /**
  * The wire form of the only actions the desk signs, keys in the SDK's order: "order" with grouping "na", "cancel" and
  * "updateLeverage". Each is built field by field from the intent, so nothing else an action object carries (a builder,
- * a client order id, a vault) can reach a signature.
+ * a vault) can reach a signature; an order's client order id is checked to be one before it is.
  */
 export function wireAction(action: Action): Packable {
   switch (action?.kind) {

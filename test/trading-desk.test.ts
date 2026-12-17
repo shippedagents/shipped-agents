@@ -12,10 +12,19 @@ import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 import { hyperliquidStandIn } from "./hyperliquid-standin.ts";
 
 const hl = hyperliquidStandIn();
+/** When set, the next order reaches the venue and its answer is lost on the way back. */
+let loseNext = false;
+const venueFetch: typeof hl.fetch = async (url, init) => {
+  const order = url.endsWith("/exchange") && (JSON.parse(String(init.body)) as { action: { type: string } }).action.type === "order";
+  if (!order || !loseNext) return hl.fetch(url, init);
+  loseNext = false;
+  await hl.fetch(url, init);
+  throw new TypeError("socket hang up");
+};
 let d: DeskWorld;
 before(async () => {
   // These tests run a seat's whole life within seconds of the wall clock: the request budget is tested on its own.
-  d = await deskWorld({ env: { SA_TRADING: "1", SA_TRADING_NETWORK: "testnet" }, venue: (network) => createHyperliquid({ network, fetch: hl.fetch, url: hl.url, budget: requestBudget({ perMinute: 100_000, reserve: 300, seatShare: 100_000 }) }) });
+  d = await deskWorld({ env: { SA_TRADING: "1", SA_TRADING_NETWORK: "testnet" }, venue: (network) => createHyperliquid({ network, fetch: venueFetch, url: hl.url, budget: requestBudget({ perMinute: 100_000, reserve: 300, seatShare: 100_000 }) }) });
 });
 after(() => d.stop());
 
@@ -47,7 +56,7 @@ async function tradingSeat({ approve = false } = {}) {
   const agentId = (q.terms as { agentId: string }).agentId;
   const row = d.store.tasks.get(task.id)!;
   const order = orderTool(task.id);
-  const read = async (account: PrivateKeyAccount = client) => (await d.request(`/v1/seats/${agentId}/trading`, { headers: await signSeatRead(account, agentId, d.config.publicUrl) })).json() as Promise<{ key: Address | null; stopped: { by: string } | null; resting: { market: string; oid: number; reduceOnly: boolean }[]; actions: { kind: string; decision: string; refusal: { code: string } | null }[] }>;
+  const read = async (account: PrivateKeyAccount = client) => (await d.request(`/v1/seats/${agentId}/trading`, { headers: await signSeatRead(account, agentId, d.config.publicUrl) })).json() as Promise<{ key: Address | null; stopped: { by: string } | null; resting: { market: string; oid: number | null; cloid: string | null; reduceOnly: boolean }[]; actions: { kind: string; decision: string; refusal: { code: string } | null }[] }>;
   if (approve) {
     hl.deposit(client.address, "1000");
     assert.equal((await hl.approve(client, (await read()).key!)).status, "ok");
@@ -226,4 +235,30 @@ test("a renewal on the same account that drops a market: the agent's orders ther
   const body = (await stop.json()) as { flat: boolean; closed: { market: string; ok: boolean }[] };
   assert.deepEqual([stop.status, body.flat, body.closed.map((c) => [c.market, c.ok])], [200, true, [["BTC", true]]]);
   assert.equal(hl.position(client.address, "BTC"), 0n);
+});
+
+test("an order whose answer was lost is cancelled by Stop and at the month's end, found by its client order id", async () => {
+  const seat = await tradingSeat({ approve: true });
+  const { client, agentId } = seat;
+  loseNext = true;
+  await assert.rejects(seat.order({ market: "BTC", side: "buy", size: "0.002", price: "95000" }), (e: { code: string }) => e.code === "outcome_unknown");
+  assert.equal(hl.resting(client.address).length, 1, "it reached the venue");
+  assert.deepEqual((await seat.read()).resting.map((r) => [r.oid !== null, r.cloid === hl.resting(client.address)[0]!.cloid]), [[true, true]], "the record's read finds it by its client order id");
+  await d.travel(2);
+  const stop = await d.post(`/v1/seats/${agentId}/trading/stop`, await signed(client, agentId, STOP_TRADING));
+  const body = (await stop.json()) as { flat: boolean; cancelled: { ok: boolean }[] };
+  assert.deepEqual([stop.status, body.flat, body.cancelled.map((c) => c.ok)], [200, true, [true]]);
+  assert.deepEqual(hl.resting(client.address), []);
+
+  await d.travel(2);
+  assert.equal((await d.post(`/v1/seats/${agentId}/trading/resume`, await signed(client, agentId, RESUME_TRADING))).status, 200);
+  await d.travel(61);
+  loseNext = true;
+  await assert.rejects(seat.order({ market: "BTC", side: "buy", size: "0.002", price: "95000" }), (e: { code: string }) => e.code === "outcome_unknown");
+  assert.equal(hl.resting(client.address).length, 1);
+  d.store.seats.set(seat.holding().id, { state: "grace", grace_until: now() + 7 * DAY });
+  await d.travel(61);
+  await d.trading!.tick();
+  assert.deepEqual(hl.resting(client.address), [], "the month is over: it is cancelled though its answer never came");
+  assert.deepEqual((await seat.read()).resting, []);
 });

@@ -48,6 +48,8 @@ export interface Position {
 export interface OpenOrder {
   market: string;
   oid: number;
+  /** The client order id it was placed with, lowercase, or null for an order placed without one. */
+  cloid: string | null;
   buy: boolean;
   size: string;
   price: string;
@@ -80,6 +82,7 @@ export interface Fill {
   /** Milliseconds. */
   time: number;
   oid: number;
+  cloid: string | null;
   hash: Hex | null;
   id: string;
 }
@@ -101,6 +104,11 @@ export interface OrderIntent {
   price: string;
   tif: Tif;
   reduceOnly: boolean;
+  /**
+   * The client order id, 0x and 32 lowercase hex characters: the guard records it before the order is sent, so the order
+   * can be found on the account even when the venue's answer to it is lost. A venue sends no order without one.
+   */
+  cloid?: `0x${string}`;
 }
 
 /** The only actions a venue signs, and only for the guard. */
@@ -137,6 +145,8 @@ export interface Venue {
   account(user: Address, markets: readonly string[]): Promise<Account>;
   /** The account `agent` is approved to trade for now, or null when no account has approved it. */
   principal(agent: Address): Promise<Address | null>;
+  /** Whether `account` has approved `agent` to trade for it now. */
+  approved(agent: Address, account: Address): Promise<boolean>;
   fills(user: Address, fromMs: number): Promise<Fill[]>;
   /**
    * Money moved in or out of what `account` counts for `markets` since `fromMs`, which is not trading profit or loss:

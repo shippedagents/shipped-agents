@@ -155,19 +155,20 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
       stopped: trades.stopped(h.id),
       actions: trades.actions(h.id).map(actionView),
       fills: trades.fills(h.id).map((f) => fillView(f, link)),
-      resting: trades.resting(h.id).map((r) => ({ market: r.market, oid: r.oid, reduceOnly: r.reduce_only === 1 })),
       links: seat && venue ? { account: venue.links.account(seat.mandate.account as Address) } : null,
     };
-    if (!seat || !venue || !settings.on) return { ...base, live: null, error: seat && !settings.on ? "Trading is off on this desk." : null };
-    if (!current) return { ...base, live: null, error: null };
+    // Read after the account, which records an order whose answer was lost once it shows there.
+    const resting = () => trades.resting(h.id).map((r) => ({ market: r.market, oid: r.oid, cloid: r.cloid, reduceOnly: r.reduce_only === 1 }));
+    if (!seat || !venue || !settings.on) return { ...base, resting: resting(), live: null, error: seat && !settings.on ? "Trading is off on this desk." : null };
+    if (!current) return { ...base, resting: resting(), live: null, error: null };
     try {
       await guard.sync(current).catch(() => 0);
       const view = await guard.view(h.agent_id, "desk");
       const pnl = (p: { from: number; start: bigint; moved: bigint; change: bigint } | undefined) => (p ? { from: p.from, start: usdcText(p.start), movedIn: usdcText(p.moved), change: usdcText(p.change) } : null);
       const closed = trades.fills(h.id, current.month.start * 1000).reduce((sum, f) => sum + usdc(fixed(f.closed_pnl)) - usdc(fixed(f.fee)), 0n);
-      return { ...base, live: { approved: view.approved, value: view.state.value, unvalued: view.state.unvalued, positions: view.state.positions, orders: view.state.orders, room: view.room, pnl: { day: pnl(view.pnl?.day), month: pnl(view.pnl?.month), closedOnAgentFills: usdcText(closed) } }, error: null };
+      return { ...base, resting: resting(), live: { approved: view.approved, value: view.state.value, unvalued: view.state.unvalued, positions: view.state.positions, orders: view.state.orders, room: view.room, pnl: { day: pnl(view.pnl?.day), month: pnl(view.pnl?.month), closedOnAgentFills: usdcText(closed) } }, error: null };
     } catch (error) {
-      return { ...base, live: null, error: `${venueName(seat.mandate.venue)} could not be read: ${(error as Error).message.slice(0, 160)}` };
+      return { ...base, resting: resting(), live: null, error: `${venueName(seat.mandate.venue)} could not be read: ${(error as Error).message.slice(0, 160)}` };
     }
   }
 

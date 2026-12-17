@@ -8,7 +8,8 @@ const usdc = text.describe("USDC as a decimal amount, such as 1,250.5.");
 const by = z.enum(["agent", "client", "desk"]);
 
 const position = z.strictObject({ market: text, size: text.describe("Signed: negative is short."), entry: nullable(text), value: text, unrealized: text });
-const order = z.strictObject({ market: text, oid: z.number().int(), buy: z.boolean(), size: text, price: text, reduceOnly: z.boolean(), placedAt: z.number().int() });
+const cloid = nullable(text).describe("The client order id the order was placed with; every order the agent places has one.");
+const order = z.strictObject({ market: text, oid: z.number().int(), cloid, buy: z.boolean(), size: text, price: text, reduceOnly: z.boolean(), placedAt: z.number().int() });
 const pnl = nullable(z.strictObject({ from: at.describe("When the period's value mark was taken."), start: usdc, movedIn: usdc.describe("What was moved into the account since, less what was moved out."), change: usdc.describe("The account's value now, less its value at the mark and what was moved in since.") }));
 
 export const roomSchema = z.strictObject({
@@ -55,8 +56,8 @@ export const tradingRecordSchema = z
     actions: z.array(actionSchema),
     fills: z.array(fillSchema).describe("Fills of the orders the agent placed."),
     resting: z
-      .array(z.strictObject({ market: text, oid: z.number().int(), reduceOnly: z.boolean() }))
-      .describe("The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."),
+      .array(z.strictObject({ market: text, oid: nullable(z.number().int()).describe("Null while the venue's answer to the order is unknown: the desk finds it on the account by its client order id."), cloid, reduceOnly: z.boolean() }))
+      .describe("The agent's orders that may still rest on the venue, including any whose answer was lost. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."),
     links: nullable(z.strictObject({ account: text })),
     live: nullable(
       z.strictObject({

@@ -568,7 +568,9 @@ test("a hostile agent through its tools: extra fields are dropped, other actions
   const dead = "0x000000000000000000000000000000000000dEaD";
   const sneaky = await call("trade_order", { market: "BTC", side: "buy", size: "0.01", price: "95000", action: "withdraw3", destination: dead, amount: "10000", vaultAddress: dead, builder: { b: dead, f: 100 } });
   assert.equal(sneaky.out?.state, "resting");
-  assert.deepEqual(w.hl.exchanged().at(-1)!.body.action, { type: "order", orders: [{ a: 0, b: true, p: "95000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } } }], grouping: "na" });
+  const journaled = w.trades.actions("holding-1").filter((a) => a.kind === "order" && a.decision === "signed").at(-1)!.cloid!;
+  assert.match(journaled, /^0x[0-9a-f]{32}$/);
+  assert.deepEqual(w.hl.exchanged().at(-1)!.body.action, { type: "order", orders: [{ a: 0, b: true, p: "95000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } }, c: journaled }], grouping: "na" }, "with the client order id the record holds");
   assert.equal(w.hl.exchanged().at(-1)!.body.vaultAddress, null);
   for (const input of [
     { market: "BTC", side: "withdraw", size: "1", price: "1" },
@@ -716,4 +718,82 @@ test("a renewal on the same account that drops a market leaves the agent able on
   const out = await w.guard.stop("7");
   assert.deepEqual([out.flat, out.closed.map((c) => [c.market, c.ok])], [true, [["ETH", true]]]);
   assert.equal(w.hl.position(w.client.address, "ETH"), 0n);
+});
+
+/** A world whose next order reaches the venue, or not, and whose answer is lost on the way back. */
+async function lossy(options: Options = {}) {
+  let lose: "answer" | "request" | null = null;
+  const w = await world({
+    ...options,
+    fetch: (inner) => async (url, init) => {
+      const order = url.endsWith("/exchange") && (JSON.parse(String(init.body)) as { action: { type: string } }).action.type === "order";
+      if (!order || !lose) return inner(url, init);
+      const what = lose;
+      lose = null;
+      if (what === "answer") await inner(url, init);
+      throw new TypeError("socket hang up");
+    },
+  });
+  return { ...w, lose: (what: "answer" | "request") => (lose = what) };
+}
+
+test("an order whose answer is lost is recorded with its client order id first, found by it on the next read, and cancelled by Stop", async () => {
+  const w = await lossy();
+  w.lose("answer");
+  await assert.rejects(w.order("BTC", true, "0.01", "90000"), (e: TradeRefused) => e.code === "outcome_unknown");
+  const row = w.trades.actions("holding-1").find((a) => a.kind === "order" && a.decision === "signed")!;
+  assert.deepEqual([row.state, row.oid], ["unknown", null]);
+  const [onVenue] = w.hl.resting(w.client.address);
+  assert.equal(onVenue!.cloid, row.cloid, "the order the venue holds carries the id the record wrote before sending");
+
+  const view = await w.guard.view("7");
+  assert.equal(view.state.orders[0]!.cloid, row.cloid);
+  const found = w.trades.actions("holding-1").find((a) => a.id === row.id)!;
+  assert.deepEqual([found.state, found.oid], ["resting", onVenue!.oid], "the read records the order's id");
+
+  const out = await w.guard.stop("7");
+  assert.deepEqual([out.flat, out.cancelled.map((c) => [c.oid, c.ok])], [true, [[onVenue!.oid, true]]]);
+  assert.deepEqual(w.hl.resting(w.client.address), []);
+
+  // Stop finds one the record never read back as well.
+  const again = await lossy();
+  again.lose("answer");
+  await assert.rejects(again.order("BTC", true, "0.01", "90000"), (e: TradeRefused) => e.code === "outcome_unknown");
+  const stopped = await again.guard.stop("7");
+  assert.deepEqual([stopped.flat, stopped.cancelled.map((c) => c.ok)], [true, [true]]);
+  assert.deepEqual(again.hl.resting(again.client.address), []);
+});
+
+test("tidying cancels an order whose answer was lost by its client order id, and one that never reached the venue counts as gone after a minute", async () => {
+  const w = await lossy();
+  w.lose("answer");
+  await assert.rejects(w.order("BTC", true, "0.01", "90000"), (e: TradeRefused) => e.code === "outcome_unknown");
+  const out = await w.guard.tidy(w.seat(), () => false);
+  assert.deepEqual([out.cancelled.map((c) => c.ok), out.left], [[true], 0]);
+  assert.deepEqual(w.hl.resting(w.client.address), []);
+  assert.deepEqual(w.trades.resting("holding-1"), []);
+
+  w.lose("request");
+  await assert.rejects(w.order("BTC", true, "0.01", "90000"), (e: TradeRefused) => e.code === "outcome_unknown");
+  const early = await w.guard.tidy(w.seat(), () => false);
+  assert.deepEqual([early.cancelled, early.left], [[], 1], "it may still land, so it is still looked for");
+  w.tick(60_000);
+  assert.equal((await w.guard.tidy(w.seat(), () => false)).left, 1, "its action has expired, and the margin has not passed");
+  w.tick(30_000);
+  const late = await w.guard.tidy(w.seat(), () => false);
+  assert.deepEqual([late.cancelled, late.left], [[], 0]);
+  assert.deepEqual(w.trades.resting("holding-1"), []);
+});
+
+test("a fill of an order whose answer was lost is the agent's, found by its client order id", async () => {
+  const w = await lossy();
+  w.lose("answer");
+  await assert.rejects(w.order("BTC", true, "0.01", "99000", { tif: "Ioc" }), (e: TradeRefused) => e.code === "outcome_unknown");
+  assert.equal(w.hl.position(w.client.address, "BTC"), 10n ** 16n);
+  await w.guard.sync(w.seat());
+  assert.deepEqual(w.trades.fills("holding-1").map((f) => [f.market, f.size]), [["BTC", "0.01"]]);
+  assert.equal(w.trades.resting("holding-1").length, 1, "until it can no longer land, it may rest");
+  w.tick(90_000);
+  await w.guard.view("7");
+  assert.deepEqual(w.trades.resting("holding-1"), [], "a read past that, in a market it covers, settles it without a tidy");
 });

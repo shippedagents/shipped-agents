@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { createHash } from "node:crypto";
 import { getAddress, type Address, type LocalAccount } from "viem";
 import type { Keystore } from "../keystore.ts";
@@ -95,6 +96,12 @@ const STOP_PAUSE_MS = 2_000;
 export const SMALL = 10n * ONE;
 /** How long a read that the key is approved stays good. The venue itself refuses a revoked key's signature at once. */
 const APPROVAL_MS = 60_000;
+/**
+ * How long after signing an order whose answer was lost may still land. The action it was sent in expires a minute
+ * after its nonce, which is taken when it is signed, and Hyperliquid refuses it after that; the rest is margin. Past
+ * this, a read that does not find the order on the account counts it as filled or never placed.
+ */
+const LOST_MS = 90_000;
 /** How often the desk's loop reads the fills of a seat's orders, and how often reading the record may. */
 const SYNC_MS = 300_000;
 const SYNC_READ_MS = 30_000;
@@ -278,11 +285,15 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     if (row.source === "agent" && row.kind !== "cancel" && trades.stopped(seat.holdingId)) refuse(row, "stopped", STOPPED);
     const key = signer(seat);
     const nonce = trades.nonce(key.address, now());
-    const id = trades.add({ ...row, decision: "signed", reason: null, code: null, signer: key.address, nonce });
+    // An order's client order id is recorded with it before it is sent, so it can be found on the account whatever
+    // becomes of the answer.
+    const cloid = action.kind === "order" ? (`0x${randomBytes(16).toString("hex")}` as const) : null;
+    if (cloid && action.kind === "order" && action.orders.length !== 1) throw new Error("The guard signs one order an action.");
+    const id = trades.add({ ...row, decision: "signed", reason: null, code: null, signer: key.address, nonce, cloid });
     views.delete(seat.holdingId);
     let sent: Sent;
     try {
-      sent = await venue.send(key, action, nonce);
+      sent = await venue.send(key, cloid && action.kind === "order" ? { ...action, orders: action.orders.map((o) => ({ ...o, cloid })) } : action, nonce);
     } catch (error) {
       trades.settle(id, "unknown", { error: (error as Error).message.slice(0, 300) });
       throw new TradeRefused("outcome_unknown", `The ${row.kind === "margin" ? "margin setting" : row.kind} was signed and sent, and the venue's answer could not be read (${(error as Error).message.slice(0, 160)}). Read the account before trying again.`);
@@ -301,14 +312,29 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
     const agent = keyOf(seat);
     const cached = `${agent}:${seat.mandate.account.toLowerCase()}`;
     if (!fresh && now() - (approvals.get(cached) ?? -Infinity) < APPROVAL_MS) return true;
-    const of = await venue.principal(agent);
-    const approved = of !== null && same(of, seat.mandate.account);
+    const approved = await venue.approved(agent, getAddress(seat.mandate.account));
     if (approved) approvals.set(cached, now());
     else approvals.delete(cached);
     return approved;
   }
 
-  const read = (venue: Venue, seat: SeatMandate): Promise<Account> => venue.account(getAddress(seat.mandate.account), scopeOf(seat));
+  /**
+   * The account, with each of the agent's orders whose answer was lost settled by its client order id: one that shows
+   * on the account is recorded by its venue id, and one in a market the read covers that does not show once it can no
+   * longer land is recorded as gone.
+   */
+  async function read(venue: Venue, seat: SeatMandate): Promise<Account> {
+    const scope = scopeOf(seat);
+    const state = await venue.account(getAddress(seat.mandate.account), scope);
+    const at = seconds();
+    for (const r of trades.resting(seat.holdingId)) {
+      if (r.oid !== null || r.cloid === null || !same(r.account, seat.mandate.account) || r.network !== seat.mandate.network) continue;
+      const on = state.orders.find((o) => o.cloid === r.cloid);
+      if (on) trades.found(r.id, on.oid);
+      else if (scope.includes(r.market) && (at - r.at) * 1000 >= LOST_MS) trades.gone(seat.holdingId, r.id, at);
+    }
+    return state;
+  }
 
   /**
    * The account between two reads of its ledger since the earlier of the day's and the month's start. A transfer that
@@ -527,9 +553,9 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
 
   /** Cancels every resting order signed for the seat on this account: one round, against the account read now. */
   async function cancelMine(seat: SeatMandate, state: Account, origin: Origin, only: (o: OpenOrder) => boolean = () => true) {
-    const mine = trades.oids(seat.holdingId);
+    const mine = trades.ours(seat.holdingId);
     const cancelled: Done<{ market: string; oid: number }>[] = [];
-    for (const o of state.orders.filter((o) => mine.has(o.oid) && only(o))) {
+    for (const o of state.orders.filter((o) => mine.has(o) && only(o))) {
       try {
         cancelled.push({ market: o.market, oid: o.oid, ...outcome(await cancelNow(seat, { market: o.market, oid: o.oid }, origin)) });
       } catch (error) {
@@ -541,10 +567,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
 
   /** What is still open in the markets the seat's key acts in: the agent's resting orders, and every position but spot. */
   function stillOpen(seat: SeatMandate, state: Account, markets: Market[]): StillOpen[] {
-    const mine = trades.oids(seat.holdingId);
+    const mine = trades.ours(seat.holdingId);
     const byName = new Map(markets.map((m) => [m.name, m]));
     const scope = scopeOf(seat);
-    const orders = state.orders.filter((o) => mine.has(o.oid)).map((o) => ({ market: o.market, oid: o.oid, size: o.size, value: null, small: false }));
+    const orders = state.orders.filter((o) => mine.has(o)).map((o) => ({ market: o.market, oid: o.oid, size: o.size, value: null, small: false }));
     const positions = state.positions.filter((p) => {
       const m = byName.get(p.market);
       return fixed(p.size) !== 0n && m !== undefined && m.kind !== "spot" && allows(scope, m);
@@ -754,8 +780,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
   /**
    * Cancels the agent's orders under the seat's key that may still rest and that `keep` does not keep: the desk's loop
    * runs it every minute for each key a seat has signed with, and the release runs it with nothing kept. It reads the
-   * venue only when the record holds such an order; an order a read shows gone is not looked for again. Answers how
-   * many could not be cancelled, and whether the key is still approved, without which the desk cannot cancel them.
+   * venue only when the record holds such an order, and finds each on the account by its client order id, so an order
+   * whose answer was lost is cancelled as well. An order a read shows gone is not looked for again; one whose answer was
+   * lost counts as gone only once LOST_MS has passed without it showing. Answers how many may still rest, and whether
+   * the key is still approved, without which the desk cannot cancel them.
    */
   async function tidy(seat: SeatMandate, keep: (order: Resting, market: Market | undefined) => boolean) {
     const rows = trades.resting(seat.holdingId).filter((r) => same(r.account, seat.mandate.account) && r.network === seat.mandate.network);
@@ -768,22 +796,25 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
         if (asked.length === 0) return { cancelled: [], left: 0, revoked: false };
         const state = await read(venue, seat);
         const at = seconds();
-        for (const r of asked) if (!state.orders.some((o) => o.oid === r.oid)) trades.gone(seat.holdingId, r.oid, at);
-        const cancelled = await cancelMine(seat, state, DESK, (o) => asked.some((r) => r.oid === o.oid));
-        const left = cancelled.filter((c) => !c.ok).length;
-        const revoked = left > 0 && (await principal(seat, venue, true).catch(() => true)) === false;
+        const on = (r: (typeof asked)[number]) => state.orders.find((o) => (r.cloid !== null && o.cloid === r.cloid) || (r.oid !== null && o.oid === r.oid));
+        for (const r of asked) if (!on(r) && (r.oid !== null || (at - r.at) * 1000 >= LOST_MS)) trades.gone(seat.holdingId, r.id, at);
+        const targets = new Set(asked.map(on).filter((o) => o !== undefined));
+        const cancelled = await cancelMine(seat, state, DESK, (o) => targets.has(o));
+        const ids = new Set(asked.map((r) => r.id));
+        const left = trades.resting(seat.holdingId).filter((r) => ids.has(r.id)).length;
+        const revoked = cancelled.some((c) => !c.ok) && (await principal(seat, venue, true).catch(() => true)) === false;
         return { cancelled, left, revoked };
       }),
     );
   }
 
   async function sync(seat: SeatMandate, venue: Venue) {
-    const mine = trades.oids(seat.holdingId);
+    const mine = trades.ours(seat.holdingId);
     if (mine.size === 0) return 0;
     const from = (trades.lastFill(seat.holdingId) ?? seat.month.start * 1000) - 1;
     let added = 0;
     for (const f of await venue.fills(getAddress(seat.mandate.account), Math.max(0, from))) {
-      if (!mine.has(f.oid)) continue;
+      if (!mine.has(f)) continue;
       if (trades.addFill({ holding_id: seat.holdingId, id: f.id, market: f.market, buy: f.buy ? 1 : 0, size: f.size, price: f.price, fee: f.fee, closed_pnl: f.closedPnl, time: f.time, oid: f.oid, hash: f.hash })) added++;
     }
     return added;

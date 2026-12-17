@@ -3,18 +3,21 @@ import assert from "node:assert/strict";
 import { recoverTypedDataAddress, toHex, type Hex, type LocalAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { requestBudget } from "../src/trading/budget.ts";
-import { createHyperliquid, weightOf, type Fetch } from "../src/trading/hyperliquid/venue.ts";
+import { createHyperliquid, weightOf, type ApprovalRead, type Fetch } from "../src/trading/hyperliquid/venue.ts";
 import { pack } from "../src/trading/hyperliquid/msgpack.ts";
 import { actionHash, l1TypedData, signL1, splitSignature, wire, wireAction } from "../src/trading/hyperliquid/signing.ts";
 import { VenueError, type Action, type Market, type Venue } from "../src/trading/venue.ts";
 import { hyperliquidStandIn, USER_SIGNED, type OutcomeSpec } from "./hyperliquid-standin.ts";
 
+/** A client order id for a test order: 0x and 32 hex characters. */
+const CL = (n: number) => `0x${n.toString(16).padStart(32, "0")}` as const;
+
 const START = Date.UTC(2026, 11, 17, 12, 0, 0);
 
-function setup({ fetch, outcomes, timeoutMs, budget }: { fetch?: (inner: Fetch) => Fetch; outcomes?: OutcomeSpec[]; timeoutMs?: number; budget?: { perMinute: number; reserve: number; seatShare: number } } = {}) {
+function setup({ fetch, outcomes, timeoutMs, budget, approvals }: { fetch?: (inner: Fetch) => Fetch; outcomes?: OutcomeSpec[]; timeoutMs?: number; budget?: { perMinute: number; reserve: number; seatShare: number }; approvals?: ApprovalRead } = {}) {
   let clock = START;
   const hl = hyperliquidStandIn({ now: () => clock, ...(outcomes ? { outcomes } : {}) });
-  const venue = createHyperliquid({ network: "testnet", fetch: fetch ? fetch(hl.fetch) : hl.fetch, url: hl.url, now: () => clock, ...(timeoutMs ? { timeoutMs } : {}), ...(budget ? { budget: requestBudget({ ...budget, now: () => clock }) } : {}) });
+  const venue = createHyperliquid({ network: "testnet", fetch: fetch ? fetch(hl.fetch) : hl.fetch, url: hl.url, now: () => clock, ...(timeoutMs ? { timeoutMs } : {}), ...(budget ? { budget: requestBudget({ ...budget, now: () => clock }) } : {}), ...(approvals ? { approvals } : {}) });
   const client = privateKeyToAccount(generatePrivateKey());
   const agent = privateKeyToAccount(generatePrivateKey());
   return { hl, venue, client, agent, tick: (ms: number) => (clock += ms), now: () => clock };
@@ -88,6 +91,10 @@ test("L1 signing reproduces the SDK's vectors: an action hash, a phantom agent, 
   const gtc = wireAction({ kind: "order", orders: [{ market: { asset: 1 } as Market, buy: true, size: "100", price: "100", tif: "Gtc", reduceOnly: false }] });
   same(await signL1(key, gtc, 0, "mainnet", null), "0xd65369825a9df5d80099e513cce430311d7d26ddf477f5b3a33d2806b100d78e", "0x2b54116ff64054968aa237c20ca9ff68000f977c93289157748a3162b6ea940e", 28);
   same(await signL1(key, gtc, 0, "testnet", null), "0x82b2ba28e76b3d761093aaded1b1cdad4960b3af30212b343fb2e6cdfa4e3d54", "0x6b53878fc99d26047f4d7e8c90eb98955a109f44209163f52d8dc4278cbbd9f5", 27);
+  // The SDK's order with a client order id (test_l1_action_signing_order_with_cloid_matches).
+  const withCloid = wireAction({ kind: "order", orders: [{ market: { asset: 1 } as Market, buy: true, size: "100", price: "100", tif: "Gtc", reduceOnly: false, cloid: CL(1) }] });
+  same(await signL1(key, withCloid, 0, "mainnet", null), "0x41ae18e8239a56cacbc5dad94d45d0b747e5da11ad564077fcac71277a946e3", "0x3c61f667e747404fe7eea8f90ab0e76cc12ce60270438b2058324681a00116da", 27);
+  same(await signL1(key, withCloid, 0, "testnet", null), "0xeba0664bed2676fc4e5a743bf89e5c7501aa6d870bdb9446e122c9466c5cd16d", "0x7f3e74825c9114bc59086f1eebea2928c190fdfbfde144827cb02b85bbe90988", 28);
 });
 
 test("the stand-in reads user-signed actions as the SDK signs them: its usdSend and withdraw vectors recover the SDK's key", async () => {
@@ -216,17 +223,18 @@ test("an order the agent's key signs rests or fills in the account that approved
   const { hl, venue, client, agent, now } = await approved();
   const btc = await market(venue, "BTC");
   const nonce = now();
-  const rest = await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false }] }, nonce);
+  const rest = await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false, cloid: CL(1) }] }, nonce);
   assert.equal(rest.ok, true);
   assert.equal(rest.statuses[0]!.state, "resting");
   const posted = hl.exchanged().at(-1)!.body;
   assert.deepEqual(Object.keys(posted), ["action", "nonce", "signature", "vaultAddress", "expiresAfter"]);
-  assert.deepEqual(posted.action, { type: "order", orders: [{ a: 0, b: true, p: "90000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } } }], grouping: "na" });
+  assert.deepEqual(posted.action, { type: "order", orders: [{ a: 0, b: true, p: "90000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } }, c: CL(1) }], grouping: "na" });
   assert.deepEqual([posted.nonce, posted.vaultAddress, posted.expiresAfter], [nonce, null, nonce + 60_000]);
+  assert.deepEqual((await venue.account(client.address, ["BTC"])).orders.map((o) => o.cloid), [CL(1)], "the account read carries it back");
   assert.deepEqual(hl.resting(client.address).map((o) => o.oid), [(rest.statuses[0] as { oid: number }).oid]);
   assert.deepEqual(hl.resting(agent.address), [], "nothing rests in the key's own account");
 
-  const fill = await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "99000", tif: "Ioc", reduceOnly: false }] }, nonce + 1);
+  const fill = await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "99000", tif: "Ioc", reduceOnly: false, cloid: CL(2) }] }, nonce + 1);
   assert.deepEqual(fill.statuses[0], { state: "filled", oid: (fill.statuses[0] as { oid: number }).oid, size: "0.01", price: "97123.5" });
   assert.equal(hl.position(client.address, "BTC"), 10n ** 16n);
 
@@ -245,10 +253,10 @@ test("an order the agent's key signs rests or fills in the account that approved
 test("the venue's refusals are read: an order it rejects, a batch rejected whole, and an action refused outright", async () => {
   const { venue, agent, now } = await approved();
   const btc = await market(venue, "BTC");
-  const tiny = await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.00001", price: "90000", tif: "Gtc", reduceOnly: false }] }, now());
+  const tiny = await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.00001", price: "90000", tif: "Gtc", reduceOnly: false, cloid: CL(1) }] }, now());
   assert.deepEqual(tiny.statuses[0], { state: "error", error: "Order must have minimum value of $10. asset=0" });
   const stranger = privateKeyToAccount(generatePrivateKey());
-  const refused = await venue.send(stranger, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false }] }, now() + 1);
+  const refused = await venue.send(stranger, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false, cloid: CL(2) }] }, now() + 1);
   assert.equal(refused.ok, false);
   assert.match(refused.error!, /does not exist/);
 });
@@ -281,21 +289,25 @@ test("send refuses every action but order, cancel and leverage before anything i
 test("an order action carries nothing but its orders: a vault, a builder, a type or extra fields on it never reach the signature", async () => {
   const { hl, venue, client, agent, now } = await approved();
   const btc = await market(venue, "BTC");
-  const order = { market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false, c: "0x1234", destination: "0x000000000000000000000000000000000000dEaD" };
+  const order = { market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false, cloid: CL(7), c: "0x1234", destination: "0x000000000000000000000000000000000000dEaD" };
   const action = { kind: "order", orders: [order], type: "withdraw3", vaultAddress: agent.address, builder: { b: agent.address, f: 100 }, grouping: "positionTpsl", amount: "100" } as unknown as Action;
   const { signer, calls } = watched(agent);
   const out = await venue.send(signer, action, now());
   assert.equal(out.statuses[0]!.state, "resting");
   assert.deepEqual(calls, ["typed:Agent"], "one phantom-agent signature, the only kind an L1 action takes");
   const posted = hl.exchanged().at(-1)!.body;
-  assert.deepEqual(posted.action, { type: "order", orders: [{ a: 0, b: true, p: "90000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } } }], grouping: "na" });
+  assert.deepEqual(posted.action, { type: "order", orders: [{ a: 0, b: true, p: "90000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } }, c: CL(7) }], grouping: "na" }, "the client order id is the intent's, never a raw c");
   assert.equal(posted.vaultAddress, null);
   assert.equal(hl.resting(client.address).length, 1);
   // An asset id the market object does not carry as a safe integer, a tif or a side that is not what it says: refused.
-  for (const bad of [{ ...order, market: { ...btc, asset: -1 } }, { ...order, market: { ...btc, asset: "0" } }, { ...order, tif: "FrontendMarket" }, { ...order, buy: "true" }, { ...order, reduceOnly: 1 }, { ...order, price: 90000 }]) {
+  for (const bad of [{ ...order, market: { ...btc, asset: -1 } }, { ...order, market: { ...btc, asset: "0" } }, { ...order, tif: "FrontendMarket" }, { ...order, buy: "true" }, { ...order, reduceOnly: 1 }, { ...order, price: 90000 }, { ...order, cloid: CL(0xabcdef).toUpperCase().replace("0X", "0x") }, { ...order, cloid: "0x1234" }, { ...order, cloid: 1 }]) {
     await assert.rejects(venue.send(agent, { kind: "order", orders: [bad] } as unknown as Action, now() + 1), VenueError);
   }
   await assert.rejects(venue.send(agent, { kind: "order", orders: [] }, now() + 1), /at least one order/);
+  const { cloid: _, ...bare } = order;
+  const sent = hl.sent.length;
+  await assert.rejects(venue.send(agent, { kind: "order", orders: [bare] } as unknown as Action, now() + 1), /client order id/, "no order is sent without a client order id");
+  assert.equal(hl.sent.length, sent);
   await assert.rejects(venue.send(agent, { kind: "cancel", cancels: [{ market: btc, oid: -1 }] }, now() + 1), /not an order id/);
   await assert.rejects(venue.send(agent, { kind: "leverage", market: btc, leverage: 0, cross: true }, now() + 1), /whole number from 1/);
 });
@@ -303,7 +315,7 @@ test("an order action carries nothing but its orders: a vault, a builder, a type
 test("nonces: a bad one is refused before signing, a reused or stale one by the venue, and a signed action expires after a minute", async () => {
   const { hl, venue, agent, now, tick } = await approved();
   const btc = await market(venue, "BTC");
-  const order: Action = { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false }] };
+  const order: Action = { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false, cloid: CL(1) }] };
   for (const bad of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
     const { signer, calls } = watched(agent);
     await assert.rejects(venue.send(signer, order, bad), /not a nonce/, String(bad));
@@ -423,7 +435,7 @@ test("fills are read page by page from the start time, each once", async () => {
   const btc = await market(venue, "BTC");
   for (let i = 0; i < 3; i++) {
     tick(1_000);
-    await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "99000", tif: "Ioc", reduceOnly: false }] }, now());
+    await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "99000", tif: "Ioc", reduceOnly: false, cloid: CL(10 + i) }] }, now());
   }
   const fills = await venue.fills(client.address, START);
   assert.equal(fills.length, 3);
@@ -490,4 +502,26 @@ test("mids are kept five seconds, each dex's mark prices fifteen for every manda
   await venue.account(client.address, ["BTC"]);
   await venue.transfers(client.address, 0, ["BTC"]);
   assert.equal(count("userAbstraction"), 1);
+});
+
+test("whether an account approved the key reads userRole unless the cheaper extraAgents read is chosen; both agree, and extraAgents refuses what it cannot parse", async () => {
+  for (const approvals of [undefined, "extraAgents"] as const) {
+    const { hl, venue, client, agent, tick } = setup(approvals ? { approvals } : {});
+    hl.deposit(client.address, "5000");
+    const stranger = privateKeyToAccount(generatePrivateKey());
+    const reads = () => hl.sent.filter((x) => x.body.type === "userRole" || x.body.type === "extraAgents").map((x) => x.body.type);
+    assert.equal(await venue.approved(agent.address, client.address), false, `${approvals ?? "default"}: before approval`);
+    assert.equal((await hl.approve(client, agent.address, `desk valid_until ${START + 3_600_000}`)).status, "ok");
+    assert.equal(await venue.approved(agent.address, client.address), true);
+    assert.equal(await venue.approved(agent.address, stranger.address), false, "approved by the client is not approved by another account");
+    assert.deepEqual(new Set(reads()), new Set([approvals ?? "userRole"]), "the default never reads extraAgents");
+    tick(3_600_000);
+    assert.equal(await venue.approved(agent.address, client.address), false, "a lapsed approval is no approval");
+  }
+  assert.deepEqual([weightOf("/info", { type: "userRole" }), weightOf("/info", { type: "extraAgents" })], [60, 20]);
+
+  for (const answer of [[{ agent: "0x" }], (agent: string) => [{ name: "desk", address: agent }]]) {
+    const odd = setup({ approvals: "extraAgents", fetch: (inner) => async (url, init) => (JSON.parse(String(init.body)).type === "extraAgents" ? new Response(JSON.stringify(typeof answer === "function" ? answer(odd.agent.address) : answer), { headers: { "content-type": "application/json" } }) : inner(url, init)) });
+    await assert.rejects(odd.venue.approved(odd.agent.address, odd.client.address), (e: VenueError) => e.code === "venue_unreadable", "an answer of another shape, or one without its expiry, approves nothing");
+  }
 });

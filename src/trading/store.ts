@@ -7,7 +7,7 @@ create table if not exists trade_actions (
   at integer not null, source text not null, task_id text, kind text not null,
   market text, buy integer, size text, price text, tif text, reduce_only integer, oid integer, leverage integer,
   counted integer not null default 0, decision text not null, reason text, code text,
-  signer text, nonce integer, state text, result text
+  signer text, nonce integer, state text, result text, cloid text
 );
 create index if not exists trade_actions_holding on trade_actions(holding_id, at);
 create table if not exists trade_fills (
@@ -26,10 +26,11 @@ create table if not exists trade_stops (
   holding_id text not null, at integer not null, by text not null, lifted_at integer
 );
 create index if not exists trade_stops_holding on trade_stops(holding_id, lifted_at);
--- Orders the agent placed that a read of the account showed no longer rest: filled or cancelled outside the desk.
+-- Orders the agent placed, by their action, that a read of the account showed no longer rest: filled, cancelled
+-- outside the desk, or, for one whose answer was lost, never placed.
 create table if not exists trade_gone (
-  holding_id text not null, oid integer not null, at integer not null,
-  primary key (holding_id, oid)
+  holding_id text not null, action_id integer not null, at integer not null,
+  primary key (holding_id, action_id)
 );
 create table if not exists trade_nonces (signer text primary key, last integer not null);
 `;
@@ -67,6 +68,8 @@ export interface ActionRow {
   /** Null between signing and the venue's answer: a restart there leaves it unknown until the account is read. */
   state: ActionState | null;
   result: string | null;
+  /** An order's client order id, recorded before it is sent. */
+  cloid: string | null;
 }
 
 export interface FillRow {
@@ -83,11 +86,32 @@ export interface FillRow {
   hash: string | null;
 }
 
-export type NewAction = Omit<ActionRow, "id" | "state" | "result" | "signer" | "nonce"> & { signer?: string | null; nonce?: number | null };
+export type NewAction = Omit<ActionRow, "id" | "state" | "result" | "signer" | "nonce" | "cloid"> & { signer?: string | null; nonce?: number | null; cloid?: string | null };
+
+/** One of the agent's orders that may still rest on the venue, as the record has it. */
+export interface RestingRow {
+  id: number;
+  at: number;
+  /** Null while the venue's answer to it is unknown: it is found by its client order id. */
+  oid: number | null;
+  cloid: string | null;
+  market: string;
+  reduce_only: number;
+  account: string;
+  network: string;
+}
+
+/** The orders signed for a holding: whether an order on the account is one of them, by venue id or client order id. */
+export interface Ours {
+  has(order: { oid: number; cloid: string | null }): boolean;
+  size: number;
+}
 
 /** The trading record: every action the guard decided, every fill of an order it signed, the value marks and stops. */
 export function tradeStore(db: DatabaseSync) {
   db.exec(SCHEMA);
+  const columns = new Set((db.prepare("pragma table_info(trade_actions)").all() as { name: string }[]).map((c) => c.name));
+  if (!columns.has("cloid")) db.exec("alter table trade_actions add column cloid text");
   const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
   const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
@@ -95,8 +119,8 @@ export function tradeStore(db: DatabaseSync) {
   return {
     add(a: NewAction): number {
       const r = run(
-        "insert into trade_actions (holding_id, agent_id, account, network, at, source, task_id, kind, market, buy, size, price, tif, reduce_only, oid, leverage, counted, decision, reason, code, signer, nonce) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        a.holding_id, a.agent_id, a.account, a.network, a.at, a.source, a.task_id, a.kind, a.market, a.buy, a.size, a.price, a.tif, a.reduce_only, a.oid, a.leverage, a.counted, a.decision, a.reason, a.code, a.signer ?? null, a.nonce ?? null,
+        "insert into trade_actions (holding_id, agent_id, account, network, at, source, task_id, kind, market, buy, size, price, tif, reduce_only, oid, leverage, counted, decision, reason, code, signer, nonce, cloid) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        a.holding_id, a.agent_id, a.account, a.network, a.at, a.source, a.task_id, a.kind, a.market, a.buy, a.size, a.price, a.tif, a.reduce_only, a.oid, a.leverage, a.counted, a.decision, a.reason, a.code, a.signer ?? null, a.nonce ?? null, a.cloid ?? null,
       );
       return Number(r.lastInsertRowid);
     },
@@ -110,6 +134,13 @@ export function tradeStore(db: DatabaseSync) {
     attempts: (holdingId: string, since: number) => one<{ n: number }>("select count(*) as n from trade_actions where holding_id = ? and source = 'agent' and kind != 'margin' and at >= ?", holdingId, since)!.n,
     /** Venue order ids of the orders signed for the holding: the agent's own, as against the client's. */
     oids: (holdingId: string) => new Set(all<{ oid: number }>("select distinct oid from trade_actions where holding_id = ? and kind = 'order' and decision = 'signed' and oid is not null", holdingId).map((r) => r.oid)),
+    /** Which orders on the account were signed for the holding, by venue id or by client order id. */
+    ours(holdingId: string): Ours {
+      const rows = all<{ oid: number | null; cloid: string | null }>("select oid, cloid from trade_actions where holding_id = ? and kind = 'order' and decision = 'signed'", holdingId);
+      const oids = new Set(rows.flatMap((r) => (r.oid === null ? [] : [r.oid])));
+      const cloids = new Set(rows.flatMap((r) => (r.cloid === null ? [] : [r.cloid])));
+      return { has: (o) => oids.has(o.oid) || (o.cloid !== null && cloids.has(o.cloid)), size: rows.length };
+    },
     unsettled: (holdingId: string) => all<ActionRow>("select * from trade_actions where holding_id = ? and decision = 'signed' and state is null order by id", holdingId),
 
     addFill(f: FillRow): boolean {
@@ -139,21 +170,26 @@ export function tradeStore(db: DatabaseSync) {
     stops: (holdingId: string) => all<{ at: number; by: Source; lifted_at: number | null }>("select at, by, lifted_at from trade_stops where holding_id = ? order by at", holdingId),
 
     /**
-     * The agent's orders that may still rest: signed, answered as resting, and neither cancelled by the desk nor seen
-     * gone in a later read of the account. Each comes with its account and network, which name the key it was signed
-     * with. An order whose answer was lost is not here: its id is not known.
+     * The agent's orders that may still rest: signed, and answered as resting or not answered at all (lost, or a restart
+     * between signing and the answer), and neither cancelled by the desk nor seen gone in a later read of the account.
+     * Each comes with its account and network, which name the key it was signed with.
      */
     resting: (holdingId: string) =>
-      all<{ oid: number; market: string; reduce_only: number; account: string; network: string }>(
-        `select a.oid, a.market, a.reduce_only, a.account, a.network from trade_actions a
-         where a.holding_id = ?1 and a.kind = 'order' and a.decision = 'signed' and a.state = 'resting' and a.oid is not null
-           and not exists (select 1 from trade_actions c where c.holding_id = ?1 and c.kind = 'cancel' and c.oid = a.oid and c.state = 'done')
-           and not exists (select 1 from trade_gone g where g.holding_id = ?1 and g.oid = a.oid)
+      all<RestingRow>(
+        `select a.id, a.at, a.oid, a.cloid, a.market, a.reduce_only, a.account, a.network from trade_actions a
+         where a.holding_id = ?1 and a.kind = 'order' and a.decision = 'signed'
+           and ((a.state = 'resting' and a.oid is not null) or ((a.state is null or a.state = 'unknown') and a.cloid is not null))
+           and not (a.oid is not null and exists (select 1 from trade_actions c where c.holding_id = ?1 and c.kind = 'cancel' and c.oid = a.oid and c.state = 'done'))
+           and not exists (select 1 from trade_gone g where g.holding_id = ?1 and g.action_id = a.id)
          order by a.id`,
         holdingId,
       ),
-    gone(holdingId: string, oid: number, at: number) {
-      run("insert or ignore into trade_gone (holding_id, oid, at) values (?, ?, ?)", holdingId, oid, at);
+    /** An order whose answer was lost, found resting on the account by its client order id. */
+    found(id: number, oid: number) {
+      run("update trade_actions set oid = ?, state = 'resting' where id = ? and (state is null or state = 'unknown')", oid, id);
+    },
+    gone(holdingId: string, actionId: number, at: number) {
+      run("insert or ignore into trade_gone (holding_id, action_id, at) values (?, ?, ?)", holdingId, actionId, at);
     },
 
     /** A venue nonce for `signer`: the time in milliseconds, and always above the last one it signed with. */

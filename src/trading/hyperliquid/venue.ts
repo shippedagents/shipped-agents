@@ -61,8 +61,10 @@ const clearinghouse = z.object({
   marginSummary: z.object({ accountValue: dec }),
 });
 const spotState = z.object({ balances: z.array(z.object({ coin: z.string(), token: z.number().int().optional(), total: dec, entryNtl: dec.optional() })) });
-const openOrders = z.array(z.object({ coin: z.string(), oid: z.number().int(), side: z.enum(["A", "B"]), sz: dec, limitPx: dec, reduceOnly: z.boolean(), timestamp: z.number().int() }));
-const fillsSchema = z.array(z.object({ coin: z.string(), side: z.enum(["A", "B"]), sz: dec, px: dec, fee: dec, closedPnl: dec, time: z.number().int(), oid: z.number().int(), hash: z.string().optional(), tid: z.number().int() }));
+const cloid = z.string().nullish().transform((v) => v?.toLowerCase() ?? null);
+const openOrders = z.array(z.object({ coin: z.string(), oid: z.number().int(), cloid, side: z.enum(["A", "B"]), sz: dec, limitPx: dec, reduceOnly: z.boolean(), timestamp: z.number().int() }));
+const fillsSchema = z.array(z.object({ coin: z.string(), side: z.enum(["A", "B"]), sz: dec, px: dec, fee: dec, closedPnl: dec, time: z.number().int(), oid: z.number().int(), cloid, hash: z.string().optional(), tid: z.number().int() }));
+const extraAgentsSchema = z.array(z.object({ address, validUntil: z.number().int() }));
 const ledgerSchema = z.array(z.object({ time: z.number().int(), hash: z.string().optional(), delta: z.looseObject({ type: z.string() }) }));
 const roleSchema = z.object({ role: z.string(), data: z.object({ user: address }).optional() });
 const level = z.object({ px: dec, sz: dec });
@@ -118,7 +120,14 @@ const times = (a: bigint, b: bigint) => (a * b) / ONE;
  * read from the info endpoint and traded through an API wallet the client approved. No request is made until a method
  * is called.
  */
-export function createHyperliquid({ network, fetch: send = (url, init) => fetch(url, init), url = URLS[network], now = () => Date.now(), timeoutMs = TIMEOUT_MS, budget = requestBudget({ now }) }: { network: Network; fetch?: Fetch; url?: string; now?: () => number; timeoutMs?: number; budget?: RequestBudget }): Venue {
+/**
+ * How the desk reads whether an account approved the seat's key. `userRole` on the key (weight 60) is the default.
+ * `extraAgents` on the account (weight 20) is cheaper, and stays off until its answer is confirmed on a live account
+ * that has approved API wallets: an answer that does not parse is unreadable, so it can only refuse, never approve.
+ */
+export type ApprovalRead = "userRole" | "extraAgents";
+
+export function createHyperliquid({ network, fetch: send = (url, init) => fetch(url, init), url = URLS[network], now = () => Date.now(), timeoutMs = TIMEOUT_MS, budget = requestBudget({ now }), approvals = "userRole" }: { network: Network; fetch?: Fetch; url?: string; now?: () => number; timeoutMs?: number; budget?: RequestBudget; approvals?: ApprovalRead }): Venue {
   const base = url.replace(/\/+$/, "");
 
   async function post(path: "/info" | "/exchange", body: Record<string, unknown>, what: string): Promise<unknown> {
@@ -348,7 +357,7 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
         if (fixed(p.szi) === 0n) continue;
         positions.push({ market: p.coin, size: text(fixed(p.szi)), entry: p.entryPx ? text(fixed(p.entryPx)) : null, value: text(abs(fixed(p.positionValue))), unrealized: text(fixed(p.unrealizedPnl)) });
       }
-      for (const o of open) orders.push({ market: o.coin, oid: o.oid, buy: o.side === "B", size: text(fixed(o.sz)), price: text(fixed(o.limitPx)), reduceOnly: o.reduceOnly, placedAt: o.timestamp });
+      for (const o of open) orders.push({ market: o.coin, oid: o.oid, cloid: o.cloid, buy: o.side === "B", size: text(fixed(o.sz)), price: text(fixed(o.limitPx)), reduceOnly: o.reduceOnly, placedAt: o.timestamp });
     }
     let usdc = 0n;
     const held: { market: Market; total: bigint; cost: bigint | null }[] = [];
@@ -377,7 +386,7 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
 
   async function fills(user: Address, fromMs: number): Promise<Fill[]> {
     const rows = await paged({ type: "userFillsByTime", user, startTime: fromMs }, fillsSchema, (f) => String(f.tid), (f) => f.time);
-    return rows.map((f) => ({ market: f.coin, buy: f.side === "B", size: text(fixed(f.sz)), price: text(fixed(f.px)), fee: text(fixed(f.fee)), closedPnl: text(fixed(f.closedPnl)), time: f.time, oid: f.oid, hash: hashOf(f.hash), id: String(f.tid) }));
+    return rows.map((f) => ({ market: f.coin, buy: f.side === "B", size: text(fixed(f.sz)), price: text(fixed(f.px)), fee: text(fixed(f.fee)), closedPnl: text(fixed(f.closedPnl)), time: f.time, oid: f.oid, cloid: f.cloid, hash: hashOf(f.hash), id: String(f.tid) }));
   }
 
   async function transfers(user: Address, fromMs: number, names: readonly string[]): Promise<Transfer[]> {
@@ -394,6 +403,12 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     return getAddress(role.data.user);
   }
 
+  async function approved(agent: Address, account: Address): Promise<boolean> {
+    if (approvals === "userRole") return (await principal(agent))?.toLowerCase() === account.toLowerCase();
+    const agents = await info({ type: "extraAgents", user: account }, extraAgentsSchema);
+    return agents.some((a) => a.address.toLowerCase() === agent.toLowerCase() && a.validUntil > now());
+  }
+
   async function book(market: Market, depth = 5) {
     const { levels } = await info({ type: "l2Book", coin: market.name }, bookSchema);
     const side = (rows: z.infer<typeof level>[]) => rows.slice(0, depth).map((l) => ({ price: text(fixed(l.px)), size: text(fixed(l.sz)) }));
@@ -401,6 +416,7 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
   }
 
   async function sendAction(signer: Parameters<Venue["send"]>[0], action: Action, nonce: number): Promise<Sent> {
+    if (action?.kind === "order" && Array.isArray(action.orders) && action.orders.some((o) => !o?.cloid)) throw new VenueError("bad_order", "Every order is sent with a client order id, so it can be found on the account if its answer is lost.");
     const wired = wireAction(action);
     if (!Number.isSafeInteger(nonce) || nonce <= 0) throw new VenueError("bad_nonce", `${nonce} is not a nonce: Hyperliquid takes the time in milliseconds.`);
     const expiresAfter = nonce + EXPIRES_MS;
@@ -417,6 +433,7 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     book,
     account,
     principal,
+    approved,
     fills,
     transfers,
     price,

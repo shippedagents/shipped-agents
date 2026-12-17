@@ -35,8 +35,8 @@ export interface DexSpec { name: string; collateralToken: number; universe: Perp
 export interface OutcomeSpec { outcome: number; name: string; description: string; sides: [string, string]; quoteToken?: string; venue?: string }
 
 interface Position { szi: bigint; entry: bigint }
-interface Resting { user: string; coin: string; asset: number; oid: number; buy: boolean; sz: bigint; px: bigint; reduceOnly: boolean; tif: string; at: number }
-interface FillRow { coin: string; px: string; sz: string; side: "A" | "B"; time: number; startPosition: string; dir: string; closedPnl: string; hash: Hex; oid: number; crossed: boolean; fee: string; tid: number; feeToken: string }
+interface Resting { user: string; coin: string; asset: number; oid: number; buy: boolean; sz: bigint; px: bigint; reduceOnly: boolean; tif: string; at: number; cloid: string | null }
+interface FillRow { coin: string; px: string; sz: string; side: "A" | "B"; time: number; startPosition: string; dir: string; closedPnl: string; hash: Hex; oid: number; crossed: boolean; fee: string; tid: number; feeToken: string; cloid?: string }
 interface Account {
   /** USDC in each perp dex, "" the main one. */
   perp: Map<string, bigint>;
@@ -176,7 +176,7 @@ export function hyperliquidStandIn({
         return { balances: [...spot].filter(([, v]) => v !== 0n).map(([coin, total]) => ({ coin, ...(coin.startsWith("+") ? {} : { token: tokens.find((t) => t.name === coin)!.index }), hold: coin === "USDC" ? text(hold) : "0.0", total: text(total), entryNtl: "0.0" })) };
       }
       case "frontendOpenOrders":
-        return resting.filter((o) => o.user === user.toLowerCase() && dexOf(o.coin) === dex).map((o) => ({ coin: o.coin, side: o.buy ? "B" : "A", limitPx: text(o.px), sz: text(o.sz), oid: o.oid, timestamp: o.at, origSz: text(o.sz), triggerCondition: "N/A", isTrigger: false, triggerPx: "0.0", children: [], isPositionTpsl: false, reduceOnly: o.reduceOnly, orderType: "Limit", tif: o.tif, cloid: null }));
+        return resting.filter((o) => o.user === user.toLowerCase() && dexOf(o.coin) === dex).map((o) => ({ coin: o.coin, side: o.buy ? "B" : "A", limitPx: text(o.px), sz: text(o.sz), oid: o.oid, timestamp: o.at, origSz: text(o.sz), triggerCondition: "N/A", isTrigger: false, triggerPx: "0.0", children: [], isPositionTpsl: false, reduceOnly: o.reduceOnly, orderType: "Limit", tif: o.tif, cloid: o.cloid }));
       case "userFillsByTime": {
         const from = Number(body.startTime);
         return exists(user) ? accountOf(user).fills.filter((f) => f.time >= from).slice(0, 2000) : [];
@@ -337,7 +337,10 @@ export function hyperliquidStandIn({
     const sz = fixed(String(o.s));
     const reduceOnly = o.r as boolean;
     const tif = (o.t as { limit: { tif: string } }).limit.tif;
+    const cloid = typeof o.c === "string" ? o.c : null;
     const label = `asset=${o.a}`;
+    if (cloid !== null && !/^0x[0-9a-f]{32}$/.test(cloid)) return { error: `Invalid cloid. ${label}` };
+    if (cloid !== null && (resting.some((r) => r.user === user && r.cloid === cloid) || accountOf(user).fills.some((f) => f.cloid === cloid))) return { error: `Duplicate cloid. ${label}` };
     if (!validPrice(String(o.p), asset)) return { error: `Order has invalid price. ${label}` };
     if (decimalsOf(String(o.s)) > asset.szDecimals || sz <= 0n) return { error: `Order has invalid size. ${label}` };
     if (!reduceOnly && (sz * px) / ONE < 10n * ONE) return { error: `Order must have minimum value of $10. ${label}` };
@@ -355,17 +358,17 @@ export function hyperliquidStandIn({
     const depth = depths.get(asset.coin);
     if (tif === "Ioc" && crosses && depth !== undefined) {
       if (depth === 0n) return { error: `Order could not immediately match against any resting orders. ${label}` };
-      return fill(user, asset, oid++, buy, sz < depth ? sz : depth, mark, reduceOnly, label);
+      return fill(user, asset, oid++, buy, sz < depth ? sz : depth, mark, reduceOnly, label, cloid);
     }
     if (!crosses) {
-      const placed: Resting = { user, coin: asset.coin, asset: o.a as number, oid: oid++, buy, sz, px, reduceOnly, tif, at: now() };
+      const placed: Resting = { user, coin: asset.coin, asset: o.a as number, oid: oid++, buy, sz, px, reduceOnly, tif, at: now(), cloid };
       resting.push(placed);
       return { resting: { oid: placed.oid } };
     }
-    return fill(user, asset, oid++, buy, sz, mark, reduceOnly, label);
+    return fill(user, asset, oid++, buy, sz, mark, reduceOnly, label, cloid);
   }
 
-  function fill(user: string, asset: NonNullable<ReturnType<typeof assets.get>>, id: number, buy: boolean, size: bigint, px: bigint, reduceOnly: boolean, label: string) {
+  function fill(user: string, asset: NonNullable<ReturnType<typeof assets.get>>, id: number, buy: boolean, size: bigint, px: bigint, reduceOnly: boolean, label: string, cloid: string | null = null) {
     const a = accountOf(user);
     let sz = size;
     let closed = 0n;
@@ -397,7 +400,7 @@ export function hyperliquidStandIn({
       a.spot.set("USDC", usdc + (buy ? -cost : cost));
       a.spot.set(token, held + (buy ? sz : -sz));
     }
-    a.fills.push({ coin: asset.coin, px: text(px), sz: text(sz), side: buy ? "B" : "A", time: now(), startPosition: "0.0", dir: buy ? "Open Long" : "Close Long", closedPnl: text(closed), hash: hashOf(1_000_000 + tid), oid: id, crossed: true, fee: "0.0", tid: tid++, feeToken: "USDC" });
+    a.fills.push({ coin: asset.coin, px: text(px), sz: text(sz), side: buy ? "B" : "A", time: now(), startPosition: "0.0", dir: buy ? "Open Long" : "Close Long", closedPnl: text(closed), hash: hashOf(1_000_000 + tid), oid: id, crossed: true, fee: "0.0", tid: tid++, feeToken: "USDC", ...(cloid ? { cloid } : {}) });
     return { filled: { totalSz: text(sz), avgPx: text(px), oid: id } };
   }
 
@@ -476,7 +479,7 @@ export function hyperliquidStandIn({
       if (at >= 0) resting.splice(at, 1);
     },
     clientOrder(user: Address, coin: string, buy: boolean, sz: string, px: string) {
-      const placed: Resting = { user: user.toLowerCase(), coin, asset: assetIdOf(coin), oid: oid++, buy, sz: fixed(sz), px: fixed(px), reduceOnly: false, tif: "Gtc", at: now() };
+      const placed: Resting = { user: user.toLowerCase(), coin, asset: assetIdOf(coin), oid: oid++, buy, sz: fixed(sz), px: fixed(px), reduceOnly: false, tif: "Gtc", at: now(), cloid: null };
       resting.push(placed);
       return placed.oid;
     },

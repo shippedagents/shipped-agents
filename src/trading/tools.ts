@@ -59,13 +59,13 @@ export function tradeTools({ guard, trades, agentId, taskId }: { guard: Guard; t
       run: () =>
         guarded(async () => {
           const { seat, state, approved, room } = await guard.view(agentId, "agent");
-          const mine = trades.oids(seat.holdingId);
+          const mine = trades.ours(seat.holdingId);
           return {
             account: seat.mandate.account,
             keyApproved: approved,
             value: state.value,
             positions: state.positions,
-            orders: state.orders.map((o) => ({ ...o, yours: mine.has(o.oid) })),
+            orders: state.orders.map((o) => ({ ...o, yours: mine.has(o) })),
             mandate: { maxPosition: usdcText(seat.mandate.maxPosition), maxTotal: usdcText(seat.mandate.maxTotal), maxLeverage: seat.mandate.maxLeverage, maxLossDay: usdcText(seat.mandate.maxLossDay), maxLossMonth: usdcText(seat.mandate.maxLossMonth), maxOrdersHour: seat.mandate.maxOrdersHour },
             room,
           };
