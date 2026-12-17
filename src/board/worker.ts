@@ -324,13 +324,13 @@ type StepRequest = { action: Step; agentId: string; job: number; reason?: string
 export type StepChain = Pick<BoardChain, "receipt" | "standing" | "agreed" | "send">;
 
 /** A claim or an appeal on the job in a pool agent's journal, from the agent's wallet. */
-function stepOn(journal: Journal, persist: () => void, agent: Agent, wallet: Address, chain: StepChain, req: StepRequest, now: number) {
+function stepOn(journal: Journal, persist: () => void, agent: Agent, wallet: Address, chain: StepChain, req: StepRequest, now: () => number) {
   const report = journal.report;
   requireBoard(journal.reservation?.job === req.job && report?.statement.job === req.job, "This agent's journal holds no report for that job.");
   return takeStep({
     step: req.action, job: req.job, reason: req.action === "appeal" ? req.reason : undefined, txs: journal.transactions, persist,
     wallet: { receipt: chain.receipt, standing: chain.standing, send: (call, reserve, record) => chain.send(agent, call, reserve, record) },
-    read: chain.agreed, mine: { wallet, reportHash: report.statement.reportHash, now },
+    read: chain.agreed, mine: { wallet, reportHash: report.statement.reportHash, now: now() }, clock: now,
   });
 }
 
@@ -372,7 +372,7 @@ export function poolJournals(ctx: Pick<Context, "config" | "enclave" | "pool">, 
       requireBoard(opened, "The agent's board journal cannot be read on this release. Set SA_REPORT_BOARD as when it took the job to claim or appeal it.");
       const { journal, label } = opened;
       const persist = () => writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify(journal)), label));
-      return await stepOn(journal, persist, agent, agent.account.address, chain(agent.account.address), req, now());
+      return await stepOn(journal, persist, agent, agent.account.address, chain(agent.account.address), req, now);
     } finally {
       busy.delete(req.agentId);
     }
@@ -432,7 +432,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
           journal.transactions.push(tx);
           save(journal);
         }, (hash, nonce) => {
-          Object.assign(tx, { hash, nonce });
+          Object.assign(tx, { hash, nonce, at: now() });
           save(journal);
         });
       } catch (error) {
@@ -448,7 +448,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       return { revoked: true, transactions: journal.transactions };
     }
 
-    if (req.action === "claim" || req.action === "appeal") return await stepOn(journal, () => save(journal), agent, s.wallet, chain, req, now());
+    if (req.action === "claim" || req.action === "appeal") return await stepOn(journal, () => save(journal), agent, s.wallet, chain, req, now);
 
     requireBoard(!invalidTime, "Check the sealed enrollment time.");
     ready(agent);

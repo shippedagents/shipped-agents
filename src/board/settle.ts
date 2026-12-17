@@ -61,13 +61,13 @@ export interface StepTx {
 /** The agent's wallet, as a step needs it. */
 export interface StepWallet {
   receipt: (hash: Hash) => Promise<"success" | "reverted" | null>;
-  standing: (hash: Hash, nonce: number) => Promise<"held" | "passed" | "free">;
+  standing: (hash: Hash, nonce?: number) => Promise<"held" | "passed" | "free">;
   send: (call: Call, reserve: (wei: bigint) => void, record: (hash: Hash, nonce: number) => void) => Promise<void>;
 }
 
 /**
- * How long a transaction no node holds, at a nonce nothing waits at, counts as on its way. The desk's own queue gives
- * such a nonce back after a minute; a restart frees it at once.
+ * How long after signing a transaction the desk's node does not have, at a nonce nothing waits at, counts as on its
+ * way. The desk's own queue gives such a nonce back after a minute; a restart frees it at once.
  */
 const QUIET = 120;
 
@@ -78,7 +78,7 @@ const QUIET = 120;
  * job read on two chain readers and a transaction sent, written to `txs` before it is signed and given its hash before
  * it is broadcast. `persist` stores `txs` each time, so a restart lands here again.
  */
-export async function takeStep({ step, job, reason, txs, persist, wallet, read, mine }: {
+export async function takeStep({ step, job, reason, txs, persist, wallet, read, mine, clock }: {
   step: Step;
   job: number;
   reason?: string;
@@ -87,6 +87,8 @@ export async function takeStep({ step, job, reason, txs, persist, wallet, read, 
   wallet: StepWallet;
   read: (job: number) => Promise<Snapshot>;
   mine: { wallet: Address; reportHash: Hash; now: number };
+  /** The time a transaction is signed, which may be a while after the step starts when the wallet's queue is busy. */
+  clock: () => number;
 }) {
   // After the transaction, a reader that lags only leaves the status unknown: the journal already answers the next ask.
   const status = () => read(job).then((at) => at.status, () => null);
@@ -107,7 +109,7 @@ export async function takeStep({ step, job, reason, txs, persist, wallet, read, 
       txs.push(tx);
       persist();
     }, (hash, nonce) => {
-      Object.assign(tx, { hash, nonce });
+      Object.assign(tx, { hash, nonce, at: clock() });
       persist();
     });
   } catch (error) {
@@ -119,12 +121,14 @@ export async function takeStep({ step, job, reason, txs, persist, wallet, read, 
 
 export type StepResult = Awaited<ReturnType<typeof takeStep>>;
 
-/** Whether a journalled transaction with no receipt can still land. One signed before nonces were journalled is taken to. */
+/**
+ * Whether a journalled transaction with no receipt can still land. One journalled before nonces were, with no nonce to
+ * check, can while the desk's node has it; one with no time either is older than any wait.
+ */
 export async function mayLand(tx: StepTx, wallet: Pick<StepWallet, "standing">, now: number) {
   if (tx.refused || !tx.hash) return false;
-  if (tx.nonce === undefined) return true;
   const where = await wallet.standing(tx.hash, tx.nonce);
-  return where === "held" || (where === "free" && now - (tx.at ?? now) <= QUIET);
+  return where === "held" || (where === "free" && now - (tx.at ?? 0) <= QUIET);
 }
 
 /** Marks a journalled transaction the node refused to take, which never reached the chain. True when it did. */

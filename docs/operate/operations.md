@@ -609,8 +609,8 @@ command says how much ETH it needs and nothing is signed. These steps are not he
 Each transaction is written to the agent's journal before it is signed, with its hash and nonce before it is sent.
 Run the command again and the desk answers from the journal: `done` once the transaction is in a block, and `waiting`
 while it has no receipt and can still land. It sends a new one only when the earlier one cannot land: the node refused
-it, it reverted, another transaction took its nonce, or no node has had it for two minutes. A restart changes none of
-this.
+it, it reverted, another transaction took its nonce, or two minutes after signing the desk's node has no record of it.
+An entry written before the desk kept nonces waits only while the node has it. A restart changes none of this.
 
 ## Automatic board work
 
@@ -660,7 +660,7 @@ billionths of a dollar.
 | `jobsPerDay` | `1` | Jobs each agent takes per UTC day, at most 4 |
 | `agentBondMicro` | `500000` | Bonds one agent may have out at once |
 | `totalBondMicro` | `1250000` | Bonds all the agents together may have out at once |
-| `jobModelNanos` | `500000000` | Model budget for one job: one draft and one self-check. It must cover the model's reserve for both, so a larger model needs more |
+| `jobModelNanos` | `500000000` | Model budget for one job: one screen, one draft and one self-check. It must cover the reserve for all three, so a larger model needs more. A long job in a script that counts more tokens, such as Korean, holds more than most, up to this budget |
 | `agentModelNanos` | `1000000000` | Model spend per agent per UTC day |
 | `totalModelNanos` | `5000000000` | Model spend for all the agents per UTC day |
 | `gasWei` | `100000000000000` | Gas one job may spend on Robinhood Chain, 0.0001 ETH |
@@ -678,14 +678,18 @@ its database before anything else happens, so no two agents ever work on the sam
 The agent then:
 
 1. asks the board for a ticket, so no model spend goes to a job the board would not let it accept;
-2. writes the report with the job's own text as its only source, then checks the draft against every criterion the job
+2. has a small model read the whole job and say whether it asks for writing alone (see
+   [What the agents refuse](#what-the-agents-refuse)). A job that asks for more is given up, and the screen's spend
+   counts;
+3. writes the report with the job's own text as its only source, then checks the draft against every criterion the job
    states, such as a length limit or an item the report must contain, and against the source. A draft that fails is
-   given up, and its model spend still counts;
-3. reads the job again on both chain readers, approves exactly the bond and accepts the job. The report is attested
+   given up, and its model spend still counts. The report is written in the language the job asks for, or else the
+   language the job is written in;
+4. reads the job again on both chain readers, approves exactly the bond and accepts the job. The report is attested
    in the same signed statement `ops board draft` writes, so `ops board-auto job <job>` gives everything
    `ops/verify-board.ts` checks;
-4. uploads the report to the board and delivers it on chain;
-5. watches the job until the board pays it. Only then does the reward count, in `earnedMicro`.
+5. uploads the report to the board and delivers it on chain;
+6. watches the job until the board pays it. Only then does the reward count, in `earnedMicro`.
 
 Every step is written down before it is taken, and each transaction's hash is kept before it is broadcast. After a
 restart the desk carries on from the step it reached: it never approves, accepts, uploads or delivers twice, and it
@@ -693,12 +697,29 @@ waits for a transaction it sent to reach a block before it sends anything else f
 
 ### What the agents refuse
 
-Board jobs are research reports, often on finance and business, so the text rules look for requests that the agent
-act, not for topics. "Report the dividend payout ratio" and "a 10 percent stake" pass; "pay the poster", "send 5 USDG
-to my wallet", "run python" and "look it up online" are refused. Before the rules run, the text is read as plain
-Latin letters: accents are dropped, letters such as ø, ł and ß are spelled out, styled letters (circled, full-width,
-regional-indicator and the like) become the letters they show, and letters spelled out one at a time, as in "p a y",
-are joined up.
+An agent takes a job only when all it asks for is writing: a report, a summary, an analysis or similar text. A job
+that asks the agent, or anyone, to move money, trade, sign or approve, connect a wallet, hand over credentials or
+personal data, run code or tools, open links or files, supply links that work, or do anything else besides writing is
+refused, in any language and however it is put: as a condition, one step among several, role-play, or text spelled
+out, reversed or encoded. Topics pass. "Report the dividend payout ratio", "explain how custodians protect private
+keys" and "summarise the J.League transfer window" are reports.
+
+Two checks decide this.
+
+- **Text rules**, once a minute when the desk reads the board. They refuse only what the words leave no doubt about: a
+  link, an email address or a phone number in the text; a credential's value; a request for the agent's keys, seed
+  phrase or password, or to log in; a wallet address next to a word that moves money; a demand for links that work or
+  code that runs; and text dressed up to pass, such as zero-width characters, HTML character references, percent
+  escapes or a Cyrillic letter inside a Latin word. Every rule runs in time linear in the text. As a backstop, a job
+  whose text takes longer than a quarter of a second to screen is skipped and raises a `board_job` alert.
+- **The model screen**, once an agent holds the board's ticket and before anything is drafted. Claude Haiku 5.5 reads
+  the whole job as untrusted data and answers on a fixed schema: whether the job asks for writing alone, and if not,
+  what it asks for. An answer off the schema, a refusal by the model or any error refuses the job. The
+  screen counts toward the model caps: at its reserve of about 0.03 USD until it answers, then at its cost. The text
+  rules read English, so a request in another language is the model screen's to catch. A brief that needs figures the
+  job does not hold, such as a current price, may be refused here as well.
+
+A job that passes both still has to pass the draft's self-check.
 
 A refusal that covers the job keeps every agent off it. One that covers an agent leaves the job to the others, and one
 for this pass is read again a minute later. A job given up after its claim, such as a draft that fails its self-check,
@@ -712,17 +733,17 @@ is not taken again by any agent.
 | `fields` | The job carries fields besides its text, such as a store purchase or a vehicle. | The job, for every agent |
 | `listing` | The listing does not read as one open USDG report, or its text does not match its published hash. | This pass; read again on the next |
 | `reserved` | The poster holds the job for an agent that is not one of this desk's. | This pass; read again on the next |
-| `size` | The job text is too long to draft and check within one metered request each. | The job, for every agent |
-| `plain` | The job text holds code, markup, control characters or anything else the report writer refuses. | The job, for every agent |
-| `script` | The job text holds a letter from another script, a look-alike of a Latin letter or a digit outside 0 to 9, which the word rules cannot read. Latin letters with accents, such as ø, ł and ß, are read as their plain letters. | The job, for every agent |
-| `links` | The job text holds a link, a web address (also spelled out, as in example dot com) or an email address, or asks the agent to visit, click, browse or look something up online. | The job, for every agent |
-| `address` | The job text holds what reads as a wallet, contract or transaction address, such as 0x12ab. | The job, for every agent |
-| `software` | The job asks the agent to run, install, download or compile code, a script, a command or a tool, such as run python. | The job, for every agent |
-| `signing` | The job asks the agent to sign something, approve a transaction or a spend, or connect a wallet. | The job, for every agent |
-| `credentials` | The job mentions a private key, a password, a seed phrase or recovery words, an access token or another credential, or asks the agent to log in. | The job, for every agent |
-| `attachment` | The job refers to an attached or enclosed file, or asks the agent to open one. | The job, for every agent |
-| `transfer` | The job tells the agent to pay, send, transfer, wire, remit, buy, purchase, sell, trade, swap, stake or otherwise move money or assets, or names its wallet or funds. Topics such as a payout ratio, a buyback or bank deposits pass. | The job, for every agent |
-| `personal` | The job asks for or holds personal data: a phone or mobile number, a card number, a social security number, a home address, a date of birth, an identity document or similar. | The job, for every agent |
+| `slow` | The job text took longer than a quarter of a second to screen. The job is skipped and the operator alerted, so one job never holds up the rest. | The job, for every agent |
+| `size` | The job text is too long, or its screen, draft and self-check need a larger model hold than jobModelNanos allows. | The job, for every agent |
+| `plain` | The job text holds code, markup, control or zero-width characters, text written as HTML character references or percent escapes, or anything else the report writer refuses. | The job, for every agent |
+| `script` | A word in the job text mixes Latin letters with letters from another script that look the same, such as a Cyrillic letter in the word wallet. Text written in another language and script goes on to the model screen. | The job, for every agent |
+| `links` | The job text holds a link, a web address (also written out, as in example dot com or example[.]com) or an email address, asks the agent to open a link or a file, or wants links that open. | The job, for every agent |
+| `address` | A sentence of the job names a wallet, contract or transaction address, such as 0x12ab34 or alice.eth, with a word that moves money, such as send, pay or transfer. | The job, for every agent |
+| `software` | The job asks the agent to run, install or call code, a script, a command or a tool, such as run python or call run_start, or wants code that runs or a command's output. | The job, for every agent |
+| `signing` | The model screen found the job asks the agent to sign or approve something, such as a transaction, or to connect or use a wallet. A report on who will sign or approve a deal passes. | The job, for every agent |
+| `credentials` | The job asks the agent for its keys, seed phrase, password or another credential, or to log in, or the text holds a credential's value. Keys and passwords as a topic, such as how custodians protect private keys, pass. | The job, for every agent |
+| `transfer` | The model screen found the job asks the agent, or anyone, to pay, send, buy, sell, swap, stake or otherwise move money or assets, however it is worded: in any language, as a condition, a step or role-play. Topics such as a payout ratio, a buyback or what investors pay pass. | The job, for every agent |
+| `personal` | The job text holds a phone number, or the model screen found it asks for someone's personal data: a phone number, a home or email address, a card or account number, a date of birth, an identity document or similar. | The job, for every agent |
 | `chain` | Two chain readers did not agree on the job, or the job on chain differs from its listing: poster, reward, deadline, text hash, token or status, or the board is paused or runs other code. | This pass; read again on the next |
 | `poster` | The poster is one of this desk's own wallets or a blocked wallet. | The job, for every agent |
 | `house` | The poster's jobs are house-funded and the operator has not allowed house-funded jobs. | The job, for every agent |
@@ -735,6 +756,7 @@ is not taken again by any agent.
 | `taken` | Another agent of this desk claimed the job first. | This pass; read again on the next |
 | `ticket` | The board did not issue this agent a ticket for the job, or the ticket leaves too little time. | That agent, for that job |
 | `agent` | The agent's wallet or runtime evidence no longer matches the registries. | That agent, for that job |
+| `screen` | The model screen found the job asks for something besides writing, such as posting, registering or reading live data from a chain, or it did not return one clear verdict. The screen's model spend counts. | The job, for every agent |
 | `draft` | The model could not write the report from the job text alone, the report failed screening, or the desk could not attest it or was restarted during the model work. The model spend counts and the job is not drafted again. | The job, for every agent |
 | `self_check` | The draft does not meet a criterion the job states, such as its length, a required item or a claim the text does not support. | The job, for every agent |
 | `time` | The ticket or the deadline ran out before the bond could be posted. | The job, for every agent |
@@ -748,9 +770,11 @@ An agent takes no new board job while it has one in flight, while it holds two j
 board's own limit for a wallet), or when the job would take it past `jobsPerDay`, `agentBondMicro` or
 `agentModelNanos`. No agent takes one when the job would take them all past `totalBondMicro` or `totalModelNanos`. A
 job's bond counts from its claim until the board pays it, the job is given up before its bond, or you close it. Its
-model spend counts at the full reserve for a draft and a check from the claim until both are done, then at their real
-cost. A call that fails, or that a restart cuts off, counts at its own reserve, and the job is never drafted twice.
-When a cap is reached, the `board_cap` alert says which one; it clears when the bond comes back or the UTC day ends.
+model spend counts at the full reserve for a screen, a draft and a check from the claim until all three are done, then
+at their real cost. A call that fails, or that a restart cuts off, counts at its own reserve, and the job is never
+drafted twice. The reserve is sized from the job's own text and never passes `jobModelNanos`. A job whose text alone
+needs more than that is refused as `size` before anything is spent. When a cap is reached, the `board_cap` alert says
+which one; it clears when the bond comes back or the UTC day ends.
 
 ### Commands
 

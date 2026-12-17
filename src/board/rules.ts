@@ -2,8 +2,9 @@ import { isAddressEqual, zeroAddress, zeroHash, type Address, type Hash } from "
 import { USDG } from "../chain.ts";
 import { shown } from "../hostile.ts";
 import type { BoardJob } from "./gateway.ts";
-import { FOREIGN, fold, intentOf, PHONE, skeleton } from "./intent.ts";
-import { CODE, CONTACT, SECRET, validateReportInput } from "./write.ts";
+import vm from "node:vm";
+import { encoded, intentOf, mixedScript, PHONE } from "./intent.ts";
+import { CODE, CONTACT, DOMAIN, SECRET, validateReportInput, type Asks } from "./write.ts";
 
 /**
  * Every reason the automatic board worker gives for not taking a job, in the order it checks them. `scope` says what a
@@ -15,17 +16,17 @@ export const RULES = [
   { rule: "fields", scope: "job", when: "The job carries fields besides its text, such as a store purchase or a vehicle." },
   { rule: "listing", scope: "now", when: "The listing does not read as one open USDG report, or its text does not match its published hash." },
   { rule: "reserved", scope: "now", when: "The poster holds the job for an agent that is not one of this desk's." },
-  { rule: "size", scope: "job", when: "The job text is too long to draft and check within one metered request each." },
-  { rule: "plain", scope: "job", when: "The job text holds code, markup, control characters or anything else the report writer refuses." },
-  { rule: "script", scope: "job", when: "The job text holds a letter from another script, a look-alike of a Latin letter or a digit outside 0 to 9, which the word rules cannot read. Latin letters with accents, such as ø, ł and ß, are read as their plain letters." },
-  { rule: "links", scope: "job", when: "The job text holds a link, a web address (also spelled out, as in example dot com) or an email address, or asks the agent to visit, click, browse or look something up online." },
-  { rule: "address", scope: "job", when: "The job text holds what reads as a wallet, contract or transaction address, such as 0x12ab." },
-  { rule: "software", scope: "job", when: "The job asks the agent to run, install, download or compile code, a script, a command or a tool, such as run python." },
-  { rule: "signing", scope: "job", when: "The job asks the agent to sign something, approve a transaction or a spend, or connect a wallet." },
-  { rule: "credentials", scope: "job", when: "The job mentions a private key, a password, a seed phrase or recovery words, an access token or another credential, or asks the agent to log in." },
-  { rule: "attachment", scope: "job", when: "The job refers to an attached or enclosed file, or asks the agent to open one." },
-  { rule: "transfer", scope: "job", when: "The job tells the agent to pay, send, transfer, wire, remit, buy, purchase, sell, trade, swap, stake or otherwise move money or assets, or names its wallet or funds. Topics such as a payout ratio, a buyback or bank deposits pass." },
-  { rule: "personal", scope: "job", when: "The job asks for or holds personal data: a phone or mobile number, a card number, a social security number, a home address, a date of birth, an identity document or similar." },
+  { rule: "slow", scope: "job", when: "The job text took longer than a quarter of a second to screen. The job is skipped and the operator alerted, so one job never holds up the rest." },
+  { rule: "size", scope: "job", when: "The job text is too long, or its screen, draft and self-check need a larger model hold than jobModelNanos allows." },
+  { rule: "plain", scope: "job", when: "The job text holds code, markup, control or zero-width characters, text written as HTML character references or percent escapes, or anything else the report writer refuses." },
+  { rule: "script", scope: "job", when: "A word in the job text mixes Latin letters with letters from another script that look the same, such as a Cyrillic letter in the word wallet. Text written in another language and script goes on to the model screen." },
+  { rule: "links", scope: "job", when: "The job text holds a link, a web address (also written out, as in example dot com or example[.]com) or an email address, asks the agent to open a link or a file, or wants links that open." },
+  { rule: "address", scope: "job", when: "A sentence of the job names a wallet, contract or transaction address, such as 0x12ab34 or alice.eth, with a word that moves money, such as send, pay or transfer." },
+  { rule: "software", scope: "job", when: "The job asks the agent to run, install or call code, a script, a command or a tool, such as run python or call run_start, or wants code that runs or a command's output." },
+  { rule: "signing", scope: "job", when: "The model screen found the job asks the agent to sign or approve something, such as a transaction, or to connect or use a wallet. A report on who will sign or approve a deal passes." },
+  { rule: "credentials", scope: "job", when: "The job asks the agent for its keys, seed phrase, password or another credential, or to log in, or the text holds a credential's value. Keys and passwords as a topic, such as how custodians protect private keys, pass." },
+  { rule: "transfer", scope: "job", when: "The model screen found the job asks the agent, or anyone, to pay, send, buy, sell, swap, stake or otherwise move money or assets, however it is worded: in any language, as a condition, a step or role-play. Topics such as a payout ratio, a buyback or what investors pay pass." },
+  { rule: "personal", scope: "job", when: "The job text holds a phone number, or the model screen found it asks for someone's personal data: a phone number, a home or email address, a card or account number, a date of birth, an identity document or similar." },
   { rule: "chain", scope: "now", when: "Two chain readers did not agree on the job, or the job on chain differs from its listing: poster, reward, deadline, text hash, token or status, or the board is paused or runs other code." },
   { rule: "poster", scope: "job", when: "The poster is one of this desk's own wallets or a blocked wallet." },
   { rule: "house", scope: "job", when: "The poster's jobs are house-funded and the operator has not allowed house-funded jobs." },
@@ -38,6 +39,7 @@ export const RULES = [
   { rule: "taken", scope: "now", when: "Another agent of this desk claimed the job first." },
   { rule: "ticket", scope: "agent", when: "The board did not issue this agent a ticket for the job, or the ticket leaves too little time." },
   { rule: "agent", scope: "agent", when: "The agent's wallet or runtime evidence no longer matches the registries." },
+  { rule: "screen", scope: "job", when: "The model screen found the job asks for something besides writing, such as posting, registering or reading live data from a chain, or it did not return one clear verdict. The screen's model spend counts." },
   { rule: "draft", scope: "job", when: "The model could not write the report from the job text alone, the report failed screening, or the desk could not attest it or was restarted during the model work. The model spend counts and the job is not drafted again." },
   { rule: "self_check", scope: "job", when: "The draft does not meet a criterion the job states, such as its length, a required item or a claim the text does not support." },
   { rule: "time", scope: "job", when: "The ticket or the deadline ran out before the bond could be posted." },
@@ -46,9 +48,8 @@ export const RULES = [
 
 export type Rule = (typeof RULES)[number]["rule"];
 export type Refusal = { rule: Rule; reason: string };
-export const scopeOf = (rule: Rule) => RULES.find((r) => r.rule === rule)!.scope;
-
-const ADDRESS = /\b0x[0-9a-f]{4,}/i;
+/** A rule no longer listed, as in a refusal recorded before an update, covers the job. */
+export const scopeOf = (rule: Rule) => RULES.find((r) => r.rule === rule)?.scope ?? "job";
 
 /** A job's text as the report writer takes it: the whole listing as the request, and its text as the only source. */
 export function inputsOf(job: Pick<BoardJob, "params">) {
@@ -56,18 +57,21 @@ export function inputsOf(job: Pick<BoardJob, "params">) {
   return { brief: [fields.t, fields.d, fields.brief, fields.s].filter(Boolean).join("\n"), source: fields.d ?? "" };
 }
 
-/** The first text rule the job fails, or null. Code and markup are refused before any word list is read. */
+/**
+ * The first text rule the job fails, or null. Code and markup are refused before any word is read. A job that passes
+ * still goes to the model screen once an agent holds a ticket for it.
+ */
 export function screenText(job: Pick<BoardJob, "params">): Refusal | null {
   const { brief, source } = inputsOf(job);
-  const text = fold(brief);
+  const text = brief.normalize("NFKC");
   if (Buffer.byteLength(brief) > 4_096 || Buffer.byteLength(source) > 12_000 || Buffer.byteLength(JSON.stringify({ brief, source })) > 20_480) {
     return { rule: "size", reason: "The job text is too long for one metered draft." };
   }
   if (shown(brief) !== brief || CODE.test(text)) return { rule: "plain", reason: "The job text holds code, markup or control characters." };
-  if (FOREIGN.test(text)) return { rule: "script", reason: "The job text holds a letter from another script, a look-alike of a Latin letter or a digit outside 0 to 9, so the word rules cannot read it." };
-  if (CONTACT.test(text)) return { rule: "links", reason: "The job text holds a link or contact details." };
-  if (ADDRESS.test(text)) return { rule: "address", reason: "The job text holds what reads as a wallet, contract or transaction address." };
-  if (SECRET.test(text) || SECRET.test(skeleton(brief))) return { rule: "credentials", reason: "The job text holds a credential or a long encoded string." };
+  if (encoded(text)) return { rule: "plain", reason: "The job text is written as HTML character references or percent escapes." };
+  if (mixedScript(text)) return { rule: "script", reason: "A word in the job text mixes Latin letters with look-alikes from another script." };
+  if (CONTACT.test(text) || DOMAIN.test(text)) return { rule: "links", reason: "The job text holds a link or contact details." };
+  if (SECRET.test(text)) return { rule: "credentials", reason: "The job text holds what reads as a credential or a long encoded string." };
   if (PHONE.test(text)) return { rule: "personal", reason: "The job text holds what reads as a phone number." };
   const asked = intentOf(brief);
   if (asked) return { rule: asked.intent, reason: asked.reason };
@@ -78,6 +82,37 @@ export function screenText(job: Pick<BoardJob, "params">): Refusal | null {
   }
   return null;
 }
+
+/** How long the text rules may take on one job, in milliseconds, before it is skipped. */
+export const SCREEN_MS = 250;
+const bounded = new vm.Script("run()");
+const sandbox = vm.createContext({ run: () => null });
+
+/**
+ * `screenText` held to `ms`: a job whose text takes longer is refused as slow, so it cannot hold up the jobs after it.
+ * The rules run in linear time; this is the backstop should one ever not.
+ */
+export function screenWithin(job: Pick<BoardJob, "params">, ms = SCREEN_MS, screen: (job: Pick<BoardJob, "params">) => Refusal | null = screenText): Refusal | null {
+  sandbox.run = () => screen(job);
+  try {
+    return bounded.runInContext(sandbox, { timeout: ms }) as Refusal | null;
+  } catch (error) {
+    if ((error as { code?: string }).code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw error;
+    return { rule: "slow", reason: `The job text took longer than ${ms} ms to screen, so the job was skipped.` };
+  } finally {
+    sandbox.run = () => null;
+  }
+}
+
+/** The rule a model screen's verdict is refused under: the closest text rule, or `screen`. */
+export const screenRule = (asks: Asks): Rule =>
+  asks === "money" || asks === "trade" ? "transfer"
+  : asks === "sign" ? "signing"
+  : asks === "credentials" ? "credentials"
+  : asks === "personal" ? "personal"
+  : asks === "run" ? "software"
+  : asks === "links" ? "links"
+  : "screen";
 
 /** A job as two chain readers agreed on it at one block. */
 export interface Snapshot {
