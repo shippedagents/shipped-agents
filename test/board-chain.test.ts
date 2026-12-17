@@ -148,6 +148,12 @@ test("the registry must bind the agent wallet and current hardware evidence on t
   }
 });
 
+test("a claim or appeal reads the job on two hosts or not at all", async () => {
+  const one = { reads: {}, chain: { id: CHAIN_ID }, urls: ["https://one.example/a", "https://one.example/b"] } as unknown as Chains;
+  const worker = boardChain(one, {} as AgentPool, settings, measurement, { bondFloor: floor, bonds: 2n });
+  await assert.rejects(worker.agreed(41), /two hosts/);
+});
+
 test("only a matching revert below the chain head can be retried", async () => {
   const { values, chain } = fixture();
   const hash = digest("sent");
@@ -159,7 +165,7 @@ test("only a matching revert below the chain head can be retried", async () => {
   assert.equal(await chain.reverted(hash), false);
 });
 
-test("a local wallet signs only the four exact calls, with explicit fees reserved before broadcast", async (t) => {
+test("a local wallet signs only the six exact calls, with explicit fees reserved before broadcast", async (t) => {
   const port = await freePort();
   const node = spawn(tool("anvil"), ["--host", "127.0.0.1", "--port", String(port), "--chain-id", "31337", "--silent"], { stdio: "ignore" });
   t.after(() => { node.kill(); });
@@ -189,6 +195,9 @@ test("a local wallet signs only the four exact calls, with explicit fees reserve
     [{ operation: "accept", job: 41, ticket }, board, encodeFunctionData({ abi: calls, functionName: "accept", args: [41n, ticket.deadline, ticket.signature] })],
     [{ operation: "deliver", job: 41, reportHash }, board, encodeFunctionData({ abi: calls, functionName: "deliver", args: [41n, reportHash] })],
     [{ operation: "revoke" }, USDG, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [board, 0n] })],
+    // The selectors the deployed board answers to, read from its code.
+    [{ operation: "claim", job: 41 }, board, `0x7467d771${"0".repeat(62)}29`],
+    [{ operation: "appeal", job: 41 }, board, `0x038dcf14${"0".repeat(62)}29`],
   ];
   await assert.rejects(worker.send(agent, cases[0]![0], () => { throw new Error("over budget"); }, () => assert.fail()), /over budget/);
   assert.equal(await reads.getTransactionCount({ address: account.address }), 0);
@@ -210,6 +219,20 @@ test("a local wallet signs only the four exact calls, with explicit fees reserve
     assert.equal(tx.gasPrice, gasPrice);
     assert.equal(await worker.reverted(hash), false);
   }
+
+  // Where a transaction with no receipt stands: signed and never sent, then passed by another at its nonce.
+  const nonce = await reads.getTransactionCount({ address: account.address });
+  const unsent = keccak256(await account.signTransaction({ to: board, data: cases[4]![2], nonce, gas: 100_000n, gasPrice: await reads.getGasPrice(), chainId: 31337, type: "legacy" }));
+  assert.equal(await worker.standing(unsent, nonce), "free");
+  const taken: Hash[] = [];
+  await worker.send(agent, cases[4]![0], () => {}, (hash) => taken.push(hash));
+  assert.equal(await worker.standing(unsent, nonce), "passed");
+  assert.equal(await worker.standing(taken[0]!, nonce), "held", "a node has the one that took the nonce");
+
+  // A wallet with too little ETH for the gas signs nothing.
+  await client.setBalance({ address: account.address, value: 1n });
+  await assert.rejects(worker.send(agent, cases[5]![0], () => assert.fail(), () => assert.fail()), /The agent's wallet holds 0\.000000000000000001 ETH, and this appeal needs/);
+  await client.setBalance({ address: account.address, value: parseEther("1") });
 
   // A contract can start reverting after estimation, even when the wallet submitted exactly what it estimated.
   const estimate = reads.estimateGas;

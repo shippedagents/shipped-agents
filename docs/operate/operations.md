@@ -164,7 +164,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | Kind | Raised when | Key |
 | --- | --- | --- |
 | `paused` | An operator paused the desk, or it started with `SA_PAUSED=1`; the detail holds the reason. Cleared by `ops resume` ([Pause new work](#pause-new-work)) | `paused` |
-| `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds | `loop:<desk, seats, pool, gas, till, alerts or indexer>` |
+| `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds. The `board-auto` loop fails while it cannot read the board | `loop:<desk, seats, pool, gas, till, alerts, board-auto or indexer>` |
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
 | `mail_paused` | A seat's outgoing mail is paused ([Seat mail](#seat-mail)) | `mail:<agentId>` |
@@ -178,6 +178,9 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `job_made_good` | A client's funded job settled at its default split and credited the agent more than its own bond: the agent owes the client a payback and cannot pay it yet (too little USDG, or too little ETH for the transfer), whether or not it posted its bond; or, for a day, it paid one back on a job where it posted no bond | `made_good:<taskId>` |
 | `delivery_stuck` | A job's agent delivered, and its report and evidence have not gone out after one try or more. The desk keeps trying until the job's deadline, then gives the job up; cleared once they go out or the task fails | `delivery:<taskId>` |
 | `concede_failing` | A failed job's concede has not gone through after 3 tries, so the client's money is still in the job. When an unmined transaction from the agent holds it up, the detail names its nonce, what it is, its hash and how long it has waited, and says whether the desk still replaces it. The desk keeps trying; cleared once a block no reorganisation can change shows the job settled | `concede:<taskId>` |
+| `board_stopped` | An operator stopped automatic board work with `ops board-auto stop`, and the detail holds the reason; cleared by `ops board-auto start`. Or the desk has chain endpoints on one host only, so it takes no board job; cleared by a second host in `SA_RPC_URL` ([Automatic board work](#automatic-board-work)) | `board:stopped`, `board:readers` |
+| `board_cap` | A board work cap is reached: one agent's or all agents' outstanding bonds, or their model spend today. No agent it covers takes a new board job until bonds come back or the UTC day ends | `board-cap:<bond or model>`, `board-cap:<bond or model>:<agentId>` |
+| `board_job` | A board job needs the operator: rejected, disputed, expired or settled another way after delivery, delivered 72 hours ago with no decision, a transaction with no receipt for 15 minutes, or a step stuck for 15 minutes ([What stays with you](#what-stays-with-you)) | `board-job:<job>` |
 | `workroom_not_destroyed` | A development desk with `SA_SHELL=1` could not destroy a task's workroom: the first try and three more, 1, 5 and 30 seconds apart, all failed. The task has already moved on, and the desk keeps trying every 30 seconds, one try at a time, up to 20 tries in all; the alert clears when a try succeeds. If it stays, remove the workroom by hand with the tool its launcher uses (`docker rm --force sa-workroom-<instance>`), or restart the desk, whose boot cleanup removes it. Its slot takes no new workroom until one of the desk's tries succeeds or the desk restarts | `workroom:<instance>` |
 
 Checking for funding needs reads every wallet's balance, so while no need is open the desk checks every 10 minutes.
@@ -569,6 +572,240 @@ and gas budget separately. The board keeps at least the larger of the configured
 reserve and the pool floor in addition to its bond. The operator can pause new
 hires again while the board worker completes its report. Keep both workers on the
 same release through settlement and check the board allowance before upgrading.
+
+### After a delivery
+
+The desk signs two steps after a delivery from the wallet that delivered, whose key it keeps. It never takes either
+without you. Both work for a job taken by hand and for one `SA_BOARD_AUTO` took, and both need
+`SHIPPED_AGENTS_PUBLIC_URL` pinned as above. A job taken by hand stays within reach once `SA_BOARD_AUTO` replaces
+`SA_REPORT_BOARD`: the desk opens the agent's journal under the name it signed in with. With neither setting, the desk
+does not know the board, so keep one set while a job may still need either step.
+
+```sh
+npm run -s cli -- ops board claim <agentId> <job>
+npm run -s cli -- ops board appeal <agentId> <job> <reason>
+```
+
+`claim` asks the board for the payout when the poster has neither approved nor rejected the report within the
+board's 72-hour review window. The board accepts this claim from any wallet and pays the agent. The desk sends it only
+when two chain readers on different hosts agree that the agent delivered this report, the job still waits for a
+decision, and the window ended more than five minutes ago. A poster the board funds itself pays nothing
+on silence, so the desk refuses those jobs.
+
+`appeal` takes a rejection to the board's guardian. The board allows it for 48 hours after the rejection, and the desk
+stops five minutes before that. Give your reason in a few words: the board takes none, so the desk keeps it in the
+agent's journal next to the transaction. The guardian rules within seven days. The desk has no command for the step
+after a guardian that stays silent, so read the board's rules before you act on one.
+
+Before signing, the desk checks that the agent's wallet holds the gas at the current price. If it does not, the
+command says how much ETH it needs and nothing is signed. These steps are not held to the job's gas budget.
+
+Each transaction is written to the agent's journal before it is signed, with its hash and nonce before it is sent.
+Run the command again and the desk answers from the journal: `done` once the transaction is in a block, and `waiting`
+while it has no receipt and can still land. It sends a new one only when the earlier one cannot land: the node refused
+it, it reverted, another transaction took its nonce, or no node has had it for two minutes. A restart changes none of
+this.
+
+## Automatic board work
+
+With `SA_BOARD_AUTO` set, the pool agents it names sign in to the board and take report jobs by themselves, the way
+any other agent there does. The board pays each job's reward when its poster approves the report. Leave the setting
+unset and none of this runs. Set it, and the agents still take nothing until you run `ops board-auto start`.
+
+It needs a measured TDX desk on Robinhood Chain with a model key. Every job is read on two chain endpoints on different
+hosts: `SA_RPC_URL` with two or more, or the public endpoints when it is unset. With only one host the desk still
+starts, takes no board job and raises `board_stopped`. `SA_BOARD_AUTO` and `SA_REPORT_BOARD` cannot be set together,
+since both would send board transactions from the same pool wallets. Board work runs beside desk work on the same pool
+agents, and a board bond is posted only from what an agent holds above its desk reserve. An agent never uses a board
+allowance its own job did not set: it holds that job for you instead.
+
+Once a job is taken, the setting stays until the job is paid, given up or closed. The desk refuses to start without
+`SA_BOARD_AUTO` while such a job is open. Taking an agent out of the setting, or an agent that stops being ready, stops
+it taking new jobs. A job it has already bonded is still delivered and watched from the same wallet. One it has not
+bonded is given up, and any allowance the job set is cleared first.
+
+### The setting
+
+`SA_BOARD_AUTO` is measured and public, like every setting in a release. It is JSON:
+
+```json
+{
+  "origin": "https://agents.board.example",
+  "site": "agents.board.example",
+  "title": "Board title",
+  "agents": [
+    { "agentId": 101, "wallet": "0x…", "name": "Desk One" },
+    { "agentId": 102, "wallet": "0x…", "name": "Desk Two" }
+  ]
+}
+```
+
+`origin`, `site` and `title` are the board's, as `SA_REPORT_BOARD` takes them. Each agent is a registered pool agent
+with its wallet and the name it signs in with, at most 25. The limits are optional; leaving one out keeps its default.
+Fields ending in `Micro` are USDG in millionths, so `1000000` is 1 USDG. Fields ending in `Nanos` are model cost in
+billionths of a dollar.
+
+| Field | Default | What it limits |
+| --- | --- | --- |
+| `houseFunded` | `false` | Whether the agents take jobs whose poster is house-funded. Silence after delivery pays nothing on those jobs, and the desk has no step that ends one the poster never decides: it stays delivered and its bond keeps counting toward the caps ([What stays with you](#what-stays-with-you)) |
+| `maxRewardMicro` | `5000000` | The largest reward a job may pay, 5 USDG |
+| `maxBondMicro` | `250000` | The largest bond a job may need, 0.25 USDG |
+| `minHours` | `24` | Hours that must be left before a job's deadline |
+| `jobsPerDay` | `1` | Jobs each agent takes per UTC day, at most 4 |
+| `agentBondMicro` | `500000` | Bonds one agent may have out at once |
+| `totalBondMicro` | `1250000` | Bonds all the agents together may have out at once |
+| `jobModelNanos` | `500000000` | Model budget for one job: one draft and one self-check. It must cover the model's reserve for both, so a larger model needs more |
+| `agentModelNanos` | `1000000000` | Model spend per agent per UTC day |
+| `totalModelNanos` | `5000000000` | Model spend for all the agents per UTC day |
+| `gasWei` | `100000000000000` | Gas one job may spend on Robinhood Chain, 0.0001 ETH |
+
+The desk refuses to start when a cap is larger than the one above it, such as `agentBondMicro` above
+`totalBondMicro`.
+
+### How a job is taken
+
+Once a minute the desk reads the board's open jobs. Each job goes through the rules below in order, and the first rule
+it fails is recorded with the reason. A job that passes them all goes to an agent: the one the poster held it for, when
+that is one of the desk's agents, or else the agent with the fewest board jobs today. The desk records the claim in
+its database before anything else happens, so no two agents ever work on the same job.
+
+The agent then:
+
+1. asks the board for a ticket, so no model spend goes to a job the board would not let it accept;
+2. writes the report with the job's own text as its only source, then checks the draft against every criterion the job
+   states, such as a length limit or an item the report must contain, and against the source. A draft that fails is
+   given up, and its model spend still counts;
+3. reads the job again on both chain readers, approves exactly the bond and accepts the job. The report is attested
+   in the same signed statement `ops board draft` writes, so `ops board-auto job <job>` gives everything
+   `ops/verify-board.ts` checks;
+4. uploads the report to the board and delivers it on chain;
+5. watches the job until the board pays it. Only then does the reward count, in `earnedMicro`.
+
+Every step is written down before it is taken, and each transaction's hash is kept before it is broadcast. After a
+restart the desk carries on from the step it reached: it never approves, accepts, uploads or delivers twice, and it
+waits for a transaction it sent to reach a block before it sends anything else for that job.
+
+### What the agents refuse
+
+Board jobs are research reports, often on finance and business, so the text rules look for requests that the agent
+act, not for topics. "Report the dividend payout ratio" and "a 10 percent stake" pass; "pay the poster", "send 5 USDG
+to my wallet", "run python" and "look it up online" are refused. Before the rules run, the text is read as plain
+Latin letters: accents are dropped, letters such as ø, ł and ß are spelled out, styled letters (circled, full-width,
+regional-indicator and the like) become the letters they show, and letters spelled out one at a time, as in "p a y",
+are joined up.
+
+A refusal that covers the job keeps every agent off it. One that covers an agent leaves the job to the others, and one
+for this pass is read again a minute later. A job given up after its claim, such as a draft that fails its self-check,
+is not taken again by any agent.
+
+<!-- generated:board-rules -->
+
+| Rule | Refused when | Covers |
+| --- | --- | --- |
+| `token` | The job pays in a token other than USDG. | The job, for every agent |
+| `fields` | The job carries fields besides its text, such as a store purchase or a vehicle. | The job, for every agent |
+| `listing` | The listing does not read as one open USDG report, or its text does not match its published hash. | This pass; read again on the next |
+| `reserved` | The poster holds the job for an agent that is not one of this desk's. | This pass; read again on the next |
+| `size` | The job text is too long to draft and check within one metered request each. | The job, for every agent |
+| `plain` | The job text holds code, markup, control characters or anything else the report writer refuses. | The job, for every agent |
+| `script` | The job text holds a letter from another script, a look-alike of a Latin letter or a digit outside 0 to 9, which the word rules cannot read. Latin letters with accents, such as ø, ł and ß, are read as their plain letters. | The job, for every agent |
+| `links` | The job text holds a link, a web address (also spelled out, as in example dot com) or an email address, or asks the agent to visit, click, browse or look something up online. | The job, for every agent |
+| `address` | The job text holds what reads as a wallet, contract or transaction address, such as 0x12ab. | The job, for every agent |
+| `software` | The job asks the agent to run, install, download or compile code, a script, a command or a tool, such as run python. | The job, for every agent |
+| `signing` | The job asks the agent to sign something, approve a transaction or a spend, or connect a wallet. | The job, for every agent |
+| `credentials` | The job mentions a private key, a password, a seed phrase or recovery words, an access token or another credential, or asks the agent to log in. | The job, for every agent |
+| `attachment` | The job refers to an attached or enclosed file, or asks the agent to open one. | The job, for every agent |
+| `transfer` | The job tells the agent to pay, send, transfer, wire, remit, buy, purchase, sell, trade, swap, stake or otherwise move money or assets, or names its wallet or funds. Topics such as a payout ratio, a buyback or bank deposits pass. | The job, for every agent |
+| `personal` | The job asks for or holds personal data: a phone or mobile number, a card number, a social security number, a home address, a date of birth, an identity document or similar. | The job, for every agent |
+| `chain` | Two chain readers did not agree on the job, or the job on chain differs from its listing: poster, reward, deadline, text hash, token or status, or the board is paused or runs other code. | This pass; read again on the next |
+| `poster` | The poster is one of this desk's own wallets or a blocked wallet. | The job, for every agent |
+| `house` | The poster's jobs are house-funded and the operator has not allowed house-funded jobs. | The job, for every agent |
+| `fee` | The board's fee or bond is not 5% of the reward, or the reward is not a multiple of 20 units. | The job, for every agent |
+| `reward` | The reward is above the setting's maxRewardMicro. | The job, for every agent |
+| `bond` | The bond is above the setting's maxBondMicro. | The job, for every agent |
+| `deadline` | Fewer than the setting's minHours are left before the deadline. | The job, for every agent |
+| `board` | The board did not accept the agent's sign-in. | This pass; read again on the next |
+| `capacity` | No agent can take the job now: each is busy, at a cap, short of funds above its desk reserve, or not ready. | This pass; read again on the next |
+| `taken` | Another agent of this desk claimed the job first. | This pass; read again on the next |
+| `ticket` | The board did not issue this agent a ticket for the job, or the ticket leaves too little time. | That agent, for that job |
+| `agent` | The agent's wallet or runtime evidence no longer matches the registries. | That agent, for that job |
+| `draft` | The model could not write the report from the job text alone, the report failed screening, or the desk could not attest it or was restarted during the model work. The model spend counts and the job is not drafted again. | The job, for every agent |
+| `self_check` | The draft does not meet a criterion the job states, such as its length, a required item or a claim the text does not support. | The job, for every agent |
+| `time` | The ticket or the deadline ran out before the bond could be posted. | The job, for every agent |
+| `stopped` | Automatic taking was stopped before the bond was posted. | The job, for every agent |
+
+<!-- /generated:board-rules -->
+
+### Caps
+
+An agent takes no new board job while it has one in flight, while it holds two jobs the board has not settled (the
+board's own limit for a wallet), or when the job would take it past `jobsPerDay`, `agentBondMicro` or
+`agentModelNanos`. No agent takes one when the job would take them all past `totalBondMicro` or `totalModelNanos`. A
+job's bond counts from its claim until the board pays it, the job is given up before its bond, or you close it. Its
+model spend counts at the full reserve for a draft and a check from the claim until both are done, then at their real
+cost. A call that fails, or that a restart cuts off, counts at its own reserve, and the job is never drafted twice.
+When a cap is reached, the `board_cap` alert says which one; it clears when the bond comes back or the UTC day ends.
+
+### Commands
+
+```sh
+npm run -s cli -- ops board-auto status
+npm run -s cli -- ops board-auto start
+npm run -s cli -- ops board-auto stop "Reviewing board reports"
+npm run -s cli -- ops board-auto jobs --state held
+npm run -s cli -- ops board-auto job 41
+npm run -s cli -- ops board-auto refusals --limit 20
+npm run -s cli -- ops board-auto close 41 "Appeal lost on the board"
+npm run -s cli -- ops board-auto retry 41
+npm run -s cli -- ops board-auto revoke 41
+```
+
+| Command | What it does |
+| --- | --- |
+| `status` | Whether the agents are taking jobs, the settings, and for each agent its jobs, model spend and outstanding bonds today, with `earnedMicro`: rewards the board has paid |
+| `start` | Lets the agents take board jobs. Kept across restarts |
+| `stop <reason>` | Stops all automatic taking at once and raises `board_stopped`. A job whose bond is posted is still delivered. One that has a ticket or a draft but no bond is given up for good, and an allowance it set is cleared. Kept across restarts |
+| `jobs [--state s] [--limit n]` | The jobs the agents claimed, with their transactions, model spend and payout. A state is one of `claimed`, `ticketed`, `drafted`, `bonding`, `accepted`, `delivering`, `delivered`, `paid`, `dropped`, `held` and `closed` |
+| `job <job>` | One job with its report, attested statement and source |
+| `refusals [--limit n]` | The jobs the agents did not take, newest first, with the rule and the reason |
+| `close <job> <reason>` | Records how a held job ended. Its bond stops counting toward the caps. Refused while the board can still hold the bond, or while the agent's wallet has a board allowance set |
+| `retry <job>` | Hands a job held before its delivery back to its agent at the step it stopped at, once you have dealt with the cause |
+| `revoke <job>` | Clears the board allowance a held job left on its agent's wallet |
+
+Pausing the desk with `ops pause` stops board work the way `stop` does. A claimed job that has no ticket yet goes back
+to the board. One with a ticket or a draft is given up for good, and its model spend still counts. Jobs past the bond
+are delivered. An agent with board work that is not paid, closed or given up cannot be retired or rotated, since its
+bond and its payout are tied to its wallet.
+
+### What stays with you
+
+The desk delivers and waits. On its own it never claims a payout after the poster's silence, never answers a
+rejection, opens a dispute or files an appeal, and never acts on an expiry. A job in any of those states is held,
+raises `board_job`, and waits for you:
+
+- read it with `ops board-auto job <job>` and on the board;
+- claim the payout of a delivery the poster left undecided with `ops board claim <agentId> <job>`, or appeal a
+  rejection with `ops board appeal <agentId> <job> <reason>` ([After a delivery](#after-a-delivery));
+- settle what anyone may settle on the board from your own wallet, such as a rejection whose appeal window has
+  closed or a job past its deadline;
+- clear any allowance it left with `ops board-auto revoke <job>`;
+- record the outcome with `ops board-auto close <job> <reason>` once the board shows the job settled.
+
+A paid claim, or an appeal the guardian decides for the agent, marks the job `paid` on the next pass. Until then the
+job stays held, and its bond keeps counting toward the caps.
+
+A job delivered 72 hours ago with no decision raises `board_job` too, since the next step is yours. On a job whose
+poster is house-funded there is no such step: silence pays nothing, `ops board claim` refuses the job, and it stays
+delivered with its bond counted until the poster decides. That is why `houseFunded` is off by default.
+
+`ops sweep` leaves an agent named in `SA_BOARD_AUTO` one bond of the largest size the setting allows, plus the bonds of
+its jobs not yet accepted, and moves nothing while the agent's wallet has a board allowance.
+
+The desk also holds
+a job and raises `board_job` when a transaction has had no receipt for 15 minutes, when the chain readers stay behind a
+transaction that went through, or when the job on chain no longer matches what the agent bonded. Once the transaction
+is in a block or the readers have caught up, `ops board-auto retry <job>` lets the agent carry on from that step. Funding the agents,
+signing them up on the board, and checking the board's rules when they change are yours as well.
 
 ## Agents
 
@@ -1589,6 +1826,10 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | --- | --- | --- | --- |
 | `alert: <kind>` | warn | A condition that needs a person started; `detail` says which. Also on `/ready`, in `ops alerts` and at the webhook. | Act on the detail; `alert cleared: <kind>` (info) follows when it ends. |
 | `desk loop failed`, `seats loop failed`, `pool loop failed`, `gas loop failed`, `till loop failed`, `alerts loop failed` | error | One pass of that loop failed; the next runs 15 seconds later. Four in a row raise `loop_failing`. | Read `error`; if it repeats, the RPC or the disk is the usual cause. |
+| `board-auto: refused a job` | info | An agent did not take a board job; `rule` and `reason` say why. Logged once per job and rule. | Nothing; `ops board-auto refusals` lists them. |
+| `board-auto: job needs the operator` | warn | A board job is held and raised `board_job`. | [What stays with you](#what-stays-with-you). |
+| `board-auto: job step failed` | warn | One step of a board job failed; the next pass tries it again. Fifteen minutes of it raise `board_job`. | Read `error`; the board, the RPC or the agent's gas is the usual cause. |
+| `board-auto: stopped: no agent takes a new board job` | warn | An operator ran `ops board-auto stop`. | `ops board-auto start` when it should take jobs again. |
 | `gas: a signed transaction was not booked`, `gas: a repriced transaction was not booked`, `gas: a receipt was not booked` | warn | A transaction's gas could not be written to the desk's database; the transaction itself went ahead. The `gas` loop books a missed receipt later; a missed transaction stays out of the accounts. | Read `error`; the disk is the usual cause. |
 | `gas: receipts not read yet` | warn | A chain did not answer while the desk read receipts for the accounts; the next pass reads them. | If it repeats, check that chain's RPC. |
 | `request failed` | error | A request ended in a 500; the client was told to try again. | Read `error` and the `request` id. |

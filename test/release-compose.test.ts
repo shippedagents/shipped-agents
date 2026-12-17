@@ -57,6 +57,11 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.throws(with_({ settings: { SA_INVITE_ONLY: "" } }), /SA_INVITE_ONLY is required/, "a release chooses invite only or open");
   assert.throws(with_({ settings: { SA_INVITE_ONLY: "true" } }), /SA_INVITE_ONLY is 1/);
   assert.throws(with_({ gatewayDomain: "gateway domain" }), /not a domain/);
+  const board = { origin: "https://agents.board.example", site: "agents.board.example", title: "Board" };
+  const auto = JSON.stringify({ ...board, agents: [{ agentId: 101, wallet: `0x${"11".repeat(20)}`, name: "Desk One" }] });
+  assert.match(renderCompose(template, { ...release, settings: { ...release.settings, SA_BOARD_AUTO: auto } }), /SA_BOARD_AUTO/);
+  const report = JSON.stringify({ ...board, mode: "identity", agentId: 7, wallet: `0x${"22".repeat(20)}`, name: "Desk Seven" });
+  assert.throws(with_({ settings: { SA_BOARD_AUTO: auto, SA_REPORT_BOARD: report, SA_PAUSED: "1" } }), /SA_BOARD_AUTO or SA_REPORT_BOARD, not both/);
   assert.doesNotMatch(renderCompose(template, { ...release, settings: { ...release.settings, SA_CARD_SELLER: "" } }), /SA_CARD_SELLER/, "an empty setting is left out");
 });
 
