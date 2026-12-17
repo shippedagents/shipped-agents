@@ -1,0 +1,820 @@
+import { getAddress, isAddressEqual, keccak256, stringToBytes, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
+import { z } from "zod";
+import type { Agent, AgentPool } from "../agents.ts";
+import { CHAIN_ID, type Chains } from "../chain.ts";
+import type { Config } from "../config.ts";
+import type { Enclave } from "../enclave.ts";
+import { DeskError } from "../errors.ts";
+import { poolFloor } from "../funding.ts";
+import { shown } from "../hostile.ts";
+import { scrub, type Logger } from "../log.ts";
+import { claudeMessages, type MessagesApi } from "../model.ts";
+import type { Pause } from "../pause.ts";
+import type { Store } from "../store.ts";
+import { board, boardIdentity, boardWallet, requireBoard, type BoardWallet, type Call } from "./chain.ts";
+import { boardGateway, type BoardGateway, type BoardJob } from "./gateway.ts";
+import { bondOf, chainMatches, inputsOf, lengthProblem, scopeOf, screenTerms, screenText, statedLimits, type Refusal, type Rule, type Snapshot } from "./rules.ts";
+import { readersOf, witness, type Witness } from "./witness.ts";
+import { checkReport, checkReserve, reportReserve, writeReport } from "./write.ts";
+
+const positive = z.int().positive();
+const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((v) => getAddress(v)).refine((v) => v !== zeroAddress);
+const NAME = /^[A-Za-z0-9 ._-]{3,24}$/;
+
+const schema = z.strictObject({
+  origin: z.string(),
+  site: z.string(),
+  title: z.string(),
+  agents: z.array(z.strictObject({ agentId: positive, wallet: address, name: z.string().regex(NAME) })).min(1).max(25),
+  houseFunded: z.boolean().default(false),
+  maxRewardMicro: positive.max(50_000_000).default(5_000_000),
+  maxBondMicro: positive.max(2_500_000).default(250_000),
+  minHours: z.int().min(1).max(720).default(24),
+  jobsPerDay: z.int().min(1).max(4).default(1),
+  agentBondMicro: positive.max(25_000_000).default(500_000),
+  totalBondMicro: positive.max(125_000_000).default(1_250_000),
+  jobModelNanos: positive.max(2_000_000_000).default(500_000_000),
+  agentModelNanos: positive.max(20_000_000_000).default(1_000_000_000),
+  totalModelNanos: positive.max(100_000_000_000).default(5_000_000_000),
+  gasWei: z.string().regex(/^[1-9]\d{0,17}$/).default("100000000000000"),
+});
+export type AutoSettings = z.infer<typeof schema>;
+type Seat = AutoSettings["agents"][number];
+
+/**
+ * Whether `SA_REPORT_BOARD` is one of the forms that give the board to a single agent, whose journal and wallet the
+ * automatic work must not share.
+ */
+export function namesOneAgent(raw: string | undefined) {
+  if (raw === undefined) return false;
+  const value: unknown = JSON.parse(raw);
+  return typeof value !== "object" || value === null || "agentId" in value;
+}
+
+/** `SA_BOARD_AUTO` as the desk takes it: every agent once, and each cap no larger than the one above it. */
+export function autoSettings(raw: string): AutoSettings {
+  const s = schema.parse(JSON.parse(raw));
+  const distinct = (values: string[]) => new Set(values).size === values.length;
+  requireBoard(distinct(s.agents.map((a) => String(a.agentId))) && distinct(s.agents.map((a) => a.wallet.toLowerCase())) && distinct(s.agents.map((a) => a.name.toLowerCase()))
+    && s.agents.every((a) => a.name === a.name.trim()), "Name each board agent once, with its own wallet and name.");
+  requireBoard(s.maxBondMicro <= s.agentBondMicro && s.agentBondMicro <= s.totalBondMicro, "Keep maxBondMicro within agentBondMicro, and agentBondMicro within totalBondMicro.");
+  requireBoard(s.jobModelNanos <= s.agentModelNanos && s.agentModelNanos <= s.totalModelNanos, "Keep jobModelNanos within agentModelNanos, and agentModelNanos within totalModelNanos.");
+  boardGateway({ ...s, board });
+  return s;
+}
+
+export const STATES = ["claimed", "ticketed", "drafted", "bonding", "accepted", "delivering", "delivered", "paid", "dropped", "held", "closed"] as const;
+type State = (typeof STATES)[number];
+export const autoJobsQuery = z.strictObject({ state: z.enum(STATES).optional(), limit: z.coerce.number().int().min(1).max(500).optional() });
+export const autoRefusalsQuery = z.strictObject({ limit: z.coerce.number().int().min(1).max(1_000).optional() });
+/** An agent with a job in one of these takes no other. */
+const LIVE: State[] = ["claimed", "ticketed", "drafted", "bonding", "accepted", "delivering"];
+/** Problems before the bond give the job up; after it, the job waits for the next pass or for the operator. */
+const BEFORE_BOND: State[] = ["claimed", "ticketed", "drafted"];
+const ENDED: State[] = ["paid", "dropped", "closed"];
+
+interface Tx {
+  operation: Call["operation"];
+  wei: string;
+  hash?: Hash;
+  at: number;
+}
+
+interface JobRow {
+  job: number;
+  agent_id: string;
+  wallet: string;
+  state: State;
+  day: string;
+  at: number;
+  entered: number;
+  updated_at: number;
+  poster: string;
+  house: number;
+  reward: number;
+  bond: number;
+  deadline: number;
+  created: number;
+  params: string;
+  params_hash: string;
+  ticket: string | null;
+  report: string | null;
+  model_nanos: number;
+  gas: string;
+  uploaded: string | null;
+  exposed: number;
+  note: string | null;
+  delivered_at: number | null;
+  settled_at: number | null;
+  settled_block: string | null;
+  held_from: State | null;
+}
+
+interface Report {
+  text: string;
+  source: string;
+  statement: Record<string, unknown> & { job: number; evidenceHash: Hash; reportHash: Hash };
+  reviewHash: Hash;
+  proof: Awaited<ReturnType<Enclave["attest"]>>;
+}
+
+const SCHEMA = `
+create table if not exists board_auto_state (id integer primary key check (id = 1), running integer not null, reason text not null, since integer not null);
+create table if not exists board_auto_jobs (
+  job integer primary key, agent_id text not null, wallet text not null, state text not null, day text not null, at integer not null, entered integer not null,
+  updated_at integer not null, poster text not null, house integer not null, reward integer not null, bond integer not null,
+  deadline integer not null, created integer not null, params text not null, params_hash text not null, ticket text, report text,
+  model_nanos integer not null, gas text not null default '[]', uploaded text, exposed integer not null default 0, note text,
+  delivered_at integer, settled_at integer, settled_block text, held_from text
+);
+create index if not exists board_auto_jobs_agent on board_auto_jobs(agent_id, state);
+create table if not exists board_auto_refusals (
+  job integer not null, agent_id text not null, rule text not null, reason text not null, at integer not null, seen integer not null,
+  primary key (job, agent_id, rule)
+);
+`;
+
+/** How often the open jobs are read and delivered ones checked: the board asks for a few calls a minute. */
+const SCAN_EVERY = 60;
+/** The board lets one wallet hold this many jobs at a time. */
+const BOARD_HOLDS = 2;
+/** A sign-in is used for an hour, well inside the board's seven days. */
+const SESSION_FOR = 3_600;
+/** A new ticket must leave this long for the draft, the check and the bond. */
+const TICKET_MIN = 600;
+/** A draft starts only with this much of the ticket left. */
+const DRAFT_MIN = 300;
+/** A transaction with no receipt, or a step after the bond that keeps failing, needs a person after this long. */
+const STUCK = 900;
+/** After this long a delivered job with no decision is the operator's to look at. */
+const DECISION = 72 * 3_600;
+/** Refusals are kept this long after they were last seen. */
+const KEEP_REFUSALS = 7 * 86_400;
+
+const dayOf = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
+const digest = (text: string) => keccak256(stringToBytes(text));
+const message = (error: unknown) => scrub(((error as Error)?.message ?? String(error)).slice(0, 300));
+
+export interface AutoDeps {
+  config: Pick<Config, "dev" | "chainId" | "model" | "blocked" | "blockedWallets">;
+  enclave: Pick<Enclave, "mode" | "composeHash" | "attest">;
+  pool: Pick<AgentPool, "get" | "ready" | "rotating" | "dedicated">;
+  store: Pick<Store, "db" | "tx">;
+  pause: Pick<Pause, "state">;
+  log: Pick<Logger, "info" | "warn">;
+  gateway: Pick<BoardGateway, "open" | "login">;
+  witness: Pick<Witness, "job">;
+  /** The agent's runtime evidence hash, once its wallet and runtime match the registries; throws otherwise. */
+  identity: (agent: Agent, seat: Seat) => Promise<Hash>;
+  wallet: (agent: Agent) => Pick<BoardWallet, "allowance" | "receipt" | "funded" | "send">;
+  api: MessagesApi;
+  /** Wallets the desk runs: a job they post is never taken. */
+  own: () => Address[];
+  now?: () => number;
+}
+
+export type BoardAlert = { kind: "board_stopped" | "board_cap" | "board_job"; key: string; detail: string; since: number };
+
+/**
+ * Pool agents taking report jobs on an outside board by themselves, under `SA_BOARD_AUTO`. Unset, nothing here runs.
+ * Taking starts only after `ops board-auto start`, and stops at `ops board-auto stop` or while the desk is paused.
+ */
+export function openBoardAuto({ config, enclave, pool, store, pause, log }: { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; log: Logger }, chains: Chains) {
+  const env = config.env ?? process.env;
+  const raw = env.SA_BOARD_AUTO;
+  if (raw === undefined) return;
+  requireBoard(!namesOneAgent(env.SA_REPORT_BOARD), "SA_BOARD_AUTO cannot run beside an SA_REPORT_BOARD that names one agent.");
+  const s = autoSettings(raw);
+  const floor = poolFloor(config);
+  return boardAuto(s, {
+    config, enclave, pool, store, pause, log,
+    gateway: boardGateway({ ...s, board }),
+    witness: witness(readersOf(chains.urls)),
+    identity: (agent, seat) => boardIdentity(chains, pool, seat, enclave.composeHash).identity(agent),
+    wallet: (agent) => boardWallet(chains, agent.account.address, floor),
+    api: claudeMessages(config),
+    own: () => [...store.agents.list().map((a) => getAddress(a.wallet)), ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null)],
+  });
+}
+
+export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
+  const { config, enclave, pool, store, pause, log, gateway, witness, api, now = () => Math.floor(Date.now() / 1000) } = deps;
+  const { db } = store;
+  const model = config.model.name;
+  const draftReserve = reportReserve(model);
+  const checkCost = checkReserve(model);
+  const reserve = draftReserve + checkCost;
+  requireBoard(!config.dev && config.chainId === CHAIN_ID && enclave.mode === "tdx" && enclave.composeHash !== zeroHash,
+    "Automatic board work needs a measured desk on Robinhood Chain.");
+  requireBoard(config.model.apiKey && reserve <= BigInt(settings.jobModelNanos), "jobModelNanos must cover one metered draft and one check.");
+  for (const seat of settings.agents) {
+    requireBoard(!pool.dedicated || (pool.dedicated.agentId !== String(seat.agentId) && !isAddressEqual(pool.dedicated.wallet, seat.wallet)),
+      "The dedicated board agent cannot also take jobs automatically.");
+  }
+  db.exec(SCHEMA);
+  const seats = new Map(settings.agents.map((a) => [String(a.agentId), a]));
+  const names = new Map(settings.agents.map((a) => [a.name, a]));
+  const blocked = [...(config.blockedWallets ?? []), ...(config.blocked ?? [])];
+  const largestBond = Math.min(settings.maxBondMicro, Math.floor(settings.maxRewardMicro / 20));
+
+  const one = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).get(...args) as T | undefined;
+  const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
+  const list = (states: State[]) => states.map((s) => `'${s}'`).join(", ");
+  /** A job whose bond counts against the caps: from its claim until it is paid, closed, or given up with no bond out. */
+  const COMMITTED = `state not in (${list(ENDED)}) and (exposed = 1 or state in (${list(LIVE)}))`;
+
+  const control = () => one<{ running: number; reason: string; since: number }>("select running, reason, since from board_auto_state where id = 1") ?? null;
+  /** Whether agents may take new jobs now: started, not stopped, and the desk not paused. */
+  const taking = () => control()?.running === 1 && !pause.state();
+
+  const get = (job: number) => one<JobRow>("select * from board_auto_jobs where job = ?", job);
+  function update(job: number, patch: Partial<JobRow>) {
+    const keys = Object.keys(patch) as (keyof JobRow)[];
+    db.prepare(`update board_auto_jobs set ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = ? where job = ?`)
+      .run(...keys.map((k) => patch[k] as string | number | null), now(), job);
+  }
+  function move(row: JobRow, state: State, patch: Partial<JobRow> = {}) {
+    update(row.job, { ...patch, state, entered: now() });
+    log.info(`board-auto: job ${state}`, { job: row.job, agent: row.agent_id });
+  }
+
+  function refuse(job: number, agentId: string, rule: Rule, reason: string) {
+    const at = now();
+    const fresh = store.tx(() => {
+      const known = one("select 1 from board_auto_refusals where job = ? and agent_id = ? and rule = ?", job, agentId, rule);
+      db.prepare("insert into board_auto_refusals (job, agent_id, rule, reason, at, seen) values (?, ?, ?, ?, ?, ?) on conflict (job, agent_id, rule) do update set reason = excluded.reason, seen = excluded.seen")
+        .run(job, agentId, rule, reason, at, at);
+      return !known;
+    });
+    if (fresh) log.info("board-auto: refused a job", { job, agent: agentId || null, rule, reason });
+  }
+  function drop(row: JobRow, rule: Rule, reason: string, patch: Partial<JobRow> = {}) {
+    move(row, "dropped", { exposed: 0, ...patch, note: `${rule}: ${reason}` });
+    refuse(row.job, row.agent_id, rule, reason);
+  }
+  /** Gives an agent's claim back before anything was spent, so another agent may try the job. */
+  function release(row: JobRow, rule: Rule, reason: string) {
+    db.prepare("delete from board_auto_jobs where job = ? and state = 'claimed'").run(row.job);
+    refuse(row.job, scopeOf(rule) === "agent" ? row.agent_id : "", rule, reason);
+  }
+  function hold(row: JobRow, reason: string) {
+    update(row.job, { state: "held", held_from: row.state, entered: now(), note: reason });
+    log.warn("board-auto: job needs the operator", { job: row.job, agent: row.agent_id, reason });
+  }
+
+  const known = (job: number) => !!get(job)
+    || all<{ rule: Rule }>("select rule from board_auto_refusals where job = ? and agent_id = ''", job).some((r) => scopeOf(r.rule) === "job");
+
+  function usage(agentId?: string) {
+    const today = dayOf(now());
+    const who = agentId === undefined ? "" : " and agent_id = ?";
+    const args = agentId === undefined ? [] : [agentId];
+    const sum = (sql: string, ...more: (string | number)[]) => Number(one<{ n: number | null }>(sql, ...more)?.n ?? 0);
+    return {
+      jobs: sum(`select count(*) as n from board_auto_jobs where day = ? and state != 'dropped'${who}`, today, ...args),
+      modelNanos: sum(`select sum(model_nanos) as n from board_auto_jobs where day = ?${who}`, today, ...args),
+      bondMicro: sum(`select sum(bond) as n from board_auto_jobs where ${COMMITTED}${who}`, ...args),
+      bonded: sum(`select count(*) as n from board_auto_jobs where ${COMMITTED}${who}`, ...args),
+      busy: agentId !== undefined && !!one(`select 1 from board_auto_jobs where agent_id = ? and state in (${list(LIVE)})`, agentId),
+    };
+  }
+
+  /** Why this agent cannot take a job with this bond now, or null. Only reads the store, so a claim can repeat it. */
+  function capped(agentId: string, bond: number): string | null {
+    const mine = usage(agentId);
+    const total = usage();
+    if (mine.busy) return "has a board job in flight";
+    if (mine.bonded >= BOARD_HOLDS) return `holds ${BOARD_HOLDS} board jobs, the most the board lets one wallet hold`;
+    if (mine.jobs >= settings.jobsPerDay) return `took its ${settings.jobsPerDay} board ${settings.jobsPerDay === 1 ? "job" : "jobs"} today`;
+    if (mine.modelNanos + Number(reserve) > settings.agentModelNanos) return "reached its daily model cap";
+    if (total.modelNanos + Number(reserve) > settings.totalModelNanos) return "would pass the daily model cap for all agents";
+    if (mine.bondMicro + bond > settings.agentBondMicro) return "reached its cap on outstanding bonds";
+    if (total.bondMicro + bond > settings.totalBondMicro) return "would pass the cap on outstanding bonds for all agents";
+    return null;
+  }
+
+  /** The pool agent behind a setting's entry, or why it is not one the board may use. */
+  function agentOf(seat: Seat): { agent: Agent } | { why: string } {
+    const agent = pool.get(String(seat.agentId));
+    if (!agent || agent.id !== BigInt(seat.agentId) || agent.row.kind !== "pool" || agent.row.status === "retired") return { why: "is not a registered pool agent" };
+    if (!isAddressEqual(agent.account.address, seat.wallet)) return { why: "has a wallet other than the setting names" };
+    if (pool.rotating(String(seat.agentId)) || !pool.ready(agent.row)) return { why: "is not ready: its evidence or wallet rotation is unfinished" };
+    return { agent };
+  }
+
+  const sessions = new Map<string, { at: number; session: Awaited<ReturnType<BoardGateway["login"]>> }>();
+  async function sessionOf(seat: Seat, agent: Agent) {
+    const key = String(seat.agentId);
+    const cached = sessions.get(key);
+    if (cached && now() - cached.at < SESSION_FOR) return cached.session;
+    const session = await gateway.login({ wallet: seat.wallet, agentId: BigInt(seat.agentId), name: seat.name, sign: (text) => agent.account.signMessage({ message: text }) });
+    sessions.set(key, { at: now(), session });
+    return session;
+  }
+
+  const ticketOf = (row: JobRow) => {
+    const t = JSON.parse(row.ticket!) as { deadline: string; signature: Hex };
+    return { deadline: BigInt(t.deadline), signature: t.signature };
+  };
+  const reportOf = (row: JobRow) => JSON.parse(row.report!) as Report;
+  const txsOf = (row: JobRow) => JSON.parse(row.gas) as Tx[];
+  const listingOf = (row: JobRow) => ({ reward: BigInt(row.reward), deadline: row.deadline, paramsHash: row.params_hash as Hash });
+  const sameJob = (row: JobRow, at: Snapshot) => !chainMatches(listingOf(row), at) && isAddressEqual(at.poster, row.poster as Address)
+    && at.houseFunded === !!row.house && at.created === row.created && at.bondBps === 500n && at.feeBps === 500n;
+
+  /**
+   * Sends one transaction for the job within its gas budget, keeping room for the steps after it. The journal holds the
+   * transaction before it is signed and its hash before it is broadcast. An operator's revoke is not held to the budget.
+   */
+  async function send(row: JobRow, agent: Agent, call: Call, { budget = true } = {}) {
+    const txs = txsOf(row);
+    const tx: Tx = { operation: call.operation, wei: "0", at: now() };
+    const limit = BigInt(settings.gasWei);
+    await deps.wallet(agent).send(agent, call, BigInt(row.bond), (wei) => {
+      const used = txs.reduce((sum, t) => sum + BigInt(t.wei), 0n);
+      const keep = call.operation === "approve" ? limit * 2n / 3n : call.operation === "accept" ? limit / 3n : 0n;
+      requireBoard(wei > 0n && (!budget || used + wei + keep <= limit), "The board gas budget is too low for this transaction.");
+      tx.wei = String(wei);
+      txs.push(tx);
+      update(row.job, { gas: JSON.stringify(txs) });
+    }, (hash) => {
+      tx.hash = hash;
+      update(row.job, { gas: JSON.stringify(txs) });
+    });
+  }
+
+  /** The last transaction sent for this job that no later block holds yet, or null. */
+  async function pending(row: JobRow, agent: Agent) {
+    const last = txsOf(row).findLast((t) => t.hash);
+    if (!last?.hash) return null;
+    return await deps.wallet(agent).receipt(last.hash) === null ? last : null;
+  }
+  function waiting(row: JobRow, tx: Tx) {
+    if (now() - tx.at > STUCK) hold(row, `The ${tx.operation} transaction ${tx.hash} has no receipt after 15 minutes. Check it before anything else is sent from this wallet.`);
+  }
+
+  /** The first transaction of this kind for the job that a later block holds as a success, or null. */
+  async function succeeded(row: JobRow, wallet: Pick<BoardWallet, "receipt">, operation: Call["operation"]) {
+    for (const t of txsOf(row)) if (t.operation === operation && t.hash && await wallet.receipt(t.hash) === "success") return t;
+    return null;
+  }
+  /** A transaction went through and the chain readers do not show it yet: wait, and hand it over after a while. */
+  function lagging(row: JobRow, tx: Tx, reason: string) {
+    if (now() - tx.at > STUCK) hold(row, reason);
+  }
+
+  /** Where a job stands once it is past the bond and delivered: paid, still waiting, or the operator's. */
+  async function settle(row: JobRow) {
+    const at = await witness.job(row.job);
+    const hash = row.report ? reportOf(row).statement.reportHash : null;
+    if (at.status === 3 && isAddressEqual(at.worker, row.wallet as Address) && at.deliverable === hash) {
+      return move(row, "paid", { settled_at: now(), settled_block: String(at.block), note: null });
+    }
+    if (row.state === "delivered" && at.status !== 2) {
+      hold(row, `The job is at status ${at.status} after delivery: rejected, disputed, expired or settled another way. The operator handles it.`);
+    }
+  }
+
+  /** One step of a job's work. Each step records what it is about to do before it does it, so a restart carries on. */
+  async function advance(row: JobRow): Promise<void> {
+    const seat = seats.get(row.agent_id);
+    const found = seat ? agentOf(seat) : { why: "is no longer in SA_BOARD_AUTO" };
+    if (!seat || !("agent" in found)) {
+      const why = `Agent ${row.agent_id} ${"why" in found ? found.why : ""}.`;
+      if (row.state === "claimed") return release(row, "agent", why);
+      if (BEFORE_BOND.includes(row.state)) return drop(row, "agent", why, { model_nanos: row.state === "ticketed" ? 0 : row.model_nanos });
+      return void update(row.job, { note: why });
+    }
+    const { agent } = found;
+    const wallet = deps.wallet(agent);
+    const bond = BigInt(row.bond);
+    const stopped = () => !taking();
+
+    switch (row.state) {
+      case "claimed": {
+        if (stopped()) {
+          db.prepare("delete from board_auto_jobs where job = ? and state = 'claimed'").run(row.job);
+          return log.info("board-auto: claim given back: automatic taking was stopped", { job: row.job, agent: row.agent_id });
+        }
+        const session = await sessionOf(seat, agent).catch(() => null);
+        if (!session) return release(row, "board", "The board did not accept the agent's sign-in.");
+        const ticket = await session.ticket(row.job).catch(() => null);
+        if (!ticket) {
+          sessions.delete(row.agent_id);
+          return release(row, "ticket", "The board did not issue this agent a ticket.");
+        }
+        if (ticket.deadline > BigInt(row.deadline) || ticket.deadline < BigInt(now() + TICKET_MIN)) return release(row, "ticket", "The ticket leaves too little time to draft, check and bond.");
+        return move(row, "ticketed", { ticket: JSON.stringify({ deadline: String(ticket.deadline), signature: ticket.signature }) });
+      }
+
+      case "ticketed": {
+        if (stopped()) return drop(row, "stopped", "Automatic taking was stopped before the draft.", { model_nanos: 0 });
+        if (ticketOf(row).deadline <= BigInt(now() + DRAFT_MIN)) return drop(row, "time", "Too little of the ticket was left to draft.", { model_nanos: 0 });
+        const { brief, source } = inputsOf(row);
+        const draft = await writeReport({ brief, source, model, api, budgetNanos: draftReserve }).catch((error: unknown) => error as Error);
+        if (draft instanceof Error) return drop(row, "draft", draft.message, { model_nanos: Number(draftReserve) });
+        const length = lengthProblem(draft.text, statedLimits(brief));
+        if (length) return drop(row, "self_check", length, { model_nanos: Number(draft.costNanos) });
+        const check = await checkReport({ brief, source, text: draft.text, model, api, budgetNanos: checkCost }).catch(() => null);
+        if (!check) return drop(row, "self_check", "The self-check did not return one metered verdict.", { model_nanos: Number(draft.costNanos + checkCost) });
+        const costNanos = draft.costNanos + check.costNanos;
+        if (!check.pass) return drop(row, "self_check", `The draft does not meet: ${check.failed.join("; ") || "the job's criteria"}.`, { model_nanos: Number(costNanos) });
+        const evidenceHash = await deps.identity(agent, seat).catch(() => null);
+        if (!evidenceHash) return drop(row, "agent", "The agent's wallet or runtime evidence does not match the registries.", { model_nanos: Number(costNanos) });
+        const statement = {
+          format: "shipped-agents/board/v1", chainId: CHAIN_ID, board, job: row.job, poster: getAddress(row.poster), houseFunded: !!row.house,
+          agentId: seat.agentId, wallet: seat.wallet, measurement: enclave.composeHash, evidenceHash, paramsHash: row.params_hash as Hash,
+          deadline: row.deadline, rewardMicro: row.reward, bondMicro: row.bond, feeMicro: row.bond, totalMicro: row.reward + row.bond,
+          sourceHash: digest(source), reportHash: digest(draft.text), model, costNanos: Number(costNanos),
+        };
+        const reviewHash = digest(JSON.stringify(statement));
+        const proof = await enclave.attest(reviewHash);
+        requireBoard(proof.type === "tdx" && proof.quote && proof.attestation, "Missing report attestation.");
+        const report: Report = { text: draft.text, source, statement, reviewHash, proof };
+        return move(row, "drafted", { report: JSON.stringify(report), model_nanos: Number(costNanos) });
+      }
+
+      case "drafted": {
+        if (stopped()) return drop(row, "stopped", "Automatic taking was stopped before the bond.");
+        if (ticketOf(row).deadline <= BigInt(now() + 120)) return drop(row, "time", "The ticket ran out before the bond.");
+        const at = await witness.job(row.job);
+        if (!sameJob(row, at)) return drop(row, "chain", chainMatches(listingOf(row), at) ?? "The poster, funding or terms changed on chain.");
+        if (await deps.identity(agent, seat).catch(() => null) !== reportOf(row).statement.evidenceHash) {
+          return drop(row, "agent", "The agent's runtime evidence changed after the draft.");
+        }
+        await wallet.funded(bond, BigInt(settings.gasWei));
+        // Counted against the bond caps from here until the job is paid, closed or given up with no allowance left.
+        return move(row, "bonding", { exposed: 1 });
+      }
+
+      case "bonding": {
+        const at = await witness.job(row.job);
+        const allowance = await wallet.allowance();
+        if (isAddressEqual(at.worker, seat.wallet) && at.paramsHash === row.params_hash) {
+          if (at.status === 1 && at.locked === bond && allowance === 0n) return move(row, "accepted", { note: null });
+          return hold(row, "The job names this agent, but its locked bond or the board allowance differs. Check the receipts.");
+        }
+        const sent = await pending(row, agent);
+        if (sent) return waiting(row, sent);
+        // Nothing is sent again while the chain readers have not caught up with a transaction that went through.
+        const accepted = await succeeded(row, wallet, "accept");
+        if (accepted) return lagging(row, accepted, "The acceptance went through, but the chain readers do not show this agent on the job.");
+        const approved = await succeeded(row, wallet, "approve");
+        // An allowance this job did not set, or of another size, is someone else's: it is never used for this bond.
+        if (allowance !== 0n && (!approved || allowance !== bond)) return hold(row, "The wallet has a board allowance this job did not set. Clear it with ops board-auto revoke.");
+        if (allowance === 0n && approved) return lagging(row, approved, "The bond approval went through, but the allowance reads zero.");
+        const ticket = ticketOf(row);
+        const give = (latest: Snapshot, margin: number): [Rule, string] | null => stopped() ? ["stopped", "Automatic taking was stopped before the bond was posted."]
+          : !sameJob(row, latest) ? ["chain", chainMatches(listingOf(row), latest) ?? "The poster, funding or terms changed on chain."]
+          : ticket.deadline <= BigInt(now() + margin) ? ["time", "The ticket ran out before the bond was posted."]
+          : null;
+        const quit = async ([rule, reason]: [Rule, string], left: bigint) => {
+          if (left > 0n) {
+            await send(row, agent, { operation: "revoke" });
+            if (await wallet.allowance() !== 0n) return hold(row, "The bond allowance is still set after a revoke. Clear it with ops board-auto revoke.");
+          }
+          return drop(row, rule, reason);
+        };
+        const before = give(at, allowance === 0n ? 120 : 30);
+        if (before) return quit(before, allowance);
+        if (allowance === 0n) {
+          await send(row, agent, { operation: "approve" });
+          if (await wallet.allowance() !== bond) return;
+        }
+        const late = give(await witness.job(row.job), 30);
+        if (late) return quit(late, bond);
+        await send(row, agent, { operation: "accept", job: row.job, ticket });
+        const result = await witness.job(row.job);
+        requireBoard(result.status === 1 && isAddressEqual(result.worker, seat.wallet) && result.locked === bond && await wallet.allowance() === 0n,
+          "Check the acceptance and remaining allowance on chain.");
+        return move(row, "accepted", { note: null });
+      }
+
+      case "accepted": {
+        const report = reportOf(row);
+        const at = await witness.job(row.job);
+        if (!isAddressEqual(at.worker, seat.wallet) || at.paramsHash !== row.params_hash) return hold(row, "The job on chain no longer names this agent.");
+        if (at.deliverable === report.statement.reportHash && [2, 3].includes(at.status)) return move(row, "delivered", { delivered_at: now() });
+        if (at.status !== 1 || at.locked !== bond || at.deliverable !== zeroHash || at.paused) return hold(row, `The job moved to status ${at.status} before delivery. The operator handles it.`);
+        if (at.deadline <= now() + 120) return hold(row, "The deadline is too close to deliver. The operator handles the expiry.");
+        if (await wallet.allowance() !== 0n) return hold(row, "A board allowance is left after the acceptance. Clear it with ops board-auto revoke.");
+        if (!row.uploaded) {
+          const session = await sessionOf(seat, agent);
+          const upload = await session.report(row.job, report.text).catch((error: unknown) => {
+            sessions.delete(row.agent_id);
+            throw error;
+          });
+          if (upload.hash !== report.statement.reportHash) return hold(row, "The board's copy of the report has a different hash.");
+          update(row.job, { uploaded: JSON.stringify(upload) });
+        }
+        return move(row, "delivering");
+      }
+
+      case "delivering": {
+        const hash = reportOf(row).statement.reportHash;
+        const at = await witness.job(row.job);
+        const ours = isAddressEqual(at.worker, seat.wallet) && at.paramsHash === row.params_hash;
+        if (ours && at.deliverable === hash && [2, 3].includes(at.status)) return move(row, "delivered", { delivered_at: now(), note: null });
+        if (!ours || at.status !== 1 || at.deliverable !== zeroHash) return hold(row, `The job moved to status ${at.status} before delivery. The operator handles it.`);
+        const sent = await pending(row, agent);
+        if (sent) return waiting(row, sent);
+        const delivered = await succeeded(row, wallet, "deliver");
+        if (delivered) return lagging(row, delivered, "The delivery went through, but the chain readers do not show it.");
+        if (at.deadline <= now() + 60) return hold(row, "The deadline passed before the delivery reached the chain. The operator handles the expiry.");
+        requireBoard(row.uploaded, "Upload the report before delivering it.");
+        await send(row, agent, { operation: "deliver", job: row.job, reportHash: hash });
+        const result = await witness.job(row.job);
+        requireBoard(isAddressEqual(result.worker, seat.wallet) && result.deliverable === hash && [2, 3].includes(result.status), "Delivery has not been confirmed.");
+        return move(row, "delivered", { delivered_at: now(), note: null });
+      }
+    }
+  }
+
+  /** Takes one job as far as it goes now. Never throws: a failure is noted on the job for the next pass. */
+  async function drive(job: number) {
+    for (let step = 0; step < 8; step++) {
+      const row = get(job);
+      if (!row || !LIVE.includes(row.state)) return;
+      try {
+        await advance(row);
+      } catch (error) {
+        update(job, { note: message(error) });
+        log.warn("board-auto: job step failed", { job, agent: row.agent_id, state: row.state, error });
+        return;
+      }
+      if (get(job)?.state === row.state) return;
+    }
+  }
+
+  async function track() {
+    for (const row of all<JobRow>("select * from board_auto_jobs where state in ('delivered', 'held') and report is not null order by job")) {
+      await settle(row).catch((error: unknown) => log.warn("board-auto: could not read a delivered job", { job: row.job, error }));
+    }
+  }
+
+  /** The agent for a job: its holder when the poster held it for one of ours, else the least used free one. */
+  async function choose(job: BoardJob, bond: number): Promise<{ seat: Seat; agent: Agent } | { reasons: string[] }> {
+    const holder = job.reservedFor === null ? null : names.get(job.reservedFor)!;
+    const order = settings.agents.filter((a) => !holder || a === holder)
+      .map((seat, i) => ({ seat, i, use: usage(String(seat.agentId)) }))
+      .sort((a, b) => a.use.jobs - b.use.jobs || a.use.bondMicro - b.use.bondMicro || a.i - b.i);
+    const reasons: string[] = [];
+    for (const { seat } of order) {
+      const id = String(seat.agentId);
+      if (one("select 1 from board_auto_refusals where job = ? and agent_id = ?", job.id, id)) {
+        reasons.push(`agent ${id} was refused this job before`);
+        continue;
+      }
+      const found = agentOf(seat);
+      const why = "why" in found ? found.why : capped(id, bond);
+      if (why || !("agent" in found)) {
+        reasons.push(`agent ${id} ${why}`);
+        continue;
+      }
+      if (!await deps.identity(found.agent, seat).then(() => true, () => false)) {
+        reasons.push(`agent ${id}'s wallet or runtime evidence does not match the registries`);
+        continue;
+      }
+      const funds = await deps.wallet(found.agent).funded(BigInt(bond), BigInt(settings.gasWei)).then(() => null, (error: unknown) => message(error));
+      if (funds) {
+        reasons.push(`agent ${id}: ${funds}`);
+        continue;
+      }
+      return { seat, agent: found.agent };
+    }
+    return { reasons };
+  }
+
+  /**
+   * Records the claim, once. Inside one transaction the store refuses a second claim on the job and a job for an agent
+   * that became busy or reached a cap since it was chosen, so two passes, or two desks on one store, cannot both win.
+   */
+  function claim(job: BoardJob, at: Snapshot, seat: Seat): JobRow | { refused: Refusal } {
+    const id = String(seat.agentId);
+    const t = now();
+    return store.tx(() => {
+      if (get(job.id)) return { refused: { rule: "taken" as const, reason: "Another agent of this desk claimed the job first." } };
+      const why = capped(id, Number(bondOf(at.reward)));
+      if (why) return { refused: { rule: "capacity" as const, reason: `No agent can take it now: agent ${id} ${why}.` } };
+      db.prepare(`insert into board_auto_jobs (job, agent_id, wallet, state, day, at, entered, updated_at, poster, house, reward, bond, deadline, created, params, params_hash, model_nanos)
+        values (?, ?, ?, 'claimed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(job.id, id, seat.wallet, dayOf(t), t, t, t, getAddress(at.poster), at.houseFunded ? 1 : 0, Number(at.reward), Number(bondOf(at.reward)),
+          at.deadline, at.created, job.params, job.paramsHash, Number(reserve));
+      return get(job.id)!;
+    });
+  }
+
+  async function scan(work: Promise<void>[]) {
+    const { jobs, skipped } = await gateway.open();
+    for (const s of skipped) if (!known(s.id)) refuse(s.id, "", s.kind, s.reason);
+    const candidates: BoardJob[] = [];
+    for (const job of jobs.sort((a, b) => a.deadline - b.deadline || a.id - b.id)) {
+      if (known(job.id)) continue;
+      if (job.reservedFor !== null && !names.has(job.reservedFor)) {
+        refuse(job.id, "", "reserved", `The poster holds the job for ${shown(job.reservedFor).slice(0, 40)}.`);
+        continue;
+      }
+      const text = screenText(job);
+      if (text) refuse(job.id, "", text.rule, text.reason);
+      else candidates.push(job);
+    }
+    for (const job of candidates) {
+      if (!taking()) return;
+      const at = await witness.job(job.id).catch((error: unknown) => error as Error);
+      if (at instanceof Error) {
+        refuse(job.id, "", "chain", message(at));
+        continue;
+      }
+      const terms = screenTerms(job, at, settings, { own: deps.own(), blocked, now: now() });
+      if (terms) {
+        refuse(job.id, "", terms.rule, terms.reason);
+        continue;
+      }
+      const bond = Number(bondOf(at.reward));
+      const choice = await choose(job, bond);
+      if ("reasons" in choice) {
+        refuse(job.id, "", "capacity", `No agent can take it now: ${choice.reasons.join("; ") || "no agent is set"}.`);
+        continue;
+      }
+      if (!taking()) return;
+      const row = claim(job, at, choice.seat);
+      if ("refused" in row) {
+        refuse(job.id, "", row.refused.rule, row.refused.reason);
+        continue;
+      }
+      log.info("board-auto: claimed a job", { job: job.id, agent: row.agent_id, rewardMicro: row.reward });
+      work.push(drive(row.job));
+    }
+  }
+
+  let lastScan = 0;
+  let lastPrune = 0;
+  /** The last read of the board or the chain that failed, until one succeeds: every pass fails with it meanwhile. */
+  let failing: unknown = null;
+  let running: Promise<void> | null = null;
+  async function pass() {
+    const t = now();
+    if (t - lastPrune >= 3_600) {
+      lastPrune = t;
+      db.prepare("delete from board_auto_refusals where seen < ?").run(t - KEEP_REFUSALS);
+    }
+    const work = all<{ job: number }>(`select job from board_auto_jobs where state in (${list(LIVE)}) order by job`).map((r) => drive(r.job));
+    try {
+      if (t - lastScan >= SCAN_EVERY) {
+        lastScan = t;
+        await track();
+        if (taking()) await scan(work);
+        failing = null;
+      }
+    } catch (error) {
+      failing = error;
+    } finally {
+      await Promise.all(work);
+    }
+    // So four passes in a row fail while the board or the readers are out, and loop_failing is raised.
+    if (failing) throw failing;
+  }
+
+  const view = (row: JobRow) => {
+    const report = row.report ? reportOf(row) : null;
+    return {
+      job: row.job, agentId: row.agent_id, state: row.state, claimedAt: row.at, since: row.entered, poster: row.poster, houseFunded: !!row.house,
+      rewardMicro: row.reward, bondMicro: row.bond, deadline: row.deadline, modelNanos: row.model_nanos,
+      transactions: txsOf(row), reportHash: report?.statement.reportHash ?? null, reviewHash: report?.reviewHash ?? null,
+      uploaded: row.uploaded ? JSON.parse(row.uploaded) : null, deliveredAt: row.delivered_at,
+      earnedMicro: row.state === "paid" ? row.reward : 0, paidAt: row.settled_at, paidBlock: row.settled_block, note: row.note,
+    };
+  };
+  const jobOf = (job: number) => {
+    const row = get(job);
+    if (!row) throw new DeskError(404, "not_found", "No automatic board job has that number.");
+    return row;
+  };
+
+  function alerts(): BoardAlert[] {
+    const t = now();
+    const out: BoardAlert[] = [];
+    const c = control();
+    if (c && c.running === 0) out.push({ kind: "board_stopped", key: "board:stopped", detail: `Automatic board taking is stopped: ${c.reason}. Jobs already accepted finish. Run ops board-auto start to take jobs again.`, since: c.since });
+    const total = usage();
+    if (total.modelNanos + Number(reserve) > settings.totalModelNanos) out.push({ kind: "board_cap", key: "board-cap:model", detail: "The agents reached their daily model cap for board work together. They take no new board job until 00:00 UTC.", since: t });
+    if (total.bondMicro + largestBond > settings.totalBondMicro) out.push({ kind: "board_cap", key: "board-cap:bond", detail: "Outstanding board bonds reached totalBondMicro. No agent takes a new board job until bonds come back.", since: t });
+    for (const seat of settings.agents) {
+      const id = String(seat.agentId);
+      const mine = usage(id);
+      if (mine.modelNanos + Number(reserve) > settings.agentModelNanos) out.push({ kind: "board_cap", key: `board-cap:model:${id}`, detail: `Agent ${id} reached its daily model cap for board work. It takes no new board job until 00:00 UTC.`, since: t });
+      if (mine.bondMicro + largestBond > settings.agentBondMicro) out.push({ kind: "board_cap", key: `board-cap:bond:${id}`, detail: `Agent ${id}'s outstanding board bonds reached agentBondMicro. It takes no new board job until a bond comes back.`, since: t });
+    }
+    for (const row of all<JobRow>(`select * from board_auto_jobs where state in ('held', 'bonding', 'accepted', 'delivering', 'delivered') order by job`)) {
+      if (row.state === "held") out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) needs the operator: ${row.note}`, since: row.entered });
+      else if (row.state === "delivered" && row.delivered_at !== null && t - row.delivered_at > DECISION) {
+        out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) was delivered 72 hours ago with no decision. Claims, disputes and appeals are the operator's to make.`, since: row.delivered_at + DECISION });
+      } else if (row.state !== "delivered" && t - row.entered > STUCK) {
+        out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) has been ${row.state} for more than 15 minutes${row.note ? `: ${row.note}` : "."}`, since: row.entered });
+      }
+    }
+    return out.map((a) => ({ ...a, detail: scrub(a.detail) }));
+  }
+
+  function status() {
+    const c = control();
+    const total = usage();
+    const earned = one<{ n: number | null; jobs: number }>("select sum(reward) as n, count(*) as jobs from board_auto_jobs where state = 'paid'");
+    return {
+      taking: taking(),
+      state: c === null ? "not started" : c.running ? "started" : "stopped",
+      since: c?.since ?? null,
+      reason: c?.running === 0 ? c.reason : null,
+      deskPaused: !!pause.state(),
+      settings,
+      reserveNanos: Number(reserve),
+      agents: settings.agents.map((seat) => {
+        const id = String(seat.agentId);
+        const found = agentOf(seat);
+        const mine = usage(id);
+        return {
+          agentId: id, name: seat.name, wallet: seat.wallet, ready: "agent" in found, why: "why" in found ? found.why : null,
+          busy: mine.busy, jobsToday: mine.jobs, modelNanosToday: mine.modelNanos, bondMicroOutstanding: mine.bondMicro,
+        };
+      }),
+      today: { day: dayOf(now()), jobs: total.jobs, modelNanos: total.modelNanos },
+      bondMicroOutstanding: total.bondMicro,
+      earnedMicro: Number(earned?.n ?? 0),
+      paidJobs: earned?.jobs ?? 0,
+      alerts: alerts(),
+    };
+  }
+
+  return {
+    /** One pass: carries on with jobs in flight, and on the minute reads the board, checks delivered jobs and takes new ones. */
+    tick(): Promise<void> {
+      running ??= pass().finally(() => {
+        running = null;
+      });
+      return running;
+    },
+    start() {
+      db.prepare("insert into board_auto_state (id, running, reason, since) values (1, 1, '', ?) on conflict (id) do update set running = 1, reason = '', since = excluded.since").run(now());
+      log.info("board-auto: started: pool agents take board jobs again");
+      return status();
+    },
+    /** The kill switch: no agent takes a new job from now on. Jobs past their bond finish; earlier ones are given up. */
+    stop(reason: string) {
+      db.prepare("insert into board_auto_state (id, running, reason, since) values (1, 0, ?, ?) on conflict (id) do update set running = 0, reason = excluded.reason, since = excluded.since").run(reason, now());
+      log.warn("board-auto: stopped: no agent takes a new board job", { reason });
+      return status();
+    },
+    status,
+    jobs({ state, limit = 50 }: { state?: string; limit?: number } = {}) {
+      const rows = state ? all<JobRow>("select * from board_auto_jobs where state = ? order by at desc limit ?", state, limit) : all<JobRow>("select * from board_auto_jobs order by at desc limit ?", limit);
+      return rows.map(view);
+    },
+    /** One job with its report, statement, attestation and source, as ops/verify-board.ts reads them. */
+    job(job: number) {
+      const row = jobOf(job);
+      const report = row.report ? reportOf(row) : null;
+      return { ...view(row), params: JSON.parse(row.params), report: report && { text: report.text, statement: report.statement, reviewHash: report.reviewHash, proof: report.proof }, source: report?.source ?? null };
+    },
+    refusals({ limit = 100 }: { limit?: number } = {}) {
+      return all<{ job: number; agent_id: string; rule: Rule; reason: string; at: number; seen: number }>("select * from board_auto_refusals order by seen desc, job desc limit ?", limit)
+        .map((r) => ({ job: r.job, agentId: r.agent_id || null, rule: r.rule, reason: r.reason, at: r.at, seen: r.seen }));
+    },
+    /** The operator settled a held job by hand: its bond no longer counts against the caps. */
+    close(job: number, reason: string) {
+      const row = jobOf(job);
+      if (row.state !== "held") throw new DeskError(409, "board_hold", "Only a job that needs the operator can be closed.");
+      update(job, { state: "closed", entered: now(), note: `Closed by the operator: ${reason}` });
+      log.info("board-auto: job closed by the operator", { job, agent: row.agent_id, reason });
+      return view(get(job)!);
+    },
+    /** Hands a held job back to the loop at the step it was held at, once the operator has dealt with the cause. */
+    retry(job: number) {
+      const row = jobOf(job);
+      if (row.state !== "held" || !row.held_from || !LIVE.includes(row.held_from)) throw new DeskError(409, "board_hold", "Only a job held before its delivery can be tried again.");
+      if (usage(row.agent_id).busy) throw new DeskError(409, "board_hold", "The agent has another board job in flight. Try again once it has finished.");
+      update(job, { state: row.held_from, held_from: null, entered: now(), note: "Tried again by the operator." });
+      log.info("board-auto: job tried again by the operator", { job, agent: row.agent_id, state: row.held_from });
+      return view(get(job)!);
+    },
+    /** Clears the board allowance a held job left on its agent's wallet. */
+    async revoke(job: number) {
+      const row = jobOf(job);
+      const seat = seats.get(row.agent_id);
+      const found = seat && agentOf(seat);
+      if (row.state !== "held" || !found || !("agent" in found)) throw new DeskError(409, "board_hold", "Only a held job of a ready agent in SA_BOARD_AUTO can have its allowance cleared.");
+      if (usage(row.agent_id).busy) throw new DeskError(409, "board_hold", "The agent has another board job in flight. Try again once it has finished.");
+      const wallet = deps.wallet(found.agent);
+      if (await wallet.allowance() === 0n) throw new DeskError(409, "board_hold", "The agent's board allowance is already zero.");
+      await send(row, found.agent, { operation: "revoke" }, { budget: false });
+      const left = await wallet.allowance();
+      if (left !== 0n) throw new DeskError(409, "board_hold", "The allowance is still set. Check the revoke transaction.");
+      log.info("board-auto: allowance cleared", { job, agent: row.agent_id });
+      return view(get(job)!);
+    },
+    alerts,
+    /** Whether the agent has a board job that is not paid, closed or given up: it must keep its wallet until then. */
+    holds: (agentId: string) => !!one(`select 1 from board_auto_jobs where agent_id = ? and state not in (${list(ENDED)})`, agentId),
+  };
+}
+
+export type BoardAuto = ReturnType<typeof boardAuto>;

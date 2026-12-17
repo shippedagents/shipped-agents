@@ -26,6 +26,7 @@ import { createJobsServer, DRY_RUN, REFUSALS, type JobsChain, type JobWrites } f
 import { RATE_LIMITED, SHUTTING_DOWN } from "../src/limits.ts";
 import { createMcpServer, type McpOptions } from "../src/mcp.ts";
 import { openapi } from "../src/openapi.ts";
+import { RULES as BOARD_RULES } from "../src/board/rules.ts";
 import { RULES } from "../src/skills/rules.ts";
 import { cell as tableCell, DESK } from "./api-docs.ts";
 
@@ -227,6 +228,7 @@ const ROUTES: Record<string, string> = {
   "src/catalog.ts": "`/v1/catalog`",
   "src/desk.ts": "`/v1/quotes` (quote, accept, pay), `/v1/ops`",
   "src/email.ts": "`POST /v1/inbound/email`",
+  "src/board/auto.ts": "`/v1/ops/board-auto`",
   "src/board/chain.ts": "`POST /v1/ops/board`",
   "src/board/fleet.ts": "`POST /v1/ops/board`",
   "src/board/gateway.ts": "`POST /v1/ops/board`",
@@ -596,6 +598,13 @@ function rulesBlock(): string {
   return ["| Rule | Finding | What it checks |", "| --- | --- | --- |", ...rows].join("\n");
 }
 
+/** Every rule the automatic board worker refuses a job by, in the order it checks them, and what a refusal covers. */
+function boardRulesBlock(): string {
+  const covers = { job: "The job, for every agent", agent: "That agent, for that job", now: "This pass; read again on the next" };
+  const rows = BOARD_RULES.map(({ rule, scope, when }) => `| \`${rule}\` | ${cell(when)} | ${covers[scope]} |`);
+  return ["| Rule | Refused when | Covers |", "| --- | --- | --- |", ...rows].join("\n");
+}
+
 export async function outputs(): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   out.set("docs/openapi.json", `${JSON.stringify(openapi({ publicUrl: DESK }), null, 2)}\n`);
@@ -604,6 +613,7 @@ export async function outputs(): Promise<Map<string, string>> {
   page("docs/reference/configuration.md", [["configuration", configBlock()]]);
   page("docs/reference/errors.md", [["errors", errorsBlock()]]);
   page("docs/skills.md", [["skill-rules", rulesBlock()]]);
+  page("docs/operate/operations.md", [["board-rules", boardRulesBlock()]]);
   const [hosted, local] = await mcpBlocks();
   page("docs/reference/mcp.md", [["mcp-hosted", hosted], ["mcp-local", local]]);
   const jobs = await jobsBlocks();

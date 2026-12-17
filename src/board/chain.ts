@@ -1,5 +1,5 @@
 import { usdgToUnits } from "@shippedcalls/sdk";
-import { encodeFunctionData, erc20Abi, getAddress, isAddressEqual, keccak256, parseAbi, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, getAddress, isAddressEqual, keccak256, parseAbi, TransactionReceiptNotFoundError, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { z } from "zod";
 import { CHAIN_ID, IDENTITY_REGISTRY, sendGas, submit, USDG, type Chains } from "../chain.ts";
 import { bindingOf, identityAbi } from "../registry.ts";
@@ -94,7 +94,7 @@ function transaction(call: Call, bond: bigint) {
   }
 }
 
-export function boardIdentity(chains: Chains, pool: AgentPool, s: BoardIdentity | BoardSettings, measurement: Hash) {
+export function boardIdentity(chains: Chains, pool: AgentPool, s: Pick<BoardIdentity, "agentId" | "wallet">, measurement: Hash) {
   const { reads } = chains;
   const wallet = s.wallet;
   const id = BigInt(s.agentId);
@@ -121,11 +121,12 @@ export function boardIdentity(chains: Chains, pool: AgentPool, s: BoardIdentity 
   return { checkChain, identity };
 }
 
-export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">) {
+/**
+ * The writes and balance reads of one worker wallet on the board. `bond` is the job's exact bond: the approval never
+ * allows more, so an acceptance sent twice cannot lock a second bond.
+ */
+export function boardWallet(chains: Chains, wallet: Address, floor: Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">) {
   const { reads } = chains;
-  const wallet = s.wallet;
-  const { checkChain, identity } = boardIdentity(chains, pool, s, measurement);
-  const bond = BigInt(s.rewardMicro / 20);
   const allowance = () => reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, board] });
 
   async function reverted(hash: Hash) {
@@ -133,6 +134,50 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
     return receipt.transactionHash === hash && receipt.status === "reverted"
       && await reads.getBlockNumber({ cacheTime: 0 }) > receipt.blockNumber;
   }
+
+  /** "success" or "reverted" once a later block holds the transaction, null while no node shows a receipt. */
+  async function receipt(hash: Hash) {
+    const found = await reads.getTransactionReceipt({ hash }).catch((error: unknown) => {
+      if (error instanceof TransactionReceiptNotFoundError) return null;
+      throw error;
+    });
+    if (!found) return null;
+    requireBoard(found.transactionHash === hash, "Check the board transaction receipt before continuing.");
+    return await reads.getBlockNumber({ cacheTime: 0 }) > found.blockNumber ? found.status : null;
+  }
+
+  async function funded(bond: bigint, gasWei: bigint) {
+    const [balance, gas, approved, fee] = await Promise.all([
+      reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
+      reads.getBalance({ address: wallet }), allowance(), gasFee(reads),
+    ]);
+    const jobs = poolGas(floor.bonds, fee);
+    const deskGas = jobs > MIN_GAS ? jobs : MIN_GAS;
+    requireBoard(fee > 0n && balance >= floor.bondFloor + bond && gas >= deskGas + gasWei, "Fund the board bond and gas separately above the desk reserves.");
+    requireBoard(approved === 0n, "The board already has an allowance. Check the last receipt.");
+  }
+
+  async function send(agent: Agent, call: Call, bond: bigint, reserve: (wei: bigint) => void, record: (tx: Hash) => void) {
+    const tx = transaction(call, bond);
+    const [estimate, price] = await Promise.all([reads.estimateGas({ ...tx, account: wallet }), reads.getGasPrice()]);
+    const gas = sendGas(estimate);
+    const gasPrice = sendGas(price);
+    requireBoard(price > 0n && gas > 0n, "No gas estimate.");
+    reserve(gas * gasPrice);
+    const hash = await submit(chains.writer(agent.account), agent.account, { ...tx, gas, gasPrice, type: "legacy" }, record);
+    const receipt = await reads.waitForTransactionReceipt({ hash, confirmations: 2, timeout: 90_000 });
+    requireBoard(receipt.transactionHash === hash && receipt.status === "success", "Check the board transaction receipt before continuing.");
+  }
+  return { allowance, reverted, receipt, funded, send };
+}
+
+export type BoardWallet = ReturnType<typeof boardWallet>;
+
+export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, measurement: Hash, floor: Pick<ReturnType<typeof poolFloor>, "bondFloor" | "bonds">) {
+  const { reads } = chains;
+  const { checkChain, identity } = boardIdentity(chains, pool, s, measurement);
+  const bond = BigInt(s.rewardMicro / 20);
+  const worker = boardWallet(chains, s.wallet, floor);
 
   async function job(jobId: number) {
     const blockNumber = await reads.getBlockNumber({ cacheTime: 0 });
@@ -152,29 +197,11 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
       worker, status, deliverable, locked: String(locked), paused, houseFunded, termsMatch: bondBps === 500n && feeBps === 500n };
   }
 
-  async function funded() {
-    const [balance, gas, approved, fee] = await Promise.all([
-      reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] }),
-      reads.getBalance({ address: wallet }), allowance(), gasFee(reads),
-    ]);
-    const jobs = poolGas(floor.bonds, fee);
-    const deskGas = jobs > MIN_GAS ? jobs : MIN_GAS;
-    requireBoard(fee > 0n && balance >= floor.bondFloor + bond && gas >= deskGas + BigInt(s.gasWei), "Fund the pilot separately above the desk reserves.");
-    requireBoard(approved === 0n, "The board already has an allowance. Check the last receipt.");
-  }
-
-  async function send(agent: Agent, call: Call, reserve: (wei: bigint) => void, record: (tx: Hash) => void) {
-    const tx = transaction(call, bond);
-    const [estimate, price] = await Promise.all([reads.estimateGas({ ...tx, account: wallet }), reads.getGasPrice()]);
-    const gas = sendGas(estimate);
-    const gasPrice = sendGas(price);
-    requireBoard(price > 0n && gas > 0n, "No gas estimate.");
-    reserve(gas * gasPrice);
-    const hash = await submit(chains.writer(agent.account), agent.account, { ...tx, gas, gasPrice, type: "legacy" }, record);
-    const receipt = await reads.waitForTransactionReceipt({ hash, confirmations: 2, timeout: 90_000 });
-    requireBoard(receipt.transactionHash === hash && receipt.status === "success", "Check the board transaction receipt before continuing.");
-  }
-  return { checkChain, reverted, identity, job, allowance, funded, send };
+  return {
+    checkChain, reverted: worker.reverted, identity, job, allowance: worker.allowance,
+    funded: () => worker.funded(bond, BigInt(s.gasWei)),
+    send: (agent: Agent, call: Call, reserve: (wei: bigint) => void, record: (tx: Hash) => void) => worker.send(agent, call, bond, reserve, record),
+  };
 }
 
 export type BoardChain = ReturnType<typeof boardChain>;

@@ -16,6 +16,7 @@ import { readBoardFile } from "./board/file.ts";
 import { boardReserve } from "./board/fleet.ts";
 import { boardRequest, type BoardWorker } from "./board/worker.ts";
 import type { AgentPool } from "./agents.ts";
+import { autoJobsQuery, autoRefusalsQuery, type BoardAuto } from "./board/auto.ts";
 import type { Attention } from "./alerts.ts";
 import { confirm, submit, USDG, type Chains } from "./chain.ts";
 import { CLI } from "./cli-name.ts";
@@ -65,6 +66,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export interface OpsDeps {
   board?: BoardWorker;
+  /** Pool agents taking board jobs by themselves (src/board/auto.ts), when SA_BOARD_AUTO is set. */
+  boardAuto?: BoardAuto;
   config: Config;
   chains: Chains;
   store: Store;
@@ -114,7 +117,7 @@ export function operatorGate(auth: OperatorAuth, log: Logger): MiddlewareHandler
 }
 
 /** Everything under /v1/ops: every request carries an operator's signature over its method, path, time and body. */
-export function opsRoutes({ board, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
+export function opsRoutes({ board, boardAuto, config, chains, store, desk, till, pool, books, auth, funding, holdings, usage, backup: snapshot, mail, alerts, wallets, pause, invites, featured, log, gas = gasBook(store.db, { log }) }: OpsDeps, gate: MiddlewareHandler = operatorGate(auth, log)) {
   const app = new Hono();
   const sources: Sources = { config, store, payments: till.forTask };
   const accounts = accountsOf({ config, store, books, registry: chains.registry });
@@ -146,6 +149,48 @@ export function opsRoutes({ board, config, chains, store, desk, till, pool, book
     c.header("Cache-Control", "no-store");
     return c.json(await board.run(bodyOf(boardRequest, await body(c))));
   });
+
+  const auto = (c: Context) => {
+    if (!boardAuto) throw new DeskError(404, "unavailable", "Automatic board work is not set up: SA_BOARD_AUTO is unset.");
+    c.header("Cache-Control", "no-store");
+    return boardAuto;
+  };
+  const boardJob = (c: Context) => {
+    const job = c.req.param("job") ?? "";
+    if (!/^[1-9][0-9]{0,15}$/.test(job)) throw new DeskError(400, "bad_request", "A board job is a positive whole number.");
+    return Number(job);
+  };
+  app.get("/board-auto", (c) => c.json(auto(c).status()));
+  app.post("/board-auto/start", async (c) => {
+    bodyOf(z.strictObject({}), await body(c));
+    return c.json(auto(c).start());
+  });
+  app.post("/board-auto/stop", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    return c.json(auto(c).stop(reason));
+  });
+  app.get("/board-auto/jobs", (c) => c.json({ jobs: auto(c).jobs(parse(autoJobsQuery, c.req.query())) }));
+  app.get("/board-auto/jobs/:job", (c) => c.json(auto(c).job(boardJob(c))));
+  app.post("/board-auto/jobs/:job/close", async (c) => {
+    const { reason } = bodyOf(reasonBody, await body(c));
+    return c.json(auto(c).close(boardJob(c), reason));
+  });
+  app.post("/board-auto/jobs/:job/retry", async (c) => {
+    bodyOf(z.strictObject({}), await body(c));
+    return c.json(auto(c).retry(boardJob(c)));
+  });
+  app.post("/board-auto/jobs/:job/revoke", async (c) => {
+    bodyOf(z.strictObject({}), await body(c));
+    return c.json(await auto(c).revoke(boardJob(c)));
+  });
+  app.get("/board-auto/refusals", (c) => c.json({ refusals: auto(c).refusals(parse(autoRefusalsQuery, c.req.query())) }));
+  // An agent with board work that is not settled keeps its wallet: its bond and payout are bound to it.
+  for (const path of ["/agents/:id/retire", "/agents/:id/rotate"]) {
+    app.post(path, async (c, next) => {
+      if (boardAuto?.holds(c.req.param("id") ?? "")) throw new DeskError(409, "board_hold", "This agent has board work that is not settled. Close or finish it first.");
+      await next();
+    });
+  }
 
   app.get("/tasks", (c) => {
     const q = parse(taskQuery, c.req.query());
@@ -505,6 +550,19 @@ Commands:
   refund <taskId> <reason>
   agents
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
+  board-auto status            Whether the agents in SA_BOARD_AUTO take board jobs by themselves, and each agent's
+                               jobs, model spend and outstanding bonds today.
+  board-auto start             Let them take board jobs.
+  board-auto stop <reason>     Stop all automatic taking at once. A job whose bond is posted finishes; one before
+                               that is given up. The reason goes to the log, the alert and the status.
+  board-auto jobs [--state s] [--limit n]
+  board-auto job <job>         One job with its report, statement, attestation and source, to verify the report.
+  board-auto refusals [--limit n]
+                               The jobs the agents did not take, each with its rule and reason.
+  board-auto close <job> <reason>
+                               Record that you settled a job that needed you: its bond stops counting toward the caps.
+  board-auto retry <job>       Hand such a job back to the agent at the step it stopped at, once its cause is dealt with.
+  board-auto revoke <job>      Clear the board allowance such a job left on its agent's wallet.
   retire <agentId> <reason>
   attest <agentId>
   sweep <agentId> [--send <amount>]
@@ -575,6 +633,22 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
       } catch {
         err("Supply a valid board request file matching the named action.");
         return null;
+      }
+    },
+    "board-auto": () => {
+      const [action, job] = args;
+      const numbered = job !== undefined && /^[1-9][0-9]{0,15}$/.test(job);
+      switch (action) {
+        case "status": return args.length === 1 ? ["GET", "/v1/ops/board-auto"] : null;
+        case "start": return args.length === 1 ? ["POST", "/v1/ops/board-auto/start", {}] : null;
+        case "stop": return args.length > 1 ? ["POST", "/v1/ops/board-auto/stop", { reason: args.slice(1).join(" ") }] : null;
+        case "jobs": return args.length === 1 ? ["GET", `/v1/ops/board-auto/jobs${query(["state", "limit"])}`] : null;
+        case "job": return args.length === 2 && numbered ? ["GET", `/v1/ops/board-auto/jobs/${job}`] : null;
+        case "refusals": return args.length === 1 ? ["GET", `/v1/ops/board-auto/refusals${query(["limit"])}`] : null;
+        case "close": return args.length > 2 && numbered ? ["POST", `/v1/ops/board-auto/jobs/${job}/close`, { reason: args.slice(2).join(" ") }] : null;
+        case "retry": return args.length === 2 && numbered ? ["POST", `/v1/ops/board-auto/jobs/${job}/retry`, {}] : null;
+        case "revoke": return args.length === 2 && numbered ? ["POST", `/v1/ops/board-auto/jobs/${job}/revoke`, {}] : null;
+        default: return null;
       }
     },
     status: () => ["GET", "/v1/ops/status"],

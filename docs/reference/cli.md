@@ -543,6 +543,19 @@ Commands:
   refund <taskId> <reason>
   agents
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
+  board-auto status            Whether the agents in SA_BOARD_AUTO take board jobs by themselves, and each agent's
+                               jobs, model spend and outstanding bonds today.
+  board-auto start             Let them take board jobs.
+  board-auto stop <reason>     Stop all automatic taking at once. A job whose bond is posted finishes; one before
+                               that is given up. The reason goes to the log, the alert and the status.
+  board-auto jobs [--state s] [--limit n]
+  board-auto job <job>         One job with its report, statement, attestation and source, to verify the report.
+  board-auto refusals [--limit n]
+                               The jobs the agents did not take, each with its rule and reason.
+  board-auto close <job> <reason>
+                               Record that you settled a job that needed you: its bond stops counting toward the caps.
+  board-auto retry <job>       Hand such a job back to the agent at the step it stopped at, once its cause is dealt with.
+  board-auto revoke <job>      Clear the board allowance such a job left on its agent's wallet.
   retire <agentId> <reason>
   attest <agentId>
   sweep <agentId> [--send <amount>]
