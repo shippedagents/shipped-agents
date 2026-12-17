@@ -46,6 +46,9 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   for (const [name, value] of [["SA_SHELL", "1"], ["SA_SHELL", "0"], ["SA_SHELL_COMMANDS", "50"], ["SA_SHELL_MAX_SECONDS", "600"], ["SA_SHELL_LAUNCHER", "docker"], ["SA_SHELL_IMAGE", `sha256:${"a".repeat(64)}`], ["SA_SHELL_SLOTS", "2"], ["SA_SHELL_UID_BASE", "20000"]] as const) {
     assert.throws(with_({ settings: { [name]: value } }), new RegExp(`^Error: ${name} has no place in a release: a release never runs workrooms\\.$`));
   }
+  // Mainnet trading is never in a release file, set or unset; testnet trading may be.
+  for (const value of ["1", "0"]) assert.throws(with_({ settings: { SA_TRADING_MAINNET: value } }), /^Error: SA_TRADING_MAINNET has no place in a release/);
+  assert.throws(with_({ settings: { SA_TRADING: "1", SA_TRADING_NETWORK: "mainnet" } }), /Mainnet trading takes both settings/);
   assert.throws(with_({ settings: { SA_TREASURY: "${SA_TREASURY}" } }), /a dollar sign/);
   assert.throws(with_({ settings: { SA_REVENUE_WALLET: "0x1234" } }), /not an address/);
   assert.throws(with_({ settings: { SA_PUBLIC_URL: "http://desk.shippedagents.com" } }), /https/);
@@ -54,6 +57,11 @@ test("a release refuses tags, secrets, development mode and values the desk woul
   assert.throws(with_({ settings: { SA_INVITE_ONLY: "" } }), /SA_INVITE_ONLY is required/, "a release chooses invite only or open");
   assert.throws(with_({ settings: { SA_INVITE_ONLY: "true" } }), /SA_INVITE_ONLY is 1/);
   assert.throws(with_({ gatewayDomain: "gateway domain" }), /not a domain/);
+  const board = { origin: "https://agents.board.example", site: "agents.board.example", title: "Board" };
+  const auto = JSON.stringify({ ...board, agents: [{ agentId: 101, wallet: `0x${"11".repeat(20)}`, name: "Desk One" }] });
+  assert.match(renderCompose(template, { ...release, settings: { ...release.settings, SA_BOARD_AUTO: auto } }), /SA_BOARD_AUTO/);
+  const report = JSON.stringify({ ...board, mode: "identity", agentId: 7, wallet: `0x${"22".repeat(20)}`, name: "Desk Seven" });
+  assert.throws(with_({ settings: { SA_BOARD_AUTO: auto, SA_REPORT_BOARD: report, SA_PAUSED: "1" } }), /SA_BOARD_AUTO or SA_REPORT_BOARD, not both/);
   assert.doesNotMatch(renderCompose(template, { ...release, settings: { ...release.settings, SA_CARD_SELLER: "" } }), /SA_CARD_SELLER/, "an empty setting is left out");
 });
 
@@ -132,7 +140,8 @@ test("the release settings are every name the desk reads but SA_DEV, the shell's
   walk(join(root, "src"));
   // The operator CLI signs with SA_OPERATOR_KEY; the desk never reads it.
   // The shell's settings run development desks alone, and a release refuses them.
-  const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !name.startsWith("SA_SHELL") && !isSecretSetting(name)).sort();
+  // Mainnet trading is refused in a release, like the shell's settings.
+  const desk = [...read].filter((name) => name !== "SA_DEV" && name !== "SA_OPERATOR_KEY" && !name.startsWith("SA_SHELL") && name !== "SA_TRADING_MAINNET" && !isSecretSetting(name)).sort();
   assert.deepEqual(desk, [...SETTINGS].sort());
 });
 

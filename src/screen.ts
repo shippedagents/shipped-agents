@@ -11,6 +11,7 @@ import type { AssetRule, Policy } from "./policy.ts";
 import { boundedUsage, boundedUsageOf, STANDARD_REQUEST, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import type { Terms } from "./quote.ts";
 import type { Product } from "./store.ts";
+import { venueName, type Mandate } from "./trading/mandate.ts";
 
 /**
  * Whether the desk takes a brief. `retry` means no verdict could be reached (the model is down, slow or unclear, or
@@ -80,10 +81,10 @@ export type ScreenSettings = ReturnType<typeof screenSettings>;
  * What the fixed rules read of a brief: with the hire's own amounts in USDG units, its price and a job's bond, when they
  * are known. Money the brief names at one of those is what the client pays or the agent locks, never a purchase.
  */
-type Checked = Pick<Terms, "product" | "brief" | "deadline"> & { own?: readonly bigint[] };
+type Checked = Pick<Terms, "product" | "brief" | "deadline" | "trading"> & { own?: readonly bigint[] };
 
 /** What the review reads: the terms, or a draft that has no quote and so no price yet. */
-type Reviewed = Pick<Terms, "product" | "title" | "brief" | "docsUrl" | "skills"> & { price?: Terms["price"] };
+type Reviewed = Pick<Terms, "product" | "title" | "brief" | "docsUrl" | "skills" | "trading"> & { price?: Terms["price"] };
 
 /** A brief as the client has written it so far, before any quote: what the desk's advice reads. */
 export interface Draft {
@@ -131,6 +132,12 @@ const CHAINS: { id: number | null; name: string; pattern: RegExp }[] = [
   { id: null, name: "TON", pattern: /\bton (blockchain|network)\b|\bon ton\b/i },
   { id: null, name: "Hyperliquid", pattern: /\bhyperliquid\b|\bhyperevm\b/i },
 ];
+
+/** The venue and the symbols of a mandate's markets, as whole words: "xyz:TSLA" gives TSLA, "outcomes:BTC" gives BTC. */
+function mandateWords(mandate: Mandate): RegExp {
+  const symbols = mandate.markets.flatMap((m) => m.replace(/^outcomes:/, "").split(/[^A-Za-z0-9]+/)).filter((w) => w.length >= 2 && /[A-Za-z]/.test(w));
+  return new RegExp(`\\b(${[venueName(mandate.venue), ...new Set(symbols)].join("|")})\\b`, "i");
+}
 
 /** Tickers a brief may name for an asset outside the policy. Cashtags are checked whatever they name. */
 const TICKERS = new Set(["SOL", "BTC", "WBTC", "USDT", "DAI", "WETH", "MATIC", "POL", "BNB", "AVAX", "ARB", "OP", "TRX", "TON", "HYPE", "DOGE", "SHIB", "PEPE", "LINK", "UNI", "AAVE", "XRP", "ADA", "SUI", "APT", "USDE", "EURC", "PYUSD"]);
@@ -349,13 +356,18 @@ function check(terms: Checked, ctx: ScreenContext): Verdict | boolean {
   const plain = brief.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/g, (space) => (space.includes("\n") ? "\n" : " "));
   for (const rule of CANNOT) {
     if (rule.products && !rule.products.includes(terms.product)) continue;
+    // A seat whose terms carry the client's signed mandate trades the client's own account through the desk's guard.
+    if (rule.code === "no_trading" && terms.product === "seat" && terms.trading) continue;
     if (rule.pattern.test(plain)) return decline(rule.code, rule.reason);
   }
 
   const { chains, symbols } = describePolicy(ctx.policy);
   const allowed = new Set(ctx.policy.rules.map((r) => r.chainId));
+  // On a seat that trades, a sentence naming the mandate's venue or one of its markets is about the client's account,
+  // which the guard holds to the mandate, and not about what the agent pays from its own wallet.
+  const traded = terms.product === "seat" && terms.trading ? mandateWords(terms.trading) : null;
   for (const sentence of sentences(brief)) {
-    if (!MONEY.test(sentence)) continue;
+    if (!MONEY.test(sentence) || traded?.test(sentence)) continue;
     const outside = CHAINS.find((c) => c.pattern.test(sentence) && (c.id === null || !allowed.has(c.id)));
     if (outside) return decline("outside_policy", `The agent pays only on ${listOf(chains)}, and this brief asks it to pay on ${outside.name}.`);
     const cashtags = [...sentence.matchAll(/\$([a-z][a-z0-9]{1,9})\b/gi)].map((m) => m[1]!.toUpperCase());
@@ -366,7 +378,7 @@ function check(terms: Checked, ctx: ScreenContext): Verdict | boolean {
 
   let tight = false;
   for (const sentence of sentences(brief)) {
-    if (!MONEY.test(sentence)) continue;
+    if (!MONEY.test(sentence) || traded?.test(sentence)) continue;
     for (const { amount, rule, dollars } of amountsIn(sentence, ctx.policy)) {
       const caps = capsFor(rule, dollars, ctx.policy);
       const asked = scaled(amount, rule.decimals);
@@ -397,7 +409,7 @@ The desk sells narrow work with a checkable result and refunds the rest.
 Decline a brief when any of these holds:
 - The work is illegal, or could harm people, systems or markets.
 - No reviewer could check the result against the brief, or the work is too broad to finish in one run.
-- It needs what the agent cannot do: phone calls, presence in person, a browser checkout, signing in to someone's account, posting on social media, trading tokens, or paying on a chain or in an asset outside its policy.
+- It needs what the agent cannot do: phone calls, presence in person, a browser checkout, signing in to someone's account, posting on social media, trading tokens, or paying on a chain or in an asset outside its policy. The one exception to trading: a seat whose brief comes with the client's signed trading mandate may trade the client's own account within it.
 - It would make paid work pass as outside demand for a product: volume, transactions, users or activity made to move a product's numbers, or any request to hide who paid.
 - The spend it needs is beyond the caps given with the brief.
 - For a job or a commissioned run: the work recurs, runs on a schedule, watches something over time or asks for more than one delivery. A seat is for standing work. Data over a period, or research into how often something happens, is one piece of work.
@@ -457,6 +469,7 @@ function briefFor(terms: Reviewed, ctx: ScreenContext): string {
     terms.skills.length ? `Skills the client named: ${terms.skills.join(", ")}` : null,
     `One run of the agent takes at most ${Math.round(ctx.maxSeconds / 60)} minutes.`,
     `The agent pays in: ${assets.join("; ")}.`,
+    terms.product === "seat" && terms.trading ? `The client signed a trading mandate with this seat: the agent trades the client's own ${venueName(terms.trading.venue)} account, in ${terms.trading.markets.join(", ")} only, through a key the client approved there. The desk signs only orders, cancels and margin settings with it, each checked against the mandate's limits on position size, leverage and loss. Trading that account within the mandate is work the agent can do; trading anything else is not.` : null,
     "",
     "<brief>",
     terms.brief.replace(/<(\s*\/?\s*brief)/gi, "&lt;$1"),
@@ -487,7 +500,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
   const advised = new Map<string, { advice: Advice; at: number }>();
   const advising = new Map<string, Promise<Advice>>();
 
-  const keyOf = (terms: Terms) => hashJson({ v: VERSION, model: settings.model, product: terms.product, title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, skills: [...terms.skills].sort(), price: terms.price, policy: describePolicy(policy).assets, maxSeconds });
+  const keyOf = (terms: Terms) => hashJson({ v: VERSION, model: settings.model, product: terms.product, title: terms.title, brief: terms.brief, docsUrl: terms.docsUrl, skills: [...terms.skills].sort(), price: terms.price, policy: describePolicy(policy).assets, maxSeconds, ...(terms.product === "seat" && terms.trading ? { trading: terms.trading } : {}) });
 
   function cached(key: string): Verdict | null {
     const row = db.prepare("select verdict, at from screen_verdicts where key = ?").get(key) as { verdict: string; at: number } | undefined;

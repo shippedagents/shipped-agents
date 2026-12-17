@@ -48,6 +48,7 @@ import { IllegalMove, type QuoteRow, type Store, type TaskRow } from "./store.ts
 import { roster } from "./roster.ts";
 import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
 import { networkOf, resourceServer } from "./x402.ts";
+import type { Trading } from "./trading/seat.ts";
 
 /** The public pages and machine-readable files, built in their own modules. */
 export interface Views {
@@ -148,9 +149,11 @@ export interface ApiDeps {
   files?: WorkroomFiles | null;
   /** The report an operator features (src/featured.ts). Null when the desk features none. */
   featured?: Featured | null;
+  /** Seat trading: the venues and the trade skill /v1/config publishes. Null on a desk that does not trade. */
+  trading?: Pick<Trading, "settings" | "skill"> | null;
 }
 
-export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null }: ApiDeps) {
+export function createApi({ config, chains, store, desk, till, views, seats, holdings, usage, catalog, vault, seatSkills, staged, mail, facilitator, advise, limits, auth, ops, ready, evidence, gauges, metrics, lifecycle, log, work = "model", chainNotice, councilMember, files = null, featured = null, trading = null }: ApiDeps) {
   const app = new Hono();
   // The record's pages are built in their own modules; on a scripted desk each says so at the top. The web app's page is
   // served already compressed and says it in its own top strip, so an encoded body is passed through untouched.
@@ -430,7 +433,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       seats: "/v1/seats",
       sessionHoursMax: SESSION_HOURS,
     };
-    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null, ...(files ? { workroomArchiveMax: files.archiveMax } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address) }));
+    return c.json(configSchema.parse({ ...view, team, caps: view.caps.filter((cap) => paysOn(cap.chainId)), takesWork: view.takesWork || work === "scripted", work, workroom: files !== null, ...(files ? { workroomArchiveMax: files.archiveMax } : {}), paused: Boolean(ops.pause?.state()), till: getAddress(till.address), ...(trading?.settings.on && trading.skill ? { trading: { venues: [{ name: "hyperliquid", network: trading.settings.network }], skill: trading.skill } } : {}) }));
   });
 
   // Redeeming an invite code: the wallet signs the code, the desk and the time, and is invited if the code holds. Every
@@ -774,7 +777,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     if (!mail?.unsubscribe(c.req.param("token"))) throw new DeskError(404, "not_found", "That link is not one this desk sent. Reply to the message and ask to stop instead.");
     return c.json({ unsubscribed: true as const });
   });
-  app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(seats.statement(await seats.reader(c, c.req.param("agentId"))), config.publicUrl), 200, STATEMENT_HEADERS));
+  app.get("/seats/:agentId/usage", async (c) => c.html(statementPage(await seats.statementWithTrading(await seats.reader(c, c.req.param("agentId"))), config.publicUrl), 200, STATEMENT_HEADERS));
 
   const gate = operatorGate(auth, log);
   app.route("/v1/ops", opsRoutes({ config, chains, store, desk, till, auth, log, holdings, usage, featured, ...ops }, gate));

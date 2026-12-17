@@ -11,7 +11,7 @@ import { TERMS_V2, type CatalogPin, type Terms } from "../quote.ts";
 import { SESSION_HEADER } from "../sessions.ts";
 import { EMPTY_SKILLS, skillLine, type SkillLoad } from "./chain.ts";
 import { checkSkill, fromBundle, type Entry, type Problem } from "./check.ts";
-import { BUILTIN_DIR, installed, installSkill, loadSkills, removeSkill, uploads, wipeUploads, type CatalogSkill, type Library, type Loaded, type Source } from "./load.ts";
+import { ATTACHED, BUILTIN_DIR, installed, installSkill, loadSkills, removeSkill, uploads, wipeUploads, type CatalogSkill, type Library, type Loaded, type Source } from "./load.ts";
 import { answer, bodyOf, HttpError, seatMessage, signatures, signedBody, type Verify } from "./signed.ts";
 import { existsSync, readdirSync } from "node:fs";
 
@@ -115,7 +115,7 @@ export function seatSkills({ db, dataDir, catalog, vault, sealer, policy, builti
   const last = (agentId: string, source: Source, name: string) => one<RecordRow>("select * from skill_record where agent_id = ? and source = ? and name = ? and action != 'used' order by id desc limit 1", agentId, source, name);
 
   const selections = (agentId: string) => all<{ product: string; version: number; selected_at: number }>("select product, version, selected_at from seat_catalog where agent_id = ? order by product", agentId);
-  const builtinNames = () => (existsSync(builtinDir) ? readdirSync(builtinDir).filter((n) => !n.startsWith(".")) : []);
+  const builtinNames = () => (existsSync(builtinDir) ? readdirSync(builtinDir).filter((n) => !n.startsWith(".") && !ATTACHED.includes(n)) : []);
 
   const liveOf = (product: string) => catalog.live().find((c) => c.product.id === product) ?? null;
 

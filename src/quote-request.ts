@@ -1,6 +1,7 @@
 import { getAddress } from "viem";
 import { z } from "zod";
 import { checksSchema, inputsSchema } from "./terms-shape.ts";
+import { mandateRequest } from "./trading/mandate.ts";
 
 // What a client sends for a quote and for a draft's review, with no Node-only or server import, so the library's
 // declarations carry them to a browser project without the desk's own modules.
@@ -96,6 +97,8 @@ export const seatQuoteRequest = z.strictObject({
   agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
   agent,
   caps,
+  /** Attaches the trade skill: the agent trades the client's own account within this mandate. */
+  trading: mandateRequest.optional(),
   figure,
 });
 

@@ -1,0 +1,12 @@
+{
+  "schema": 2,
+  "name": "trade",
+  "version": "1.0.0",
+  "hosts": [],
+  "spend": [],
+  "payees": [],
+  "trade": {
+    "venues": [{ "name": "hyperliquid", "networks": ["testnet", "mainnet"], "markets": ["perp", "spot", "outcome"] }],
+    "mandate": ["markets", "maxPosition", "maxTotal", "maxLeverage", "maxLossDay", "maxLossMonth", "maxOrdersHour", "ends"]
+  }
+}

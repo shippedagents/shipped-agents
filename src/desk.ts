@@ -31,6 +31,8 @@ import { quotedInput, sent, workerSettings } from "./worker.ts";
 import { modelSettings } from "./model-settings.ts";
 import { leastBudget, priceOf as modelPrice } from "./prices.ts";
 import { shellSettings } from "./workroom/launcher.ts";
+import { MandateError, TradingOff, type Mandate, type MandateRequest } from "./trading/mandate.ts";
+import type { Trading } from "./trading/seat.ts";
 import type { SeatUsage } from "./usage.ts";
 
 export { DeskError };
@@ -124,9 +126,11 @@ export interface DeskDeps {
   invited?: (wallet: string) => void;
   /** The system-prompt text of the skills a job or a run with these terms loads, to size its first request. */
   skillsPrompt?: (terms: Terms) => string;
+  /** Trading (src/trading/seat.ts): the mandate a seat quote carries. Without it, a quote with a mandate is refused. */
+  trading?: Pick<Trading, "mandateFor"> | null;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, skillsPrompt }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -287,7 +291,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) {
       const caps = parsed.error.issues.some((i) => i.path[0] === "caps");
-      throw new DeskError(400, caps ? "bad_caps" : "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
+      const mandate = parsed.error.issues.some((i) => i.path[0] === "trading");
+      throw new DeskError(400, caps ? "bad_caps" : mandate ? "bad_mandate" : "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     }
     const request = parsed.data;
     // The holder of a seat renews it while the desk is paused: the pause stops new work, not a month already held.
@@ -314,7 +319,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
       const own = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, ...(own ? { figure: own } : {}) });
+      const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, trading: mandate, ...(own ? { figure: own } : {}) });
       if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }));
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
@@ -341,6 +347,25 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (budget >= leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), input)) return;
     if (terms.product === "job") throw new DeskError(400, "brief_over_price", "This job's brief and the skills it names are more than its price covers. Raise the price, or shorten the brief or name fewer skills. Nothing was quoted.");
     throw new DeskError(400, "brief_over_price", "This run's brief is more than the run price covers. Shorten the brief. Nothing was quoted.");
+  }
+
+  /**
+   * The mandate a seat quote carries for what the client asked: refused on a desk that does not trade, and for an
+   * account the desk or its agents hold, since an agent only ever trades the client's own funds. A quote is unsigned,
+   * so it makes no key: the seat's key is made once it is paid, and only that account's own approval of it lets the
+   * agent trade there.
+   */
+  function mandateOf(asked: MandateRequest): Mandate {
+    if (!trading) throw new DeskError(400, "trading_off", "This desk does not take trading mandates. Ask without trading.");
+    const own = [provider, till.address, config.revenueWallet, config.treasury, ...store.agents.list().map((a) => a.wallet)].filter((a): a is string => typeof a === "string");
+    if (own.some((a) => a.toLowerCase() === asked.account.toLowerCase())) throw new DeskError(400, "bad_mandate", "The account is a wallet of this desk or one of its agents. An agent only trades its client's own account.");
+    try {
+      return trading.mandateFor(asked);
+    } catch (error) {
+      if (error instanceof MandateError) throw new DeskError(400, "bad_mandate", error.message);
+      if (error instanceof TradingOff) throw new DeskError(400, "trading_off", error.message);
+      throw error;
+    }
   }
 
   /** The terms of the latest month of the seat an agent works now, or null when nobody holds it. */

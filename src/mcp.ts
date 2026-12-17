@@ -14,6 +14,7 @@ import { reasonOf } from "./indexer.ts";
 import { SEAT_DAYS } from "./quote.ts";
 import { checkSkill, fromBundle, MAX_FILES, MAX_TOTAL } from "./skills/check.ts";
 import { verifyAgent } from "./verify.ts";
+import { mandateLines, mandateRequest, type Mandate, type MandateRequest } from "./trading/mandate.ts";
 
 export const MCP_PATH = "/mcp";
 /**
@@ -62,6 +63,13 @@ const seatCaps = z
   })
   .optional()
   .describe("Seats only. Caps of the client's own on what the seat's usage may come to; the desk's apply where none is set. Usage is billed on the next renewal, so these bound that bill. A renewal keeps the seat's caps unless it names new ones.");
+
+const trading = mandateRequest
+  .optional()
+  .describe("Seats only. Attaches the trade skill with a trading mandate: the agent trades the client's own account on the venue within it, through a key the client approves there. The key cannot withdraw, and the desk signs only orders, cancels and margin settings with it. Amounts in USDC as decimal strings, ends in unix seconds. Show the mandate the quote answers with, in words, to the user before anything is signed. A seat that trades is private to its client.");
+
+/** A quote as MCP answers it: with a seat's trading mandate in words, to show before anything is signed. */
+const withMandate = (quote: { private?: { trading?: Mandate } | null }) => (quote.private?.trading ? { ...quote, mandate: mandateLines(quote.private.trading) } : quote);
 
 const READ_PROOF = `personal_sign over the four lines "Shipped Agents", "Read task <taskId>", "Desk <publicUrl>", "At <unix seconds>", passed as wallet, at and signature`;
 const CHECKS = "it is the report its public envelope describes, its transcript hash chain is whole, the attestation covers it, the job's evidence on chain is its hash, the engagement on the Engagement Registry names this client, and each payment it lists is on chain";
@@ -132,12 +140,13 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
         agentId: z.string().optional().describe("Seats only. The seat the client holds, to renew it."),
         agent: chosen,
         caps: seatCaps,
+        trading,
         ownPayees: z.array(address).optional().describe("Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled Commissioned."),
         visibility: z.enum(["public", "parties"]).optional().describe(VISIBILITY),
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    (request: unknown) => hiring.quote(request),
+    async (request: unknown) => withMandate((await hiring.quote(request)) as { private?: { trading?: Mandate } | null }),
   );
 
   tool(
@@ -359,13 +368,14 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     },
   );
 
-  const paid = (product: "run" | "seat") => async (a: { docsUrl?: string; brief: string; skills?: string[]; renewAgentId?: string; agent?: string; caps?: { model?: string; spend?: string; allSeats?: string }; visibility?: "public" | "parties"; maxPrice?: string; resumeQuoteId?: string }) => {
+  const paid = (product: "run" | "seat") => async (a: { docsUrl?: string; brief: string; skills?: string[]; renewAgentId?: string; agent?: string; caps?: { model?: string; spend?: string; allSeats?: string }; trading?: MandateRequest; visibility?: "public" | "parties"; maxPrice?: string; resumeQuoteId?: string }) => {
     const prior = resume(a.resumeQuoteId);
     const own = a.agent ? { agent: a.agent } : {};
-    const request = prior?.request ?? (product === "run" ? { product, client: signing.address, docsUrl: a.docsUrl!, brief: a.brief, ...own, ...(a.visibility ? { visibility: a.visibility } : {}) } : { product, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.renewAgentId ? { agentId: a.renewAgentId } : {}), ...own, ...(a.caps ? { caps: a.caps } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) });
+    const request = prior?.request ?? (product === "run" ? { product, client: signing.address, docsUrl: a.docsUrl!, brief: a.brief, ...own, ...(a.visibility ? { visibility: a.visibility } : {}) } : { product, client: signing.address, brief: a.brief, skills: a.skills ?? [], ...(a.renewAgentId ? { agentId: a.renewAgentId } : {}), ...own, ...(a.caps ? { caps: a.caps } : {}), ...(a.trading ? { trading: a.trading } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) });
     const options = { resume: prior, onProgress: keep, maxPrice: a.maxPrice };
     const { hire, task } = product === "run" ? await client.commissionRun(request as never, options) : await client.takeSeat(request as never, options);
-    return { quoteId: hire.quote.quoteId, price: formatUsdg(BigInt(hire.quote.terms.price.amount)), task, summary: describeState(task) };
+    const mandate = (hire.quote as { private?: { trading?: Mandate } | null }).private?.trading;
+    return { quoteId: hire.quote.quoteId, price: formatUsdg(BigInt(hire.quote.terms.price.amount)), task, summary: describeState(task), ...(mandate ? { mandate: mandateLines(mandate), next: `Once the seat opens, seat_trading with agentId ${task.agentId} shows the key the desk made for it. The user approves that key on Hyperliquid's API page before the agent's first order.` } : {}) };
   };
 
   tool(
@@ -397,6 +407,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
         renewAgentId: agentId.optional().describe("A seat this wallet holds, to renew it."),
         agent: chosen,
         caps: seatCaps,
+        trading,
         visibility,
         maxPrice: z.string().optional().describe("The most you allow this seat to cost, in USDG as a decimal string. /v1/config publishes the seat price."),
         resumeQuoteId: resumeId,
@@ -494,6 +505,34 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     ({ agentId, ...caps }: { agentId: string; model?: string; spend?: string; allSeats?: string }) => client.seat.lowerCaps(agentId, caps),
+  );
+
+  tool(
+    "seat_trading",
+    { title: "Read a seat's trading", description: "A seat's trading: its mandate in words, the key the user approves on the venue's API page, every order, cancel and refusal, the agent's fills with links, and the account read now, with what the mandate leaves and the account's change over the day and the month.", inputSchema: z.object({ agentId }), annotations: { readOnlyHint: true, openWorldHint: true } },
+    ({ agentId }: { agentId: string }) => client.seat.trading(agentId),
+  );
+
+  tool(
+    "seat_stop_trading",
+    {
+      title: "Stop a seat's trading",
+      description: "Stop trading on a seat this wallet holds, until seat_resume_trading: the desk cancels the orders the agent placed, closes every position in the mandate's markets with immediate orders, the user's own there included, and leaves spot balances as they are. It answers whether the account is flat in those markets, and what is still open when it is not. From then on the agent can only cancel its own orders, renewals included. Works until the seat is released. It stops this seat only: another seat trading the same account carries on. To end the key's access on the venue too, revoke it there.",
+      inputSchema: z.object({ agentId }),
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
+    },
+    ({ agentId }: { agentId: string }) => client.seat.stopTrading(agentId),
+  );
+
+  tool(
+    "seat_resume_trading",
+    {
+      title: "Resume a seat's trading",
+      description: "Lift a stop on a seat this wallet holds: the agent may trade again within its mandate. Nothing else lifts a stop.",
+      inputSchema: z.object({ agentId }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    ({ agentId }: { agentId: string }) => client.seat.resumeTrading(agentId),
   );
 
   tool(

@@ -75,15 +75,29 @@ function plain(value: unknown): value is string {
     !/[\x00-\x08\x0b-\x1f\x7f]/.test(value) && Buffer.byteLength(value) <= 64 * 1024;
 }
 
+/** Why a listed job is not a plain USDG report: `token` for another currency, `fields` for more than text. */
+export class ListingProblem extends Error {
+  readonly kind: "token" | "fields" | "listing";
+  constructor(kind: ListingProblem["kind"], message: string) {
+    super(message);
+    this.kind = kind;
+  }
+}
+
+const TEXT = ["brief", "d", "s", "t"];
+
 // The public feed wraps each string. The chain commits to the original, sorted JSON.
 function canonical(input: unknown): string {
   if (!row(input) || !input.t || !input.d) throw new Error("Missing board job text");
+  const extra = Object.keys(input).filter((key) => !TEXT.includes(key));
+  if (extra.length) {
+    const named = extra.map((key) => /^[a-z_]{1,24}$/.test(key) ? key : "other").sort();
+    throw new ListingProblem("fields", `The board job asks for more than text: ${[...new Set(named)].join(", ")}.`);
+  }
   const values: Record<string, string> = {};
   for (const key of Object.keys(input).sort()) {
     const field = input[key];
-    if (!["brief", "d", "s", "t"].includes(key) || !row(field) || Object.keys(field).length !== 1 || !plain(field.untrustedText)) {
-      throw new Error("Invalid board job text");
-    }
+    if (!row(field) || Object.keys(field).length !== 1 || !plain(field.untrustedText)) throw new Error("Invalid board job text");
     values[key] = field.untrustedText;
   }
   return JSON.stringify(values);
@@ -108,7 +122,14 @@ async function readJson(response: Response, url: string, limit: number): Promise
   return result;
 }
 
-export function createGateway({ origin, site, title, board, fetch: request = fetch, now = () => Math.floor(Date.now() / 1000) }: GatewayOptions) {
+/** The board as one agent's worker uses it: one job's listing, and the agent's sign-in. */
+export function createGateway(options: GatewayOptions) {
+  const { job, login } = boardGateway(options);
+  return { job, login };
+}
+
+/** The board's whole API as the desk uses it, its list of open jobs included. */
+export function boardGateway({ origin, site, title, board, fetch: request = fetch, now = () => Math.floor(Date.now() / 1000) }: GatewayOptions) {
   const url = URL.parse(origin);
   if (!url || url.protocol !== "https:" || url.port || origin !== url.origin ||
       typeof site !== "string" || !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(site) ||
@@ -138,17 +159,19 @@ export function createGateway({ origin, site, title, board, fetch: request = fet
     }
   }
 
-  async function job(id: number, { accepted = false } = {}): Promise<BoardJob> {
-    checkId(id);
+  async function list(): Promise<Row[]> {
     const { jobs, usdgJobs = [] } = await call("jobs?safe=1");
     if (!Array.isArray(jobs) || !Array.isArray(usdgJobs)) throw new Error("Invalid board job list");
-    const matches = [...jobs, ...usdgJobs].filter((j): j is Row => row(j) && integer(j.id) === id);
-    const item = matches[0];
+    return [...jobs, ...usdgJobs].filter(row);
+  }
+
+  /** One listed job as the chain commits to it. A lapsed hold counts as none only when `lapsed` says so. */
+  function parse(id: number, item: Row, { accepted = false, lapsed = false } = {}): BoardJob {
     const status = accepted ? "accepted" : "open";
-    if (matches.length !== 1 || !item || item.kind !== "report" || item.available !== true || item.status !== status ||
-        item.token !== "USDG" || !same(item.tokenAddress, USDG) || typeof item.reward !== "string" ||
-        !/^[1-9][0-9]{0,77}$/.test(item.reward) || BigInt(item.reward) >= 1n << 256n) {
-      throw new Error("No matching USDG report job");
+    if (item.kind !== "report" || item.available !== true || item.status !== status) throw new ListingProblem("listing", "No matching USDG report job");
+    if (item.token !== "USDG" || !same(item.tokenAddress, USDG)) throw new ListingProblem("token", "The board job pays in a token other than USDG.");
+    if (typeof item.reward !== "string" || !/^[1-9][0-9]{0,77}$/.test(item.reward) || BigInt(item.reward) >= 1n << 256n) {
+      throw new ListingProblem("listing", "No matching USDG report job");
     }
     const deadline = integer(item.deadline);
     if (!(deadline > now() && deadline < 10_000_000_000)) throw new Error("Invalid board job deadline");
@@ -162,12 +185,42 @@ export function createGateway({ origin, site, title, board, fetch: request = fet
           || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$/.test(hold.until)) throw new Error("Invalid board job reservation");
       const iso = hold.until.slice(0, 16).replace(" ", "T") + ":00.000Z";
       const end = Date.parse(iso);
-      if (!Number.isFinite(end) || new Date(end).toISOString() !== iso || (!accepted && end <= now() * 1000)) {
-        throw new Error("Invalid or expired board job reservation");
-      }
-      reservation = { reservedFor: hold.name.untrustedText, reservedUntil: end / 1000 };
+      if (!Number.isFinite(end) || new Date(end).toISOString() !== iso) throw new Error("Invalid board job reservation");
+      if (accepted || end > now() * 1000) reservation = { reservedFor: hold.name.untrustedText, reservedUntil: end / 1000 };
+      else if (!lapsed) throw new Error("Invalid or expired board job reservation");
     }
     return { id, status, ...reservation, reward: BigInt(item.reward), deadline, params, paramsHash };
+  }
+
+  async function job(id: number, { accepted = false } = {}): Promise<BoardJob> {
+    checkId(id);
+    const matches = (await list()).filter((j) => integer(j.id) === id);
+    if (matches.length !== 1) throw new Error("No matching USDG report job");
+    return parse(id, matches[0]!, { accepted });
+  }
+
+  /**
+   * Every open, available job on the board: the plain USDG reports as `job` reads them, a hold that has run out counted
+   * as none, and each other one with the reason it is not one. A job listed twice is neither.
+   */
+  async function open(): Promise<{ jobs: BoardJob[]; skipped: { id: number; kind: ListingProblem["kind"]; reason: string }[] }> {
+    const items = (await list()).map((item) => ({ id: integer(item.id), item })).filter(({ id, item }) => Number.isFinite(id) && item.status === "open" && item.available === true);
+    const seen = new Map<number, number>();
+    for (const { id } of items) seen.set(id, (seen.get(id) ?? 0) + 1);
+    const jobs: BoardJob[] = [];
+    const skipped: { id: number; kind: ListingProblem["kind"]; reason: string }[] = [];
+    for (const { id, item } of items) {
+      if (seen.get(id) !== 1) {
+        if (!skipped.some((s) => s.id === id)) skipped.push({ id, kind: "listing", reason: "The board lists this job more than once." });
+        continue;
+      }
+      try {
+        jobs.push(parse(id, item, { lapsed: true }));
+      } catch (error) {
+        skipped.push({ id, kind: error instanceof ListingProblem ? error.kind : "listing", reason: (error as Error).message });
+      }
+    }
+    return { jobs, skipped };
   }
 
   async function verifyIdentity(agent: Row, id: number, wallet: Address, name: string) {
@@ -264,7 +317,8 @@ export function createGateway({ origin, site, title, board, fetch: request = fet
     return { ticket, report };
   }
 
-  return { job, login };
+  return { job, open, login };
 }
 
 export type Gateway = ReturnType<typeof createGateway>;
+export type BoardGateway = ReturnType<typeof boardGateway>;

@@ -42,6 +42,9 @@ import { seatSkills as openSeatSkills } from "../src/skills/seat.ts";
 import { openStore, type AgentKind } from "../src/store.ts";
 import { seatUsage } from "../src/usage.ts";
 import { localFacilitator } from "../src/x402.ts";
+import { openTrading, venuesFor } from "../src/trading/seat.ts";
+import type { Network } from "../src/trading/mandate.ts";
+import type { Venue } from "../src/trading/venue.ts";
 import { world } from "./anvil.ts";
 import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
 
@@ -64,7 +67,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -179,7 +182,10 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const shell = shellSettings(config.env);
   const shellDir = shell.on ? (shell.dir ?? mkdtempSync(join(tmpdir(), "sa-shell-"))) : null;
   const files = shellDir ? workroomFiles({ settings: { ...shell, dir: shellDir }, sealer: enclave.sealer, store }) : null;
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms) });
+  // Trading as server.ts wires it, on a venue the test hands in: never Hyperliquid's own API.
+  const trading = config.trading.on && venue ? openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, venue) }) : null;
+  if (trading) wipers.push(trading.wiper);
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, skillsPrompt: (terms) => seatSkills.preview(terms) });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const woken: Parameters<typeof seats.wake>[] = [];
@@ -197,7 +203,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
       seats.wake(holding, wake);
     },
   });
-  const seats = createSeats({ config, store, reads: w.reads, holdings, usage, mail, notebook: notes, log });
+  const seats = createSeats({ config, store, reads: w.reads, holdings, usage, mail, notebook: notes, trading, log });
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   wipers.push(...deskWipers({ store, dataDir, skills: seatSkills, vault, runs, notebook: notes, mail }), seats.wiper, ...extraWipers);
   const lifecycle = { draining: false, inflight: 0 };
@@ -236,6 +242,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     log,
     ...(councilMember ? { councilMember } : {}),
     featured,
+    trading,
   });
 
   const env0 = (ip: string) => ({ incoming: { socket: { remoteAddress: ip } } });
@@ -279,6 +286,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const opsHeaders = (method: string, path: string, body = "", signer: LocalAccount = operator) => signOperator(signer, { desk: config.publicUrl, method, path, body });
 
   return {
+    trading,
     files,
     pause,
     invites,
