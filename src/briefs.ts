@@ -6,28 +6,13 @@ import { proofOf, READ_WINDOW, type Proof } from "./access.ts";
 import type { Bucket, Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Limiter } from "./limits.ts";
-import { address, quoteRequest } from "./quote.ts";
+import { draftRequest, type DraftRequest } from "./quote-request.ts";
 import type { Advice, Draft, DraftAccess, Unreviewed } from "./screen.ts";
 import { BRIEF_WINDOW, briefsMessage } from "./signing.ts";
 
+export { draftRequest, type DraftInput, type DraftRequest } from "./quote-request.ts";
+
 export type Advise = (draft: Draft, access: DraftAccess) => Promise<Advice>;
-
-const [job, run, seat] = quoteRequest.options;
-const client = address.optional().describe("The wallet that will sign, when it is known. Its own limit applies on top of the address's.");
-
-/** A brief as the client has written it before asking for a quote: the same fields, and the same limits, as a quote. */
-export const draftRequest = z.discriminatedUnion(
-  "product",
-  [
-    z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, amount: job.shape.amount.optional().describe("The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase."), client }),
-    z.strictObject({ product: z.literal("run"), docsUrl: run.shape.docsUrl, brief: run.shape.brief, ownPayees: run.shape.ownPayees, client }),
-    z.strictObject({ product: z.literal("seat"), brief: seat.shape.brief, client }),
-  ],
-  { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) },
-);
-
-export type DraftRequest = z.infer<typeof draftRequest>;
-export type DraftInput = z.input<typeof draftRequest>;
 
 export const adviceSchema = z.strictObject({
   decision: z.enum(["accepted", "declined"]),

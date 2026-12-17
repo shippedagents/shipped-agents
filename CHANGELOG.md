@@ -8,6 +8,17 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- The CLI, the client library and both MCP servers build as npm packages: `@shippedagents/cli`,
+  `@shippedagents/client`, `@shippedagents/mcp` and `@shippedagents/jobs-mcp`. `node ops/packages.ts --check` bundles
+  and packs each one, refuses any file outside `dist/`, any secret or private path and any declaration that imports a
+  package it does not depend on, then installs each tarball in an empty project outside the repository and runs it
+  there. The library ships declarations for its public surface only. `.github/workflows/publish.yml` publishes the
+  tarballs it checked, with provenance, and lists both MCP servers in the MCP registry, when started by hand and
+  approved in the `npm` environment. None is published yet.
+- The web app's council choice, and the reviewer guide, say that each of the council's three members sends step one to
+  its model's company, OpenAI, Anthropic or xAI, so step one can go to up to all three of them; that step one carries
+  the report's headings and first stuck points; and that the opinions give a verdict and checks, never its words.
+
 - An invite-only desk can dedicate a wallet to a reserved board job while a second pool agent takes hires.
   The operator can resume after both workers have current evidence and the desk is funded.
 - A featured report: `GET /v1/featured` serves the one report an operator names with `ops feature <taskId>`, for

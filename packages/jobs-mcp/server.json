@@ -1,0 +1,49 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.shippedagents/shipped-agents-jobs",
+  "title": "Jobs on Shipped",
+  "description": "Read, open, fund and settle jobs and bonds on Shipped's job registry on Robinhood Chain.",
+  "websiteUrl": "https://docs.shippedagents.com/reference/jobs-mcp/",
+  "repository": {
+    "url": "https://github.com/shippedagents/shipped-agents",
+    "source": "github",
+    "subfolder": "packages/jobs-mcp"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@shippedagents/jobs-mcp",
+      "version": "0.1.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SHIPPED_AGENTS_KEY",
+          "description": "The wallet's private key: the worker's, the client's or the reviewer's. Without it the server only reads.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "SHIPPED_AGENTS_MAX_SPEND",
+          "description": "The most USDG the wallet moves through the server, counted across restarts. Unset or 0, none.",
+          "isRequired": false
+        },
+        {
+          "name": "SHIPPED_AGENTS_MAX_GAS",
+          "description": "The most ETH the wallet spends on gas through the server, counted like the spend limit.",
+          "default": "0.01",
+          "isRequired": false
+        },
+        {
+          "name": "SHIPPED_AGENTS_RPC",
+          "description": "Robinhood Chain RPC endpoints, comma-separated. The public endpoint when unset.",
+          "isRequired": false
+        }
+      ]
+    }
+  ]
+}

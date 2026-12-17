@@ -8,7 +8,7 @@ import { BUNDLE_MAX } from "./bundles.ts";
 import { createClient, describeState, ShippedError, type Hire, type ShippedAgents } from "./client.ts";
 import { formatUsdg } from "./client/checks.ts";
 import type { Config } from "./config.ts";
-import { DeskError } from "./desk.ts";
+import { DeskError } from "./errors.ts";
 import { remoteHiring, type Hiring } from "./hiring.ts";
 import { reasonOf } from "./indexer.ts";
 import { SEAT_DAYS } from "./quote.ts";

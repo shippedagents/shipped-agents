@@ -4,7 +4,7 @@ import { usdgToUnits } from "@shippedcalls/sdk";
 import { CLI } from "../cli-name.ts";
 import { createClient, DEFAULT_DESK, ShippedError } from "../client.ts";
 import { KEY_ENV, KEYSTORE_ENV, loadAccount, nodeChecks, PASSPHRASE_ENV } from "../client/node.ts";
-import { DeskError } from "../desk.ts";
+import { DeskError } from "../errors.ts";
 import { remoteHiring } from "../hiring.ts";
 import { createMcpServer, type Signing } from "../mcp.ts";
 import { verifyAgent } from "../verify.ts";

@@ -2,7 +2,7 @@ import { getAddress, isAddress, keccak256, stringToBytes, type Address, type Has
 import type { z } from "zod";
 import { canonical, COUNCIL_MIN_FEE, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { plural } from "../plural.ts";
-import type { quoteRequest } from "../quote.ts";
+import type { quoteRequest } from "../quote-request.ts";
 import type { configSchema, QuoteView, TermsBill } from "../shapes.ts";
 import { privateFits, privateTermsSchema, termsV2Schema } from "../terms-shape.ts";
 import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";

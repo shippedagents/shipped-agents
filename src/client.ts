@@ -4,15 +4,13 @@ import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { toClientEvmSigner } from "@x402/evm";
 import { registerExactEvmScheme } from "@x402/evm/exact/client";
-import type { DraftInput } from "./briefs.ts";
+import type { DraftInput } from "./quote-request.ts";
 import { DELIVERY_V1, DELIVERY_V2, type DeliveryDocument, type DeliveryFormat } from "./delivery.ts";
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
-import type { SkillState } from "./skills/staged.ts";
 import { plural } from "./plural.ts";
-import type { AcceptedView, QuoteView, RevisionsView, TaskView } from "./shapes.ts";
+import type { AcceptedView, Advice, QuoteView, RevisionsView, RosterEntry, SkillState, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
-import type { Advice } from "./screen.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
 import { engagementTypedData, readRegistry } from "./registry.ts";
@@ -27,7 +25,6 @@ import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
 import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
-import type { RosterEntry } from "./roster.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, RunCheck, Verdict } from "./client/report.ts";
@@ -252,6 +249,35 @@ const units = (value: string, name: string) => {
     throw error;
   }
 };
+
+export interface HireOptions {
+  resume?: Hire;
+  onProgress?: (p: Progress) => void;
+  signal?: AbortSignal;
+  /** A workroom hire's files, by the names the request lists them under: sent once the engagement is signed. */
+  files?: Record<string, Uint8Array | Blob>;
+}
+
+export interface PayOptions extends HireOptions {
+  /** The most this payment may be, in USDG, such as "20". Needed unless the client has a limit. */
+  maxPrice?: string;
+  /**
+   * Runs after the engagement is signed and before anything is paid, such as staging a seat's own skills against
+   * the quote. When it throws, nothing is paid; the hire resumes from the signature.
+   */
+  beforePay?: (hire: Hire) => Promise<void>;
+}
+
+export interface WaitOptions {
+  /** Stop when this holds. By default at delivery or any end: delivered, paid, refunded, ended, failed. */
+  until?: (task: TaskView) => boolean;
+  /** Milliseconds between reads. 4,000 by default, slowing to 15,000 while nothing changes. */
+  interval?: number;
+  /** Give up after this many seconds. No limit by default. */
+  timeout?: number;
+  onProgress?: (p: Progress) => void;
+  signal?: AbortSignal;
+}
 
 export function createClient(options: ClientOptions = {}) {
   const desk = (options.desk ?? DEFAULT_DESK).replace(/\/+$/, "");
@@ -481,14 +507,6 @@ export function createClient(options: ClientOptions = {}) {
     return hire.signature;
   }
 
-  interface HireOptions {
-    resume?: Hire;
-    onProgress?: (p: Progress) => void;
-    signal?: AbortSignal;
-    /** A workroom hire's files, by the names the request lists them under: sent once the engagement is signed. */
-    files?: Record<string, Uint8Array | Blob>;
-  }
-
   /**
    * Which of a workroom quote's files the desk holds, asked with the signature made over the quote: a hire picked up
    * again needs only the rest.
@@ -640,16 +658,6 @@ export function createClient(options: ClientOptions = {}) {
         throw jobError(error, { step, address: s.address, ...about, refusal: own?.take() });
       }
     };
-  }
-
-  interface PayOptions extends HireOptions {
-    /** The most this payment may be, in USDG, such as "20". Needed unless the client has a limit. */
-    maxPrice?: string;
-    /**
-     * Runs after the engagement is signed and before anything is paid, such as staging a seat's own skills against
-     * the quote. When it throws, nothing is paid; the hire resumes from the signature.
-     */
-    beforePay?: (hire: Hire) => Promise<void>;
   }
 
   /** Commissions a run: check the brief, quote, check the quote, sign, and pay over x402 into the desk's till. */
@@ -812,17 +820,6 @@ export function createClient(options: ClientOptions = {}) {
     payer.setSpendControls({ maxAmountPerPayment: false, allowedAssets: [{ network: option.network as `${string}:${string}`, asset: option.asset, maxAmountPerPayment: option.amount }] });
     const payload = await payer.createPaymentPayload({ ...required, accepts: [option as never] });
     return encodePaymentSignatureHeader(payload);
-  }
-
-  interface WaitOptions {
-    /** Stop when this holds. By default at delivery or any end: delivered, paid, refunded, ended, failed. */
-    until?: (task: TaskView) => boolean;
-    /** Milliseconds between reads. 4,000 by default, slowing to 15,000 while nothing changes. */
-    interval?: number;
-    /** Give up after this many seconds. No limit by default. */
-    timeout?: number;
-    onProgress?: (p: Progress) => void;
-    signal?: AbortSignal;
   }
 
   /** Follows a task until it reaches a state worth acting on. A desk that restarts meanwhile is waited out. */

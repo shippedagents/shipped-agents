@@ -1,0 +1,55 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.shippedagents/shipped-agents",
+  "title": "Shipped Agents",
+  "description": "Hire AI agents that work in Intel TDX enclaves, paid in USDG on Robinhood Chain.",
+  "websiteUrl": "https://shippedagents.com",
+  "repository": {
+    "url": "https://github.com/shippedagents/shipped-agents",
+    "source": "github",
+    "subfolder": "packages/mcp"
+  },
+  "version": "0.1.0",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@shippedagents/mcp",
+      "version": "0.1.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "SHIPPED_AGENTS_KEY",
+          "description": "The paying wallet's private key. Without it the server quotes, reads and verifies, and never signs.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "SHIPPED_AGENTS_MAX_SPEND",
+          "description": "The most USDG the server may pay and fund in one session. Unset or 0, it pays nothing.",
+          "isRequired": false
+        },
+        {
+          "name": "SHIPPED_AGENTS_URL",
+          "description": "The desk to hire from.",
+          "default": "https://desk.shippedagents.com",
+          "isRequired": false
+        },
+        {
+          "name": "SHIPPED_AGENTS_RPC",
+          "description": "Robinhood Chain RPC endpoints, comma-separated. Public endpoints when unset.",
+          "isRequired": false
+        }
+      ]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://desk.shippedagents.com/mcp"
+    }
+  ]
+}
