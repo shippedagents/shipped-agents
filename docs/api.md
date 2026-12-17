@@ -2329,7 +2329,7 @@ Answers:
 
 ### `POST /v1/ops/agents/{id}/sweep`
 
-Move a pool agent's USDG above its floors to the Safe. Without an amount it only shows the surplus; with the amount shown it sends it.
+Move a pool agent's USDG above its floors to the Safe, or to the bond pool when it is on. Without an amount it only shows the surplus; with the amount shown it sends it.
 
 Use **operator**.
 
@@ -3161,6 +3161,28 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/pool`
+
+Shipped's bond pool: what it holds, its target, the bonds it holds for which hires, the day's outflow and its limits.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The bond pool.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` This desk runs no bond pool.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.

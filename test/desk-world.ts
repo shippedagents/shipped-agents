@@ -18,7 +18,7 @@ import { openCatalog } from "../src/catalog.ts";
 import { createMail, emailSettings, type MailProvider } from "../src/email.ts";
 import { chainOf, USDG, USDG_DOMAIN, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
-import { createDesk, type Pool, type Screening } from "../src/desk.ts";
+import { createDesk, type DeskDeps, type Pool, type Screening } from "../src/desk.ts";
 import type { Advise } from "../src/briefs.ts";
 import { createScreen } from "../src/screen.ts";
 import { stagedSkills } from "../src/skills/staged.ts";
@@ -67,7 +67,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, bondPool = null }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; bondPool?: DeskDeps["bondPool"] } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -185,7 +185,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   // Trading as server.ts wires it, on a venue the test hands in: never Hyperliquid's own API.
   const trading = config.trading.on && venue ? openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, venue) }) : null;
   if (trading) wipers.push(trading.wiper);
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading });
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, bondPool });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const woken: Parameters<typeof seats.wake>[] = [];

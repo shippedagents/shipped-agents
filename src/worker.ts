@@ -7,6 +7,7 @@ import type { CardDesk } from "./buy.ts";
 import type { GasBook } from "./accounts.ts";
 import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
+import type { BondPool } from "./pool/pool.ts";
 import { MIN_JOB_LEAD, type Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -374,7 +375,7 @@ export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unm
 export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; model?: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
 export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, bondPool = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; bondPool?: Pick<BondPool, "address" | "topUp"> | null; clock?: () => number }) {
   const now = clock;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -730,7 +731,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // The SDK posts no bond while a transaction of the agent's (evidence on another job, say) is still pending: the bond
     // waits for the next pass, with nothing booked.
     if (await pendingFrom(agent.account.address)) return;
+    // With the bond pool on, the pool sends this bond to the agent first. Until it has landed, or while a reader still
+    // shows the agent without it, the job waits; past its start time it is given up like any job that could not start.
+    if (bondPool && (await bondPool.topUp(task, agent)) === "wait") return;
     const held = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
+    if (bondPool && held < bond) {
+      log(`task ${task.id}: the bond pool's ${usdg(bond)} has not reached agent ${agent.row.agent_id} yet`, "warn");
+      return;
+    }
     const auth = { kind: "bond" as const, agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: config.chainId, asset: USDG, amount: bond, to: DEEDS };
     let seq: number;
     try {
@@ -1851,19 +1859,22 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
 
     const paid = payoutOf(deed, bond);
-    const revenue = paid.revenue;
     gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...paid });
-    if (!config.revenueWallet || revenue === 0n) {
+    // With the bond pool on, the returned bond goes back to the pool with the pay, and the pool sends on to revenue only
+    // what is above its target.
+    const to = bondPool ? bondPool.address : config.revenueWallet;
+    const amount = bondPool ? paid.credit : paid.revenue;
+    if (!to || amount === 0n) {
       store.tasks.move(task.id, from, "paid", { outcome: "accepted" });
       return;
     }
     const balance = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
-    if (balance < revenue) {
-      log(`task ${task.id}: waiting for ${revenue} USDG of revenue to arrive before sweeping`);
+    if (balance < amount) {
+      log(`task ${task.id}: waiting for ${amount} USDG to arrive before sweeping`);
       return;
     }
-    const entry = book.authorize(policy, agent.account.address, { kind: "sweep", agentId: agent.row.agent_id, scope, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: "Revenue to the Shipped Agents revenue wallet", chainId: config.chainId, asset: USDG, amount: revenue, to: config.revenueWallet });
-    const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [config.revenueWallet, revenue] });
+    const entry = book.authorize(policy, agent.account.address, { kind: "sweep", agentId: agent.row.agent_id, scope, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: bondPool ? "Bond and pay back to the bond pool" : "Revenue to the Shipped Agents revenue wallet", chainId: config.chainId, asset: USDG, amount, to });
+    const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, amount] });
     try {
       const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
       const receipt = await sends("sweep", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned), { onSigned }));

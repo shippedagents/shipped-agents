@@ -164,7 +164,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | Kind | Raised when | Key |
 | --- | --- | --- |
 | `paused` | An operator paused the desk, or it started with `SA_PAUSED=1`; the detail holds the reason. Cleared by `ops resume` ([Pause new work](#pause-new-work)) | `paused` |
-| `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds. The `board-auto` loop fails while it cannot read the board | `loop:<desk, seats, pool, gas, till, alerts, board-auto or indexer>` |
+| `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds. The `board-auto` loop fails while it cannot read the board | `loop:<desk, seats, pool, gas, till, alerts, board-auto, bond-pool or indexer>` |
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
 | `mail_paused` | A seat's outgoing mail is paused ([Seat mail](#seat-mail)) | `mail:<agentId>` |
@@ -181,6 +181,10 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `board_stopped` | An operator stopped automatic board work with `ops board-auto stop`, and the detail holds the reason; cleared by `ops board-auto start`. Or the desk has chain endpoints on one host only, so it takes no board job; cleared by a second host in `SA_RPC_URL` ([Automatic board work](#automatic-board-work)) | `board:stopped`, `board:readers` |
 | `board_cap` | A board work cap is reached: one agent's or all agents' outstanding bonds, or their model spend today. No agent it covers takes a new board job until bonds come back or the UTC day ends | `board-cap:<bond or model>`, `board-cap:<bond or model>:<agentId>` |
 | `board_job` | A board job needs the operator: rejected, disputed, expired or settled another way after delivery, delivered 72 hours ago with no decision, a transaction with no receipt for 15 minutes, or a step stuck for 15 minutes ([What stays with you](#what-stays-with-you)) | `board-job:<job>` |
+| `bond_pool` | With `SA_BOND_POOL=1` ([The bond pool](#the-bond-pool)): the pool's chain readers have not agreed for 30 minutes, so it moves nothing | `bond_pool:readers` |
+| `bond_pool` | A send from the pool has had no outcome for 30 minutes; the detail names what, how much and to whom. The pool sends nothing else of that kind for the same hire or wallet until it does | `bond_pool:send:<seq>` |
+| `bond_pool` | A floor the pool covers has waited 30 minutes, because the day's limit is used up, its ETH is low or no USDG is free beyond the promised bonds and the next one | `bond_pool:floor:<address>:<token>` |
+| `bond_pool` | The pool holds less ETH than 8 of its own sends take, and cannot buy more | `bond_pool:gas` |
 | `workroom_not_destroyed` | A development desk with `SA_SHELL=1` could not destroy a task's workroom: the first try and three more, 1, 5 and 30 seconds apart, all failed. The task has already moved on, and the desk keeps trying every 30 seconds, one try at a time, up to 20 tries in all; the alert clears when a try succeeds. If it stays, remove the workroom by hand with the tool its launcher uses (`docker rm --force sa-workroom-<instance>`), or restart the desk, whose boot cleanup removes it. Its slot takes no new workroom until one of the desk's tries succeeds or the desk restarts | `workroom:<instance>` |
 
 Checking for funding needs reads every wallet's balance, so while no need is open the desk checks every 10 minutes.
@@ -317,6 +321,82 @@ An empty list, `{"needs": []}`, means every wallet holds enough. The till needs 
 and pays their gas. A need whose `amount` is `null` names a wallet whose balance could not be read just then; the
 other needs still show. Ask again, and if it stays `null`, check the RPC for that chain. Each need is also a `funding`
 alert until it is met.
+
+### The bond pool
+
+With `SA_BOND_POOL=1` the desk runs Shipped's bond pool: one wallet whose key it generates and seals as it does the
+agents' keys (`bond-pool` in the keystore). The pool sends each job's bond to the job's agent just before the agent
+posts it, exactly the bond the client signed. At settlement the agent sends everything it collected for the job, bond
+back and pay, to the pool. The pool keeps its target, the bonds of hires accepted and not yet bonded plus
+`SA_POOL_HEADROOM`, and once an hour sends what is above it to `SA_REVENUE_WALLET`, read at both the newest and the
+safe block. Every five minutes it also tops up the gas floors `ops funding` would list for the desk, every agent and
+each wallet waiting to register, and each pool agent's board bond. Under `SA_BOARD_AUTO` it keeps the bonds and gas
+budget each named agent's automatic board work holds back as well, so no pool agent waits on the Safe. It sends USDG
+to an agent one bond's worth at a time. It takes back USDG an idle pool agent holds above its floor, and buys ETH with
+USDG when its own runs low. With the pool on, a pool agent's USDG floor is its board bond, its automatic board bonds
+and one task's purchases, and `ops funding` lists only what the pool does not cover, with the pool's seed while it has
+none: one bond and 0.0001 ETH.
+
+A quote or an accept that the pool cannot bond is refused before anything is signed or recorded:
+
+- 503 `agent_unavailable` when every bond it can post is promised, its rolling day is used up (the refusal names when
+  it frees up), or its balance could not be read on two chain readers;
+- 429 `too_many_open_hires` when the client wallet already has `SA_POOL_CLIENT_OPEN` hires the pool bonds, from
+  acceptance until each job ends;
+- 403 `recent_rejections` when reviewer wallets the client named rejected more than `SA_POOL_CLIENT_REJECTS` of its
+  started jobs in the last 30 days. The council's rulings do not count, and the refusal names when the oldest of those
+  rejections turns 30 days old.
+
+Every send is written to the pool's journal
+(`<SA_DATA_DIR>/pool/journal.jsonl`) before it is signed, so a restart resolves it from the chain and never sends it
+twice. No operator request moves the pool's money; its limits are measured settings:
+
+| Setting | Limit |
+| --- | --- |
+| `SA_POOL_BOND_MAX` | The most one bond comes to |
+| `SA_POOL_OPEN_BONDS` | The most bonds promised or in jobs at once |
+| `SA_POOL_DAY_OUT` | The most USDG out in a rolling day: bonds, board bonds and swaps. Sweeps to revenue are apart |
+| `SA_POOL_DAY_ETH` | The most ETH out in a rolling day as gas |
+| `SA_POOL_SWAP_USDG` | The most one swap spends. At most 4 swaps a day, an hour apart, never from the promised bonds or the next one |
+| `SA_POOL_HEADROOM` | What the pool keeps beyond the bonds of hires accepted and not yet bonded |
+| `SA_POOL_CLIENT_OPEN` | The most hires of one client wallet the pool bonds at once |
+| `SA_POOL_CLIENT_REJECTS` | The most rejections of a client's started jobs, by reviewer wallets it named, in 30 days for the pool to bond its next hire |
+
+Unset, they are 10 USDG per bond, 10 bonds open, 100 USDG and 0.001 ETH a day, 30 USDG of headroom and swaps of up
+to 5 USDG. The two client limits take the defaults in `src/pool/settings.ts`.
+
+On Robinhood Chain a swap goes through Uniswap's UniversalRouter (`0x204FAca1764B154221e35c0d20aBb3c525710498`) in the
+ETH and USDG pool with a 0.01% fee and no hook. Its least ETH out is the tighter of the quote less 0.3% and Chainlink's
+ETH/USD and USDG/USD price less 1%, and a quote more than 1.5% under Chainlink's price, or a feed older than 25 hours,
+stops it. Its approvals cover the swap's amount alone and lapse in 30 minutes. On any other chain the pool buys no ETH.
+
+```sh
+npm run cli -- ops pool
+```
+
+```json
+{
+  "address": "0x3c8D0b6E0f2b0bB8B3a8f6d5aB1A4b1C0dE5F6a7",
+  "block": "140412907",
+  "readAt": 1797512460,
+  "held": "18.9",
+  "eth": "0.000421",
+  "promised": "10",
+  "out": "10",
+  "openBonds": 2,
+  "target": "40",
+  "free": "8.9",
+  "aboveTarget": "0",
+  "day": { "out": "20", "eth": "0.00005" },
+  "lostThisWeek": "0",
+  "limits": { "bondMax": "10", "openBonds": 10, "dayOut": "100", "dayEth": "0.001", "headroom": "30", "swap": "5" },
+  "sweepsTo": "0x5aD3c1Fe3B0bA0c5b0cE7f0f3B1E0e9b6c7A8d21",
+  "swaps": "on",
+  "holds": [{ "task": "…", "job": "412", "bond": "10", "state": "out" }, { "task": "…", "job": null, "bond": "10", "state": "promised" }]
+}
+```
+
+`ops sweep <agentId>` moves a pool agent's surplus into the pool while it is on, never past it to the Safe.
 
 ### Fund from the Safe
 

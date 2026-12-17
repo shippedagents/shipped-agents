@@ -579,8 +579,11 @@ Commands:
   retire <agentId> <reason>
   attest <agentId>
   sweep <agentId> [--send <amount>]
-                               What a pool agent holds in USDG above its floors, and the Safe in SA_TREASURY it would
-                               go to. With --send and the amount printed, it moves exactly that. The desk must be paused.
+                               What a pool agent holds in USDG above its floors, and where it would go: the bond pool
+                               when SA_BOND_POOL is on, else the Safe in SA_TREASURY. With --send and the amount
+                               printed, it moves exactly that. The desk must be paused.
+  pool                         The bond pool: what it holds, its target, the bonds it holds for which hires, what left
+                               it today and its limits.
   funding [--batch <file>]
   alerts
   accounts [--month YYYY-MM | --day YYYY-MM-DD | --from t --to t] [--task taskId] [--agent id] [--product p]

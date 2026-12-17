@@ -16,7 +16,7 @@ import type { Mark } from "./marks.ts";
  * against the policy's bond rule before it is signed, as a payment is against the caps. A card purchase is a payment
  * with `card` set, paid from the desk's card wallet (`via`): it counts against the card limits, not the agent's caps.
  */
-export type Kind = "payment" | "bond" | "sweep" | "float" | "refund";
+export type Kind = "payment" | "bond" | "sweep" | "float" | "refund" | "topup" | "swap";
 
 export interface Authorization extends Spend {
   kind: Kind;

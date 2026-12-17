@@ -1,0 +1,123 @@
+import { encodeAbiParameters, encodeFunctionData, erc20Abi, getAddress, parseAbi, zeroAddress, type Address, type Hex, type PublicClient } from "viem";
+import { USDG } from "../chain.ts";
+
+/** A price the route did not make: USDG units for one ETH, and when its source last updated it. */
+export interface Price {
+  usdgPerEth: bigint;
+  updatedAt: number;
+}
+
+/** One swap of USDG for ETH: the calls the pool sends in order, the last being the swap itself. */
+export interface Plan {
+  router: Address;
+  quoted: bigint;
+  minOut: bigint;
+  calls: { to: Address; data: Hex }[];
+}
+
+export interface Route {
+  price(): Promise<Price>;
+  plan(from: Address, amountIn: bigint, price: Price): Promise<Plan>;
+}
+
+export const ROBINHOOD_CHAIN = 4663;
+
+/**
+ * Robinhood Chain's contracts for the route, from Uniswap's deployment list (developers.uniswap.org/deployments.json)
+ * and Chainlink's feed directory for the chain. The pool is Uniswap v4's ETH and USDG pool at a 0.01% fee with no hook,
+ * so no operator sets its fee and no hook code runs on the swap.
+ */
+export const ROBINHOOD_ROUTE = {
+  router: getAddress("0x204FAca1764B154221e35c0d20aBb3c525710498"),
+  quoter: getAddress("0x8Dc178eFB8111BB0973Dd9d722ebeFF267c98F94"),
+  permit2: getAddress("0x000000000022D473030F116dDEE9F6B43aC78BA3"),
+  key: { currency0: zeroAddress, currency1: USDG, fee: 100, tickSpacing: 1, hooks: zeroAddress },
+  ethUsd: getAddress("0x78F3556b67E17Df817D51Ef5a990cDaF09E8d3A9"),
+  usdgUsd: getAddress("0x61B7e5650328764B076A108EFF5fa7282a1B9aD2"),
+} as const;
+
+/** Both feeds update at least once a day; an hour's grace on top. */
+export const FEED_AGE = 25 * 3_600;
+/** The least out against the route's own quote, which nothing in the same block should move further. */
+const QUOTE_SLIP_BPS = 30n;
+/** The least out against Chainlink, which may lag the market by its 0.5% deviation threshold, plus fees. */
+const ORACLE_SLIP_BPS = 100n;
+/** A quote this far under the oracle means the pool is off the market: no swap. */
+const OFF_MARKET_BPS = 150n;
+
+const V4_SWAP = "0x10";
+const SWAP_EXACT_IN_SINGLE = 0x06;
+const SETTLE_ALL = 0x0c;
+const TAKE_ALL = 0x0f;
+
+const feedAbi = parseAbi(["function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)", "function decimals() view returns (uint8)"]);
+const permit2Abi = parseAbi(["function approve(address token, address spender, uint160 amount, uint48 expiration)"]);
+const routerAbi = parseAbi(["function execute(bytes commands, bytes[] inputs, uint256 deadline) payable"]);
+const keyType = { type: "tuple", components: [{ name: "currency0", type: "address" }, { name: "currency1", type: "address" }, { name: "fee", type: "uint24" }, { name: "tickSpacing", type: "int24" }, { name: "hooks", type: "address" }] } as const;
+const quoterAbi = [{
+  type: "function", name: "quoteExactInputSingle", stateMutability: "nonpayable",
+  inputs: [{ name: "params", type: "tuple", components: [{ name: "poolKey", ...keyType }, { name: "zeroForOne", type: "bool" }, { name: "exactAmount", type: "uint128" }, { name: "hookData", type: "bytes" }] }],
+  outputs: [{ name: "amountOut", type: "uint256" }, { name: "gasEstimate", type: "uint256" }],
+}] as const;
+const exactInSingle = { type: "tuple", components: [{ name: "poolKey", ...keyType }, { name: "zeroForOne", type: "bool" }, { name: "amountIn", type: "uint128" }, { name: "amountOutMinimum", type: "uint128" }, { name: "hookData", type: "bytes" }] } as const;
+
+export class RouteError extends Error {}
+
+/** ETH out for `usdg` in, at `price`. */
+export const ethFor = (usdg: bigint, price: Pick<Price, "usdgPerEth">) => (usdg * 10n ** 18n) / price.usdgPerEth;
+
+/**
+ * The least ETH a swap may return: the tighter of the route's quote less 0.3% and Chainlink's price less 1%. A quote
+ * more than 1.5% under Chainlink's price refuses the swap.
+ */
+export function minOutOf(quoted: bigint, oracleOut: bigint): bigint {
+  if (quoted * 10_000n < oracleOut * (10_000n - OFF_MARKET_BPS)) throw new RouteError(`The pool quotes ${quoted} wei, more than ${Number(OFF_MARKET_BPS) / 100}% under Chainlink's ${oracleOut}: no swap.`);
+  const byQuote = (quoted * (10_000n - QUOTE_SLIP_BPS)) / 10_000n;
+  const byOracle = (oracleOut * (10_000n - ORACLE_SLIP_BPS)) / 10_000n;
+  return byQuote > byOracle ? byQuote : byOracle;
+}
+
+/**
+ * USDG to ETH on Robinhood Chain through Uniswap's UniversalRouter, one pool, exact in. Each swap approves exactly its
+ * amount to Permit2 and to the router through Permit2 for half an hour, so nothing stays approved once it has run.
+ */
+export function robinhoodRoute(reads: PublicClient, { now = () => Math.floor(Date.now() / 1000), contracts = ROBINHOOD_ROUTE } = {}): Route {
+  async function feed(address: Address) {
+    const [round, decimals] = await Promise.all([reads.readContract({ address, abi: feedAbi, functionName: "latestRoundData" }), reads.readContract({ address, abi: feedAbi, functionName: "decimals" })]);
+    const [, answer, , updatedAt] = round;
+    if (answer <= 0n) throw new RouteError(`Chainlink's feed at ${address} answers ${answer}.`);
+    if (Number(updatedAt) < now() - FEED_AGE) throw new RouteError(`Chainlink's feed at ${address} was last updated at ${new Date(Number(updatedAt) * 1000).toISOString()}, over ${FEED_AGE / 3_600} hours ago.`);
+    return { answer, decimals, updatedAt: Number(updatedAt) };
+  }
+
+  return {
+    async price() {
+      const [eth, usdg] = await Promise.all([feed(contracts.ethUsd), feed(contracts.usdgUsd)]);
+      // USD per ETH over USD per USDG, in USDG units.
+      const usdgPerEth = (eth.answer * 10n ** 6n * 10n ** BigInt(usdg.decimals)) / (usdg.answer * 10n ** BigInt(eth.decimals));
+      return { usdgPerEth, updatedAt: Math.min(eth.updatedAt, usdg.updatedAt) };
+    },
+
+    async plan(from, amountIn, price) {
+      const { result } = await reads.simulateContract({ account: from, address: contracts.quoter, abi: quoterAbi, functionName: "quoteExactInputSingle", args: [{ poolKey: contracts.key, zeroForOne: false, exactAmount: amountIn, hookData: "0x" }] });
+      const quoted = result[0];
+      const minOut = minOutOf(quoted, ethFor(amountIn, price));
+      const deadline = BigInt(now() + 1_800);
+      const swap = encodeAbiParameters([exactInSingle], [{ poolKey: contracts.key, zeroForOne: false, amountIn, amountOutMinimum: minOut, hookData: "0x" }]);
+      const settle = encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [USDG, amountIn]);
+      const take = encodeAbiParameters([{ type: "address" }, { type: "uint256" }], [zeroAddress, minOut]);
+      const actions = `0x${[SWAP_EXACT_IN_SINGLE, SETTLE_ALL, TAKE_ALL].map((a) => a.toString(16).padStart(2, "0")).join("")}` as Hex;
+      const input = encodeAbiParameters([{ type: "bytes" }, { type: "bytes[]" }], [actions, [swap, settle, take]]);
+      return {
+        router: contracts.router,
+        quoted,
+        minOut,
+        calls: [
+          { to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [contracts.permit2, amountIn] }) },
+          { to: contracts.permit2, data: encodeFunctionData({ abi: permit2Abi, functionName: "approve", args: [USDG, contracts.router, amountIn, Number(deadline)] }) },
+          { to: contracts.router, data: encodeFunctionData({ abi: routerAbi, functionName: "execute", args: [V4_SWAP, [input], deadline] }) },
+        ],
+      };
+    },
+  };
+}

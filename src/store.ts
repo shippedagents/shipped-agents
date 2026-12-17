@@ -448,6 +448,16 @@ export function openStore(dataDir: string) {
             client,
           )!.n,
         ),
+      /**
+       * When the reviewer wallets this client named rejected its started jobs, oldest first, from `since` on: the
+       * rejections that cost an agent its bond. The council's rulings are Shipped's and are not listed.
+       */
+      rejections: (client: string, since: number) =>
+        all<{ at: number }>(
+          "select at from (select (select max(e.at) from task_events e where e.task_id = t.id and e.to_state = 'refunded') as at from tasks t join quotes q on q.id = t.quote_id where lower(t.client) = lower(?) and t.product = 'job' and t.parent is null and t.outcome = 'rejected' and json_extract(q.terms, '$.review.reviewer') <> 'council' and exists (select 1 from task_events e where e.task_id = t.id and e.to_state = 'working')) where at >= ? order by at",
+          client,
+          since,
+        ).map((r) => r.at),
       /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */
       unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */

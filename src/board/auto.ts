@@ -5,7 +5,7 @@ import { CHAIN_ID, type Chains } from "../chain.ts";
 import type { Config } from "../config.ts";
 import type { Enclave } from "../enclave.ts";
 import { DeskError } from "../errors.ts";
-import { poolFloor } from "../funding.ts";
+import { boardWalletFloor } from "../funding.ts";
 import { shown } from "../hostile.ts";
 import { scrub, type Logger } from "../log.ts";
 import { claudeMessages, type MessagesApi } from "../model.ts";
@@ -191,7 +191,7 @@ export function openBoardAuto({ config, enclave, pool, store, pause, log }: { co
   // Both drive board work from the same pool wallets, and no lock spans the two.
   requireBoard(env.SA_REPORT_BOARD === undefined, "Set SA_BOARD_AUTO or SA_REPORT_BOARD, not both.");
   const s = autoSettings(raw);
-  const floor = poolFloor(config);
+  const floor = boardWalletFloor(config);
   const readers = witness(readersOf(chains.urls));
   // The bond only shapes an approval, which a claim or an appeal never sends.
   const stepChain = (wallet: Address) => {
@@ -948,6 +948,8 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       const open = one<{ bonds: number }>(`select coalesce(sum(bond), 0) as bonds from board_auto_jobs where agent_id = ? and (state in (${before}) or (state = 'held' and held_from in (${before})))`, agentId)!.bonds;
       return BigInt(open + (seats.has(agentId) ? largestBond : 0));
     },
+    /** ETH an agent's automatic board work keeps beside its job gas while the setting names the agent, in wei. */
+    gas: (agentId: string) => (seats.has(agentId) ? BigInt(settings.gasWei) : 0n),
     /** Whether the agent has a board job that is not paid, closed or given up: it must keep its wallet until then. */
     holds: (agentId: string) => !!one(`select 1 from board_auto_jobs where agent_id = ? and state not in (${list(ENDED)})`, agentId),
   };

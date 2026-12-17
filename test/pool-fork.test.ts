@@ -1,0 +1,195 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import type { ChildProcess } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { createPublicClient, createTestClient, createWalletClient, defineChain, erc20Abi, http, parseAbi, parseEther, parseUnits, type Address, type PublicClient } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { DEEDS } from "@shippedcalls/sdk";
+import { forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/anvil.ts";
+import type { Views } from "../src/api.ts";
+import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
+import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
+import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
+import { createClient } from "../src/client.ts";
+import { loadConfig } from "../src/config.ts";
+import { scriptedDriver } from "../src/model.ts";
+import { ROBINHOOD_ROUTE } from "../src/pool/route.ts";
+import { boot } from "../src/server.ts";
+
+/**
+ * The bond pool on an anvil fork of Robinhood Chain, with Shipped's live job registry, USDG, Uniswap and Chainlink:
+ * seeded with 10 USDG and 0.0001 ETH, it pays a new agent's registration gas, sends a hire's bond just before the
+ * agent posts it, refuses the next hire while that bond is out, takes the bond and the pay back at settlement, buys
+ * gas with USDG when its ETH runs low and sends on to revenue only what is above its target. A rejected hire then
+ * takes its bond to the client. Off unless SA_FORK_TEST=1; every key is fresh and nothing reaches a real network.
+ */
+const enabled = process.env.SA_FORK_TEST === "1";
+const PORT = 8714;
+const LOCAL = `http://127.0.0.1:${PORT}`;
+/** The desk reads the fork through this, which answers as Robinhood Chain does: no priority fee. Anvil suggests 1 gwei. */
+const DESK_PORT = 8715;
+const DESK_RPC = `http://127.0.0.1:${DESK_PORT}`;
+const chain = defineChain({ id: 4663, name: "fork", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [LOCAL] } } });
+
+let anvil: ChildProcess | null = null;
+let proxy: Server | null = null;
+let dataDir = "";
+let app: Awaited<ReturnType<typeof boot>>;
+const revenue = privateKeyToAccount(generatePrivateKey()).address;
+const pub = createPublicClient({ chain, transport: http(LOCAL, { timeout: 120_000 }), pollingInterval: 250 });
+const anvilTest = createTestClient({ chain, mode: "anvil", transport: http(LOCAL, { timeout: 120_000 }) });
+const fund = async (to: Address, eth: string, usdg: string) => {
+  await anvilTest.setBalance({ address: to, value: parseEther(eth) });
+  if (usdg !== "0") await usdgFromWhale(LOCAL, to, parseUnits(usdg, 6));
+};
+const usdg = (address: Address) => pub.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+const desk = () => (async (input: string | URL | Request, init?: RequestInit) => app.app.fetch(new Request(input, init), { incoming: { socket: { remoteAddress: "203.0.113.9" } } })) as typeof fetch;
+const clientFor = (key: `0x${string}`) => createClient({ desk: "http://desk.test", wallet: privateKeyToAccount(key), rpc: DESK_RPC, fetch: desk(), limit: "200" });
+const real = Date.now.bind(Date);
+let ahead = 0;
+/** A base fee near Robinhood Chain's. Empty blocks would lower the fork's, which the chain's does not follow. */
+const BASE_FEE = 20_000_000n;
+/** Moves the desk's clock and the fork's together, and mines past the safe block. */
+const travel = async (seconds: number) => {
+  ahead += seconds;
+  Date.now = () => real() + ahead * 1000;
+  await anvilTest.increaseTime({ seconds });
+  await anvilTest.mine({ blocks: 80, interval: 0 });
+  await anvilTest.setNextBlockBaseFeePerGas({ baseFeePerGas: BASE_FEE });
+  await anvilTest.mine({ blocks: 1 });
+};
+
+before(async () => {
+  if (!enabled) return;
+  // The fork's gas costs what it costs on Robinhood Chain: a base fee near 0.02 gwei and no priority fee.
+  anvil = await startFork(process.env.ANVIL_BIN || join(homedir(), ".foundry/versions/stable/anvil"), forkEndpoints(), PORT, { patience: forkPatience(), args: ["--no-storage-caching", "--base-fee", String(BASE_FEE)] });
+  proxy = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const asked = JSON.parse(Buffer.concat(chunks).toString()) as { id: number; method: string } | { id: number; method: string }[];
+    const calls = Array.isArray(asked) ? asked : [asked];
+    const tips = new Set(calls.filter((c) => c.method === "eth_maxPriorityFeePerGas").map((c) => c.id));
+    const forwarded = calls.filter((c) => !tips.has(c.id));
+    const answers = forwarded.length ? ((await (await fetch(LOCAL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Array.isArray(asked) ? forwarded : forwarded[0]) })).json()) as unknown) : [];
+    const all = [...(Array.isArray(answers) ? answers : [answers]), ...[...tips].map((id) => ({ jsonrpc: "2.0", id, result: "0x0" }))];
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify(Array.isArray(asked) ? all : all[0]));
+  }).listen(DESK_PORT, "127.0.0.1");
+  dataDir = mkdtempSync(join(tmpdir(), "sa-pool-fork-"));
+  const deployer = privateKeyToAccount(generatePrivateKey());
+  await fund(deployer.address, "1", "0");
+  const deployed = await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [IDENTITY_REGISTRY] });
+  const registry = (await pub.waitForTransactionReceipt({ hash: deployed })).contractAddress!;
+  const config = loadConfig({ SA_DATA_DIR: dataDir, SA_DEV: "1", SA_RPC_URL: DESK_RPC, SA_ENGAGEMENT_REGISTRY: registry, SA_REVENUE_WALLET: revenue, SA_PUBLIC_URL: "http://desk.test", SA_IDLE_SEATS: "0", SA_CAPS: "[]", SA_PRICE_JOB_MIN: "10", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "20", SA_BOND_POOL: "1", SA_POOL_HEADROOM: "10" });
+  const stub: Views = { agentPage: async () => null, agentData: async () => null, agentsIndex: async () => "", registration: () => null, domainRegistration: () => ({}), agentCard: () => ({}), llmsTxt: () => "", skillMd: () => "" };
+  const driver = scriptedDriver(() => [{ tool: "deliver", input: { summary: "Delivered on the fork.", body: "# Result\n\nThe pool bonded this hire.", stuck: [] } }]);
+  const quiet = { info: () => {}, warn: () => {}, error: () => {}, child: () => quiet };
+  // Two clients of the one fork stand in for the desk's readers on separate hosts.
+  const readers = () => [0, 1].map(() => createPublicClient({ chain, transport: http(DESK_RPC, { timeout: 60_000 }) }) as PublicClient);
+  app = await boot(config, { driver, views: () => stub, screen: () => async () => ({ decision: "take" as const, code: "taken", reason: "Fork test.", retryAfter: null }), logger: quiet, readers } as never);
+  await fund(app.deskAccount.address, "1", "0");
+});
+
+after(async () => {
+  if (!enabled) return;
+  Date.now = real;
+  await app?.worker.stop();
+  app?.bondPool?.close();
+  proxy?.close();
+  anvil?.kill("SIGTERM");
+  rmSync(dataDir, { recursive: true, force: true });
+});
+
+test("the seed bonds the first hire, the hire's earnings come back to the pool, and only what is above the target reaches revenue", { skip: !enabled && "set SA_FORK_TEST=1 to run the bond pool on a fork of Robinhood Chain" }, async () => {
+  const pool = app.bondPool!;
+  assert.ok(pool, "SA_BOND_POOL=1 runs the pool");
+  await pool.refresh();
+  // The seed, once, from the Safe: one bond and gas to start.
+  assert.deepEqual(pool.uncovered([]).map((n) => [n.token, n.amount]), [["USDG", "10"], ["ETH", "0.0001"]]);
+  await fund(pool.address, "0.0001", "10");
+
+  // A new agent's registration gas comes from the pool.
+  await app.pool.keep();
+  const [waiting] = app.pool.waiting();
+  assert.ok(waiting, "the desk wants a pool agent");
+  assert.equal(await pub.getBalance({ address: waiting.wallet }), 0n);
+  await pool.pass();
+  const gas = await pub.getBalance({ address: waiting.wallet });
+  assert.ok(gas >= parseEther("0.00005"), `the pool paid the registration gas (${gas})`);
+  await app.pool.keep();
+  const agent = app.pool.all().find((a) => a.row.kind === "pool")!;
+  assert.ok(agent.row.evidence, "the agent registered on its own gas from the pool");
+  // Agents carry their job gas from earlier releases; this one is given its share the same way.
+  await anvilTest.setBalance({ address: agent.account.address, value: parseEther("0.01") });
+
+  const [clientKey, reviewerKey, otherKey] = [generatePrivateKey(), generatePrivateKey(), generatePrivateKey()];
+  await fund(privateKeyToAccount(clientKey).address, "1", "100");
+  await fund(privateKeyToAccount(reviewerKey).address, "1", "0");
+  await fund(privateKeyToAccount(otherKey).address, "1", "100");
+  const request = (key: `0x${string}`) => ({ product: "job" as const, client: privateKeyToAccount(key).address, title: "Fork hire", brief: "Collect the dataset and summarize it in one page.", amount: "100", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer: privateKeyToAccount(reviewerKey).address });
+  await pool.refresh();
+  const { task } = await clientFor(clientKey).hireJob(request(clientKey));
+  assert.deepEqual(pool.holds(), [{ task: task.id, bond: 10_000_000n, state: "reserved" }]);
+
+  // While its one bond is promised, the pool takes no other hire.
+  await pool.refresh();
+  const refused = await desk()("http://desk.test/v1/quotes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request(otherKey)) });
+  assert.equal(refused.status, 503);
+  assert.match(((await refused.json()) as { detail: string }).detail, /^Every bond Shipped can post right now is committed to hires in progress/);
+  const again = await desk()("http://desk.test/v1/quotes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request(clientKey)) });
+  assert.equal(again.status, 429, "and the same client's next hire waits for this one to settle");
+  assert.equal(((await again.json()) as { error: string }).error, "too_many_open_hires");
+
+  await app.worker.tick();
+  await app.worker.tick();
+  const client = clientFor(clientKey);
+  const delivered = await client.waitFor(task.id, { interval: 250, timeout: 90 });
+  assert.equal(delivered.state, "delivered", delivered.error ?? "");
+  assert.equal(await usdg(pool.address), 0n, "the seed went into the job as its bond");
+  const jobId = app.store.tasks.get(task.id)!.job_id!;
+  const deed = await pub.readContract({ address: DEEDS, abi: parseAbi(["function getDeed(uint256) view returns ((address creator, uint8 status, uint8 ruling, uint16 remainderBps, uint16 feeBps, bool overturned, uint64 createdAt, uint64 ruledAt, uint64 appealedAt, uint64 settledAt, uint64 checkMetAt, uint64 windowEnd, address ruledBy, address appellant, uint256 balance, (string title, string milestone, address project, uint8 projectKind, address asset, uint64 deadline, address verifier, address backupVerifier, address appealPanel, address check, bytes checkData, address refundTo, uint16 defaultRemainderBps, uint16 refundCapBps, bool allowPartial, uint32 verifierGrace, uint32 backupGrace, uint32 appealWindow, uint32 panelWindow, uint128 appealBond, uint128 verifierFee, address[] refundExcluded) terms))"]), functionName: "getDeed", args: [BigInt(jobId)] });
+  assert.equal(deed.balance, 110_000_000n, "the price and the bond the agent posted from the pool");
+
+  const reviewer = clientFor(reviewerKey);
+  await reviewer.delivery(task.id, { allowUnattested: true });
+  await reviewer.accept(task.id, "Accepted on the fork.", { allowUnattested: true });
+  await app.worker.tick();
+  assert.equal((await client.task(task.id)).state, "paid");
+  assert.equal(await usdg(pool.address), 108_900_000n, "the bond back and the pay, less the registry's 1%, went to the pool");
+  assert.equal(await usdg(agent.account.address), 0n, "the agent keeps none of it");
+  assert.equal(await usdg(revenue), 0n, "nothing reaches revenue before the pool has its target");
+
+  // Its ETH runs low: the pool buys gas with USDG it holds beyond the next bond, then sweeps what is above its target.
+  await anvilTest.setBalance({ address: pool.address, value: parseEther("0.00002") });
+  await travel(3_601);
+  await pool.pass();
+  const swaps = app.bondPool!.status();
+  assert.equal(swaps.swaps, "on");
+  const eth = await pub.getBalance({ address: pool.address });
+  assert.ok(eth > parseEther("0.0002"), `the swap bought ETH (${eth})`);
+  const left = await pub.readContract({ address: ROBINHOOD_ROUTE.permit2, abi: parseAbi(["function allowance(address, address, address) view returns (uint160, uint48, uint48)"]), functionName: "allowance", args: [pool.address, USDG, ROBINHOOD_ROUTE.router] });
+  assert.equal(left[0], 0n, "the swap used its whole approval");
+  const swept = await usdg(revenue);
+  assert.equal(await usdg(pool.address), 10_000_000n, "the pool keeps its target: no hires open, 10 USDG of headroom");
+  assert.equal(swept, 108_900_000n - 10_000_000n - 500_000n, "revenue gets the rest, less the 0.5 USDG the swap spent");
+
+  // A rejected hire takes its bond to the client, and the pool then waits for earnings before the next.
+  await pool.refresh();
+  const second = await clientFor(otherKey).hireJob(request(otherKey));
+  await app.worker.tick();
+  await app.worker.tick();
+  assert.equal((await clientFor(otherKey).waitFor(second.task.id, { interval: 250, timeout: 90 })).state, "delivered");
+  await reviewer.delivery(second.task.id, { allowUnattested: true });
+  // A reviewer rejects only once the deadline has passed.
+  await travel(2 * 3600 + 60);
+  await reviewer.reject(second.task.id, "Rejected on the fork.", { allowUnattested: true });
+  await app.worker.tick();
+  assert.equal(await usdg(pool.address), 0n);
+  await pool.refresh();
+  assert.equal(pool.status().lostThisWeek, "10");
+  const next = await desk()("http://desk.test/v1/quotes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request(clientKey)) });
+  assert.equal(next.status, 503, "an empty pool takes no hire");
+});

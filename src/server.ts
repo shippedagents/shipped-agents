@@ -24,7 +24,12 @@ import { fundingNeeds } from "./funding.ts";
 import type { TaskHooks } from "./hooks.ts";
 import { keystore, type Keystore } from "./keystore.ts";
 import type { Payer } from "./tools.ts";
-import { books as openBooks, type Books } from "./ledger.ts";
+import { books as openBooks, ledger as openLedger, type Books } from "./ledger.ts";
+import { bondPool as openBondPool, POOL_KEY, type BondPool } from "./pool/pool.ts";
+import { ROBINHOOD_CHAIN, robinhoodRoute } from "./pool/route.ts";
+import { poolSettings } from "./pool/settings.ts";
+import { termsOf as termsOfRow } from "./quote.ts";
+import { readersOf, witness } from "./pool/witness.ts";
 import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle.ts";
 import { inviteGate, openInvites, type Invites } from "./invites.ts";
 import { openPause, type Pause } from "./pause.ts";
@@ -115,6 +120,8 @@ export interface BootOptions {
   launcher?: Launcher;
   /** Where a dstack CVM serves its socket; a desk that finds it refuses SA_SHELL=1. Tests point it elsewhere. */
   dstackSocket?: string;
+  /** The chain readers whose agreement the bond pool's sends wait for: one per RPC host unless given. Tests only. */
+  readers?: (chains: Chains) => PublicClient[];
   /** The trading venue for a network, in place of Hyperliquid's API. Tests hand in a stand-in. */
   venue?: (network: Network) => Venue;
 }
@@ -208,11 +215,35 @@ export async function boot(config: Config, options: BootOptions) {
   const books = openBooks(join(config.dataDir, "ledgers"));
   const dedicated = dedicatedBoard(config.env ?? process.env);
   const pool = agentPool({ config, chains, keys, enclave, store, desk: deskAccount, transport: options.transport, log, dedicated });
+  // Shipped's bond pool (SA_BOND_POOL): a sealed wallet that sends each job's bond to its agent as the agent posts it.
+  const pooling = poolSettings(env, config);
+  const readers = pooling ? (options.readers?.(chains) ?? readersOf(chains.urls)) : [];
+  if (pooling && readers.length < 2) throw new Error("SA_BOND_POOL moves money only on balances two chain readers agree on: give SA_RPC_URL endpoints on two hosts or more.");
+  // Automatic board work, opened further down: the bond pool keeps its bonds and gas on the agents and leaves them there.
+  const boardWork = { keeps: (agentId: string) => boardAuto?.keeps(agentId) ?? 0n, gas: (agentId: string) => boardAuto?.gas(agentId) ?? 0n, holds: (agentId: string) => boardAuto?.holds(agentId) ?? false };
+  const bondPool: BondPool | null = pooling && openBondPool({
+    config,
+    settings: pooling,
+    chains,
+    store,
+    books,
+    agents: pool,
+    account: keys.loadOrCreate(POOL_KEY),
+    journal: openLedger(join(config.dataDir, "pool", "journal.jsonl")),
+    witness: witness(readers, { chainId: config.chainId, token: USDG }),
+    policy,
+    termsOf: (task) => termsOfRow(store.quotes.get((task.parent ? (store.tasks.get(task.parent) ?? task) : task).quote_id)!),
+    needs: () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, books, usage, extra: [], bonded: true, boardWork }),
+    desk: deskAccount.address,
+    boardWork,
+    route: config.chainId === ROBINHOOD_CHAIN ? robinhoodRoute(chains.reads) : null,
+    log,
+  });
   const limits = limiter(store.db);
   const metrics = openMetrics();
   const till = createTill({ db: store.db, tx: store.tx, reads: chains.reads, chainId: config.chainId, asset: USDG, domain: USDG_DOMAIN, till: tillAccount, submit: submitter(chains, deskAccount), revenue: config.revenueWallet, log });
   // No product may name a wallet Shipped Agents runs, or a token, as its payee.
-  const reserved = (): Address[] => [deskAccount.address, tillAccount.address, USDG, DEEDS, ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null), ...store.agents.list().map((a) => getAddress(a.wallet))];
+  const reserved = (): Address[] => [deskAccount.address, tillAccount.address, USDG, DEEDS, ...[config.revenueWallet, config.treasury, bondPool?.address ?? null].filter((a): a is Address => a !== null), ...store.agents.list().map((a) => getAddress(a.wallet))];
   const catalog = openCatalog({ db: store.db, dataDir: config.dataDir, signDomains: config.signDomains, reserved, blocked: () => policy.blocked, verify: verifier(chains.reads), verifyTyped: ({ address, typed, signature }) => signedTyped(chains.reads, address, typed, signature), desk: config.publicUrl, chainId: config.chainId });
   const vault = openVault(config.dataDir, enclave.sealer);
   const cardsSet = cardSettings(env);
@@ -245,7 +276,7 @@ export async function boot(config: Config, options: BootOptions) {
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
   const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue), log });
   wipers.push(trading.wiper);
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, bondPool });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -281,7 +312,7 @@ export async function boot(config: Config, options: BootOptions) {
   /** A seat message's run as it starts, through its one gate (src/seats.ts). */
   const seatGate: SeatGate = (task, started) => forWorker(seats ? seats.gate(task, started) : { spend: () => 0n, stop: () => null, release: () => {} });
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
-  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withTrading(withMail(options.skills?.(parts) ?? seatSkills.source(), mail), trading), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config)) });
+  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withTrading(withMail(options.skills?.(parts) ?? seatSkills.source(), mail), trading), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config)), bondPool });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, trading: config.trading.on ? trading : null, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });
@@ -303,11 +334,15 @@ export async function boot(config: Config, options: BootOptions) {
   const lifecycle: Lifecycle = { draining: false, inflight: 0 };
   /** Checks other modules add, such as the indexer's lag. */
   const probes = new Map<string, Probe>();
-  const funding = async () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, books, usage, extra: cards ? await cards.funding() : [] });
-  /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet. */
-  const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : [])];
+  // With the bond pool on, the pool funds what it covers itself, and the Safe is asked only for the rest.
+  const funding = async () => {
+    const list = await fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, books, usage, extra: cards ? await cards.funding() : [], bonded: bondPool !== null, boardWork });
+    return bondPool ? bondPool.uncovered(list) : list;
+  };
+  /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet, the bond pool. */
+  const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : []), ...(bondPool ? [bondPool.address] : [])];
   const backups = backupSchedule({ dataDir: config.dataDir, dir: config.backups.dir, every: config.backups.every, sealer: enclave.sealer, log });
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], paused: () => pause.state(), log });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], bondPool: () => bondPool?.alerts() ?? [], paused: () => pause.state(), log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {
@@ -360,7 +395,7 @@ export async function boot(config: Config, options: BootOptions) {
     if (pause.state() || (config.inviteOnly && !invites.count())) return;
     await desk.refreshJobFunds();
   };
-  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto };
+  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, bondPool };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
   const board = openBoard({ config, enclave, pool, store, pause }, chains);
@@ -389,7 +424,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { board, boardAuto, pool, books, funding, wallets, gas, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites },
+    ops: { board, boardAuto, pool, books, funding, wallets, gas, bondPool, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,
@@ -413,7 +448,7 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; bondPool?: Pick<BondPool, "pass"> | null; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
   const { till, alerts, refreshJobFunds } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
@@ -453,6 +488,8 @@ export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto
     ]),
     ...(refreshJobFunds ? [loop([["job-funds", refreshJobFunds]])] : []),
     ...(booted.boardAuto ? [loop([["board-auto", () => booted.boardAuto!.tick()]])] : []),
+    // The pool's sends wait for their receipts, so it has a loop of its own, as the till does.
+    ...(booted.bondPool ? [loop([["bond-pool", () => booted.bondPool!.pass()]])] : []),
     ...(till ? [loop([["till", () => till.push()]])] : []),
     ...(booted.trading ? [loop([["trading", () => booted.trading!.tick()]])] : []),
     ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),
@@ -498,6 +535,7 @@ export function run(booted: Booted, { background = [] as { stop: () => unknown }
       const deadline = Date.now() + config.shutdownGrace * 1000;
       const waited = await Promise.race([running.stop().then(() => true), new Promise<false>((resolve) => setTimeout(() => resolve(false), config.shutdownGrace * 1000).unref())]);
       while (lifecycle.inflight > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+      booted.bondPool?.close();
       booted.store.close();
       log.info("stopped", { loopFinished: waited, inflight: lifecycle.inflight });
     })());

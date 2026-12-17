@@ -62,6 +62,32 @@ export function poolFloor(config: Config) {
   return { bondFloor, bonds, bond, cap };
 }
 
+/** Automatic board work (src/board/auto.ts): the USDG and the gas it keeps in a pool agent's wallet. */
+export interface BoardWork {
+  keeps(agentId: string): bigint;
+  gas(agentId: string): bigint;
+}
+
+/**
+ * What a pool agent keeps below the bond a board step needs (src/board/chain.ts `funded`), and the job bonds its gas
+ * covers. With the bond pool on, job bonds come from the pool as each is posted, so the agent keeps one task's purchases
+ * beside the board's bond, as its floor (`pooledFloor`) does.
+ */
+export function boardWalletFloor(config: Config) {
+  const floor = poolFloor(config);
+  if ((config.env ?? process.env).SA_BOND_POOL !== "1") return floor;
+  return { ...floor, bondFloor: floor.cap?.perJob ?? 0n };
+}
+
+/**
+ * A pool agent's USDG floor while the bond pool posts its job bonds: the board's bond when the board is open to the
+ * pool, and one task's purchases at the USDG cap.
+ */
+export function pooledFloor(config: Pick<Config, "caps" | "chainId" | "env">) {
+  const cap = config.caps.find((c) => c.chainId === config.chainId && c.asset === USDG);
+  return (boardReserve(config.env ?? process.env)?.bond ?? 0n) + (cap?.perJob ?? 0n);
+}
+
 // On a one-bond desk without purchases, a live job can already hold the entire daily allowance.
 async function lockedToday(agent: Agent, store: Store, books: Books, bond: bigint, chainId: number) {
   const agentId = String(agent.id);
@@ -90,8 +116,11 @@ async function lockedToday(agent: Agent, store: Store, books: Books, bond: bigin
  * On every other chain agents pay on, the pool agent holds one payment's worth of each dollar stablecoin the caps allow
  * there (its per-payment cap), so it can make a purchase there; a held seat agent holds the same, up to what it may
  * still spend. `extra` adds needs other modules know, such as the card wallet's.
+ *
+ * With the bond pool on (`bonded`), job bonds come from the pool as each is posted, so a pool agent keeps only its
+ * board bond and one task's purchases in USDG.
  */
-export async function fundingNeeds({ config, chains, pool, desk, store, books, usage, extra = [] }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; books?: Books; usage?: SeatUsage; extra?: Need[] }): Promise<Need[]> {
+export async function fundingNeeds({ config, chains, pool, desk, store, books, usage, extra = [], bonded = false, boardWork = null }: { config: Config; chains: Chains; pool: AgentPool; desk: Address; store?: Store; books?: Books; usage?: SeatUsage; extra?: Need[]; bonded?: boolean; boardWork?: BoardWork | null }): Promise<Need[]> {
   const needs: Need[] = [...extra];
   const registry: Registry = chains.registry ?? { chains: new Map(), pay: [] };
   const home = chainName(registry, config.chainId);
@@ -153,8 +182,10 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
     const jobs = agent.row.kind === "pool" ? poolGas(bonds, fee) : 0n;
     const room = agent.row.evidence === null && registration > jobs ? registration : jobs;
     const onBoard = board !== null && agent.row.kind === "pool";
-    const floor = (room > MIN_GAS ? room : MIN_GAS) + (onBoard ? board.gas : 0n);
-    await gas(agent.account.address, floor, `${jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`}${onBoard ? " and the board's gas budget" : ""}`);
+    // With the bond pool on, it also keeps the gas automatic board work holds back on the agent.
+    const autoGas = bonded && agent.row.kind === "pool" ? boardWork?.gas(agent.row.agent_id) ?? 0n : 0n;
+    const floor = (room > MIN_GAS ? room : MIN_GAS) + (onBoard ? board.gas : 0n) + autoGas;
+    await gas(agent.account.address, floor, `${jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`}${onBoard ? " and the board's gas budget" : ""}${autoGas > 0n ? " and its automatic board work's gas" : ""}`);
     if (agent.row.kind === "seat" && store && usage) {
       const h = store.seats.live(agent.row.agent_id);
       const period = h?.state === "active" ? store.seats.periods(h.id).find((p) => p.start_at <= Date.now() / 1000 && Date.now() / 1000 < p.end_at && p.ended_at === null) : undefined;
@@ -173,6 +204,14 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
       const reserve = pool.dedicated.reserve ?? 0n;
       await short(tokenOf(chains.reads, USDG, agent.account.address), reserve > bondFloor ? reserve : bondFloor,
         { ...usdg, address: agent.account.address, why: `agent ${agent.id}: reserve kept separate from the board bond` });
+      continue;
+    }
+    if (bonded) {
+      const purchases = cap?.perJob ?? 0n;
+      const kept = boardWork?.keeps(agent.row.agent_id) ?? 0n;
+      const parts = [...(board ? ["one board bond"] : []), ...(kept > 0n ? ["the bonds its automatic board work keeps"] : []), ...(purchases > 0n ? [`one task's purchases at its ${formatUnits(purchases, 6)} USDG cap`] : [])];
+      if (parts.length) await short(tokenOf(chains.reads, USDG, agent.account.address), pooledFloor(config) + kept, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: ${parts.join(", ").replace(/, ([^,]*)$/, " and $1")}` });
+      await float(agent.account.address, `agent ${agent.id}`);
       continue;
     }
     const locked = pool.dedicated && books && store && bond > 0n && config.bondDay === bond && !config.caps.length

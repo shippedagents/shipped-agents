@@ -7,7 +7,7 @@ import { CHAIN_ID, type Chains } from "../chain.ts";
 import type { Config } from "../config.ts";
 import type { Enclave } from "../enclave.ts";
 import { DeskError } from "../errors.ts";
-import { poolFloor } from "../funding.ts";
+import { boardWalletFloor } from "../funding.ts";
 import { claudeMessages, type MessagesApi } from "../model.ts";
 import type { Pause } from "../pause.ts";
 import { writeAtomic } from "../seal.ts";
@@ -68,7 +68,7 @@ export type BoardWorker = {
 type Own = { path: string; enrolled?: number; wait?: (seconds: number) => Promise<void> };
 
 export function boardFloor(config: Config) {
-  const floor = poolFloor(config);
+  const floor = boardWalletFloor(config);
   const dedicated = dedicatedBoard(config.env ?? process.env);
   return dedicated && dedicated.reserve > floor.bondFloor ? { ...floor, bondFloor: dedicated.reserve } : floor;
 }

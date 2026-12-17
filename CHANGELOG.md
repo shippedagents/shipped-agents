@@ -24,6 +24,29 @@ All notable changes to this project are recorded here. The format follows
   for Stop trading. Off unless a desk sets `SA_TRADING=1`. Not ready for mainnet, which takes `SA_TRADING_MAINNET=1` as
   well and which no release file may set. `npm run trading:testnet` checks an approved key against Hyperliquid's testnet
   ([Trading on a seat](docs/hire/trading.md)).
+- Shipped's bond pool, behind `SA_BOND_POOL=1`. The desk generates and seals one more wallet, `bond-pool`, which sends
+  each job's bond to the job's agent just before the agent posts it, exactly the bond the client signed. At settlement
+  the agent sends what it collected for the job, the bond back and the pay, to the pool instead of sending the pay to
+  revenue. The pool keeps the bonds of accepted hires not yet bonded plus `SA_POOL_HEADROOM`, and once an hour sends
+  what is above that to `SA_REVENUE_WALLET`, read at the newest and the safe block. It tops up the gas floors of the
+  desk, its agents and wallets waiting to register, each pool agent's board bond, and the bonds and gas budget that
+  automatic board work (`SA_BOARD_AUTO`) holds back on the agents it names, one bond's worth at a time. It takes back
+  USDG an idle pool agent holds above its floor, and on Robinhood Chain it buys ETH with USDG through Uniswap's ETH and
+  USDG pool when its own runs low, bounded by Chainlink's price. Quotes and accepts it cannot bond are refused before
+  anything is signed: 503 `agent_unavailable` when its bonds are spoken for, 429 `too_many_open_hires` while the client
+  wallet has as many bonded hires in progress as `SA_POOL_CLIENT_OPEN` allows, and 403 `recent_rejections` after more
+  rejections of the wallet's started jobs by reviewers it named than `SA_POOL_CLIENT_REJECTS` allows in 30 days. Every
+  send is journalled before it is signed and resolved from the chain after a restart, and money moves only on balances
+  two chain readers on different hosts agree on. `SA_POOL_BOND_MAX`, `SA_POOL_OPEN_BONDS`, `SA_POOL_DAY_OUT`,
+  `SA_POOL_DAY_ETH` and `SA_POOL_SWAP_USDG` limit it, and no operator request moves its money. `ops pool`
+  (`GET /v1/ops/pool`) reads it, `ops funding` lists only what it does not cover, `ops sweep` moves a pool agent's
+  surplus into it, and the `bond_pool` alert names what needs a person. A hire quote on a desk that runs it says the
+  bond comes from Shipped's bond pool, and that the price includes the hire's network fees, with their upper bound at
+  today's gas price.
+
+  Before turning it on: `SA_RPC_URL` names Robinhood Chain endpoints on two hosts or more, or the desk refuses to
+  start, and `SA_BOND_DAY` covers the bonds each agent should post in a day. It still caps every agent's bonds, those
+  the pool sends included, and the desk refuses to start while it is below the bond on the largest hire.
 - The CLI, the client library and both MCP servers build as npm packages: `@shippedagents/cli`,
   `@shippedagents/client`, `@shippedagents/mcp` and `@shippedagents/jobs-mcp`. `node ops/packages.ts --check` bundles
   and packs each one, refuses any file outside `dist/`, any secret or private path and any declaration that imports a
