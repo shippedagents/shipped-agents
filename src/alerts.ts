@@ -10,7 +10,7 @@ import { plural } from "./plural.ts";
 import type { Till } from "./settlement.ts";
 import type { Store } from "./store.ts";
 
-export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed";
+export type AlertKind = "paused" | "loop_failing" | "release_stuck" | "movement_stuck" | "mail_paused" | "funding" | "indexer_lag" | "attestation_failing" | "rotation_stopped" | "checkpoint_failing" | "backup_stale" | "job_made_good" | "concede_failing" | "delivery_stuck" | "workroom_not_destroyed" | "board_stopped" | "board_cap" | "board_job";
 
 /** Something only a person can resolve. `key` names the one thing, so a condition is raised once and cleared once. */
 export interface Alert {
@@ -61,7 +61,7 @@ export function dropWaitingEvents(db: DatabaseSync): number {
  * condition is logged at warn and a resolved one at info, and both go to the webhook when one is set, as JSON signed
  * with the shared secret. Events the webhook has not taken wait in the store, so a restart sends them at its first pass.
  */
-export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], workrooms = () => [], paused = () => null, log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
+export function attention({ config, store, till, mail, pool, funding, indexer, backups, jobs = () => [], workrooms = () => [], board = () => [], paused = () => null, log, send = fetch, now = () => Math.floor(Date.now() / 1000) }: {
   config: Pick<Config, "publicUrl" | "alerts">;
   store: Store;
   till: Pick<Till, "stuck">;
@@ -76,6 +76,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   jobs?: () => { kind: "job_made_good" | "funding" | "concede_failing" | "delivery_stuck"; key: string; detail: string; since: number }[];
   /** Workrooms that could not be destroyed (src/workroom/launcher.ts), each until an operator removes it. */
   workrooms?: () => { kind: "workroom_not_destroyed"; key: string; detail: string; since: number }[];
+  /** Automatic board work (src/board/auto.ts): taking stopped, a cap reached, or a job only the operator can settle. */
+  board?: () => { kind: "board_stopped" | "board_cap" | "board_job"; key: string; detail: string; since: number }[];
   /** The operator's pause (src/pause.ts), raised for as long as it lasts so it cannot be forgotten. */
   paused?: () => { since: number; reason: string } | null;
   log: Logger;
@@ -124,6 +126,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     }
     for (const j of jobs()) alerts.push(j);
     for (const w of workrooms()) alerts.push(w);
+    for (const b of board()) alerts.push({ ...b, since: raised.get(b.key)?.since ?? b.since });
     const lag = await indexer?.().catch(() => ({ ok: false, detail: "The indexer's lag could not be read." }));
     if (lag && !lag.ok) alerts.push({ kind: "indexer_lag", key: "indexer", detail: lag.detail, since: raised.get("indexer")?.since ?? at });
     for (const [agentId, c] of checkpoints) {

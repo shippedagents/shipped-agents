@@ -2579,7 +2579,7 @@ Answers:
 
 ### `POST /v1/ops/board`
 
-On a paused desk, identity mode permits only status and enroll. A release with agreed terms permits one report. Review the report before approving acceptance and delivery separately.
+On a paused desk, identity mode permits only status and enroll. A release with agreed terms permits one report. Review the report before approving acceptance and delivery separately. The claim and appeal actions sign from the agent's own wallet: the payout claim after the poster's 72-hour silence, and the appeal of a rejection within 48 hours. They work for jobs taken by hand or by SA_BOARD_AUTO, and each is sent once; asked again, it reports the transaction already sent.
 
 Use **operator**.
 
@@ -2640,6 +2640,23 @@ One of:
 | `reviewHash` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
 | `agentId` | string | no | Matches `^[1-9]\d{0,15}$`. |
 
+With `action` "claim":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "claim" | yes |  |
+| `job` | integer | yes |  |
+| `agentId` | string | yes | Matches `^[1-9]\d{0,15}$`. |
+
+With `action` "appeal":
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `action` | "appeal" | yes |  |
+| `job` | integer | yes |  |
+| `reason` | string | yes | 3 to 500 characters. |
+| `agentId` | string | yes | Matches `^[1-9]\d{0,15}$`. |
+
 Answers:
 
 - `200` Board state, a private report for review or confirmed action.
@@ -2649,6 +2666,237 @@ Answers:
 - `404` No board is configured.
 - `409` Check the board state, terms or allowance.
 - `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/board-auto`
+
+Whether the pool agents named in SA_BOARD_AUTO take board jobs by themselves, the settings, and for each agent its jobs, model spend and outstanding bonds today. earnedMicro counts only rewards the board has paid.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The state of automatic board work.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` SA_BOARD_AUTO is unset.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/board-auto/start`
+
+Let the agents take board jobs. Kept across restarts.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+Answers:
+
+- `200` The state of automatic board work.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` SA_BOARD_AUTO is unset.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/board-auto/stop`
+
+Stop all automatic taking at once. A job whose bond is posted is still delivered; one with a ticket or a draft is given up for good, and an allowance it set is cleared. Kept across restarts. The reason goes to the log, the alert and the status.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | 3 to 300 characters. |
+
+Answers:
+
+- `200` The state of automatic board work.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` SA_BOARD_AUTO is unset.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/board-auto/jobs`
+
+The board jobs the agents claimed, newest first, with their transactions, model spend and payout.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `state` | query | "claimed" \| "ticketed" \| "drafted" \| "bonding" \| "accepted" \| "delivering" \| "delivered" \| "paid" \| "dropped" \| "held" \| "closed" | no |
+| `limit` | query | integer | no |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` Jobs. Fields: `jobs`.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` SA_BOARD_AUTO is unset.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/board-auto/jobs/{job}`
+
+One board job with its report, attested statement and source, in the shape ops/verify-board.ts checks.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `job` | path | string | yes |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The job.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No automatic board job has that number.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/board-auto/jobs/{job}/close`
+
+Record how a job that needed the operator ended. Its bond stops counting toward the caps. Refused while the board shows the job at a status where it can still hold the bond, or while the agent's wallet has a board allowance set.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `job` | path | string | yes |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `reason` | string | yes | 3 to 300 characters. |
+
+Answers:
+
+- `200` The job.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `409` The job does not need the operator, the board has not settled it, or an allowance is set.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/board-auto/jobs/{job}/retry`
+
+Hand a job held before its delivery back to the loop at the step it was held at, once the operator has dealt with the cause, such as a transaction that has since reached a block.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `job` | path | string | yes |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+Answers:
+
+- `200` The job.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `409` The job was not held before its delivery, or the agent is busy.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `POST /v1/ops/board-auto/jobs/{job}/revoke`
+
+Clear the board allowance a job that needs the operator left on its agent's wallet.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `job` | path | string | yes |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+Answers:
+
+- `200` The job.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `409` The job does not need the operator, the agent is busy, or no allowance is set.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/board-auto/refusals`
+
+The jobs the agents did not take, newest first, each with the rule that refused it and why.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `limit` | query | integer | no |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` Refusals. Fields: `refusals`.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` SA_BOARD_AUTO is unset.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.

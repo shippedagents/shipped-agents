@@ -66,6 +66,8 @@ function valuesFor(route: string, name: string, ids: Ids): string[] {
   if (name === "file") return ids.checkpoints?.length ? ids.checkpoints : ["0.json"];
   // A note, a topup, a catalog product or an operator's record: none of them carries what a client wrote in its terms.
   if (name === "name" || name === "topupId") return ["notes"];
+  // A job on the outside board, by its number there: its text comes from the board's poster, never from a hire.
+  if (name === "job" && route.startsWith("/v1/ops/board-auto/")) return ["1"];
   if (name === "id") {
     if (under("/v1/tasks/", "/tasks/", "/v1/ops/tasks/")) return ids.tasks;
     if (under("/v1/quotes/", "/quotes/")) return ids.quotes;
