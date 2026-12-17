@@ -65,6 +65,11 @@ export interface RunState {
   cacheRead?: number;
   costNanos?: number;
   context?: number;
+  /**
+   * Under a model budget, what the next request reads is sized from the last metered one: the tokens it read and its
+   * reply wrote, and the index of that reply, from which on messages are counted at a token a byte.
+   */
+  sized?: { tokens: number; messages: number };
   /** Runtime notices already given, so a resumed run does not repeat them. */
   notices: string[];
   /** Turns the model has had since it was told to deliver now. */

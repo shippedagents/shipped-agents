@@ -5,7 +5,8 @@ import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
-import { boundedUsage, MIN_OUTPUT } from "./prices.ts";
+import { modelSettings } from "./model-settings.ts";
+import { boundedUsage, leastBudget, MIN_OUTPUT } from "./prices.ts";
 import { bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
 import { sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
@@ -585,17 +586,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
   if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {
-    const minimum = boundedUsage(config.model.name, MIN_OUTPUT).costNanos;
-    if (!Number.isSafeInteger(config.taskCostNanos) || config.taskCostNanos < minimum) throw new Error("SA_TASK_MODEL_CAP must cover at least one model request and fit the meter's range.");
-    // The smallest part a job may have still gets room for one model request.
+    // Every job and run gets room for one full model request of work and two to deliver, at the first request's size.
+    const model = modelSettings(env);
+    const least = leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens));
     const say = (units: bigint) => `${formatUnits(units, 6)} USDG`;
-    const least = [["SA_PRICE_JOB_MIN", config.prices.jobMin], ...(config.hire ? [["SA_HIRE_MIN", config.hire.min] as const] : [])] as const;
-    for (const [name, price] of least) {
+    const needs = `the ${say((BigInt(least) + 999n) / 1000n)} a task needs for one full model request of work and two to deliver`;
+    if (!Number.isSafeInteger(config.taskCostNanos)) throw new Error("SA_TASK_MODEL_CAP must fit the meter's range.");
+    if (config.taskCostNanos < least) throw new Error(`SA_TASK_MODEL_CAP is under ${needs}. Raise it, or lower SA_MAX_TOKENS_PER_TURN.`);
+    const parts = [["SA_PRICE_JOB_MIN", config.prices.jobMin], ...(config.hire ? [["SA_HIRE_MIN", config.hire.min] as const] : [])] as const;
+    for (const [name, price] of parts) {
       const room = jobModelBudget(config, price)!;
-      if (room < minimum) throw new Error(`SA_TASK_MODEL_SHARE_BPS of ${config.taskModelShareBps} leaves a job part of ${name}, ${say(price)}, ${say(BigInt(room) / 1000n)} of model use, under the ${say((BigInt(minimum) + 999n) / 1000n)} one model request needs. Raise ${name} or SA_TASK_MODEL_SHARE_BPS.`);
+      if (room < least) throw new Error(`SA_TASK_MODEL_SHARE_BPS of ${config.taskModelShareBps} leaves a job part of ${name}, ${say(price)}, ${say(BigInt(room) / 1000n)} of model use, under ${needs}. Raise ${name} or SA_TASK_MODEL_SHARE_BPS, or lower SA_MAX_TOKENS_PER_TURN.`);
     }
     if (env.SA_REPORT_READING === "1" || env.SA_REPORT_EDIT === "1") throw new Error("SA_TASK_MODEL_CAP requires SA_REPORT_READING and SA_REPORT_EDIT to be 0.");
-    const units = (BigInt(minimum) + 999n) / 1000n;
+    const units = (BigInt(boundedUsage(config.model.name, MIN_OUTPUT).costNanos) + 999n) / 1000n;
     config.seats.modelReserve = units + (units * BigInt(config.seats.markupBps) + 9_999n) / 10_000n;
     if (config.seats.modelReserve > config.seats.modelCap) throw new Error("SA_SEAT_MODEL_CAP does not cover one model request including the handling fee.");
   }

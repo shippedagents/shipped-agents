@@ -8,9 +8,9 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, BetaMessageParam, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { busyWait, loopDriver, METER_NOTE, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { busyWait, inputBound, loopDriver, METER_NOTE, nextRequestNanos, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { verifyLines } from "../src/lines.ts";
-import { boundedUsage, past, Unmetered, usageOf, worstUsage, type TurnUsage } from "../src/prices.ts";
+import { boundedUsageOf, FRAMING, MIN_OUTPUT, past, requestBound, SEARCH_NANOS, Unmetered, usageOf, worstUsage, type TurnUsage } from "../src/prices.ts";
 import type { RunState } from "../src/runs.ts";
 import { redactor } from "../src/secrets.ts";
 import type { Connector } from "../src/skills/connectors.ts";
@@ -107,8 +107,8 @@ function allowance(cap = 8_000_000_000) {
 }
 
 test("a bounded six-turn task keeps local HTTP, reconciles each call and disables provider-side work", async () => {
-  const calls: Reply[] = Array.from({ length: 5 }, (_, i) => ({ content: [use(`h${i}`, "http_request", { url: "https://example.com" })], usage: usage(40_000, 1_000), stop_reason: "tool_use" }));
-  calls.push({ content: [use("done", "deliver", { summary: "Done." })], usage: usage(40_000, 1_000), stop_reason: "tool_use" });
+  const calls: Reply[] = Array.from({ length: 5 }, (_, i) => ({ content: [use(`h${i}`, "http_request", { url: "https://example.com" })], usage: usage(5_000, 1_000), stop_reason: "tool_use" }));
+  calls.push({ content: [use("done", "deliver", { summary: "Done." })], usage: usage(5_000, 1_000), stop_reason: "tool_use" });
   const room = allowance();
   const run = setup(calls, { limits: limits({ budget: room.budget }), now: () => 2_000, research: true });
   const stream = run.api.stream;
@@ -120,7 +120,7 @@ test("a bounded six-turn task keeps local HTTP, reconciles each call and disable
   assert.equal((await run.go({ onTurn: room.record })).stop, "delivered");
   assert.equal(run.requests.length, 6);
   assert.equal(room.held(), 0);
-  assert.equal(room.budget.remaining(), 6_920_000_000);
+  assert.equal(room.budget.remaining(), 8_000_000_000 - 6 * 40_000_000, "six turns of 5,000 tokens read and 1,000 written");
   for (const request of run.requests) {
     assert.equal(request.fallbacks, undefined);
     assert.equal(request.service_tier, "standard_only");
@@ -133,45 +133,80 @@ test("a bounded six-turn task keeps local HTTP, reconciles each call and disable
   }
 });
 
-test("a bounded request shrinks output to fit and stops before an unreserved delivery turn", async () => {
-  const room = allowance(boundedUsage(settings.model, 4_096).costNanos);
-  const run = setup([{ content: [use("h", "http_request", { url: "https://example.com" })], usage: usage(1_000, 1_000), stop_reason: "tool_use" }], { limits: limits({ budget: room.budget }), now: () => 2_000 });
-  assert.equal((await run.go({ onTurn: room.record })).stop, "allowance");
+/** The hold of a run's first request at `output` tokens, from the request as sent with room to spare. */
+const firstHold = (sent: MessageCreateParamsBase, output: number) => requestBound(settings.model, { ...sent, max_tokens: output }, Buffer.byteLength(JSON.stringify(sent)) + FRAMING).holdNanos;
+
+test("a bounded request is held at its real size, shrinks its output to fit, and stops before one that does not fit", async () => {
+  const reply = (): Reply => ({ content: [use("h", "http_request", { url: "https://example.com" })], usage: usage(1_000, 1_000), stop_reason: "tool_use" });
+  // With room to spare the first request asks for its full output, and is held at what it reads and that output.
+  const ample = allowance();
+  const probe = setup([reply()], { limits: limits({ budget: ample.budget }), now: () => 2_000 });
+  const stream = probe.api.stream;
+  const held: number[] = [];
+  probe.api.stream = (params, options) => (held.push(ample.held()), stream(params, options));
+  await probe.go({ onTurn: ample.record });
+  const sent = probe.requests[0]!;
+  assert.equal(sent.max_tokens, 64_000);
+  assert.equal(held[0], firstHold(sent, 64_000));
+  assert.ok(held[0]! < 1_400_000_000, "about 1.33 USD: 64,000 tokens written at 20 USD a million and the request read at 5, never a whole context window");
+  // Room for the smallest output only: the request asks for that, and the next does not fit.
+  const least = firstHold(sent, MIN_OUTPUT);
+  const tight = allowance(least);
+  const run = setup([reply()], { limits: limits({ budget: tight.budget }), now: () => 2_000 });
+  assert.equal((await run.go({ onTurn: tight.record })).stop, "allowance");
   assert.equal(run.requests.length, 1);
-  assert.equal(run.requests[0]!.max_tokens, 4_096);
-  assert.ok(room.budget.remaining() > 0, "the refusal never claims the allowance was fully spent");
+  assert.equal(run.requests[0]!.max_tokens, MIN_OUTPUT);
+  assert.ok(tight.budget.remaining() > 0, "the refusal never claims the allowance was fully spent");
+  // 10,000 tokens more room is 10,000 tokens more output; one nanodollar less, and no request is sent.
+  const more = setup([reply()], { limits: limits({ budget: allowance(least + 10_000 * 20_000).budget }), now: () => 2_000 });
+  await more.go();
+  assert.equal(more.requests[0]!.max_tokens, MIN_OUTPUT + 10_000);
+  const none = setup([reply()], { limits: limits({ budget: allowance(least - 1).budget }), now: () => 2_000 });
+  assert.equal((await none.go()).stop, "allowance");
+  assert.equal(none.requests.length, 0);
 });
 
-test("a job near its model budget is warned at four fifths, then told to deliver while one more request fits, and delivers", async () => {
-  // Each turn costs 1.50 USD: 370,000 input tokens at 4 USD and 1,000 output tokens at 20 USD a million.
-  const room = allowance(15_000_000_000);
-  const budget = { ...room.budget, total: 15_000_000_000 };
+test("a job near its model budget is warned at four fifths of the room above its delivery, told to deliver while two full requests fit, keeps one for its last final turn, and delivers", async () => {
+  // Every working turn writes 20,000 tokens, 0.40 USD at 20 USD a million, and reads its request. The next request at
+  // its full output, 64,000 tokens, is held at 1.33 to 1.44 USD: the delivery keeps two of those.
+  const room = allowance(6_000_000_000);
+  const budget = { ...room.budget, total: 6_000_000_000 };
   let n = 0;
-  const turn = (params: MessageCreateParamsBase) =>
-    message(systemTexts(params).some((t) => t.includes("almost used its model budget"))
-      ? { content: [use("d", "deliver", { summary: "What there is so far." })], usage: usage(370_000, 1_000), stop_reason: "tool_use" }
-      : { content: [use(`h${n++}`, "http_request", { url: "https://example.com" })], usage: usage(370_000, 1_000), stop_reason: "tool_use" });
-  const run = setup(Array.from({ length: 8 }, () => turn), { limits: limits({ budget, inputTokens: 100_000_000 }), now: () => 2_000 });
+  let finals = 0;
+  const left: number[] = [];
+  const turn = (params: MessageCreateParamsBase) => {
+    left.push(room.budget.remaining());
+    const read = Buffer.byteLength(JSON.stringify(params));
+    const call = use(`h${n++}`, "http_request", { url: "https://example.com" });
+    if (!systemTexts(params).some((t) => t.includes("almost used its model budget"))) return message({ content: [call], usage: usage(read, Math.min(20_000, params.max_tokens)), stop_reason: "tool_use" });
+    // Told to deliver, the model first makes another call, refused, writing all it may; then it delivers.
+    if (finals++ === 0) return message({ content: [call], usage: usage(read, params.max_tokens), stop_reason: "tool_use" });
+    return message({ content: [use("d", "deliver", { summary: "What there is so far." })], usage: usage(read, Math.min(20_000, params.max_tokens)), stop_reason: "tool_use" });
+  };
+  const run = setup(Array.from({ length: 20 }, () => turn), { limits: limits({ budget, inputTokens: 100_000_000, outputTokens: 10_000_000 }), now: () => 2_000 });
   assert.equal((await run.go({ onTurn: room.record })).stop, "delivered", "without the notice the run keeps working and stops on its allowance, undelivered");
-  assert.equal(run.requests.length, 5);
+  assert.equal(run.requests.length, 12);
   const told = run.requests.map((r) => systemTexts(r).join("\n"));
-  // Two worst-case requests are 10.16 USD: the run goes final under that, and is warned at four fifths of the 4.84 above it.
-  assert.ok(!/Four fifths|almost used/.test(told[2]!), "15, 13.50 and 12 USD left: no notice");
-  assert.match(told[3]!, /Four fifths of this task's model budget is used/, "10.50 USD left");
-  assert.doesNotMatch(told[3]!, /almost used/);
-  assert.match(told[4]!, /This task has almost used its model budget\..*Only deliver is accepted from here on/s, "9 USD left: one request for the delivery");
-  assert.equal(run.requests[0]!.max_tokens, 64_000);
-  assert.equal(run.requests[3]!.max_tokens, 20_904, "a request before the final one leaves the room of one more");
-  assert.equal(run.requests[4]!.max_tokens, 64_000, "the final request may use what is left");
+  assert.equal(told.findIndex((t) => /Four fifths of this task's model budget is used/.test(t)), 7, "3.13 USD left: four fifths of the 3.12 above two full requests used; 3.54 left before it");
+  assert.equal(told.findIndex((t) => /This task has almost used its model budget\..*Only deliver is accepted from here on/s.test(t)), 10, "2.69 USD left, under two requests of 1.36; 2.79 left before it, over two of 1.40");
+  assert.deepEqual(run.requests.map((r) => r.max_tokens), [
+    ...Array.from({ length: 5 }, () => 64_000),
+    // Working turns shrink so that two full requests stay for the delivery: 3.95 USD left keeps 2.87, and so on.
+    46_212, 25_420, 4_466, 10_734, MIN_OUTPUT,
+    // The first final turn keeps one full request; the last may use what is left.
+    62_251, 52_675,
+  ]);
+  assert.ok(left[11]! < 20_000, "the last final turn is held at all that was left, short of one output token's price");
   assert.deepEqual(run.ran.filter((r) => r === "deliver"), ["deliver"]);
 });
 
 test("a budget that does not say its size, such as a seat's shared room, keeps working until its allowance", async () => {
-  const room = allowance(15_000_000_000);
-  const replies: Reply[] = Array.from({ length: 7 }, (_, i) => ({ content: [use(`h${i}`, "http_request", { url: "https://example.com" })], usage: usage(370_000, 1_000), stop_reason: "tool_use" }));
-  const run = setup(replies, { limits: limits({ budget: room.budget, inputTokens: 100_000_000 }), now: () => 2_000 });
+  const room = allowance(3_000_000_000);
+  const turn = (params: MessageCreateParamsBase) => message({ content: [use(`h${params.messages.length}`, "http_request", { url: "https://example.com" })], usage: usage(Buffer.byteLength(JSON.stringify(params)), Math.min(20_000, params.max_tokens)), stop_reason: "tool_use" });
+  const run = setup(Array.from({ length: 10 }, () => turn), { limits: limits({ budget: room.budget, inputTokens: 100_000_000, outputTokens: 10_000_000 }), now: () => 2_000 });
   assert.equal((await run.go({ onTurn: room.record })).stop, "allowance");
-  assert.equal(run.requests.length, 7, "every request while one worst case fits, 4.50 USD left after the seventh");
+  assert.equal(run.requests.length, 7, "0.41 USD a turn: every request while its smallest output fits");
+  assert.deepEqual(run.requests.map((r) => r.max_tokens), [64_000, 64_000, 64_000, 64_000, 60_464, 39_840, 19_167], "each asks for what the room holds, nothing kept back for a delivery");
   assert.ok(run.requests.every((r) => !systemTexts(r).some((t) => /almost used|Four fifths/.test(t))));
 });
 
@@ -180,7 +215,7 @@ test("a failed bounded request keeps its hold and is never retried implicitly", 
   const run = setup([() => Promise.reject(new Error("stream interrupted"))], { limits: limits({ budget: room.budget }), now: () => 2_000 });
   assert.equal((await run.go({ onTurn: room.record })).stop, "unmetered");
   assert.equal(run.requests.length, 1);
-  assert.equal(room.held(), boundedUsage(settings.model, settings.maxTokens).costNanos);
+  assert.equal(room.held(), firstHold(run.requests[0]!, settings.maxTokens));
 });
 
 const refused = (status: 429 | 529, after?: string, code?: string) => () => Promise.reject(new Anthropic.APIError(status,
@@ -679,6 +714,86 @@ test("the bound has a largest value: the server loop's steps and the compaction 
   assert.ok(Number.isSafeInteger(researching.costNanos));
   const plain = worstUsage(odd, "claude-opus-5-5", request({ messages: [{ role: "user", content: "x".repeat(3_000_000) }] }), 150_000);
   assert.deepEqual([plain.input, plain.costNanos], [2 * 1_000_000, 42_240_000_000], "without server tools: one step and the compaction step, each read capped at the window");
+});
+
+test("a request's hold bounds what it can cost: every token read a cache write, its whole output, and with server tools every step, fetch and search fee", () => {
+  const params = (over: Record<string, unknown> = {}): MessageCreateParamsBase => ({ model: "claude-opus-5-5", max_tokens: 8_000, system: [{ type: "text", text: "RULES", cache_control: { type: "ephemeral" } }], messages: [{ role: "user", content: "List the sellers." }], cache_control: { type: "ephemeral" }, ...over }) as MessageCreateParamsBase;
+  const consumed = (u: TurnUsage) => u.costNanos + u.webSearches * SEARCH_NANOS;
+  const step = (read: number, wrote: number, cached = 0) => ({ type: "message", input_tokens: read - cached, output_tokens: wrote, cache_creation_input_tokens: cached, cache_read_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: cached, ephemeral_1h_input_tokens: 0 } });
+  const responding = (steps: ReturnType<typeof step>[], searches = 0, fetches = 0) => {
+    const sum = (key: "input_tokens" | "output_tokens" | "cache_creation_input_tokens") => steps.reduce((n, s) => n + s[key], 0);
+    return message({ content: [], usage: { input_tokens: sum("input_tokens"), output_tokens: sum("output_tokens"), cache_creation_input_tokens: sum("cache_creation_input_tokens"), cache_read_input_tokens: 0, cache_creation: { ephemeral_5m_input_tokens: sum("cache_creation_input_tokens"), ephemeral_1h_input_tokens: 0 }, server_tool_use: searches + fetches ? { web_search_requests: searches, web_fetch_requests: fetches } : null, iterations: steps.length > 1 ? steps : null } } as never);
+  };
+
+  // A plain turn that reads at most 30,000 tokens: held at 30,000 cache writes at 5 USD a million and 8,000 written at 20.
+  const plain = requestBound("claude-opus-5-5", params(), 30_000);
+  assert.equal(plain.holdNanos, (30_000 * 5 + 8_000 * 20) * 1000);
+  assert.equal(consumed(boundedUsageOf(responding([step(30_000, 8_000, 30_000)]), "claude-opus-5-5", 8_000, undefined, plain)), plain.holdNanos, "the costliest response it can get costs exactly the hold");
+  for (const over of [step(30_001, 8_000, 30_001), step(30_000, 8_001)]) assert.throws(() => boundedUsageOf(responding([over]), "claude-opus-5-5", 8_000, undefined, plain), Unmetered, "one token more is outside it");
+  assert.equal(requestBound("claude-opus-5-5", params({ cache_control: { type: "ephemeral", ttl: "1h" } }), 30_000).holdNanos, (30_000 * 8 + 8_000 * 20) * 1000, "an hour's cache write is the dearest input");
+
+  // Fetches each limited to 20,000 tokens: the server's 10 steps each read the request and five fetches, and write 8,000.
+  const fetch = { type: "web_fetch_20260209", name: "web_fetch", max_uses: 5, max_content_tokens: 20_000 };
+  const fetching = requestBound("claude-opus-5-5", params({ tools: [fetch] }), 30_000);
+  assert.equal(fetching.holdNanos, 10 * ((30_000 + 5 * 20_000) * 5 + 8_000 * 20) * 1000);
+  assert.equal(consumed(usageOf(responding(Array.from({ length: 10 }, () => step(130_000, 8_000, 130_000)), 0, 5), "claude-opus-5-5")), fetching.holdNanos);
+  // With search too: a search's results have no documented limit, so each step may read the context window; five searches pay their fee.
+  const researching = requestBound("claude-opus-5-5", params({ tools: [{ type: "web_search_20260209", name: "web_search", max_uses: 5 }, fetch] }), 30_000);
+  assert.equal(researching.holdNanos, 10 * (1_000_000 * 5 + 8_000 * 20) * 1000 + 5 * SEARCH_NANOS);
+  assert.equal(consumed(usageOf(responding(Array.from({ length: 10 }, () => step(1_000_000, 8_000, 1_000_000)), 5, 5), "claude-opus-5-5")), researching.holdNanos);
+
+  // Any mix within the request's reach costs no more than its hold: steps, reads from cache, plain input and cache writes, output, searches.
+  let seed = 7;
+  const random = (n: number) => ((seed = (seed * 48_271) % 2_147_483_647), seed % (n + 1));
+  for (const [hold, reach] of [[plain, { steps: 1, read: 30_000, searches: 0, fetches: 0 }], [fetching, { steps: 10, read: 130_000, searches: 0, fetches: 5 }], [researching, { steps: 10, read: 1_000_000, searches: 5, fetches: 5 }]] as const) {
+    for (let i = 0; i < 200; i++) {
+      const steps = Array.from({ length: 1 + random(reach.steps - 1) }, () => {
+        const read = random(reach.read);
+        const cached = random(read);
+        const fromCache = random(read - cached);
+        return { ...step(read - fromCache, random(8_000), cached), cache_read_input_tokens: fromCache };
+      });
+      const sum = (key: "input_tokens" | "output_tokens" | "cache_creation_input_tokens" | "cache_read_input_tokens") => steps.reduce((n, s) => n + s[key], 0);
+      const used = usageOf(message({ content: [], usage: { input_tokens: sum("input_tokens"), output_tokens: sum("output_tokens"), cache_creation_input_tokens: sum("cache_creation_input_tokens"), cache_read_input_tokens: sum("cache_read_input_tokens"), cache_creation: null, server_tool_use: { web_search_requests: random(reach.searches), web_fetch_requests: random(reach.fetches) }, iterations: steps } } as never), "claude-opus-5-5");
+      assert.ok(consumed(used) <= hold.holdNanos, `${consumed(used)} within ${hold.holdNanos}`);
+    }
+  }
+});
+
+test("what the next request reads is bounded from the last one's counts and what came since, its thinking by what the run wrote", async () => {
+  const room = allowance();
+  const signed = { type: "thinking", thinking: "Plan the request.", signature: "s".repeat(50_000) } as never;
+  const held: number[] = [];
+  const run = setup([
+    { content: [signed, use("h", "http_request", { url: "https://example.com" })], usage: usage(3_000, 2_000), stop_reason: "tool_use" },
+    { content: [use("d", "deliver", { summary: "Done." })], usage: usage(4_000, 500), stop_reason: "tool_use" },
+  ], { limits: limits({ budget: room.budget }), now: () => 2_000 });
+  const stream = run.api.stream;
+  run.api.stream = (params, options) => (held.push(room.held()), stream(params, options));
+  assert.equal((await run.go({ onTurn: room.record })).stop, "delivered");
+  const [first, second] = run.requests as [MessageCreateParamsBase, MessageCreateParamsBase];
+  assert.equal(held[0], firstHold(first, 64_000), "the first request at its bytes and the API's framing");
+  // The second reads at most the 3,000 the first read and the 2,000 its reply wrote, thinking included, and the reply's
+  // call and the result since at a token a byte: its 50,000-byte signature is not counted again.
+  const since = second.messages.slice(first.messages.length).map((m) => (Array.isArray(m.content) ? { ...m, content: m.content.filter((b) => b.type !== "thinking") } : m));
+  const read = 5_000 + Buffer.byteLength(JSON.stringify(since)) + FRAMING;
+  assert.equal(held[1], requestBound(settings.model, second, read).holdNanos);
+  assert.ok(read < Buffer.byteLength(JSON.stringify(second)), "less than the request's bytes, which carry the signature");
+  // A run saved before requests were sized reads at most the whole request and every token it wrote.
+  const state = { version: 1, messages: second.messages, started: [], results: {}, turns: 1, input: 3_000, output: 2_000, notices: [], finalTurns: 0, startedAt: 0 } as RunState;
+  assert.equal(inputBound(state, second), Buffer.byteLength(JSON.stringify(second)) + 2_000 + FRAMING);
+  assert.equal(nextRequestNanos({ ...state, request: { system: "RULES", tools: [], mcp: [] }, sized: { tokens: 5_000, messages: 1 } }, settings), requestBound(settings.model, { model: settings.model, max_tokens: 64_000, messages: [] }, 5_000 + Buffer.byteLength(JSON.stringify(since)) + FRAMING).holdNanos);
+});
+
+test("a response that reads more than its request was held at stops the run, charged what it reports", async () => {
+  const room = allowance();
+  const charged: number[] = [];
+  const run = setup([{ content: [use("h", "http_request", { url: "https://example.com" })], usage: usage(500_000, 1_000), stop_reason: "tool_use" }], { limits: limits({ budget: room.budget }), now: () => 2_000 });
+  const outcome = await run.go({ onTurn: (turn, m, used) => (charged.push(used.costNanos), room.record(turn, m, used)) });
+  assert.equal(outcome.stop, "unmetered");
+  assert.deepEqual(charged, [(500_000 * 4 + 1_000 * 20) * 1000], "2.02 USD as the response reports it");
+  assert.ok(charged[0]! > firstHold(run.requests[0]!, 64_000), "more than the hold, which was about 1.33 USD");
+  assert.deepEqual(run.ran, [], "and its call is never run");
 });
 
 test("an id that adds a date to a listed name is priced as that name; one that adds anything else is not listed", () => {

@@ -6,7 +6,8 @@ import type { Config } from "./config.ts";
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
 import type { Note } from "./log.ts";
-import { boundedUsage, boundedUsageOf, contextOf, MIN_OUTPUT, past, priceOf, STANDARD_REQUEST, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
+import { boundedUsageOf, contextOf, FRAMING, MIN_OUTPUT, past, priceOf, requestBound, SEARCH_NANOS, STANDARD_REQUEST, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
+import { modelSettings } from "./model-settings.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
 import type { ToolSpec } from "./tools.ts";
 import type { Transcript } from "./transcript.ts";
@@ -38,8 +39,9 @@ export interface ModelBudget {
    */
   reserve: (costNanos: number) => (((turn: number, used: TurnUsage) => void) & { release?: () => void }) | null;
   /**
-   * The task's whole model budget in nanodollars. With it the run is warned at four fifths and told to deliver while
-   * one more request still fits. Left out where the room is shared, as on a seat.
+   * The task's whole model budget in nanodollars. With it each request leaves room for the run's delivery, the run is
+   * told to deliver while two requests of its next one's size still fit, and it is warned once four fifths of the room
+   * above those two is used. Left out where the room is shared, as on a seat.
    */
   total?: number;
 }
@@ -152,30 +154,7 @@ export interface ModelSettings {
   meter?: boolean;
 }
 
-/**
- * Env: `SA_MAX_TOKENS_PER_TURN` (64,000), `SA_COMPACT_AT` (150,000 input tokens), `SA_TASK_MAX_INPUT_TOKENS`
- * (4,000,000, cache reads included) and `SA_TASK_MAX_OUTPUT_TOKENS` (200,000): the last two are a task's ceilings.
- * `SA_METER`: 1 shows the model its meter.
- */
-export function modelSettings(env: NodeJS.ProcessEnv = process.env) {
-  const flag = (key: string) => {
-    const value = env[key] ?? "0";
-    if (value !== "0" && value !== "1") throw new Error(`${key} is 1 or 0.`);
-    return value === "1";
-  };
-  const int = (key: string, fallback: number, min: number) => {
-    const value = Number(env[key] ?? fallback);
-    if (!Number.isInteger(value) || value < min) throw new Error(`${key} is a whole number of at least ${min}.`);
-    return value;
-  };
-  return {
-    maxTokens: int("SA_MAX_TOKENS_PER_TURN", 64_000, 4_096),
-    compactAt: int("SA_COMPACT_AT", 150_000, 50_000),
-    taskInputTokens: int("SA_TASK_MAX_INPUT_TOKENS", 4_000_000, 100_000),
-    taskOutputTokens: int("SA_TASK_MAX_OUTPUT_TOKENS", 200_000, 10_000),
-    meter: flag("SA_METER"),
-  };
-}
+export { modelSettings };
 
 const COMPACTION = `Summarise the work so far so it can continue without the earlier turns. Keep, exactly: the brief and the client's requirements; every payment made, its amount, payee, purpose and outcome (paid, failed or still open, with transaction hashes); every tool call whose outcome was unclear; every email sent, with its recipient and subject; the names of notes written; interim evidence posted; findings and results gathered so far, from web pages, MCP tools and mail, with their sources; what is left to do; and every place the work got stuck. Write the summary itself; do not call any tool.`;
 
@@ -271,6 +250,63 @@ function freeze(run: Run, meter: boolean): FrozenRequest {
   const tools = toolsFor(run.tools, run.research && !bounded);
   const system = `${run.system}${bounded ? "\n\nThis task uses the desk's local tools only. Server web search, server fetch and remote MCP are unavailable under its allowance. Use http_request for web addresses and report any work you cannot complete with the available tools." : ""}`;
   return meter ? { system: `${system}\n\n${METER_NOTE}`, tools, mcp: mcp.map((c) => ({ ...c })), meter } : { system, tools, mcp: mcp.map((c) => ({ ...c })) };
+}
+
+/** The most output a run's next request asks for: the turn's limit, within what is left of the run's output tokens. */
+const outputOf = (state: RunState, settings: ModelSettings, outputTokens?: number) => (outputTokens === undefined ? settings.maxTokens : Math.max(4_096, Math.min(settings.maxTokens, outputTokens - state.output)));
+
+/** The request a run sends under a model budget: its frozen system prompt and tools, at the standard tier, no server work. */
+function boundedRequest(frozen: FrozenRequest, messages: BetaMessageParam[], settings: ModelSettings, max_tokens: number): MessageCreateParamsBase {
+  return {
+    model: settings.model,
+    max_tokens,
+    system: [{ type: "text", text: frozen.system, cache_control: { type: "ephemeral" } }],
+    messages,
+    tools: [...frozen.tools],
+    thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+    output_config: { effort: settings.effort },
+    cache_control: { type: "ephemeral" },
+    ...STANDARD_REQUEST,
+    betas: ["thinking-binding-controls-2026-08-01"],
+  };
+}
+
+const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const unthought = (messages: BetaMessageParam[]) => messages.map((m) => (Array.isArray(m.content) ? { ...m, content: m.content.filter((b) => b.type !== "thinking" && b.type !== "redacted_thinking") } : m));
+
+/**
+ * An upper bound on the tokens a run's next request reads. After a metered reply: what that request read and the reply
+ * wrote, as the service counted them, then the reply's text and calls and everything added since at a token a byte
+ * (its thinking is in the count already). Before one: the whole request at a token a byte, and every token the run has
+ * written, which bounds the thinking its signed blocks carry. Either way with the API's framing on top.
+ */
+export function inputBound(state: RunState, params: MessageCreateParamsBase): number {
+  const sized = state.sized;
+  if (sized && Number.isSafeInteger(sized.tokens) && sized.tokens >= 0 && Number.isSafeInteger(sized.messages) && sized.messages >= 0 && sized.messages <= state.messages.length) {
+    return sized.tokens + bytes(unthought(state.messages.slice(sized.messages))) + FRAMING;
+  }
+  return bytes(params) + state.output + FRAMING;
+}
+
+/**
+ * The most a saved run's next request under a model budget can cost at its full output. The run is told to deliver
+ * once fewer than two of these are left, and a revision starts only with two.
+ */
+export function nextRequestNanos(state: RunState, settings: ModelSettings, outputTokens?: number): number {
+  const params = boundedRequest(state.request ?? { system: "", tools: [], mcp: [] }, state.messages, settings, Math.min(128_000, outputOf(state, settings, outputTokens)));
+  return requestBound(settings.model, params, inputBound(state, params)).holdNanos;
+}
+
+/** A turn whose usage broke its hold: charged the hold, or what the response reports when it can be read and is more. */
+function charged(bound: TurnUsage, message: BetaMessage, requested: string): TurnUsage {
+  let reported: TurnUsage;
+  try {
+    reported = usageOf(message, requested);
+  } catch {
+    return bound;
+  }
+  const consumed = (u: TurnUsage) => u.costNanos + u.webSearches * SEARCH_NANOS;
+  return consumed(reported) > consumed(bound) ? reported : bound;
 }
 
 const fresh = (run: Run, now: number, meter: boolean): RunState => ({ version: 1, messages: [{ role: "user", content: run.prompt }], started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: now, request: freeze(run, meter), dropped: [] });
@@ -400,18 +436,24 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
 
       const params = request();
       let settle: ReturnType<ModelBudget["reserve"]> = null;
-      let bound: TurnUsage | null = null;
+      let bound: (TurnUsage & { holdNanos: number }) | null = null;
       if (budget) {
         const price = priceOf(settings.model);
-        const minimum = boundedUsage(settings.model, MIN_OUTPUT);
         const room = budget.remaining();
-        if (!price || !Number.isSafeInteger(room) || room < minimum.costNanos) return { text: "", stop: "allowance", refusal: null };
-        const input = minimum.costNanos - MIN_OUTPUT * price.output * 1000;
-        // Before the run goes final, a request leaves the room of one more: the turn that delivers.
-        const spare = budget.total !== undefined && !final() ? minimum.costNanos : 0;
-        params.max_tokens = Math.min(params.max_tokens, 128_000, Math.max(MIN_OUTPUT, Math.floor((room - spare - input) / (price.output * 1000))));
-        bound = boundedUsage(settings.model, params.max_tokens);
-        settle = budget.reserve(bound.costNanos);
+        if (!price || !Number.isSafeInteger(room)) return { text: "", stop: "allowance", refusal: null };
+        // Held at its real size: what it reads, bounded before it is sent, and its output at most.
+        params.max_tokens = Math.min(params.max_tokens, 128_000);
+        const input = inputBound(state, params);
+        const full = requestBound(settings.model, params, input);
+        const perToken = full.steps * price.output * 1000;
+        const reading = full.holdNanos - full.output * price.output * 1000;
+        if (room < reading + MIN_OUTPUT * perToken) return { text: "", stop: "allowance", refusal: null };
+        // Until its last final turn a run with a known budget leaves the room its delivery needs, in requests of this
+        // size at their full output: two while it works, one on the first final turn.
+        const spare = budget.total === undefined ? 0 : (final() ? (state.finalTurns < FINAL_TURNS ? 1 : 0) : 2) * full.holdNanos;
+        params.max_tokens = Math.min(params.max_tokens, Math.max(MIN_OUTPUT, Math.floor((room - spare - reading) / perToken)));
+        bound = requestBound(settings.model, params, input);
+        settle = budget.reserve(bound.holdNanos);
         if (!settle) return { text: "", stop: "allowance", refusal: null };
       }
       const signals = [run.signal, limits ? AbortSignal.timeout(Math.max(1, limits.cutoff - at) * 1000) : undefined].filter((s): s is AbortSignal => s !== undefined);
@@ -430,7 +472,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
             run.log?.(`The model service is busy (${(error as InstanceType<typeof Anthropic.APIError>).status}). Trying again in ${Math.ceil(wait)} s.`, "warn");
             await (run.wait ?? pauseFor)(wait, signal);
             if (signal?.aborted) throw error;
-            settle = budget!.reserve(bound!.costNanos);
+            settle = budget!.reserve(bound!.holdNanos);
             if (!settle) return "allowance";
           }
         }
@@ -467,13 +509,14 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       let used: TurnUsage;
       let unmetered: Unmetered | null = null;
       try {
-        used = bound ? boundedUsageOf(message, settings.model, params.max_tokens, run.log) : usageOf(message, settings.model, run.log);
+        used = bound ? boundedUsageOf(message, settings.model, params.max_tokens, run.log, bound) : usageOf(message, settings.model, run.log);
         state.context = contextOf(message);
       } catch (error) {
         if (!(error instanceof Unmetered)) throw error;
-        // Charged a bound on what the request could use before the run stops, so every total that reads it stays one.
+        // Charged a bound on what the request could use before the run stops, so every total that reads it stays one; a
+        // response that reads past its hold is charged what it reports.
         unmetered = error;
-        used = bound ?? worstUsage(message, settings.model, params, settings.compactAt);
+        used = bound ? charged(bound, message, settings.model) : worstUsage(message, settings.model, params, settings.compactAt);
       }
       state.input += used.input + used.cacheRead + used.write5m + used.write1h;
       state.output += used.output;
@@ -481,6 +524,8 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       state.costNanos = (state.costNanos ?? 0) + used.costNanos;
       // Thinking blocks are signed and go back byte for byte; everything else loses any secret value it carries.
       const content = message.content.map((b) => (b.type === "thinking" || b.type === "redacted_thinking" ? b : (scrub(b) as BetaContentBlock)));
+      // What the next request reads is sized from this one's counts.
+      if (!unmetered && bound) state.sized = { tokens: state.context! + used.output, messages: state.messages.length };
       // A resumed run executes pending tools from the checkpoint. An unmetered response must never queue one.
       if (!unmetered) state.messages.push({ role: "assistant", content: content as BetaMessageParam["content"] } as BetaMessageParam);
       state.truncated = message.stop_reason === "max_tokens";
@@ -545,12 +590,12 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
     }
 
     /**
-     * Where a model budget stands. Every request holds one request's worst case, so the run goes final while the budget
-     * still holds two: the turn it is told on, and the one that delivers. The warning comes at four fifths of the rest.
+     * Where a model budget stands, against the next request at its full output. The run goes final while two of those
+     * still fit, one for each turn it has to deliver in, and is warned once four fifths of the room above them is used.
      */
     function moneyLeft(budget: ModelBudget): "final" | "low" | null {
       if (budget.total === undefined || !priceOf(settings.model)) return null;
-      const last = 2 * boundedUsage(settings.model, MIN_OUTPUT).costNanos;
+      const last = 2 * nextRequestNanos(state, settings, limits?.outputTokens);
       const room = budget.remaining();
       if (!Number.isSafeInteger(room) || room < last) return "final";
       if (budget.total > last && room <= last + (budget.total - last) / 5) return "low";
@@ -586,7 +631,8 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         if (server) drop(server, `its secret is no longer stored (${skipped.reason})`);
       }
       if (mcp.skipped.length > 0) mcp = mcpRequest(live(), run.mcp?.resolve ?? (() => null));
-      const room = limits ? Math.max(4_096, Math.min(settings.maxTokens, limits.outputTokens - state.output)) : settings.maxTokens;
+      const room = outputOf(state, settings, limits?.outputTokens);
+      if (budget) return boundedRequest(frozen, state.messages, settings, room);
       return {
         model: settings.model,
         max_tokens: room,
@@ -597,11 +643,9 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         thinking: { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } },
         output_config: { effort: settings.effort },
         cache_control: { type: "ephemeral" },
-        ...(budget ? { ...STANDARD_REQUEST, betas: ["thinking-binding-controls-2026-08-01"] } : {
-          context_management: { edits: [{ type: "compact_20260112" as const, trigger: { type: "input_tokens" as const, value: settings.compactAt }, instructions: COMPACTION }] },
-          betas: [...BETAS, ...mcp.betas],
-          fallbacks: "default" as const,
-        }),
+        context_management: { edits: [{ type: "compact_20260112" as const, trigger: { type: "input_tokens" as const, value: settings.compactAt }, instructions: COMPACTION }] },
+        betas: [...BETAS, ...mcp.betas],
+        fallbacks: "default" as const,
       };
     }
 

@@ -264,15 +264,21 @@ Six optional settings decide how a release opens and which jobs it takes:
   desk does not start when `SA_HIRE_MIN` is above `SA_PRICE_JOB_MAX`, or when `SA_PRICE_JOB_MAX` holds fewer than two
   parts at `SA_PRICE_JOB_MIN`. Each agent then needs the bond on such a hire in USDG, and `SA_BOND_DAY` room for it.
 
-  A desk that takes hires of 100 USDG or more, in parts of 11 USDG or more, sets `SA_HIRE_MIN=100`,
-  `SA_PRICE_JOB_MIN=11` and `SA_PRICE_JOB_MAX` of at least 100. A fixed job price, `SA_PRICE_JOB_MIN` and
-  `SA_PRICE_JOB_MAX` both 100, leaves no room for a second part, and the desk does not start with it.
+  A desk that takes hires of 100 USDG or more sets `SA_HIRE_MIN=100` and `SA_PRICE_JOB_MAX` of at least 100. A fixed
+  job price, `SA_PRICE_JOB_MIN` and `SA_PRICE_JOB_MAX` both 100, leaves no room for a second part, and the desk does
+  not start with it.
 - `SA_HIRE_BOND_CAP`: the most the agent's bond on one job is, in USDG. With `SA_WORKER_BOND_BPS` at 1000 and this at
   10, the agent's bond on a hire is 10% of the hire, up to 10 USDG. A job accepted before the cap was set or lowered
   posts the bond its terms name, and `SA_BOND_DAY` stretches to hold that one bond.
 - `SA_TASK_MODEL_SHARE_BPS`: cost control for jobs. It bounds each job's model spend by the job's price, with
   `SA_TASK_MODEL_CAP` as the ceiling; runs and seats keep the cap, and board jobs their own model limits. The desk does
-  not start with a value that leaves the smallest job it takes too little for one model request.
+  not start with a value that leaves the smallest job it takes too little for one full model request of work and two
+  to deliver.
+
+  A job's model budget comes from the settings the desk runs with, not from the terms the client signed. Release a
+  change to `SA_TASK_MODEL_CAP` or `SA_TASK_MODEL_SHARE_BPS` with no job open that was accepted under the settings
+  before it: pause new work with `npm run cli -- ops pause "<reason>"`, let the open jobs end, release, then
+  `npm run cli -- ops resume`.
 - `SA_COUNCIL_READS_STEP_ONE`: `1` offers Shipped's council as a job's reviewer, and `/v1/config` then shows
   `council: true`. Set it only once Shipped's council reads step one on this desk: a member signs its read for the
   desk's public address, the one `SA_PUBLIC_URL` names. A council that does not would rule on nothing, and the agent

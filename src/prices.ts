@@ -44,6 +44,19 @@ const SERVER_LOOP = 10;
 const MAX_OUTPUT = 128_000;
 export const SEARCH_NANOS = 10_000_000;
 export const MIN_OUTPUT = 4_096;
+/**
+ * Tokens the API may add to a request beyond its JSON read at a token a byte: its own text for tools and thinking, and
+ * the markers around each turn and block. A request's input is bounded by its bytes and this.
+ */
+export const FRAMING = 8_192;
+/**
+ * What a run's first request reads, in tokens, for the budget it starts with: the desk's rules and the built-in skills
+ * in the system prompt, the desk's tool definitions and a job's opening with a brief of 1,500 characters, at a token a
+ * byte, with the API's framing. Such a job's first request comes to about 39,000; a test holds it under this.
+ */
+export const START_INPUT = 48_000;
+/** The requests a run's model budget must hold from the start: one full request of work, and two for the delivery. */
+export const START_REQUESTS = 3;
 export const STANDARD_REQUEST = { service_tier: "standard_only", inference_geo: "global" } as const;
 
 export interface TurnUsage {
@@ -68,6 +81,57 @@ export function boundedUsage(model: string, output: number): TurnUsage {
   if (!Number.isSafeInteger(output) || output < 1 || output > MAX_OUTPUT) throw new Error("A bounded request needs from 1 to 128000 output tokens.");
   return { model, input: CONTEXT_WINDOW, output, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos: Math.ceil((CONTEXT_WINDOW * Math.max(price.input, price.write5m) + output * price.output) * 1000), estimated: true };
 }
+
+/** A request's reach: its steps, what each step reads and writes, and the searches and fetches it allows. */
+function reach(params: MessageCreateParamsBase, read: number) {
+  const tools = (params.tools ?? []) as { type?: string; max_uses?: number | null; max_content_tokens?: number | null }[];
+  const of = (kind: string) => tools.filter((tool) => tool.type?.startsWith(kind));
+  const allowed = (kind: string) => of(kind).reduce((n, tool) => n + (tool.max_uses ?? 0), 0);
+  const fetches = allowed("web_fetch");
+  const fetchBound = of("web_fetch").every((tool) => tool.max_content_tokens) ? Math.max(0, ...of("web_fetch").map((tool) => tool.max_content_tokens!)) : CONTEXT_WINDOW;
+  const mcp = (params.mcp_servers?.length ?? 0) > 0;
+  const open = mcp || of("web_search").length > 0 || of("code_execution").length > 0 || (fetchBound === CONTEXT_WINDOW && of("web_fetch").length > 0);
+  const serverRuns = mcp || of("web_search").length + of("web_fetch").length + of("code_execution").length > 0;
+  const compacts = params.context_management?.edits?.some((edit) => edit.type.startsWith("compact")) ?? false;
+  return {
+    steps: (serverRuns ? SERVER_LOOP : 1) + (compacts ? 1 : 0),
+    read: Math.min(CONTEXT_WINDOW, read + fetches * fetchBound + (open ? CONTEXT_WINDOW : 0)),
+    written: Math.min(params.max_tokens, MAX_OUTPUT),
+    searches: allowed("web_search"),
+    fetches,
+  };
+}
+
+/** A request's most, with the search fees it may add: what a model budget holds for it. */
+export type RequestBound = TurnUsage & { steps: number; holdNanos: number };
+
+/**
+ * The most one request on a priced model can cost, from the request itself. `input` bounds the tokens it reads; each
+ * is priced at the model's highest input-side price, the cache write the request asks for included, and max_tokens of
+ * output at the output price. With server tools the server's loop may run its 10 steps, each reading the request and
+ * what the tools add to it (up to max_content_tokens for each fetch, and the context window for a search, code, an MCP
+ * call or a fetch with no such limit, as no documented limit bounds them), and every search max_uses allows pays its
+ * fee. No step reads more than the context window. `holdNanos` is the cost with the search fees.
+ */
+export function requestBound(model: string, params: MessageCreateParamsBase, input: number): RequestBound {
+  const price = priceOf(model);
+  if (!price) throw new Error(`No price is configured for ${model}, so its next request cannot be reserved.`);
+  if (!Number.isSafeInteger(input) || input < 0) throw new Error("A request's input bound is a whole number of tokens.");
+  if (!Number.isSafeInteger(params.max_tokens) || params.max_tokens < 1 || params.max_tokens > MAX_OUTPUT) throw new Error("A bounded request needs from 1 to 128000 output tokens.");
+  const r = reach(params, input);
+  const write = JSON.stringify(params).includes('"ttl":"1h"') ? price.write1h : price.write5m;
+  const costNanos = Math.ceil(r.steps * (r.read * Math.max(price.input, write) + r.written * price.output) * 1000);
+  return { model, input: r.steps * r.read, output: r.steps * r.written, cacheRead: 0, write5m: 0, write1h: 0, webSearches: r.searches, webFetches: r.fetches, costNanos, estimated: true, steps: r.steps, holdNanos: costNanos + r.searches * SEARCH_NANOS };
+}
+
+/**
+ * The most a run's first request can cost at `output` tokens of output: it reads `START_INPUT` tokens, has no server
+ * tools, and is priced as `requestBound` prices it.
+ */
+export const startNanos = (model: string, output: number) => requestBound(model, { model, max_tokens: output, messages: [] }, START_INPUT).holdNanos;
+
+/** The least model budget a job or run may have: `START_REQUESTS` first requests at `output` tokens of output. */
+export const leastBudget = (model: string, output: number) => START_REQUESTS * startNanos(model, output);
 
 /** A response whose usage cannot be metered: it gives a count that is not a whole number of zero or more. */
 export class Unmetered extends Error {}
@@ -155,9 +219,8 @@ export function usageOf(message: BetaMessage, requested: string, note?: Note): T
   return used;
 }
 
-/** Meter only the single configured-model call whose cost was reserved by `boundedUsage`. */
-export function boundedUsageOf(message: BetaMessage, requested: string, output: number, note?: Note): TurnUsage {
-  const bound = boundedUsage(requested, output);
+/** Meter only the single configured-model call whose cost was reserved: at `bound`, or by `boundedUsage` by default. */
+export function boundedUsageOf(message: BetaMessage, requested: string, output: number, note?: Note, bound: TurnUsage = boundedUsage(requested, output)): TurnUsage {
   const usage = message.usage;
   if (!usage) throw new Unmetered("The model service returned no usage for its reserved request.");
   if (!message.model || priceOf(message.model) !== priceOf(requested)) throw new Unmetered("The response did not name the reserved model.");
@@ -201,18 +264,7 @@ export function contextOf(message: BetaMessage): number {
  * ran past its documented loop limit, context window or output limit, and one with more tokens than bytes.
  */
 export function worstUsage(message: BetaMessage, requested: string, params: MessageCreateParamsBase, compactAt = 0): TurnUsage {
-  const tools = (params.tools ?? []) as { type?: string; max_uses?: number | null; max_content_tokens?: number | null }[];
-  const of = (kind: string) => tools.filter((tool) => tool.type?.startsWith(kind));
-  const allowed = (kind: string) => of(kind).reduce((n, tool) => n + (tool.max_uses ?? 0), 0);
-  const fetches = allowed("web_fetch");
-  const fetchBound = of("web_fetch").every((tool) => tool.max_content_tokens) ? Math.max(0, ...of("web_fetch").map((tool) => tool.max_content_tokens!)) : CONTEXT_WINDOW;
-  const mcp = (params.mcp_servers?.length ?? 0) > 0;
-  const open = mcp || of("web_search").length > 0 || of("code_execution").length > 0 || (fetchBound === CONTEXT_WINDOW && of("web_fetch").length > 0);
-  const serverRuns = mcp || of("web_search").length + of("web_fetch").length + of("code_execution").length > 0;
-  const compacts = params.context_management?.edits?.some((edit) => edit.type.startsWith("compact")) ?? false;
-  const steps = (serverRuns ? SERVER_LOOP : 1) + (compacts ? 1 : 0);
-  const read = Math.min(CONTEXT_WINDOW, Math.max(Buffer.byteLength(JSON.stringify(params)), compactAt) + fetches * fetchBound + (open ? CONTEXT_WINDOW : 0));
-  const written = Math.min(params.max_tokens, MAX_OUTPUT);
+  const { steps, read, written, searches, fetches } = reach(params, Math.max(Buffer.byteLength(JSON.stringify(params)), compactAt));
   const inputPrice = Math.max(HIGHEST.input, HIGHEST.write5m, HIGHEST.write1h);
   return {
     model: message.model || requested,
@@ -221,7 +273,7 @@ export function worstUsage(message: BetaMessage, requested: string, params: Mess
     cacheRead: 0,
     write5m: 0,
     write1h: 0,
-    webSearches: allowed("web_search"),
+    webSearches: searches,
     webFetches: fetches,
     costNanos: Math.min(Number.MAX_SAFE_INTEGER, Math.round(steps * (read * inputPrice + written * HIGHEST.output) * 1000)),
     estimated: true,

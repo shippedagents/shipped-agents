@@ -13,7 +13,7 @@ import type { TaskHooks } from "./hooks.ts";
 import type { Authorized, Books, Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
-import { modelSettings, type Driver, type MessagesApi, type RunLimits } from "./model.ts";
+import { modelSettings, nextRequestNanos, type Driver, type MessagesApi, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { labelled, notebook } from "./notes.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
@@ -32,7 +32,7 @@ import { editBound, editCall, editReport } from "./reportedit.ts";
 import { problemsOf, read, READING_INPUT, readerRequest, readingBound, Unfinished, type Reading, type RecordCoverage } from "./reportread.ts";
 import type { ReadingNote } from "./tools.ts";
 import type { Problem } from "./runcheck.ts";
-import { past, priceOf, type TurnUsage } from "./prices.ts";
+import { past, priceOf, startNanos, type TurnUsage } from "./prices.ts";
 import { recorded, runReportOf, type RunDelivery } from "./runpart.ts";
 import { checkReport, evidenceOf } from "./reportcheck.ts";
 import { redactor, type Vault } from "./secrets.ts";
@@ -1522,14 +1522,20 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (job.state !== "in_progress") return lapse(task, rev, job.state === "in_review" || job.state === "refundable" ? PAST_DEADLINE : RULED_FIRST);
       const saved = runs.load(task.id);
       const limits = limitsOf(task, terms, saved);
+      const cutoff = Math.min(now() + settings.maxSeconds, terms.deadline! - settings.margin);
+      const noted = saved && saved.revision !== rev.n ? takeNote(saved, rev.n, noteFor(rev, cutoff)) : saved;
       if (saved && (past(saved.turns, limits.turns, true) || past(saved.input, limits.inputTokens, true) || past(saved.output, limits.outputTokens, true))) return lapse(task, rev, NO_BUDGET);
+      // A round with a model budget starts only with room for two requests of its first one's size: one to work on the
+      // note at least, and one to deliver. With less it would rewrite the delivery in force blind, so it never starts.
+      const budget = limits.budget?.total === undefined ? null : limits.budget;
+      const first = !budget ? 0 : noted ? nextRequestNanos(noted, { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt }, limits.outputTokens) : startNanos(config.model.name, Math.min(128_000, model.maxTokens, limits.outputTokens));
+      if (budget && budget.remaining() < 2 * first) return lapse(task, rev, NO_BUDGET);
       if (rev.state === "asked") {
         const tx = transcriptOf(task);
         if (!tx.lines().some((l) => l.type === "revision" && l.n === rev.n)) tx.add({ type: "revision", n: rev.n, by: rev.role, wallet: rev.wallet, note: rev.note });
         revisions.set(task.id, rev.n, { state: "working", started_at: now() });
       }
-      const cutoff = Math.min(now() + settings.maxSeconds, terms.deadline! - settings.margin);
-      if (saved && saved.revision !== rev.n) runs.save(task.id, takeNote(saved, rev.n, noteFor(rev, cutoff)));
+      if (saved && noted !== saved) runs.save(task.id, noted!);
       // A ruling while the agent works stops the round at its next step, so the money and the report move on.
       const watch = new AbortController();
       const timer = setInterval(() => void agent.shipped.jobs.get(task.job_id!).then((j: { state: string }) => j.state !== "in_progress" && watch.abort(), () => {}), POLL_EVERY);

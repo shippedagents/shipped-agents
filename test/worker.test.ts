@@ -14,13 +14,13 @@ import { chainOf, DEEDS, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
-import { invoke, loopDriver, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { inputBound, invoke, loopDriver, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
 import { openStore, type Store, type TaskRow } from "../src/store.ts";
 import type { ActiveSkill, ToolSpec } from "../src/tools.ts";
 import { vault as openVault } from "../src/secrets.ts";
-import type { Library } from "../src/skills/load.ts";
+import { loadSkills, type Library } from "../src/skills/load.ts";
 import { transcript as openTranscript, verifyLines } from "../src/transcript.ts";
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
@@ -37,6 +37,7 @@ import type { CardSecret } from "../src/buy.ts";
 import { envelopeOf } from "../src/envelope.ts";
 import { openRevisions } from "../src/revisions.ts";
 import { REPORT_LIMITS } from "../src/runcheck.ts";
+import { FRAMING, requestBound, START_INPUT } from "../src/prices.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
 const client: Address = "0x00000000000000000000000000000000000000c1";
@@ -2641,6 +2642,20 @@ test("a job whose pinned catalog skill did not load does no work: the agent give
   assert.deepEqual(conceded, [`21: ${task.error!.slice(0, 200)}`]);
 });
 
+test("a job's first request, with the built-in skills, the desk's tools and a full brief, reads within the start a model budget is sized by", async () => {
+  const w = await world();
+  agentIn(w, "1", { get: async () => ({ state: "in_progress" }) });
+  taskIn(w, "1", { product: "job", jobId: "12", deadline: Math.floor(Date.now() / 1000) + 86_400, brief: "Find the five largest sellers and list each with a source. ".repeat(26).slice(0, 1_500) });
+  const loaded = loadSkills({ dataDir: w.dir });
+  assert.ok(loaded.active.length >= 7, "every built-in skill loads");
+  const { requests, driver } = stub([deliverReply]);
+  await workerIn(w, driver, { env: { SA_TASK_MODEL_CAP: "12", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" }, skills: () => ({ prompt: loaded.prompt, active: loaded.active, library: loaded.library }) }).worker.tick();
+  const first = requests[0]!;
+  assert.match(JSON.stringify(first), /This task uses the desk's local tools only/, "sent under a model budget");
+  const read = inputBound({ version: 1, messages: first.messages, started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: 0 }, first);
+  assert.ok(read <= START_INPUT, `${read} tokens at most, within ${START_INPUT}`);
+});
+
 test("a run's model budget tells the loop its size, so the run is warned and winds down; a seat's room is shared and does not", async () => {
   const w = await world();
   agentIn(w, "7");
@@ -2670,9 +2685,18 @@ test("a session message takes the seat grant and settles its bounded turn exactl
   agentIn(w, "7");
   const send = seatIn(w, "7");
   const env = { SA_TASK_MODEL_CAP: "12", SA_SEAT_MODEL_CAP: "8", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" };
+  // The same message on a seat with room to spare shows the first request, and so the least it can be held at.
+  const probe = await world();
+  agentIn(probe, "7");
+  seatIn(probe, "7")("Draft a reply.", "session:token:1");
+  const ample = stub([deliverReply]);
+  await workerIn(probe, ample.driver, { env, seatGate: () => ({ model: () => 8_000_000n, left: () => 0n, stop: () => null, release: () => {} }) }).worker.tick();
+  const sent = ample.requests[0]!;
+  assert.equal(sent.max_tokens, 64_000);
+  const least = requestBound("claude-opus-5-5", { ...sent, max_tokens: 4_096 }, Buffer.byteLength(JSON.stringify(sent)) + FRAMING).holdNanos;
   const id = send("Draft a reply.", "session:token:1");
   const { requests, driver } = stub([deliverReply]);
-  let room = 5_081_920n;
+  let room = BigInt(Math.ceil(least / 1000));
   const { worker } = workerIn(w, driver, { env, seatGate: () => ({ model: () => room, left: () => 0n, stop: () => null, release: () => {} }) });
   await worker.tick();
   assert.equal(w.store.tasks.get(id)!.state, "delivered");
@@ -2743,6 +2767,42 @@ test("a seat message's run is begun in the step its gate lets it start, never wh
   assert.deepEqual(started, [false, true], "its retry passes the gate as begun, so nothing that stops queued messages can stop it");
 });
 
+
+test("a revision starts only with room for two requests of its first one's real size; with less it lapses for budget and the delivery stands", async () => {
+  const at = Math.floor(Date.now() / 1000);
+  // The delivered conversation: the brief, the call to deliver and its result. Its last request read 20,000 tokens and
+  // its reply wrote 4,000, so the round's first request, with the note, reads about 33,000: held at about 1.45 USD with
+  // 64,000 tokens of output at Opus 5.5's prices, and the round needs two of those, about 2.9 USD.
+  const saved: RunState = {
+    version: 1,
+    messages: [
+      { role: "user", content: "Brief:\nList the five largest sellers with a source for each." },
+      { role: "assistant", content: [{ type: "tool_use", id: "toolu_d", name: "deliver", input: { summary: "Listed them.", body: "# Sellers", stuck: [] } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_d", content: "{\"delivered\":true}" }] },
+    ],
+    started: [], results: {}, turns: 3, input: 50_000, output: 6_000, notices: [], finalTurns: 0, startedAt: at - 600,
+    request: { system: "RULES", tools: [], mcp: [] }, sized: { tokens: 24_000, messages: 1 },
+  };
+  for (const [spent, starts] of [[9_500_000_000, false], [9_000_000_000, true]] as const) {
+    const w = await world();
+    agentIn(w, "1", { get: async () => ({ state: "in_progress" }) });
+    const id = taskIn(w, "1", { product: "job", format: "shipped-agents/terms/v2", state: "delivered", jobId: "77", deadline: at + 86_400 });
+    w.store.tasks.update(id, { report: "first report", delivery: "first step", envelope: "first envelope" });
+    openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" }).save(id, structuredClone(saved));
+    openUsage(w.store.db).record(id, "1", 1, { model: "claude-opus-5-5", input: 0, output: 0, cacheRead: 0, write5m: 0, write1h: 0, webSearches: 0, webFetches: 0, costNanos: spent });
+    const revisions = openRevisions(w.store.db);
+    revisions.ask({ task_id: id, n: 1, wallet: client, role: "client", note: "Check the sources.", signed_at: 1, signature: "0x01" });
+    const runs: Run[] = [];
+    // A 12 USDG model budget: 2.50 USD left is under two requests, 3.00 is over.
+    await workerIn(w, { run: async (run) => (runs.push(run), { text: "", stop: "end_turn", refusal: null }) }, { env: { SA_TASK_MODEL_CAP: "12", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } }).worker.tick();
+    const rev = revisions.get(id, 1)!;
+    assert.equal(rev.state, "lapsed");
+    assert.equal(runs.length, starts ? 1 : 0, starts ? "3.00 USD left: the round runs" : "2.50 USD left: no request is sent");
+    if (starts) assert.doesNotMatch(rev.why!, /used its model budget/);
+    else assert.equal(rev.why, "The agent had used its model budget for this job, so it could not work on the note. The delivery before it stands, and the reviewer can still accept it.");
+    assert.equal(w.store.tasks.get(id)!.delivery, "first step", "the delivery in force stands");
+  }
+});
 
 test("revision evidence that mined before a failed send read and acceptance puts the revised report in force", async () => {
   const w = await world();

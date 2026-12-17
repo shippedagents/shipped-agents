@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEV_PRICES, jobModelBudget, loadConfig, taskModelNanos } from "../src/config.ts";
-import { boundedUsage, MIN_OUTPUT } from "../src/prices.ts";
+import { leastBudget } from "../src/prices.ts";
 import { hireWorld } from "./hire-world.ts";
 
 const BASE = { ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" };
@@ -43,13 +43,21 @@ test("no task's model budget goes over SA_TASK_MODEL_CAP, and runs and seats kee
   assert.equal(taskModelNanos(loadConfig(BASE), job("10")), null);
 });
 
-test("the desk does not start when the smallest part it takes could not make one model request", () => {
-  const request = boundedUsage(loadConfig(BASE).model.name, MIN_OUTPUT).costNanos;
-  const least = Number((BigInt(request) * 2n + 999_999n) / 1_000_000n) / 1000;
-  // At half the price, a part needs twice what one request reserves.
-  assert.throws(() => loadConfig({ ...BASE, ...CAPPED, SA_PRICE_JOB_MIN: "5" }), /^Error: SA_TASK_MODEL_SHARE_BPS of 5000 leaves a job part of SA_PRICE_JOB_MIN, 5 USDG, 2\.5 USDG of model use, under the [\d.]+ USDG one model request needs\. Raise SA_PRICE_JOB_MIN or SA_TASK_MODEL_SHARE_BPS\.$/);
-  assert.doesNotThrow(() => loadConfig({ ...BASE, ...CAPPED, SA_PRICE_JOB_MIN: String(Math.ceil(least)) }));
-  assert.throws(() => loadConfig({ ...BASE, ...CAPPED, SA_PRICE_JOB_MIN: "60", SA_HIRE_MIN: "50", SA_TASK_MODEL_SHARE_BPS: "1000" }), /leaves a job part of SA_HIRE_MIN, 50 USDG, 5 USDG of model use, under the [\d.]+ USDG one model request needs\. Raise SA_HIRE_MIN or SA_TASK_MODEL_SHARE_BPS\./);
+test("the desk does not start when a task's model budget could not hold one full request of work and two to deliver", () => {
+  // Opus 5.5 at 64,000 output tokens: a first request reads 48,000 tokens at 5 USD a million, a cache write, and writes
+  // 64,000 at 20 USD, 1.52 USD; three of them are 4.56 USD. Sonnet 5.5 costs half.
+  assert.equal(loadConfig(BASE).model.name, "claude-opus-5-5");
+  assert.deepEqual([leastBudget("claude-opus-5-5", 64_000), leastBudget("claude-sonnet-5-5", 64_000)], [4_560_000_000, 2_280_000_000]);
+  // At half the price, a part needs twice that.
+  assert.throws(() => loadConfig({ ...BASE, ...CAPPED, SA_PRICE_JOB_MIN: "9" }), /^Error: SA_TASK_MODEL_SHARE_BPS of 5000 leaves a job part of SA_PRICE_JOB_MIN, 9 USDG, 4\.5 USDG of model use, under the 4\.56 USDG a task needs for one full model request of work and two to deliver\. Raise SA_PRICE_JOB_MIN or SA_TASK_MODEL_SHARE_BPS, or lower SA_MAX_TOKENS_PER_TURN\.$/);
+  assert.doesNotThrow(() => loadConfig({ ...BASE, ...CAPPED, SA_PRICE_JOB_MIN: "9.12" }));
+  assert.doesNotThrow(() => loadConfig({ ...BASE, ...CAPPED }), "a part of 11 USDG, 5.50 of model use");
+  // Shorter turns need less: at 16,000 output tokens three first requests are 1.68 USD.
+  assert.doesNotThrow(() => loadConfig({ ...BASE, ...CAPPED, SA_PRICE_JOB_MIN: "3.36", SA_MAX_TOKENS_PER_TURN: "16000" }));
+  assert.throws(() => loadConfig({ ...BASE, ...CAPPED, SA_PRICE_JOB_MIN: "3.35", SA_MAX_TOKENS_PER_TURN: "16000" }), /under the 1\.68 USDG a task needs/);
+  assert.throws(() => loadConfig({ ...BASE, ...CAPPED, SA_PRICE_JOB_MIN: "60", SA_HIRE_MIN: "45", SA_TASK_MODEL_SHARE_BPS: "1000" }), /leaves a job part of SA_HIRE_MIN, 45 USDG, 4\.5 USDG of model use, under the 4\.56 USDG a task needs/);
+  assert.throws(() => loadConfig({ ...BASE, SA_TASK_MODEL_CAP: "4.55" }), /^Error: SA_TASK_MODEL_CAP is under the 4\.56 USDG a task needs for one full model request of work and two to deliver\. Raise it, or lower SA_MAX_TOKENS_PER_TURN\.$/);
+  assert.doesNotThrow(() => loadConfig({ ...BASE, SA_TASK_MODEL_CAP: "4.56" }));
   assert.throws(() => loadConfig({ ...BASE, SA_TASK_MODEL_SHARE_BPS: "5000" }), /SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP/);
   assert.throws(() => loadConfig({ ...BASE, ...CAPPED, SA_TASK_MODEL_SHARE_BPS: "0" }), /SA_TASK_MODEL_SHARE_BPS/);
   assert.throws(() => loadConfig({ ...BASE, ...CAPPED, SA_TASK_MODEL_SHARE_BPS: "10001" }), /SA_TASK_MODEL_SHARE_BPS/);

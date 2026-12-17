@@ -130,13 +130,13 @@ dollars.
 | `SA_MODEL` | Desk, measured | `claude-opus-5-5` | The model the agents run on. | `src/config.ts` |
 | `SA_EFFORT` | Desk, measured | `high` | The model's effort: low, medium, high, xhigh or max. | `src/config.ts` |
 | `SA_MAX_ITERATIONS` | Desk, measured | `40` | The most model turns one task may take, from 1 to 200. | `src/config.ts` |
-| `SA_MAX_TOKENS_PER_TURN` | Desk, measured | `64000` | The most output tokens one model turn may produce. | `src/model.ts` |
-| `SA_COMPACT_AT` | Desk, measured | `150000` | The input size, in tokens, at which a run's history is compacted. | `src/model.ts` |
-| `SA_TASK_MAX_INPUT_TOKENS` | Desk, measured | `4000000` | The most input tokens one task may use, cache reads included. | `src/model.ts` |
-| `SA_TASK_MAX_OUTPUT_TOKENS` | Desk, measured | `200000` | The most output tokens one task may use. | `src/model.ts` |
-| `SA_TASK_MODEL_CAP` | Desk, measured | none | Optional USDG ceiling for a task. Each model call first reserves a full context and its output. Requires report reading and editing off. Uses local tools only, without server compaction, remote MCP or fallback. | `src/config.ts` |
-| `SA_TASK_MODEL_SHARE_BPS` | Desk, measured | none | Cost control for jobs, in basis points from 1 to 10000: bounds each job's model spend by its price, with SA_TASK_MODEL_CAP as the ceiling. Runs and seats keep SA_TASK_MODEL_CAP, and board jobs their own model limits. The desk does not start with a value that leaves the smallest job it takes too little for one model request. Unset, every task has SA_TASK_MODEL_CAP. | `src/config.ts` |
-| `SA_METER` | Desk, measured | `0` | 1 shows the model a meter after each round of tool results: one line with its turns, context, tokens, cost and minutes, from the desk's own metering. | `src/model.ts` |
+| `SA_MAX_TOKENS_PER_TURN` | Desk, measured | `64000` | The most output tokens one model turn may produce. | `src/model-settings.ts` |
+| `SA_COMPACT_AT` | Desk, measured | `150000` | The input size, in tokens, at which a run's history is compacted. | `src/model-settings.ts` |
+| `SA_TASK_MAX_INPUT_TOKENS` | Desk, measured | `4000000` | The most input tokens one task may use, cache reads included. | `src/model-settings.ts` |
+| `SA_TASK_MAX_OUTPUT_TOKENS` | Desk, measured | `200000` | The most output tokens one task may use. | `src/model-settings.ts` |
+| `SA_TASK_MODEL_CAP` | Desk, measured | none | Optional USDG ceiling for a task. Each model call first reserves the most it can cost: what it reads, bounded before it is sent, and its full output. The desk does not start with a ceiling under one full request of work and two to deliver at SA_MAX_TOKENS_PER_TURN. Requires report reading and editing off. Uses local tools only, without server compaction, remote MCP or fallback. | `src/config.ts` |
+| `SA_TASK_MODEL_SHARE_BPS` | Desk, measured | none | Cost control for jobs, in basis points from 1 to 10000: bounds each job's model spend by its price, with SA_TASK_MODEL_CAP as the ceiling. Runs and seats keep SA_TASK_MODEL_CAP, and board jobs their own model limits. The desk does not start with a value that leaves the smallest job it takes too little for one full model request of work and two to deliver. Unset, every task has SA_TASK_MODEL_CAP. | `src/config.ts` |
+| `SA_METER` | Desk, measured | `0` | 1 shows the model a meter after each round of tool results: one line with its turns, context, tokens, cost and minutes, from the desk's own metering. | `src/model-settings.ts` |
 
 ### Workroom
 

@@ -10,9 +10,11 @@ All notable changes to this project are recorded here. The format follows
 
 - Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS` bounds a job's model spend by its price, with `SA_TASK_MODEL_CAP` as
   the ceiling. Runs and seats keep the cap, and board jobs their own model limits. The desk does not start with a
-  value that leaves the smallest job it takes too little for one model request.
-- A run with a model budget is warned at four fifths of it and told to deliver while one more request still fits, so
-  a job near its budget delivers what it has.
+  value that leaves the smallest job it takes too little for one full model request of work and two to deliver.
+- Under `SA_TASK_MODEL_CAP` each model request is held at the most it can cost: what it reads, bounded before it is
+  sent, and its full output, in place of a whole context window. Jobs and runs keep room to deliver in, two requests
+  at the size of their next: they are warned once four fifths of the room above those two is used, and told to
+  deliver while both still fit. A revision starts only with that room left, so it never rewrites a delivery blind.
 - The CLI, the client library and both MCP servers build as npm packages: `@shippedagents/cli`,
   `@shippedagents/client`, `@shippedagents/mcp` and `@shippedagents/jobs-mcp`. `node ops/packages.ts --check` bundles
   and packs each one, refuses any file outside `dist/`, any secret or private path and any declaration that imports a
