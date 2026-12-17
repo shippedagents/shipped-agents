@@ -985,3 +985,33 @@ test("a Stop the venue could not finish is run again by the desk, whose closes a
   assert.deepEqual([close.source, close.reduce_only, close.counted], ["desk", 1, 0]);
   assert.ok(w.trades.stopped("holding-1"), "the stop holds");
 });
+
+test("Stop closes an outcome from its mid: a thin book leaves the rest open, however little the book would pay, and a cheap outcome still sells", async () => {
+  const w = await world();
+  w.hl.setSpot(w.client.address, "+6734700", "60");
+  // Two contracts bid: the holding would fetch $1.24 and is worth $37.20 at the mid, so it is not left as small.
+  w.hl.setLevelSize("#6734700", "1");
+  w.hl.setDepth("#6734700", "0");
+  const out = await w.guard.stop("7");
+  assert.deepEqual([out.flat, out.rounds, out.open.map((o) => [o.kind, o.market, o.size, o.small])], [false, 3, [["position", "#6734700", "60", false]]]);
+  assert.equal(w.trades.stopOf("holding-1")!.flat_at, null, "so the desk runs it again");
+  const limits = () => w.hl.exchanged().map((s) => s.body.action as { type: string; orders: { p: string }[] }).filter((a) => a.type === "order").map((a) => a.orders[0]!.p);
+  assert.deepEqual([...new Set(limits())], ["0.589"], "5% under the mid of 0.62, and no lower on a thin book");
+
+  w.hl.setDepth("#6734700", "1000");
+  w.hl.setMark("#6734700", "0.3");
+  w.tick(60_000);
+  assert.equal((await w.guard.retryStop("7"))!.flat, true);
+  assert.equal(limits().at(-1), "0.285", "under the best bid, though a walk of both sides would average 0.49");
+});
+
+test("the agent's outcome orders are held to the band around the mid and around what their size would average", async () => {
+  const w = await world();
+  w.hl.setSpot(w.client.address, "USDC", "1000");
+  w.hl.setMark("#6734700", "0.3");
+  // 80 of 100 on each side: the size averages 0.34 across the book, and the mandate's 0.05 still runs from the mid.
+  w.hl.setLevelSize("#6734700", "40");
+  await w.refused(w.order("#6734700", true, "100", "0.36"), "off_price");
+  assert.equal((await w.order("#6734700", true, "100", "0.295")).status?.state, "resting");
+  await w.refused(w.order("#6734700", false, "100", "0.26"), "off_price");
+});

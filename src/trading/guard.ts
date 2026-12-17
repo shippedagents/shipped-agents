@@ -92,7 +92,7 @@ const VIEW_MS = 15_000;
 /** Stop trading reads the account and sends what is left of its cancels and closes again, up to this many rounds. */
 export const STOP_ROUNDS = 3;
 const STOP_PAUSE_MS = 2_000;
-/** A position worth less than this is left by Stop trading: Hyperliquid takes no order under $10. */
+/** A position worth less than this at its market's price is left by Stop trading: Hyperliquid takes no order under $10. */
 export const SMALL = 10n * ONE;
 /** How long a read that the key is approved stays good. The venue itself refuses a revoked key's signature at once. */
 const APPROVAL_MS = 60_000;
@@ -108,9 +108,9 @@ const LOST_MS = 90_000;
  */
 export const MAX_SKEW_MS = 5_000;
 /**
- * An outcome is priced by walking its book for the order's size on both sides, the account's own orders taken out,
- * what the book lacks counted at 0 on the bid side and 1 on the ask side. Further than this from the venue's mid, the
- * book is too thin to price the order, and it is refused.
+ * The agent's outcome orders are priced by walking the book for their size on both sides, the account's own orders
+ * taken out, what the book lacks counted at 0 on the bid side and 1 on the ask side. Further than this from the venue's
+ * mid, the book is too thin to price the order, and it is refused.
  */
 export const OUTCOME_MID_BOUND = ONE / 10n;
 /**
@@ -154,6 +154,18 @@ interface Snapshot {
   checked: boolean;
 }
 
+/**
+ * What a position is worth at its market's price. A holding's own value is what its book would pay for it, which a thin
+ * book makes small however much is held; with no price on the venue, it counts at its cost, or an outcome at 1.
+ */
+function worthOf(market: Market, p: Account["positions"][number]): bigint {
+  const value = fixed(p.value);
+  if (market.kind === "perp") return value;
+  const price = fixed(market.mark ?? p.entry ?? (market.kind === "outcome" ? "1" : "0"));
+  const worth = (abs(fixed(p.size)) * price) / ONE;
+  return worth > value ? worth : value;
+}
+
 const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
 const dayStart = (seconds: number) => seconds - (seconds % 86_400);
 const DESK: Origin = { source: "desk", taskId: null };
@@ -178,7 +190,7 @@ export interface StillOpen {
   cloid: string | null;
   size: string | null;
   value: string | null;
-  /** Worth under $10, which Hyperliquid takes no order for. */
+  /** Worth under $10 at the market's price, which Hyperliquid takes no order for. */
   small: boolean;
 }
 
@@ -462,7 +474,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
       }
       if (market.mark && fixed(market.mark) > price) price = fixed(market.mark);
       if (position && size !== 0n) {
-        const at = (fixed(position.value) * 10n ** 18n) / abs(size);
+        const at = (worthOf(market, position) * ONE) / abs(size);
         if (at > price) price = at;
       }
       if (extra && extra.market.name === name) {
@@ -515,12 +527,12 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
       throw error;
     }
     if (market.kind !== "perp" && input.reduceOnly) refuse(row, "bad_order", `A ${market.kind} order cannot be reduce-only: sell what the account holds instead.`);
-    // An outcome is priced against its book, which needs the account's own orders, and a sale against its holding. The
-    // agent's outcome orders are held to the value limits either way, so their read is the checked snapshot.
+    // An outcome sale is checked against its holding, and the agent's outcome orders against their book as well, less the
+    // account's own orders. The agent's are held to the value limits either way, so their read is the checked snapshot.
     const early = market.kind === "outcome" && origin.source === "agent" ? await snapshot(seat, venue).catch((e: Error) => unread(row, e, "The account or its ledger")) : null;
     const state = early?.state ?? (market.kind === "outcome" ? await read(venue, seat).catch((e: Error) => unread(row, e, "The account")) : null);
-    const now = market.kind === "outcome" ? await outcomePrice(row, venue, market, fixed(size), state!) : await markOf(venue, market).catch(() => null);
-    band(row, market, now, input.buy, fixed(price));
+    band(row, market, await markOf(venue, market).catch(() => null), input.buy, fixed(price));
+    if (early) band(row, market, await outcomePrice(row, venue, market, fixed(size), early.state), input.buy, fixed(price));
     const held = state?.positions.find((p) => p.market === market.name)?.size;
     const reducing = input.reduceOnly || (!input.buy && market.kind === "outcome" && (held ? fixed(held) : 0n) >= fixed(size));
     if (!opens && !reducing) refuse(row, "market_not_allowed", `${input.market} is no longer one of the mandate's markets: an earlier mandate named it, so a position there may only be reduced, with a reduce-only order or an outcome sale up to the holding.`);
@@ -561,10 +573,12 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
   }
 
   /**
-   * An outcome's price for an order of `size`: the middle of what selling it into the bids and buying it from the asks
-   * would average now, the account's own orders taken out and what the book lacks counted at 0 and 1. A few contracts
-   * on a thin book cannot move it far, and when it is further than OUTCOME_MID_BOUND from the venue's mid, the book is
-   * too thin to price the order and it is refused.
+   * An outcome's price for an order of `size` from the agent: the middle of what selling it into the bids and buying it
+   * from the asks would average now, the account's own orders taken out and what the book lacks counted at 0 and 1. A
+   * few contracts on a thin book cannot move it far, and when it is further than OUTCOME_MID_BOUND from the venue's
+   * mid, the book is too thin to price the order and it is refused. The order is held to the band around this and
+   * around the mid. Stop trading closes from the mid alone: an immediate order capped near the mid, which is never
+   * below the best bid, takes only the bids close to it and leaves the rest open for the next round.
    */
   async function outcomePrice(row: Base, venue: Venue, market: Market, size: bigint, state: Account): Promise<string> {
     const book = await venue.book(market, 20).catch((e: Error) => unread(row, e, `${market.name}'s book`));
@@ -692,7 +706,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
       const m = byName.get(p.market);
       return fixed(p.size) !== 0n && m !== undefined && m.kind !== "spot" && allows(scope, m);
     });
-    return [...orders, ...unanswered, ...positions.map((p): StillOpen => ({ kind: "position", market: p.market, oid: null, cloid: null, size: p.size, value: p.value, small: fixed(p.value) < SMALL }))];
+    return [...orders, ...unanswered, ...positions.map((p): StillOpen => ({ kind: "position", market: p.market, oid: null, cloid: null, size: p.size, value: p.value, small: worthOf(byName.get(p.market)!, p) < SMALL }))];
   }
 
   /** One round of closing, against the account as read: the agent's resting orders cancelled, then each position closed. */
@@ -704,8 +718,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = s
       const size = fixed(p.size!);
       const buy = size < 0n;
       try {
-        const priced = market.kind === "outcome" ? await outcomePrice({ ...base(seat, origin), kind: "order", market: p.market }, venue, market, abs(size), state) : await markOf(venue, market).catch(() => null);
-        const mark = priced ?? (() => { throw new TradeRefused("no_price", `${p.market} has no price on the venue now to close at.`); })();
+        const mark = (await markOf(venue, market).catch(() => null)) ?? (() => { throw new TradeRefused("no_price", `${p.market} has no price on the venue now to close at.`); })();
         // An outcome holding closes by selling it; only a perp takes the reduce-only flag.
         const out = await placeNow(seat, { market: p.market, buy, size: text(abs(size)), price: venue.slipped(market, mark, buy, CLOSE_SLIPPAGE), tif: "Ioc", reduceOnly: market.kind === "perp" }, origin);
         closed.push({ market: p.market, size: p.size!, ...outcome(out) });

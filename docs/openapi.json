@@ -20549,7 +20549,7 @@
                           },
                           "small": {
                             "type": "boolean",
-                            "description": "Worth under $10, which Hyperliquid takes no order for."
+                            "description": "Worth under $10 at the market's price, which Hyperliquid takes no order for."
                           }
                         },
                         "required": [

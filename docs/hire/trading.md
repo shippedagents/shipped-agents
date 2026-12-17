@@ -163,7 +163,7 @@ An order that opens or adds to a position passes only when all of these hold:
 | You have not stopped trading on this seat | `stopped` |
 | The market is on Hyperliquid and in the mandate | `unknown_market`, `market_not_allowed` |
 | The size and price fit the market's rules | `bad_order` |
-| The price is at most 10% worse than the market's price now (0.05 on an outcome), and the market has a price. On a perpetual that price is Hyperliquid's mark price | `off_price`, `no_price` |
+| The price is at most 10% worse than the market's price now (0.05 on an outcome), and the market has a price. On a perpetual that price is Hyperliquid's mark price; on an outcome the book has to be deep enough for the order as well | `off_price`, `no_price` |
 | Your key is approved for your account now | `not_approved` |
 | The desk's clock is within 5 seconds of Hyperliquid's | `clock_skew` |
 | The mandate has not ended, by Hyperliquid's clock | `mandate_ended` |
@@ -176,11 +176,14 @@ An order that opens or adds to a position passes only when all of these hold:
 A reduce-only order on a perpetual can only shrink a position, so it passes the mandate's limits, its hourly count, its
 end and the clock check. The agent's spot and outcome sales of what the account holds open nothing, so they pass the
 exposure limits; they still count toward the hour and stop when the mandate ends. A spot sale passes the loss limits
-too. An outcome sale is held to them, since selling into a thin book can give away what the holding was worth, and its
-price is checked against the book for its size: the desk averages what selling it into the bids and buying it from the
-asks would cost, and refuses it with `no_price` when that is more than 0.10 from Hyperliquid's mid. Each of these orders
-still has to be in the mandate's markets, within the price band, with the key approved, and before you stop trading. A
-cancel passes for orders the agent placed itself; your own orders are refused with `not_agent_order`.
+too. An outcome sale is held to them, since selling into a thin book can give away what the holding was worth. Each of
+these orders still has to be in the mandate's markets, within the price band, with the key approved, and before you stop
+trading. A cancel passes for orders the agent placed itself; your own orders are refused with `not_agent_order`.
+
+Each outcome order of the agent's, a buy or a sale, is checked against the book for its size as well. The desk averages
+what selling that size into the bids and buying it from the asks would cost. It refuses the order with `no_price` when
+that average is more than 0.10 from Hyperliquid's mid, and with `off_price` when the order's price is more than 0.05
+worse than either of the two.
 
 The desk measures the mandate's end by Hyperliquid's clock, which it reads once a minute. While its own clock is more
 than 5 seconds off, the agent opens nothing and its sales are refused with `clock_skew`; cancels, reduce-only orders
@@ -286,7 +289,8 @@ answer was lost and that could still land, and no position worth $10 or more in 
 cancels and closes the desk reads the account, and while something is still open, such as a close that filled only in
 part, it sends what is left, up to three rounds. The answer lists every cancel and close and whether it went through,
 says whether the account ended flat (`flat`), and lists what is still open (`open`). Hyperliquid takes no order under
-$10, so a position smaller than that can stay open; it is listed and marked `small`.
+$10, so a position worth less than that at the market's price can stay open; it is listed and marked `small`. An outcome
+whose book has too few bids within 5% of the price stays open in part, and counts as open.
 
 If the account is not flat after those rounds, the desk runs Stop again every minute until it is, and alerts its
 operator after the second run. The trading record's `stopped` says how many runs it took (`runs`), when the last one
