@@ -276,7 +276,8 @@ test("first hires waiting for their payment are capped across the desk and per n
   const room = (caller: string, client: Address = fresh().address) => capped.room(0n, { client, caller });
   const one = hire(0n, "awaiting_funds", fresh().address, undefined, "203.0.113.1");
   assert.deepEqual(room("203.0.113.1"), { code: "first_address", at: one.created_at + PROMISE + 300 }, "one at a time from a network address");
-  assert.equal(room("203.0.113.2"), null);
+  hire(U(10), "awaiting_funds", paidClient(), undefined, "203.0.113.2");
+  assert.equal(room("203.0.113.2"), null, "a hire from a wallet with a paid hire is not a first hire");
   hire(0n, "awaiting_funds", fresh().address, undefined, "203.0.113.2");
   assert.deepEqual(room("203.0.113.3"), { code: "first_open", at: one.created_at + PROMISE + 300 }, "two across the desk");
   assert.equal(room("203.0.113.3", paidClient()), null, "a client with a paid hire is none of them");
@@ -625,6 +626,22 @@ test("a swap that fails counts as one of the day's tries, leaves no approval, an
   const capped = open({ route, settings: { ...settings, dayEth: 1_000n } });
   await capped.pass();
   assert.equal(plans(), 4, "none at all once the day's ETH would not hold its gas");
+});
+
+test("the pool buys gas toward finishing ten jobs, however few are in progress", async () => {
+  await mint(account.address, U(50));
+  const { route, plans } = brokenRoute();
+  const buying = open({ route });
+  await buying.refresh();
+  const own = parseEther(buying.status().ethKept!);
+  const fee = (await w.reads.estimateFeesPerGas()).maxFeePerGas;
+  await test_.setBalance({ address: account.address, value: own + 11n * FINISH_GAS * fee });
+  await buying.pass();
+  assert.equal(plans(), 0, "with eleven jobs' finishing in hand it buys none");
+  offset += 3_601;
+  await test_.setBalance({ address: account.address, value: own + 5n * FINISH_GAS * fee });
+  await buying.pass();
+  assert.equal(plans(), 1, "with five, and no job in progress, it buys");
 });
 
 test("a sweep that cannot read the safe block raises an alert, and clears once it goes out", async () => {
