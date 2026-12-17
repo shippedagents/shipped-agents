@@ -23,6 +23,7 @@ const DOCUMENTED: Record<string, { forcedToolChoice: boolean; adaptiveThinking: 
   "claude-opus-4-8": { forcedToolChoice: true, adaptiveThinking: true, maxOutput: 128_000, jsonOutputs: true, efforts: EVERY },
   "claude-sonnet-5-5": { forcedToolChoice: false, adaptiveThinking: true, maxOutput: 128_000, jsonOutputs: true, efforts: EVERY },
   "claude-fable-5-2": { forcedToolChoice: false, adaptiveThinking: true, maxOutput: 128_000, jsonOutputs: true, efforts: EVERY },
+  "claude-haiku-5-5": { forcedToolChoice: true, adaptiveThinking: true, maxOutput: 128_000, jsonOutputs: true, efforts: EVERY },
 };
 
 const delivery = (findings = 1, text = "The Overview page gives the base URL https://api.acme.example."): { summary: string; run: RunDelivery } => ({

@@ -8,7 +8,9 @@ type Prices = { input: number; output: number; cacheRead: number; write5m: numbe
  * Prices in dollars per million tokens, from Anthropic's model table (2026-11-03). An id that is a listed name with a
  * date after it, such as claude-opus-5-5-20261103, has that name's prices. A model that matches no listed name, such as
  * a fallback that is not listed, is charged the table's highest price for each kind of token, and the log names it
- * once. Cache reads and writes follow the model's own multipliers where the table states them.
+ * once. Cache reads and writes follow the model's own multipliers where the table states them. Claude Haiku 5.5 costs
+ * a fifth of these prices on a prompt of 100,000 tokens or fewer; one table rate covers both, so it is listed at the
+ * rate for longer prompts and a short call is counted at up to five times its cost.
  */
 const PRICES: Record<string, Prices> = {
   "claude-opus-5-5": { input: 4, output: 20, cacheRead: 0.2, write5m: 5, write1h: 8 },
@@ -16,6 +18,7 @@ const PRICES: Record<string, Prices> = {
   "claude-opus-4-8": { input: 5, output: 25, cacheRead: 0.5, write5m: 6.25, write1h: 10 },
   "claude-sonnet-5-5": { input: 2, output: 10, cacheRead: 0.1, write5m: 2.5, write1h: 4 },
   "claude-fable-5-2": { input: 8, output: 40, cacheRead: 0.2, write5m: 10, write1h: 16 },
+  "claude-haiku-5-5": { input: 0.5, output: 2.5, cacheRead: 0.05, write5m: 0.625, write1h: 1 },
 };
 
 const KINDS = ["input", "output", "cacheRead", "write5m", "write1h"] as const;
