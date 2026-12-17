@@ -420,12 +420,11 @@ test("a client's first hires are bonded only where the council reviews them, unt
   assert.equal(room(0n, false), null, "the hire itself is taken");
   assert.equal(room(U(10), true), null);
   reject(await working(U(10)));
-  // Given up because the desk's own model service was down: the bond is lost, and does not count.
-  store.tasks.move((await working(U(10))).id, "working", "failed", { gave_up: "ours" });
   await pool.refresh();
-  assert.equal(pool.firstBonds(), true, "one loss, and one that was the desk's own fault, are under the limit");
-  // Any other give-up counts as the agent gives up, before the registry has settled it.
-  store.tasks.move((await working(U(10))).id, "working", "failed", { gave_up: "open" });
+  assert.equal(pool.firstBonds(), true, "one loss is under the limit");
+  // A give-up counts whatever its reason, the desk's own included, as the agent gives up and before the registry has
+  // settled it.
+  store.tasks.move((await working(U(10))).id, "working", "failed", { gave_up: "ours" });
   await mint(account.address, U(40));
   await pool.refresh();
   assert.equal(pool.firstBonds(), false);

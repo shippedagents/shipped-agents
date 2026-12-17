@@ -133,20 +133,6 @@ export interface Outcome {
   text: string;
   stop: "delivered" | "end_turn" | "budget" | "allowance" | "deadline" | "aborted" | "refusal" | "unmetered" | "overrun" | "unreadable";
   refusal: string | null;
-  /** The run ended on a fault the desk can show was its own or its model service's, not on anything in the hire. */
-  ours?: boolean;
-}
-
-/**
- * Whether a failed model request was the service's fault or the desk's account with it: no connection, too many requests
- * or too much load, a server error, or a key or balance the service refuses. Any other refusal may come from what the
- * request held.
- */
-export function serviceFault(error: unknown): boolean {
-  if (error instanceof Anthropic.APIUserAbortError) return false;
-  if (error instanceof Anthropic.APIConnectionError) return true;
-  if (!(error instanceof Anthropic.APIError) || error.status === undefined) return false;
-  return [401, 402, 403, 408, 429].includes(error.status) || error.status >= 500 || (error.status === 400 && /credit balance/i.test(error.message));
 }
 
 export interface Driver {
@@ -451,7 +437,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const n = state[key];
       if ((n === undefined && (key === "cacheRead" || key === "costNanos")) || (Number.isSafeInteger(n) && n! >= 0)) continue;
       run.log?.(`the run's saved ${key} is ${JSON.stringify(n)}, not a count, so the run stopped`, "error");
-      return { text: "", stop: "unreadable", refusal: null, ours: true };
+      return { text: "", stop: "unreadable", refusal: null };
     }
     // A checkpoint written before requests were frozen: freeze what this process would send.
     state.request ??= freeze(run, settings.meter === true);
@@ -584,15 +570,15 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         parseFailures = 0;
       } catch (error) {
         if (run.signal?.aborted) return { text: "", stop: "aborted", refusal: null };
-        if (limits && now() >= limits.cutoff) return { text: "", stop: "deadline", refusal: null, ours: serviceFault(error) };
+        if (limits && now() >= limits.cutoff) return { text: "", stop: "deadline", refusal: null };
         if (budget && settle?.release && busyWait(error, 0) !== null) {
           // Refused for load until too little time was left for another try: the request never started.
           settle?.release?.();
-          return { text: "", stop: "deadline", refusal: null, ours: true };
+          return { text: "", stop: "deadline", refusal: null };
         }
         if (budget) {
           run.log?.("The model request ended without a usable response. Its allowance remains reserved.", "error");
-          return { text: "", stop: "unmetered", refusal: null, ours: serviceFault(error) };
+          return { text: "", stop: "unmetered", refusal: null };
         }
         const server = failedServer(error);
         if (server) {
@@ -639,9 +625,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       logBlocks(message, content);
       if (unmetered) {
         run.log?.(unmetered.message, "error");
-        // Usage the service reported in a form the desk cannot read is the service's doing; using more than was allowed may
-        // be the hire's.
-        return unmetered instanceof Overrun ? { text: "", stop: "overrun", refusal: null } : { text: "", stop: "unmetered", refusal: null, ours: true };
+        return { text: "", stop: unmetered instanceof Overrun ? "overrun" : "unmetered", refusal: null };
       }
 
       const text = content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join("\n").trim();

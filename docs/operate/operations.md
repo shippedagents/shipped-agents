@@ -375,11 +375,12 @@ a quote with a bond of 0 and sign nothing.
 
 `SA_POOL_LOSS_DAY` refuses nobody. Once the bonds that went to clients in the last 24 hours come to it, a first hire
 carries no bond even when the council reviews it, until they fall below it. Every bond that went to a client counts: a
-rejection by any reviewer, a ruling overturned on appeal, and a job the agent gave up, from the moment it gave up. A job
-given up after its bond was posted also counts toward the desk's permanent limit on a wallet (`silences` in
-`SA_LIMITS`). Neither counts a give-up the desk can show was its own fault: its model service or its account there, its
-chain endpoints, its disk or memory, a restart that lost the work, a report it could not send, or `ops fail`. The task's
-`gave_up` holds which it was.
+rejection by any reviewer, a ruling overturned on appeal, and a job the agent gave up for any reason, from the moment it
+gave up. Of the give-ups, only a brief the model declined on a job with a bond also counts toward the desk's permanent
+limit on a wallet (`silences` in `SA_LIMITS`). Everything else the agent gives up for is the desk's to answer for: its
+model service or its account there, its chain endpoints, its own code or database, time or budget running out, a model
+that stopped without delivering, a restart that lost the work, a report it could not send, or `ops fail`. The task's
+`gave_up` says which it was: `declined` or `ours`.
 
 Every send is written to the pool's journal
 (`<SA_DATA_DIR>/pool/journal.jsonl`) before it is signed, so a restart resolves it from the chain and never sends it

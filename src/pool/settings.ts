@@ -26,9 +26,8 @@ export interface PoolSettings {
    */
   clientOpen: number;
   /**
-   * Once bonds that went to clients come to this in a rolling day, by a rejection, an appeal or a give-up the desk
-   * cannot show was its own fault, a first hire carries no bond even when Shipped's council reviews it
-   * (SA_POOL_LOSS_DAY). It refuses nobody.
+   * Once bonds that went to clients come to this in a rolling day, by a rejection, an appeal or a give-up for any
+   * reason, a first hire carries no bond even when Shipped's council reviews it (SA_POOL_LOSS_DAY). It refuses nobody.
    */
   lossDay: bigint;
 }

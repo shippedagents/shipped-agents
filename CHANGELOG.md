@@ -349,10 +349,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- A job its agent gave up after posting its bond counts toward the desk's limit on a wallet (`403 not_taking_work`),
-  unless the desk can show the fault was its own, such as its model service, its chain endpoints, a restart that lost
-  the work or `ops fail`. Jobs given up before this release are not counted. A job a reviewer accepts while it holds
-  nothing is recorded as left unfunded.
+- A job with a bond whose brief the agent's model declined counts toward the desk's limit on a wallet
+  (`403 not_taking_work`). No other give-up counts. Jobs given up before this release are not counted. A job a reviewer
+  accepts while it holds nothing is recorded as left unfunded.
 
 - Board commands now return the original `enrolled` timestamp instead of an estimated
   `eligibleAt`. The desk adds no waiting period after enrollment. The board decides

@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, HttpRequestError, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, stringToBytes, TimeoutError, toHex, type Address, type Hash, type Hex } from "viem";
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { CallsError, canonical, deedsAbi } from "@shippedcalls/sdk";
 import { CONCEDE_GAS, gasFee, JOB_GAS, type Agent, type AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
@@ -15,7 +15,7 @@ import type { TaskHooks } from "./hooks.ts";
 import type { Authorized, Books, Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
-import { modelSettings, serviceFault, startInput, workNanos, type Driver, type MessagesApi, type ModelSettings, type RunLimits } from "./model.ts";
+import { modelSettings, startInput, workNanos, type Driver, type MessagesApi, type ModelSettings, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { labelled, notebook } from "./notes.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
@@ -213,22 +213,12 @@ const ACCEPTED_BPS = 10_000;
  */
 const RELEASE_DEPTH = 20n;
 /** What a client is told while its funded job waits for the agent. */
-/** Why a run ended without a delivery, when the desk can show the fault was its own and nothing in the hire. */
-interface OwnFault {
-  ours: string;
-}
-const ours = (why: string): OwnFault => ({ ours: why });
-
 /**
- * Whether an error that stopped a task is the desk's own: its model service or its account there, its chain endpoints,
- * or its disk and memory. What a hire named can cause anything else, so anything else is not shown to be ours.
+ * Why a run ended without a delivery when its model declined the brief: the one give-up that counts against the wallet
+ * that hired it (`tasks.lapsed`). Every other ending without a delivery is the desk's to answer for.
  */
-export function ownFault(error: unknown): boolean {
-  if (serviceFault(error)) return true;
-  if (error instanceof CallsError) return ["rpc_unavailable", "receipt_unknown"].includes(error.code);
-  if (error instanceof SendError) return error.code === "unknown";
-  if (error instanceof BaseError) return !!error.walk((e) => e instanceof HttpRequestError || e instanceof TimeoutError);
-  return ["ENOSPC", "EDQUOT", "EIO", "EMFILE", "ENFILE", "ENOMEM", "EROFS"].includes((error as NodeJS.ErrnoException | null)?.code ?? "");
+interface Declined {
+  declined: string;
 }
 
 /** An accepted job nobody funded in the hour the bond pool holds its bond. */
@@ -961,7 +951,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (!runs.delivery(task.id)) {
       const outcome = await run(task, agent);
       if (outcome === "aborted") return;
-      if (!runs.delivery(task.id)) return typeof outcome === "string" ? fail(task, agent, outcome) : fail(task, agent, outcome.ours, "ours");
+      if (!runs.delivery(task.id)) return typeof outcome === "string" ? fail(task, agent, outcome) : fail(task, agent, outcome.declined, "declined");
     }
     // Before the report is built, so the record of how the workroom ended, and of the checks, is in the transcript it seals.
     await closeWorkroom(task, "delivered");
@@ -1156,10 +1146,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /**
    * Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery, marked when
-   * the desk can show the fault was its own. A revision
-   * round passes its own slot for the delivery, what keeps it going, and the note for a run that has no checkpoint.
+   * its model declined the brief. A revision round passes its own slot for the delivery, what keeps it going, and the
+   * note for a run that has no checkpoint.
    */
-  async function run(task: TaskRow, agent: Agent, round?: Round): Promise<string | OwnFault> {
+  async function run(task: TaskRow, agent: Agent, round?: Round): Promise<string | Declined> {
     const terms = termsOf(task);
     const slot = round?.slot ?? runs.slot(task.id);
     const scope = `task:${task.id}`;
@@ -1171,11 +1161,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (!saved && book.payments((e) => e.scope === scope && e.kind === "payment" && BigInt(e.amount) > 0n).length > 0) {
       // Payments with no checkpoint to resume from: rerunning from the brief could pay twice. A call at no charge
       // spent nothing, and taking it again costs nothing.
-      return ours("The run stopped after it had spent, and there is no saved conversation to resume it from.");
+      return "The run stopped after it had spent, and there is no saved conversation to resume it from.";
     }
     const limits = limitsOf(task, terms, saved);
-    // A bond goes in only with time left to work, so a run that never began was kept from it by the desk.
-    if (now() >= limits.cutoff) return saved ? "The task's time ran out before the work could start." : ours("The task's time ran out before the work could start.");
+    if (now() >= limits.cutoff) return "The task's time ran out before the work could start.";
     // A checked run that would start with less than the least work and its checks gets neither: the checks are not
     // squeezed into the work.
     const least = shortestRun(reportChecks);
@@ -1184,13 +1173,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A workroom hire: never a seat, and only where the desk runs workrooms. Its workroom lives to the run's cutoff,
     // or its own limit if that comes first; a run whose workroom this process does not hold has lost its files.
     const roomy = roomyOf(task, terms);
-    if (roomy && !(shell.on && rooms && files)) return ours(NEVER_STARTED);
+    if (roomy && !(shell.on && rooms && files)) return NEVER_STARTED;
     const until = Math.min(limits.cutoff, limits.startedAt + shell.maxSeconds);
     const bound = roomy ? runs.workroom(task.id) : null;
     if (bound && !rooms!.live(task.id, bound) && now() < until) {
       if (!tx.lines().some((l) => l.type === "workroom_closed" && l.instance === bound)) tx.add({ type: "workroom_closed", ...((await rooms!.close(task.id, "instance")) ?? { instance: bound, why: "instance", destroyed: null, tries: 0 }) });
       // The workroom was opened by an earlier process of the desk, which a restart ended.
-      return ours(LOST);
+      return LOST;
     }
     let lostWhy: string | null = null;
     let state = saved;
@@ -1205,7 +1194,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A job works only with every catalog skill its terms name, at the version they pin, so a skill that did not load
     // ends it here, as any job its agent cannot do: the agent concedes and the registry credits the client.
     const unloaded = task.product === "job" ? (terms.catalog ?? []).filter((pin) => !set.active.some((s) => !s.builtIn && s.name === pin.id)) : [];
-    if (unloaded.length) return ours(`The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`);
+    if (unloaded.length) return `The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
     // A skill's tool takes the place of a runtime tool of its name. On a workroom hire, one in the place of shell, deliver
     // or another tool that stays open once sealed would keep the run from sealing or from delivering.
     const shadowing = roomy ? [...new Set((set.tools ?? []).map((t) => t.name).filter((name) => OPEN_WHEN_SEALED.includes(name)))] : [];
@@ -1479,7 +1468,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     });
     if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
-    if (outcome.refusal) return `The model declined the brief (${outcome.refusal}).`;
+    if (outcome.refusal) return { declined: `The model declined the brief (${outcome.refusal}).` };
     const reasons: Record<string, string> = {
       deadline: "The run reached its cutoff before a delivery.",
       budget: "The run used its model budget and did not deliver when asked to.",
@@ -1490,8 +1479,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       overrun: unmeasured(task, "overrun"),
       unreadable: unmeasured(task, "unreadable"),
     };
-    const why = reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
-    return outcome.ours ? ours(why) : why;
+    return reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
   }
 
   /**
@@ -1707,7 +1695,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         const ended = watch.signal.aborted || store.tasks.get(task.id)?.state !== "delivered";
         // The desk is stopping: the round resumes from its checkpoint on the next start.
         if (outcome === "aborted" && !ended) return;
-        return lapse(task, rev, ended ? RULED_FIRST : `The agent did not deliver again: ${typeof outcome === "string" ? outcome : outcome.ours} ${STANDS}`);
+        return lapse(task, rev, ended ? RULED_FIRST : `The agent did not deliver again: ${typeof outcome === "string" ? outcome : outcome.declined} ${STANDS}`);
       }
     }
     const done = slot.get()!;
@@ -1844,10 +1832,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /**
    * A job the agent cannot finish is conceded at once: the client gets everything the job holds, the agent's bond
-   * included. `cause` is kept with it: a give-up counts for its client unless the desk can show the fault was its own
-   * (`tasks.lapsed`).
+   * included. `cause` is kept with it: only a brief its model declined counts for the client (`tasks.lapsed`), and
+   * every give-up of a bonded job counts toward the bond pool's day (`tasks.bondsLost`).
    */
-  async function fail(task: TaskRow, agent: Agent, reason: string, cause: GaveUp = "open") {
+  async function fail(task: TaskRow, agent: Agent, reason: string, cause: GaveUp = "ours") {
     await closeWorkroom(task, "failed").catch((error: Error) => log(`task ${task.id}: workroom: ${error.message.slice(0, 200)}`, "warn"));
     // A seat's secrets are read to scrub the reason. Unreadable, they must not keep the task from failing and its client
     // from the refund, and a reason that could not be scrubbed is not kept.
@@ -2223,8 +2211,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
           log(`task ${task.id}: job ${task.job_id} delivered, and its report and evidence are not out yet (try ${tries}): ${message}`, "error");
           backoff(task, tries);
         } else if (deadline !== null) {
-          await fail(store.tasks.get(task.id)!, agent, `The agent finished the work, but its report and evidence could not be sent before the job's deadline: ${message}`, "ours").catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
-        } else if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${plural(tries, "time")}: ${message}`, ownFault(error) ? "ours" : "open").catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
+          await fail(store.tasks.get(task.id)!, agent, `The agent finished the work, but its report and evidence could not be sent before the job's deadline: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
+        } else if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${plural(tries, "time")}: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
         else backoff(task, tries);
       } finally {
         inflight.delete(task.id);

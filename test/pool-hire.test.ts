@@ -9,11 +9,11 @@ import { accountsOf, gasBook, type GasBook } from "../src/accounts.ts";
 import type { Agent } from "../src/agents.ts";
 import { DEEDS, meterSends, queued, USDG, type Chains } from "../src/chain.ts";
 import { ledger, type Ledger } from "../src/ledger.ts";
-import { scriptedDriver, type Driver } from "../src/model.ts";
+import { scriptedDriver, type Driver, type Outcome } from "../src/model.ts";
 import { bondPool, type BondPool } from "../src/pool/pool.ts";
 import { witness } from "../src/pool/witness.ts";
 import { termsOf } from "../src/quote.ts";
-import { createWorker, ownFault, type Worker } from "../src/worker.ts";
+import { createWorker, type Worker } from "../src/worker.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 
@@ -339,14 +339,14 @@ test("a client's hires are bonded from its first one that was funded whole, acce
   assert.equal(await bondOf(early.client), "0");
 });
 
-test("a bonded job the agent gives up counts for its client, and toward the day after which first hires carry no bond", async () => {
+test("a bonded job whose brief the model declined counts for its client, and toward the day after which first hires carry no bond", async () => {
   await refill(U(60));
   model = declines;
   try {
     const first = await accept();
     await first.fund();
     await worker.tick();
-    assert.deepEqual([first.task().state, first.task().gave_up], ["failed", "open"]);
+    assert.deepEqual([first.task().state, first.task().gave_up], ["failed", "declined"]);
     assert.equal(first.job().ended, "conceded", "the client has its money and the bond");
     assert.equal(d.store.tasks.lapsed(first.client.address), 1, "counted as the agent gives up");
     assert.equal((await asks(first.client.address)).status, 201, "once is allowed");
@@ -366,27 +366,69 @@ test("a bonded job the agent gives up counts for its client, and toward the day 
   }
 });
 
-test("a give-up the desk can show was its own fault counts against nobody", async () => {
+/** Gives up a bonded hire as `driver` makes it, after `before` has run on it: why, and where it counts. */
+async function givesUp(driver: Driver, before?: () => Promise<void>) {
   await refill(U(60));
-  const failing = async (error: Error) => {
-    model = { run: async () => Promise.reject(error) };
-    const hire = await accept();
+  const lossDay = pool.settings.lossDay;
+  pool.settings.lossDay = U(1_000);
+  model = driver;
+  try {
+    const hire = await accept(await knownClient());
+    assert.equal(reviewOf(hire.quote).workerBond, String(U(10)));
     await hire.fund();
+    await before?.();
     for (let i = 0; i < 12 && hire.task().state !== "failed"; i++) {
       await worker.tick();
       await d.travel(400);
     }
     assert.equal(hire.task().state, "failed", hire.task().error ?? "");
-    return { cause: hire.task().gave_up, strikes: d.store.tasks.lapsed(hire.client.address), lost: d.store.tasks.bondsLost(0).some((l) => l.id === hire.id) };
-  };
-  try {
-    assert.deepEqual(await failing(new Anthropic.APIConnectionError({ message: "Connection error." })), { cause: "ours", strikes: 0, lost: false });
-    // What a hire named can make a request the service refuses, so that is not shown to be ours.
-    assert.deepEqual(await failing(new Anthropic.APIError(400, undefined, "prompt is too long", undefined)), { cause: "open", strikes: 1, lost: true });
+    assert.equal(hire.job().ended, "conceded", "the client has its whole payment and the bond");
+    return { cause: hire.task().gave_up, strikes: d.store.tasks.lapsed(hire.client.address), lost: d.store.tasks.bondsLost(0).some((l) => l.id === hire.id), why: hire.task().error ?? "" };
   } finally {
     model = delivers;
+    pool.settings.lossDay = lossDay;
   }
-  for (const [error, own] of [[new Anthropic.APIError(529, undefined, "Overloaded", undefined), true], [new Anthropic.APIError(400, undefined, "prompt is too long", undefined), false], [new Error("x"), false]] as const) assert.equal(ownFault(error), own, error.message);
+}
+const stops = (stop: Outcome["stop"]): Driver => ({ run: async () => ({ text: "", stop, refusal: null }) });
+const throws = (error: Error): Driver => ({ run: async () => Promise.reject(error) });
+
+for (const [what, driver] of [
+  ["a bug in the desk's code", throws(new TypeError("Cannot read properties of undefined (reading 'content')"))],
+  ["its database busy", throws(Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 }))],
+  ["its model service refusing a request", throws(new Anthropic.APIError(400, undefined, "prompt is too long", undefined))],
+  ["its model service down", throws(new Anthropic.APIConnectionError({ message: "Connection error." }))],
+  ["time running out", stops("deadline")],
+  ["the budget running out", stops("budget")],
+  ["the model stopping without delivering", stops("end_turn")],
+] as const) {
+  test(`a job given up for ${what} counts against nobody, and toward the pool's day`, async () => {
+    const { why, ...got } = await givesUp(driver);
+    assert.deepEqual(got, { cause: "ours", strikes: 0, lost: true }, why);
+  });
+}
+
+test("a job whose run resumes past its cutoff after an outage counts against nobody, and toward the pool's day", async () => {
+  // The run saved its conversation, the desk was out, and it comes back past the run's cutoff.
+  let calls = 0;
+  const { why, ...got } = await givesUp({
+    run: async (run) => {
+      calls++;
+      run.checkpoint!.save({ version: 1, messages: [{ role: "user", content: run.prompt }], started: [], results: {}, turns: 1, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: run.limits!.startedAt, dropped: [] } as never);
+      throw new Anthropic.APIConnectionError({ message: "Connection error." });
+    },
+  }, async () => {
+    await worker.tick();
+    await d.travel(7_200);
+  });
+  assert.match(why, /time ran out before the work could start/);
+  assert.equal(calls, 1, "the model is not asked again past the cutoff");
+  assert.deepEqual(got, { cause: "ours", strikes: 0, lost: true });
+});
+
+test("a job whose brief the model declined counts against its client, and toward the pool's day", async () => {
+  const { why, ...got } = await givesUp(declines);
+  assert.match(why, /^The model declined the brief \(cyber\)/);
+  assert.deepEqual(got, { cause: "declined", strikes: 1, lost: true });
 });
 
 for (const [rise, times] of [["25%", 125n], ["300%", 400n]] as const) {
