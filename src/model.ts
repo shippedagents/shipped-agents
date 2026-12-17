@@ -123,6 +123,8 @@ export interface Run {
   model?: Pick<ModelSettings, "model" | "effort" | "maxTokens" | "compactAt">;
   /** Whose requests these are where the desk's runs wait for the model together: one hire's parts, or one seat's runs. */
   lane?: string;
+  /** A part of a hire's, whose requests wait at the desk's gate however the desk is set now. */
+  part?: boolean;
 }
 
 /**
@@ -149,7 +151,7 @@ export interface Driver {
 /** The part of the SDK the loop uses, so tests and the scripted driver can stand in for the API. */
 export interface MessagesApi {
   /** `wait` says whose request it is and whether it delivers, for a desk whose runs wait for the model together. */
-  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal; maxRetries?: number }, wait?: { lane?: string; delivers?: boolean }) => { finalMessage: () => Promise<BetaMessage> };
+  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal; maxRetries?: number }, wait?: { lane?: string; delivers?: boolean; part?: boolean }) => { finalMessage: () => Promise<BetaMessage> };
 }
 
 export interface ModelSettings {
@@ -555,7 +557,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const send = async (): Promise<BetaMessage | "allowance"> => {
         for (let tries = 0; ; tries++) {
           try {
-            return await api.stream(params, { signal, ...(budget ? { maxRetries: 0 } : {}) }, { lane: run.lane, delivers: final() }).finalMessage();
+            return await api.stream(params, { signal, ...(budget ? { maxRetries: 0 } : {}) }, { lane: run.lane, delivers: final(), part: run.part }).finalMessage();
           } catch (error) {
             const wait = budget && settle?.release ? busyWait(error, tries) : null;
             if (wait === null || run.signal?.aborted || (limits && now() + wait >= limits.cutoff)) throw error;
@@ -887,12 +889,12 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
 }
 
 /**
- * The gate every request of a desk that works a hire's parts at once waits at, one for the desk's key; null for any
- * other desk, whose few runs go straight to the model.
+ * The gate the desk's requests to the model wait at, one for the desk's key: every request on a desk that works a hire's
+ * parts at once, and elsewhere only those of a part, of a hire quoted before the desk stopped working them so. Any other
+ * request goes straight to the model.
  */
 const gates = new WeakMap<Config, ModelGate>();
-export function gateOf(config: Config): ModelGate | null {
-  if (!config.hire?.subagents) return null;
+export function gateOf(config: Config): ModelGate {
   const gate = gates.get(config) ?? modelGate(rateLimits(config.env));
   gates.set(config, gate);
   return gate;
@@ -900,9 +902,8 @@ export function gateOf(config: Config): ModelGate | null {
 
 function messagesOf(config: Config, maxRetries: number, given?: Anthropic): MessagesApi {
   const gate = gateOf(config);
-  const client = given ?? new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries, ...(gate ? { fetch: watched(gate) } : {}) });
-  const api = client.beta.messages as unknown as MessagesApi;
-  return gate ? gated(api, gate) : api;
+  const client = given ?? new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries, fetch: watched(gate) });
+  return gated(client.beta.messages as unknown as MessagesApi, gate, { all: Boolean(config.hire?.subagents) });
 }
 
 /** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */

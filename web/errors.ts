@@ -60,6 +60,8 @@ export function problemOf(error: unknown): Problem {
   if (error instanceof QuoteExpired) return { kind: "expired", ...DESK.quote_expired!, wait: null, code: error.code };
   // Files are checked after the signature, so for them the detail says what was and was not sent.
   if (error instanceof CheckFailed && error.check === "files") return { kind: "check", title: "Your files were not sent", detail: error.message, wait: null, code: error.check };
+  // The library's way past a check that could not be made is an option this page does not offer: here it is trying again.
+  if (error instanceof CheckFailed && (error.check === "evidence" || error.check === "parts")) return { kind: "check", title: "A check could not be made, so nothing was sent", detail: error.message.replace(/; to accept without that check, [^.]*\./, "."), wait: null, code: error.check };
   if (error instanceof CheckFailed) return { kind: "check", title: "A check failed, so nothing was signed", detail: error.message, wait: null, code: error.check };
   if (error instanceof OverLimit) return { kind: "check", title: "Over your limit", detail: error.message, wait: null, code: error.code };
   if (error instanceof RateLimited) return { kind: "busy", title: "Too many requests", detail: `The desk asked to wait${error.retryAfter ? ` ${error.retryAfter} seconds` : ""} before trying again. Nothing was charged.`, wait: error.retryAfter, code: error.code };

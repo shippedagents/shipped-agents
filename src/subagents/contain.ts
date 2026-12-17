@@ -1,22 +1,29 @@
 /**
- * A part's Markdown, held inside its own section wherever the report is read. A subagent's brief or a page it read can
- * put any text in what it delivers, and the report is one document: a heading written as the report's own, a code fence
- * left open or an HTML tag would let one part pass for another or hide the ones after it. So before its subagent signs
- * it, a part's headings go under the report's, its fences are closed, and HTML and link definitions read as text. What
- * has been through this comes out of it unchanged, which is how a client checks it.
+ * A part's Markdown, made ready to sit in its own section of the report. What keeps a part from passing for another is the
+ * report's structure (src/subagents/manifest.ts): each part is quoted line by line under a header line no part's text can
+ * write. This makes the text itself plain to every reader: each Unicode line break is a newline and each space a space,
+ * so no reader sees a line or a heading another does not; code fences are closed; HTML reads as text; and no line starts
+ * a link definition, which Markdown would apply to every part of the document. What has been through this comes out of
+ * it unchanged, which is how a client checks it.
  */
 
+/** Line breaks other than a newline that some reader breaks a line at, or that a terminal shows as one. */
+const BREAKS = /\r\n?|[\v\f\u0085\u2028\u2029]/g;
+/** Every Unicode space but a plain one and the tab. */
+const SPACES = /(?![ \t])\p{Zs}/gu;
 /** The list and quote marks a line may open with, before what it holds. */
-const MARKS = String.raw`(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*[ \t]*`;
-const HEADING = new RegExp(String.raw`^(${MARKS})(#{1,6})(?=[ \t]|$)(.*)$`);
-const DOUBLE_RULE = new RegExp(String.raw`^(${MARKS})(=+[ \t]*)$`);
-const DEFINITION = new RegExp(String.raw`^(${MARKS})(\[[^\]]*\]:)`);
-const RULE = /^([ \t>]*)(-+[ \t]*)$/;
+const MARKS = String.raw`(?:[ \t]*(?:>|[-*+](?=[ \t])|\d{1,9}[.)](?=[ \t])))*`;
+/** A link definition starts with its label's bracket, at most three columns in: after a mark, a tab can be fewer. */
+const DEFINITION = new RegExp(String.raw`^(${MARKS}[ \t]*)\[`);
 const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
-/** A line that reads as the heading of a part. */
-const PART = /^[\W_]*part\s*\d+/i;
 /** Where a tag, a comment or a declaration could start. A web or mail address in angle brackets stays a link. */
 const TAG = /<(?=[a-z/!?])(?!(?:https?:\/\/|mailto:)[^\s<>]*>)/gi;
+
+/** The text with every line break as a newline and every space as a plain one. */
+export const normalise = (text: string) => text.replace(BREAKS, "\n").replace(SPACES, " ");
+
+/** The text on one line, with one space wherever it had any run of spaces and line breaks. */
+export const oneLine = (text: string) => normalise(text).replace(/\s+/g, " ").trim();
 
 /** The code spans of a line that every Markdown reader takes as code, or null when its backticks do not pair up on it. */
 function spansOf(line: string): [number, number][] | null {
@@ -42,24 +49,11 @@ function untagged(line: string, spans: readonly [number, number][]): string {
   });
 }
 
-function heldLine(line: string, before: string): string {
-  for (;;) {
-    const heading = HEADING.exec(line);
-    if (heading && PART.test(heading[3]!)) {
-      line = heading[1]! + heading[3]!.trim();
-      continue;
-    }
-    if (heading?.[2] === "#") return `${heading[1]}##${heading[3]}`;
-    const rule = DOUBLE_RULE.exec(line) ?? DEFINITION.exec(line) ?? (PART.test(before) ? RULE.exec(line) : null);
-    return rule ? `${rule[1]}\\${line.slice(rule[1]!.length)}` : line;
-  }
-}
-
 /** A paragraph's lines: code spans keep their tags only where no backtick of the paragraph is left without its pair. */
 function heldLines(lines: string[], out: string[]) {
   const spans = lines.map(spansOf);
   const paired = spans.every((s) => s !== null);
-  for (const [i, line] of lines.entries()) out.push(heldLine(untagged(line, paired ? spans[i]! : []), out.at(-1) ?? ""));
+  for (const [i, line] of lines.entries()) out.push(untagged(line, paired ? spans[i]! : []).replace(DEFINITION, "$1\\["));
 }
 
 export function contain(body: string): string {
@@ -67,7 +61,7 @@ export function contain(body: string): string {
   let open: { mark: string; indent: number } | null = null;
   let paragraph: string[] = [];
   const flush = () => heldLines(paragraph.splice(0), out);
-  for (const line of body.replace(/\r\n?/g, "\n").split("\n")) {
+  for (const line of normalise(body).split("\n")) {
     const fence = FENCE.exec(line);
     if (open) {
       if (fence && fence[2]!.startsWith(open.mark) && /^[ \t]*$/.test(fence[3]!)) {
@@ -96,8 +90,8 @@ export function contain(body: string): string {
 
 /** A summary is one paragraph of one line. */
 export function containLine(text: string): string {
-  const line = text.replace(/\s+/g, " ").trim().replace(/^(`{3,}|~{3,})/, "\\$1");
+  const line = oneLine(text).replace(/^(`{3,}|~{3,})/, "\\$1");
   return contain(line);
 }
 
-export const containPart = <T extends { summary: string; body: string; stuck: string[] }>(part: T): T => ({ ...part, summary: containLine(part.summary), body: contain(part.body), stuck: part.stuck.map((s) => s.replace(/\s+/g, " ").trim()) });
+export const containPart = <T extends { summary: string; body: string; stuck: string[] }>(part: T): T => ({ ...part, summary: containLine(part.summary), body: contain(part.body), stuck: part.stuck.map(oneLine) });

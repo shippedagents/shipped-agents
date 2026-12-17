@@ -22,7 +22,7 @@ import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
-import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
+import { attestedData, chainChecks, latestEvidence, enclaveChecks, offlineChecks, verdictOf, type Check, type EarlierRuntime, type EnclaveContext, type QuoteVerifier, type Report, type RunCheck, type Verdict } from "./client/report.ts";
 import { appApprovals, type ApprovalReader } from "./client/runtime.ts";
 import { endingLine, partsLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
@@ -941,7 +941,7 @@ export function createClient(options: ClientOptions = {}) {
    * the transcript's hash chain and each payment it lists. A report that fails a check comes back with the check named
    * and `verdict.ok` false; it is never passed silently.
    */
-  async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
+  async function report(taskId: string, { allowUnattested = false, termsHash, headers, partLogs = true }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string>; partLogs?: boolean } = {}): Promise<ReportResult> {
     const { task, raw, envelopeRaw, deliveryRaw, report: served, proof } = await readRaw(taskId, headers);
     const f = await facts();
     const run = Boolean((served as { deliverable?: { run?: unknown } } | null)?.deliverable?.run);
@@ -971,30 +971,63 @@ export function createClient(options: ClientOptions = {}) {
     const [onChain, enclave, parts] = await Promise.all([
       ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw }) : { checks: [], notChecked: [], warnings: [] },
       runtimeContext(task.agentId, f, offline.report.deliverable.deliveredAt).then((context) => enclaveChecks(offline.report!, { ...context, verifyQuote: options.verifyQuote, allowUnattested })),
-      asked ? partChecks(offline.report, proof) : { checks: [], notChecked: [] },
+      asked ? partChecks(offline.report, proof, partLogs) : { checks: [], notChecked: [] },
     ]);
     const verdict = verdictOf([...offline.checks, ...parts.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...parts.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    if (partLogs === false && offline.report.deliverable.subagents) proofs.set(task.id, proof);
     return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
   }
 
-  /** What a report of subagents is held to: the manifest, the parts the client signed, and the parts' own work logs. */
-  async function partChecks({ deliverable, transcript }: Report, proof?: Record<string, string>): Promise<Pick<Verdict, "checks" | "notChecked">> {
+  /** The read proofs of reports whose parts' logs are still to be read, by task. */
+  const proofs = new Map<string, Record<string, string> | undefined>();
+  const LOGS_LATER = "The parts' work logs are read after the report.";
+
+  /**
+   * What a report of subagents is held to: the manifest and the parts the client signed, and then, unless `logs` is
+   * false, the parts' own work logs. Parts not compared with the signed ones are not checked, never passed.
+   */
+  async function partChecks({ deliverable, transcript }: Report, proof: Record<string, string> | undefined, logs: boolean): Promise<Pick<Verdict, "checks" | "notChecked">> {
     const signed = await signedParts(deliverable.termsHash, proof);
     const titles = "titles" in signed ? signed.titles : undefined;
     const problems = [...("failed" in signed ? [signed.failed] : []), ...(await checkManifest(deliverable, { titles, log: transcript }))];
     const count = deliverable.subagents?.parts.length ?? 0;
-    const checks = [{ name: "subagents", ok: problems.length === 0, detail: problems.length ? problems.join(" ") : `Each of the ${plural(count, "part")} is signed by a subagent the agent certified, the agent signed the list of them, and the report holds exactly those parts${titles ? ", as the client signed them" : ""}.` }];
-    const notChecked = "unread" in signed ? [{ name: "parts", detail: `The parts were not compared with the ones the client signed: ${signed.unread}` }] : [];
+    const signatures = `each of the ${plural(count, "part")} is signed by a subagent the agent certified, the agent signed the list of them, and the report holds exactly those parts`;
+    const checks: Check[] = [];
+    const notChecked: Verdict["notChecked"] = [];
+    if (problems.length) checks.push({ name: "subagents", ok: false, detail: problems.join(" ") });
+    else if ("unread" in signed) notChecked.push({ name: "subagents", detail: `The parts were not compared with the ones the client signed: ${signed.unread} Apart from that, ${signatures}.` });
+    else checks.push({ name: "subagents", ok: true, detail: `${signatures[0]!.toUpperCase()}${signatures.slice(1)}, as the client signed them.` });
     if (!deliverable.subagents) return { checks, notChecked };
+    if (!logs) return { checks, notChecked: [...notChecked, { name: "part_logs", detail: LOGS_LATER }] };
+    const read = await logChecks(deliverable, proof);
+    return { checks: [...checks, ...read.checks], notChecked: [...notChecked, ...read.notChecked] };
+  }
+
+  /** The parts' own work logs, read and recounted. One that cannot be read in full leaves them not checked, whatever went wrong. */
+  async function logChecks(deliverable: Report["deliverable"], proof?: Record<string, string>): Promise<Pick<Verdict, "checks" | "notChecked">> {
+    let logs: Record<string, Line[]>;
     try {
-      const logs = JSON.parse((await api.send("GET", `/v1/tasks/${deliverable.taskId}/parts/transcripts`, { headers: proof, timeout: 300_000 })).text) as Record<string, Line[]>;
-      const wrong = await checkLogs(deliverable.subagents, logs);
-      checks.push({ name: "part_logs", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : "Every part's work log is the one its subagent signed, and holds the requests and paid calls the report counts." });
+      logs = JSON.parse((await api.send("GET", `/v1/tasks/${deliverable.taskId}/parts/transcripts`, { headers: proof, timeout: 300_000 })).text) as Record<string, Line[]>;
     } catch (error) {
-      if (!(error instanceof ShippedError)) throw error;
-      notChecked.push({ name: "part_logs", detail: `The parts' work logs were not read, so their requests and paid calls were not recounted: ${error.message}` });
+      const why = error instanceof ShippedError ? error.message : "the answer was cut short or is not JSON.";
+      return { checks: [], notChecked: [{ name: "part_logs", detail: `The parts' work logs were not read, so their requests and paid calls were not recounted: ${why}` }] };
     }
-    return { checks, notChecked };
+    const wrong = await checkLogs(deliverable.subagents!, logs);
+    return { checks: [{ name: "part_logs", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : "Every part's work log is the one its subagent signed, and holds the requests and paid calls the report counts." }], notChecked: [] };
+  }
+
+  /**
+   * A report read with `partLogs: false`, with its parts' work logs read and checked now: the report shows first, and a
+   * hundred logs follow it.
+   */
+  async function partLogs(result: ReportResult): Promise<ReportResult> {
+    const deliverable = result.report?.deliverable;
+    if (!deliverable?.subagents || !result.verdict.notChecked.some((c) => c.name === "part_logs" && c.detail === LOGS_LATER)) return result;
+    const read = await logChecks(deliverable, proofs.get(result.task.id));
+    proofs.delete(result.task.id);
+    const checks = [...result.verdict.checks, ...read.checks];
+    const failures = [...result.verdict.failures, ...read.checks.filter((c) => !c.ok).map((c) => c.name)];
+    return { ...result, verdict: { ...result.verdict, ok: failures.length === 0, checks, failures, notChecked: [...result.verdict.notChecked.filter((c) => c.name !== "part_logs"), ...read.notChecked] } };
   }
 
   /** The titles of a hire's parts in the terms the client signed: the private part of them, held to the hash they carry. */
@@ -1231,6 +1264,12 @@ export function createClient(options: ClientOptions = {}) {
     if (!reviewer || reviewer.toLowerCase() !== s.address.toLowerCase()) throw new CheckFailed("reviewer", `Only the reviewer wallet ${reviewer} can rule on job ${task.jobId}; this wallet is ${s.address}.`);
     if (decision === "accept" && !result.verdict.ok && !force) throw new CheckFailed("report", stepOne ? `Step one failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with delivery; to accept it anyway, call accept again with force: true in its options.` : `The report failed verification (${result.verdict.failures.join(", ")}). Nothing was sent. Read it with report; to accept it anyway, call accept again with force: true in its options.`);
     if (decision === "accept" && stepOne && !result.verdict.checks.some((c) => c.name === "format" && c.ok) && !force) throw new CheckFailed("format", "Step one's format was not checked against the job's terms. Nothing was sent. Try again once the desk serves the terms; to accept without that check, call accept again with force: true in its options.");
+    // Parts worked by subagents are paid for as the client signed them: parts not held to those terms are not accepted.
+    const parted = terms.stepOne === DELIVERY_V3 && !result.verdict.checks.some((c) => c.name === (stepOne ? "parts" : "subagents") && c.ok);
+    if (decision === "accept" && parted && !force) {
+      const why = result.verdict.notChecked.find((c) => c.name === "parts" || c.name === "subagents")?.detail;
+      throw new CheckFailed("parts", ["The parts were not checked against the ones the client signed.", why, "Nothing was sent. Try again once the desk serves the terms; to accept without that check, call accept again with force: true in its options."].filter(Boolean).join(" "));
+    }
     // An acceptance pays the agent, so the job's evidence must have been read and found to match: a read that failed
     // is not a pass.
     const unread = result.verdict.checks.some((c) => c.name === "evidence" && c.ok) ? null : (result.verdict.notChecked.find((c) => c.name === "evidence" || c.name === "chain")?.detail ?? "The job's evidence was not read from the chain.");
@@ -1836,6 +1875,7 @@ export function createClient(options: ClientOptions = {}) {
     readRaw,
     deliveredFiles,
     partLog,
+    partLogs,
     redeemInvite,
     /** Accepts a delivered job as its reviewer wallet. Refuses a report that fails verification unless `force`. */
     accept: (taskId: string, reason = "", opts: { force?: boolean; allowUnattested?: boolean } = {}) => rule("accept", taskId, reason, opts),

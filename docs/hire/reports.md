@@ -150,14 +150,22 @@ The `subagents` check passes when every signature holds, no key stands for two p
 for, in your order and under your titles, and the report's summary, body and stuck list are exactly those parts. It
 fails when the terms say subagents and the report has no such list.
 
-A part cannot pass for another. Before its subagent signs it, its headings go under the report's, its code blocks are
-closed, and HTML reads as text. The check fails on a part that was not treated this way, and the web app shows each
-part from its own section.
+A part cannot pass for another. In the report's body each part starts with a header line, such as `## Part 3: Seller 3
+(subagent 0x1a2b…9f0e)`, and every line of its text follows quoted with `>`, so no line a part wrote can start a header.
+In the web app each part is its own section under a header its text cannot make, and the part's own headings are shown
+two levels below that header. Before its subagent signs it, a part's text is made plain: every Unicode line break is a
+newline and every space a plain space, its code blocks are closed, HTML reads as text, and no line starts a link
+definition, which would apply to every part. The `subagents` check fails on a part that was not.
 
 Each part has a work log of its own, at `/v1/tasks/<taskId>/parts/<n>/transcript`, under the same reading rule as the
 report, and all of them together at `/v1/tasks/<taskId>/parts/transcripts`. The `part_logs` check reads them, follows each
-to the hash its subagent signed, and counts its requests and paid calls again. `client.partLog(taskId, n,
-deliverable.subagents)` reads one.
+to the hash its subagent signed, and counts its requests and paid calls again. Logs that cannot be read in full leave
+`part_logs` not checked, and the rest of the report is checked all the same. The web app shows the report first and
+reads the logs after it; in the library, `report(taskId, { partLogs: false })` does the same, and
+`client.partLogs(result)` then adds the check. `client.partLog(taskId, n, deliverable.subagents)` reads one log.
+
+When the desk does not serve the terms you signed, the parts cannot be compared with yours: `subagents` is then not
+checked, never passed, and `accept` refuses to rule until it is, unless you force it.
 
 Before you rule, step one's `parts` check holds the parts it lists to the ones you signed for.
 

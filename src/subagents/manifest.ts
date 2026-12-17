@@ -1,4 +1,5 @@
 import { canonical } from "@shippedcalls/sdk";
+import { normalise, oneLine } from "./contain.ts";
 import { keccak256, stringToBytes, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 
 /**
@@ -88,22 +89,40 @@ export async function signManifest(account: Pick<PrivateKeyAccount, "signTypedDa
 }
 
 /** A part's title as its heading shows it: on one line. */
-export const titleOf = (title: string) => title.replace(/\s+/g, " ").trim();
-const heading = (n: number, title: string) => `# Part ${n}: ${titleOf(title)}\n\n`;
-const missing = (why: string) => `This part was not delivered. ${why}`;
+export const titleOf = oneLine;
+const missing = (why: string) => `This part was not delivered. ${normalise(why)}`;
 const stuckLine = (part: number, text: string) => `Part ${part}: ${text}`;
 
+/** A part as the report lists it: its title, what its subagent delivered and that subagent's key, or why there is nothing. */
+export interface Section {
+  title: string;
+  output: PartOutput | null;
+  subagent?: string;
+  why?: string;
+}
+
+/** The line a part's section starts with, which no part's text can write: every line of that text is quoted. */
+const header = (n: number, p: Section) => `## Part ${n}: ${titleOf(p.title)} (${p.output && p.subagent ? `subagent ${p.subagent.slice(0, 6)}…${p.subagent.slice(-4)}` : "not delivered"})\n\n`;
+const quote = (text: string) => text.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
+/** A section's text as its part wrote it, or null when a line of it is not quoted. */
+export function unquote(text: string): string | null {
+  const lines = text.split("\n").map((line) => (line === ">" ? "" : line.startsWith("> ") ? line.slice(2) : null));
+  return lines.includes(null) ? null : lines.join("\n");
+}
+const section = (p: Section) => quote(p.output ? `${p.output.summary}\n\n${p.output.body}` : missing(p.why ?? ""));
+
 /**
- * The report on a hire's parts: a section for each, in order, headed with its number and title. A part's section is its
- * summary, then its body as the subagent wrote it. One that was not delivered says so and why.
+ * The report on a hire's parts: a section for each, in order, under a header line with its number, its title and the
+ * short key of the subagent that wrote it. A part's section is its summary, then its body as the subagent wrote it,
+ * quoted line by line. One that was not delivered says so and why.
  */
-export function assemble(parts: readonly { title: string; output: PartOutput | null; why?: string }[]): { summary: string; body: string; stuck: string[] } {
+export function assemble(parts: readonly Section[]): { summary: string; body: string; stuck: string[] } {
   const done = parts.filter((p) => p.output).length;
   const gone = parts.flatMap((p, i) => (p.output ? [] : [i + 1]));
   return {
     summary: `${done} of ${parts.length} parts delivered.${gone.length ? ` Not delivered: ${gone.length === 1 ? "part" : "parts"} ${gone.join(", ")}.` : ""}`,
-    body: parts.map((p, i) => heading(i + 1, p.title) + (p.output ? `${p.output.summary}\n\n${p.output.body}` : missing(p.why ?? ""))).join("\n\n"),
-    stuck: parts.flatMap((p, i) => (p.output ? p.output.stuck.map((s) => stuckLine(i + 1, s)) : [stuckLine(i + 1, missing(p.why ?? ""))])),
+    body: parts.map((p, i) => header(i + 1, p) + section(p)).join("\n\n"),
+    stuck: parts.flatMap((p, i) => (p.output ? p.output.stuck.map((s) => stuckLine(i + 1, s)) : [stuckLine(i + 1, oneLine(missing(p.why ?? "")))])),
   };
 }
 
@@ -121,29 +140,33 @@ export interface Delivered {
 }
 
 /** Where each part's section stands in the body, with its title and the length of its summary: what a reader cuts it out by. */
-export function layout(parts: readonly { title: string; output: PartOutput | null; why?: string }[]): NonNullable<Delivered["parts"]> {
+export function layout(parts: readonly Section[]): NonNullable<Delivered["parts"]> {
   let at = 0;
   return parts.map((p, i) => {
-    const title = titleOf(p.title);
-    const start = at + heading(i + 1, title).length;
-    const end = start + (p.output ? p.output.summary.length + 2 + p.output.body.length : missing(p.why ?? "").length);
+    const start = at + header(i + 1, p).length;
+    const end = start + section(p).length;
     at = end + 2;
-    return { title, summary: p.output?.summary.length ?? 0, section: [start, end] };
+    return { title: titleOf(p.title), summary: p.output?.summary.length ?? 0, section: [start, end] };
   });
 }
+
+/** A part's section as its part wrote it, or null when the body does not quote it there. */
+export const sectionText = (body: string, [start, end]: readonly [number, number]) => unquote(body.slice(start, end));
 
 /** The parts' outputs, cut out of a deliverable as its layout places them; null for one not delivered. */
 export function outputsOf(d: Delivered): (PartOutput | null)[] | null {
   const entries = d.subagents?.parts;
   if (!entries || d.parts?.length !== entries.length) return null;
+  const texts = d.parts.map((p) => sectionText(d.body, p.section));
+  if (texts.includes(null)) return null;
   let stuck = 0;
   return entries.map((e, i) => {
-    const { summary, section: [start, end] } = d.parts![i]!;
-    const text = d.body.slice(start, end);
+    const text = texts[i]!;
     if (e.state !== "delivered") {
       stuck++;
       return null;
     }
+    const { summary } = d.parts![i]!;
     const own = d.stuck.slice(stuck, (stuck += e.stuck)).map((s) => s.slice(stuckLine(i + 1, "").length));
     return { summary: text.slice(0, summary), body: text.slice(summary + 2), stuck: own };
   });

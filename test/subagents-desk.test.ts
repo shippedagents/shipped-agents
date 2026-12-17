@@ -8,7 +8,7 @@ import { equalParts } from "../src/bin/cli.ts";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEEDS } from "@shippedcalls/sdk";
 import { USDG } from "../src/chain.ts";
-import { createClient, describeState } from "../src/client.ts";
+import { CheckFailed, createClient, describeState } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
 import { checkDelivery, DELIVERY_V3, type DeliveryDocument } from "../src/delivery.ts";
 import type { Deliverable } from "../src/envelope.ts";
@@ -39,17 +39,17 @@ const partOf = (params: MessageCreateParamsBase) => Number(/This is part (\d+) o
  * the part the turns of the second list. `hold` keeps an answer back until it resolves.
  */
 function model(turns: (part: number, tried: number) => Turn[], hold: (part: number, turn: number, signal?: AbortSignal) => Promise<void> = async () => {}, desk = "claude-opus-5-5") {
-  const asked: { part: number; turn: number; model: string; output: number }[] = [];
+  const asked: { part: number; turn: number; model: string; output: number; waits: boolean }[] = [];
   const tries = new Map<number, number>();
   let live = 0;
   const peak = { at: 0 };
   const api: MessagesApi = {
-    stream(params, options) {
+    stream(params, options, wait) {
       const part = partOf(params);
       const turn = params.messages.filter((m) => m.role === "assistant").length;
       if (turn === 0) tries.set(part, (tries.get(part) ?? 0) + 1);
       const step = turns(part, tries.get(part)!)[turn] ?? "Done.";
-      asked.push({ part, turn, model: params.model, output: params.max_tokens });
+      asked.push({ part, turn, model: params.model, output: params.max_tokens, waits: wait?.part === true });
       const content = typeof step === "string" ? [{ type: "text", text: step, citations: null }] : [{ type: "tool_use", id: `toolu_${part}_${turn}`, name: step.tool, input: step.input }];
       const message = { id: `msg_${part}_${turn}`, type: "message", role: "assistant", model: "claude-opus-5-5", content, stop_reason: typeof step === "string" ? "end_turn" : "tool_use", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 1_000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
       return {
@@ -116,14 +116,15 @@ test("a hire's parts are worked at the same time up to the desk's limit, and com
   assert.deepEqual(partsNow(h.store.db), { working: 0, queued: 0 });
   assert.equal(peak.at, AT_ONCE, "never more at once than the desk's limit, and as many as it allows");
   assert.equal(asked.length, 24, "each part took its two turns once");
+  assert.ok(asked.every((a) => a.waits), "every request a part makes waits at the gate, however the desk is set when it is made");
 
   const task = h.store.tasks.get(taskId)!;
   assert.equal(task.state, "delivered", task.error ?? "");
   const d = deliverableOf(taskId);
   assert.deepEqual(await checkManifest(d), []);
   assert.equal(d.summary, "12 of 12 parts delivered.");
-  assert.equal(d.body.match(/^# Part \d+: Seller \d+$/gm)!.length, 12);
-  assert.equal(d.body.match(/^# /gm)!.length, 12, "a subagent's own top-level headings sit under its part");
+  assert.equal(d.body.match(/^## Part \d+: Seller \d+ \(subagent 0x[0-9a-fA-F]{4}…[0-9a-fA-F]{4}\)$/gm)!.length, 12);
+  assert.ok(d.body.split("\n").every((line) => !line || line.startsWith("## Part ") || line.startsWith(">")), "a subagent's own lines are quoted under its part");
   assert.ok(d.stuck.includes("Part 5: The volume page was down."));
   assert.equal(new Set(d.subagents!.parts.map((p) => p.state === "delivered" && p.subagent)).size, 12, "each part has a key of its own");
   assert.deepEqual(await (await h.request("/v1/agents")).json(), agents, "no subagent is listed as an agent");
@@ -138,6 +139,9 @@ test("a hire's parts are worked at the same time up to the desk's limit, and com
   const seen = await clientFor(reviewer).delivery(taskId, { allowUnattested: true });
   assert.deepEqual(seen.verdict.failures, [], JSON.stringify(seen.verdict.checks));
   assert.ok(seen.verdict.checks.some((c) => c.name === "parts" && c.ok), "its parts are the ones the client signed");
+  const withheld = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: reviewer, fetch: (async (input: string | URL | Request, init?: RequestInit) => (String(input instanceof Request ? input.url : input).endsWith("/private") ? Response.json({ error: "not_found", detail: "No such terms." }, { status: 404 }) : h.fetcher()(input, init))) as typeof fetch, maxWait: 1 });
+  assert.ok(!(await withheld.delivery(taskId, { allowUnattested: true })).verdict.checks.some((c) => c.name === "parts"), "parts the desk does not let the reviewer compare are not passed");
+  await assert.rejects(withheld.accept(taskId, "Good.", { allowUnattested: true }), (e: unknown) => e instanceof CheckFailed && e.check === "parts" && /^The parts were not checked against the ones the client signed\. .*Nothing was sent\./.test(e.message));
   assert.equal((await h.request(`/v1/tasks/${taskId}/parts/transcripts`)).status, 403);
   assert.equal((await h.request(`/v1/tasks/${taskId}/parts/5/transcript`)).status, 403, "a part's work log is sealed with the report");
 
@@ -157,6 +161,26 @@ test("a hire's parts are worked at the same time up to the desk's limit, and com
   assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
   assert.match(read.verdict.checks.find((c) => c.name === "subagents")!.detail, /Each of the 12 parts is signed by a subagent the agent certified.*as the client signed them\.$/);
   assert.match(read.verdict.checks.find((c) => c.name === "part_logs")!.detail, /holds the requests and paid calls the report counts/);
+  // A hundred logs can be slow or cut short: the report reads without them, and they are checked after it, or not checked.
+  const first = await client.report(taskId, { allowUnattested: true, partLogs: false });
+  assert.deepEqual([first.verdict.failures, first.verdict.notChecked.map((c) => c.name)], [[], ["part_logs"]]);
+  const then = await client.partLogs(first);
+  assert.deepEqual([then.verdict.ok, then.verdict.notChecked, then.verdict.checks.find((c) => c.name === "part_logs")?.ok], [true, [], true]);
+  const cut = (shorten: (text: string) => string) => (async (input: string | URL | Request, init?: RequestInit) => {
+    const answer = await h.fetcher()(input, init);
+    return String(input instanceof Request ? input.url : input).endsWith("/parts/transcripts") ? new Response(shorten(await answer.text()), answer) : answer;
+  }) as typeof fetch;
+  for (const shorten of [(t: string) => t.slice(0, t.length / 2), () => "{"]) {
+    const partial = await createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: buyer, fetch: cut(shorten), maxWait: 1 }).report(taskId, { allowUnattested: true });
+    assert.deepEqual([partial.verdict.ok, partial.verdict.notChecked.map((c) => c.name)], [true, ["part_logs"]]);
+    assert.match(partial.verdict.notChecked[0]!.detail, /were not read, so their requests and paid calls were not recounted: the answer was cut short or is not JSON\.$/);
+  }
+
+  // A desk that does not serve the terms the client signed leaves the parts not checked, never passed, and an acceptance waits for them.
+  const hidden = createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet: buyer, fetch: (async (input: string | URL | Request, init?: RequestInit) => (String(input instanceof Request ? input.url : input).endsWith("/private") ? Response.json({ error: "not_found", detail: "No such terms." }, { status: 404 }) : h.fetcher()(input, init))) as typeof fetch, maxWait: 1 });
+  const unsigned = await hidden.report(taskId, { allowUnattested: true });
+  assert.ok(!unsigned.verdict.checks.some((c) => c.name === "subagents"));
+  assert.match(unsigned.verdict.notChecked.find((c) => c.name === "subagents")!.detail, /^The parts were not compared with the ones the client signed: .* Apart from that, each of the 12 parts is signed/);
   const lines = await client.partLog(taskId, 5, d.subagents!);
   assert.ok(JSON.stringify(lines).includes("Part 5 begun."));
   assert.equal((await h.request(`/v1/tasks/${taskId}/parts/5/transcript`)).status, 401, "and only its parties read it");
@@ -179,7 +203,7 @@ test("a part that stops is taken over once by another subagent; one that stops t
   assert.deepEqual(await checkManifest(d), []);
   assert.deepEqual(d.subagents!.parts.map((p) => [p.part, p.state, p.tries]), [[1, "delivered", 1], [2, "delivered", 2], [3, "not_delivered", 2]]);
   assert.equal(d.summary, "2 of 3 parts delivered. Not delivered: part 3.");
-  assert.match(d.body, /# Part 3: Seller 3\n\nThis part was not delivered\. The subagent stopped before it was finished\.$/);
+  assert.match(d.body, /## Part 3: Seller 3 \(not delivered\)\n\n> This part was not delivered\. The subagent stopped before it was finished\.$/);
   assert.equal(asked.filter((a) => a.part === 1).length, 1, "the parts that delivered are never run again");
   assert.deepEqual((JSON.parse(task.delivery!) as DeliveryDocument).parts!.map((p) => p.state), ["delivered", "delivered", "not_delivered"]);
   assert.deepEqual((await clientFor(buyer).task(taskId)).parts!.parts, ["delivered", "delivered", "not_delivered"]);
@@ -198,7 +222,7 @@ test("a part that stops is taken over once by another subagent; one that stops t
   const again = deliverableOf(taskId);
   assert.deepEqual(await checkManifest(again), []);
   assert.equal(again.summary, "3 of 3 parts delivered.");
-  assert.match(again.body, /# Part 3: Seller 3\n\nFound: Found at last/);
+  assert.match(again.body, /## Part 3: Seller 3 \(subagent \S+\)\n\n> Found: Found at last/);
   assert.deepEqual(again.subagents!.parts.slice(0, 2), d.subagents!.parts.slice(0, 2), "the other parts stand as they were signed");
   assert.deepEqual((await clientFor(buyer).task(taskId)).parts!.parts, ["delivered", "delivered", "delivered"]);
 
@@ -207,7 +231,7 @@ test("a part that stops is taken over once by another subagent; one that stops t
   await worker.tick();
   const third = deliverableOf(taskId);
   assert.deepEqual(await checkManifest(third), []);
-  assert.match(third.body, /# Part 1: Seller 1\n\nFound: Seller 1, worked again\./);
+  assert.match(third.body, /## Part 1: Seller 1 \(subagent \S+\)\n\n> Found: Seller 1, worked again\./);
   assert.deepEqual(third.subagents!.parts.slice(1), again.subagents!.parts.slice(1));
   const seen = await clientFor(reviewer).delivery(taskId, { allowUnattested: true });
   assert.deepEqual(seen.verdict.failures, [], JSON.stringify(seen.verdict.checks));
@@ -293,7 +317,7 @@ test("a part that had paid and has no saved work is not started over", async () 
   await worker.tick();
   assert.deepEqual([...new Set(asked.map((a) => a.part))], [2], "the model is not asked to work it again");
   assert.deepEqual(deliverableOf(taskId).payments.map((p) => [p.amount, p.part]), [["50000", 1]], "and the report says which part paid");
-  assert.match(deliverableOf(taskId).body, /# Part 1: Seller 1\n\nThis part was not delivered\. It stopped after it had paid for something, and starting it again could pay twice\./);
+  assert.match(deliverableOf(taskId).body, /## Part 1: Seller 1 \(not delivered\)\n\n> This part was not delivered\. It stopped after it had paid for something, and starting it again could pay twice\./);
   await worker.stop();
 });
 

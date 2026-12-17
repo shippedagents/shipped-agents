@@ -3,7 +3,7 @@ import { canonical } from "@shippedcalls/sdk";
 import type { CheckResult, Line } from "./lines.ts";
 import { parse, plainText, type Block, type Inline } from "./markdown.ts";
 import { plural } from "./plural.ts";
-import { manifestHash, type Manifest, type PartEntry, type PartRecord } from "./subagents/manifest.ts";
+import { manifestHash, sectionText, type Manifest, type PartEntry, type PartRecord } from "./subagents/manifest.ts";
 
 /**
  * Step one of a two-step delivery: what a job's reviewer reads before ruling, and what its hash on the job binds.
@@ -311,7 +311,7 @@ export function partsOf(d: ReportLike["deliverable"]): PartStep[] {
   return (d.subagents?.parts ?? []).map((e, i) => {
     const { title, section } = d.parts![i]!;
     const size: OutlineSection = { heading: null, cut: false, words: 0, tables: 0, links: 0, code: 0 };
-    if (e.state === "delivered") tally(parse(d.body.slice(...section)), size);
+    if (e.state === "delivered") tally(parse(sectionText(d.body, section) ?? ""), size);
     return { part: e.part, title, state: e.state, words: size.words, tables: size.tables, links: size.links, code: size.code, stuck: e.state === "delivered" ? e.stuck : 0 };
   });
 }

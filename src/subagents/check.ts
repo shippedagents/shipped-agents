@@ -50,11 +50,11 @@ export async function checkManifest(d: Delivered, against: Against = {}): Promis
     if (!certified || !isAddressEqual(certified, m.agentWallet)) problems.push(`Part ${e.part}'s subagent has no certificate from the agent.`);
     if (!signed || !isAddressEqual(signed, e.subagent as Address)) problems.push(`Part ${e.part} is not signed by its subagent.`);
     if (outputHash(output) !== e.output) problems.push(`Part ${e.part}'s section is not what its subagent signed.`);
-    if (canonical(containPart(output)) !== canonical(output)) problems.push(`Part ${e.part} holds a heading, a code fence or HTML that could pass for another part.`);
+    if (canonical(containPart(output)) !== canonical(output)) problems.push(`Part ${e.part} holds a line break, a space, a code fence, HTML or a link definition that is not made plain.`);
     if (keys.has(e.subagent.toLowerCase())) problems.push(`Part ${e.part} names the subagent of another part.`);
     keys.add(e.subagent.toLowerCase());
   }
-  const again = assemble(m.parts.map((e, i) => ({ title: d.parts![i]!.title, output: outputs[i]!, ...(e.state === "not_delivered" ? { why: e.why } : {}) })));
+  const again = assemble(m.parts.map((e, i) => ({ title: d.parts![i]!.title, output: outputs[i]!, ...(e.state === "delivered" ? { subagent: e.subagent } : { why: e.why }) })));
   if (again.body !== d.body || again.summary !== d.summary || canonical(again.stuck) !== canonical(d.stuck)) problems.push("The report holds text outside the parts its manifest lists.");
   return problems;
 }

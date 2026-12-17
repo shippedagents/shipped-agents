@@ -991,9 +991,9 @@ slower, and none is refused. Set the three from the Console's rate limits page, 
 **Model cost.** The desk does not start with `SA_SUBAGENTS` unless `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and
 `SA_HIRE_MODEL_CAP` are set. A part has its share of its own price, so `SA_PRICE_JOB_MIN` times
 `SA_TASK_MODEL_SHARE_BPS` has to hold one request of work and two to deliver after it. At the default 16,000 output
-tokens that is 2.29872 USDG on Claude Opus 5.5 and 1.14936 on Claude Sonnet 5.5. `SA_HIRE_MODEL_CAP` bounds a whole
-hire's, and has to hold that much for each of `SA_SUBAGENT_PARTS`. The provider's monthly spend limit holds over all of
-it.
+tokens that is 2.29872 USDG on Claude Opus 5.5 and 1.14936 on Claude Sonnet 5.5; at 8,192, which a desk with
+`SA_MAX_TOKENS_PER_TURN=8192` has to set, 1.94736 and 0.97368. `SA_HIRE_MODEL_CAP` bounds a whole hire's, and has to
+hold that much for each of `SA_SUBAGENT_PARTS`. The provider's monthly spend limit holds over all of it.
 
 **Memory.** `ops/measure-parts.ts` runs a hire's parts against a stand-in for the model that streams its replies over
 HTTP. With every part's conversation at 600 KB, about where the desk compacts one, and all of them waiting on the model

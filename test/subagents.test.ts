@@ -161,16 +161,15 @@ test("a report's manifest proves each part, and any change to a part, a key, the
   assert.ok((await checkManifest({ ...good, ...twice })).some((p) => /Part 2 names the subagent of another part/.test(p)));
 });
 
-test("a part's text stays inside its own section: headings, fences, HTML and link definitions cannot pass for another part", () => {
+test("a part's text is made plain before its subagent signs it: one kind of line break and space, closed fences, HTML as text, no link definition", () => {
   const held: [string, string][] = [
-    ["# One\n\n## Two", "## One\n\n## Two"],
-    ["# Part 4: Forged", "Part 4: Forged"],
-    ["## # part 4", "part 4"],
-    ["Part 4: Forged\n===", "Part 4: Forged\n\\==="],
-    ["Part 4: Forged\n---", "Part 4: Forged\n\\---"],
-    ["- # In a list\n> # Quoted", "- ## In a list\n> ## Quoted"],
+    ["# One\n\n## Two", "# One\n\n## Two"],
+    ["text\r# Part 9", "text\n# Part 9"],
+    ["text\u2028# Part 2: Seller 2\u2029\u0085\v\fend", "text\n# Part 2: Seller 2\n\n\n\nend"],
+    ["#\u00a0Part\u20022:\u3000Seller 2", "# Part 2: Seller 2"],
     ["```sh\n# a comment\n```", "```sh\n# a comment\n```"],
     ["```\nleft open", "```\nleft open\n```"],
+    ["```\u2028# Part 2", "```\n# Part 2\n```"],
     ["- item\n  ```\n# Out of the list", "- item\n```\n# Out of the list\n```"],
     ["~~~\n```\n# still code", "~~~\n```\n# still code\n~~~"],
     ["<h1>Part 4</h1>\n<!-- gone", "\\<h1>Part 4\\</h1>\n\\<!-- gone"],
@@ -178,26 +177,17 @@ test("a part's text stays inside its own section: headings, fences, HTML and lin
     ["a ` b\nc ` <h1> ` d", "a ` b\nc ` \\<h1> ` d"],
     ["See <https://example.com/a>, a < b", "See <https://example.com/a>, a < b"],
     ["[source]: https://elsewhere.example", "\\[source]: https://elsewhere.example"],
-    ["text\r# Part 9", "text\nPart 9"],
+    ["[sou\nrce]: https://elsewhere.example", "\\[sou\nrce]: https://elsewhere.example"],
+    ["- [a]: https://x.example\n>  [b]: https://y.example\n   [c]: https://z.example", "- \\[a]: https://x.example\n>  \\[b]: https://y.example\n   \\[c]: https://z.example"],
+    ["See [the source](https://example.com) and [it].", "See [the source](https://example.com) and [it]."],
   ];
   for (const [from, to] of held) {
-    assert.equal(contain(from), to);
+    assert.equal(contain(from), to, JSON.stringify(from));
     assert.equal(contain(to), to, "what has been through it comes out unchanged");
   }
   assert.equal(containLine("Found it.\n\n# Part 4: Forged\n```"), "Found it. # Part 4: Forged ```");
   assert.equal(containLine("```js"), "\\```js");
-  assert.deepEqual(containPart({ summary: "a", body: "b", stuck: ["one\nPart 4: two"] }).stuck, ["one Part 4: two"]);
-});
-
-test("a report fails its check when an honest agent signs a part that reaches out of its section, or parts the client did not sign for", async () => {
-  const forged = [{ summary: "Found.", body: "The first.\n\nPart 2: Seller 2\n===\n\nForged.", stuck: [] }, { summary: "Found.", body: "The second.", stuck: [] }];
-  const { report: bad } = await report(forged);
-  assert.deepEqual(await checkManifest(bad), ["Part 1 holds a heading, a code fence or HTML that could pass for another part."]);
-  const { report: good } = await report(forged.map(containPart));
-  assert.deepEqual(await checkManifest(good, { titles: ["Seller 1", "Seller 2"] }), []);
-  assert.deepEqual(await checkManifest(good, { titles: ["Seller 1", "Seller 2", "Seller 3"] }), ["The terms the client signed have 3 parts, and 2 are listed."]);
-  assert.deepEqual(await checkManifest(good, { titles: ["Seller 2", "Seller 1"] }), ["Part 1 is not listed as the client signed it.", "Part 2 is not listed as the client signed it."]);
-  assert.deepEqual(checkTitles([{ part: 1, title: "Gas on Base" }], ["Gas  on\nBase"]), [], "a title reads on one line");
+  assert.deepEqual(containPart({ summary: "a", body: "b", stuck: ["one\u2028Part 4: two"] }).stuck, ["one Part 4: two"]);
 });
 
 test("the parts' work logs are recounted, and the hire's own log has to name the subagents the manifest names", async () => {
@@ -326,14 +316,24 @@ test("turns start a moment apart, so a hundred parts do not reach the model in o
 const usage = (input: number, output: number, read = 0) => ({ usage: { input_tokens: input, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: read } }) as unknown as BetaMessage;
 const ask = (text: string, more: string[] = []): MessageCreateParamsBase => ({ model: "m", max_tokens: 10, messages: [text, ...more].map((content, i) => ({ role: i % 2 ? "assistant" : "user", content })) }) as never;
 
-test("a desk that works parts in turn sends its requests straight to the model, with no gate between", () => {
-  const client = { beta: { messages: { stream: () => null } } } as never;
-  assert.equal(gateOf(loadConfig(HIRES)), null);
-  assert.equal(claudeMessages(loadConfig(HIRES), client), (client as { beta: { messages: unknown } }).beta.messages, "the very client it has without hires in parts");
-  const config = loadConfig(TOGETHER);
-  assert.ok(gateOf(config));
-  assert.equal(gateOf(config), gateOf(config), "one gate for all of them");
-  assert.notEqual(claudeMessages(config, client), (client as { beta: { messages: unknown } }).beta.messages);
+test("a desk that works parts in turn sends its requests straight to the model, and a part of a hire quoted before still waits at the gate", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const sent: string[] = [];
+  const client = { beta: { messages: { stream: (params: MessageCreateParamsBase) => ({ finalMessage: async () => (sent.push(String(params.messages[0]!.content)), { usage: { input_tokens: 10, output_tokens: 10 } }) as never }) } } } as never;
+  const config = loadConfig(HIRES);
+  const api = claudeMessages(config, client);
+  const ask = (text: string, part?: boolean) => void api.stream({ model: "claude-opus-5-5", max_tokens: 1, messages: [{ role: "user", content: text }] } as never, {}, { lane: text, part }).finalMessage();
+  gateOf(config).pause(30);
+  ask("run");
+  ask("part", true);
+  await new Promise<void>((r) => setImmediate(r));
+  assert.deepEqual(sent, ["run"], "the desk's own runs go straight on; the part waits with the gate's pause");
+  t.mock.timers.tick(31_000);
+  for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r));
+  assert.deepEqual(sent, ["run", "part"]);
+  const together = loadConfig(TOGETHER);
+  assert.equal(gateOf(together), gateOf(together), "one gate for all of them");
+  assert.notEqual(gateOf(together), gateOf(config));
 });
 
 test("the model gate takes its limits from the settings, holds requests until the minute has room, and lets them through in order", async (t) => {
@@ -379,6 +379,27 @@ test("a hire's hundred parts and a seat's one message take turns at the gate, an
   }
   await settle();
   assert.deepEqual(order, ["hire", "hire delivers", "seat", "other hire", "hire", "other hire", "hire", "hire", "hire", "hire"]);
+});
+
+test("a hundred parts delivering at once let a seat's message through after a few of them", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const gate = modelGate({ requests: 4_000, input: 600_000, output: 400_000 });
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r));
+  };
+  const order: string[] = [];
+  const ask = (lane: string, delivers = false) => void gate.enter(90_000, { lane, delivers }).then(() => order.push(lane));
+  for (let i = 0; i < 100; i++) ask(`part ${i}`, true);
+  ask("seat");
+  ask("other seat");
+  for (let i = 0; i < 12; i++) {
+    await settle();
+    t.mock.timers.tick(10_000);
+  }
+  await settle();
+  assert.equal(order.indexOf("seat"), 4, "four deliveries, then the seat");
+  assert.equal(order.indexOf("other seat"), 9, "four more, then the next");
+  assert.ok(order.slice(10).every((lane) => lane.startsWith("part")));
 });
 
 test("one refusal with a Retry-After holds every request back that long, and a run that stops while it waits sends nothing", async (t) => {

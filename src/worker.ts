@@ -1492,7 +1492,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       mcp,
       redact,
       lane: task.product === "seat" ? `seat:${task.agent_id}` : task.id,
-      ...(part ? { model: asks } : {}),
+      ...(part ? { model: asks, part: true } : {}),
       checkpoint: { load: () => runs.load(id), save: (next) => runs.save(id, round ? { ...next, revision: round.n } : next) },
       limits: gate && "stop" in gate ? { ...limits, stop: gate.stop } : limits,
       signal: AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : []), ...(stop ? [stop] : [])]),

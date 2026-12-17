@@ -204,7 +204,7 @@ export function note(entry: PartEntry, { record }: Pick<HireDeps, "record">) {
  * agent signs over them.
  */
 export async function reportOf(hire: HireWork, entries: readonly PartEntry[], outputs: readonly (PartOutput | null)[]): Promise<{ summary: string; body: string; stuck: string[]; parts: ReturnType<typeof layout>; subagents: Manifest }> {
-  const list = entries.map((e, i) => ({ title: hire.titles[i]!, output: outputs[i] ?? null, ...(e.state === "not_delivered" ? { why: e.why } : {}) }));
+  const list = entries.map((e, i) => ({ title: hire.titles[i]!, output: outputs[i] ?? null, ...(e.state === "delivered" ? { subagent: e.subagent } : { why: e.why }) }));
   const manifest = await signManifest(hire.agent, { format: SUBAGENTS_FORMAT, jobId: hire.task.jobId, agentId: hire.task.agentId, agentWallet: hire.agent.address, termsHash: hire.termsHash, parts: [...entries] });
   return { ...assemble(list), parts: layout(list), subagents: manifest };
 }

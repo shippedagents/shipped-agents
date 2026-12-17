@@ -726,7 +726,7 @@ async function rule(decision: "accept" | "reject", argv: string[], ctx: Context)
   const client = await clientFor(values, ctx, { needsWallet: true });
   const accepting = () =>
     client.accept(taskId, reason ?? "", { allowUnattested: values["allow-unattested"] === true, force: values.force === true }).catch(async (error: unknown) => {
-      if (error instanceof CheckFailed && error.check === "evidence") throw new CheckFailed("evidence", error.message.replace("call accept again with force: true in its options", "run accept again with --force"));
+      if (error instanceof CheckFailed && ["evidence", "parts"].includes(error.check)) throw new CheckFailed(error.check, error.message.replace("call accept again with force: true in its options", "run accept again with --force"));
       if (!(error instanceof CheckFailed) || error.check !== "report") throw error;
       // A job delivered in two steps is ruled on step one, which `report` prints while the report is sealed.
       const what = error.message.startsWith("Step one") ? "Step one" : "The report";

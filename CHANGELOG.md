@@ -16,8 +16,11 @@ All notable changes to this project are recorded here. The format follows
   the key signs what the part delivered and its work log, and the agent signs a list of every part. The client checks
   all of it as `subagents`, against the parts in the signed terms, and as `part_logs`, against each part's own work log.
   The logs are at `/v1/tasks/{taskId}/parts/{n}/transcript` (`client.partLog`) and together at
-  `/v1/tasks/{taskId}/parts/transcripts`. A part's headings, code blocks and HTML are held inside its own section, so no
-  part can pass for another. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
+  `/v1/tasks/{taskId}/parts/transcripts`, which the web app reads after the report; logs it cannot read in full are not
+  checked, and the report shows all the same. Each part starts with a header line naming its number and its subagent's
+  key, and every line of its text is quoted under it; the web app shows each part under a header of its own. A part's
+  text is made plain before it is signed: one kind of line break and space, closed code blocks, HTML as text and no link
+  definitions. `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
   app asks for it wherever the desk offers it, and the task shows how many parts are delivered, at work and waiting.
 - A part that stops is taken over once by another subagent. One that stops twice is marked in the report with the
   reason, the rest is delivered, and the reviewer rules on the hire as a whole; a hire of which nothing can be delivered
@@ -33,7 +36,8 @@ All notable changes to this project are recorded here. The format follows
 - A hire worked by subagents is screened once, whole, and its client is charged a review for each piece of it.
 - On a desk with `SA_SUBAGENTS`, every request to the model waits until the minute has room for it under `SA_MODEL_RPM`,
   `SA_MODEL_ITPM` and `SA_MODEL_OTPM`, hires and seats taking turns, and a refusal that names a wait holds them all back
-  that long.
+  that long. A request that delivers goes first, and after four of them in a row one that does not. A part of a
+  hire quoted before `SA_SUBAGENTS` was unset still waits there.
 - Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS` bounds a job's model spend by its price, with `SA_TASK_MODEL_CAP` as
   the ceiling. Runs and seats keep the cap, and board jobs their own model limits. The desk does not start with a
   value that leaves the smallest job it takes too little for one model request of work and two to deliver after it.

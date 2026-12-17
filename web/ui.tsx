@@ -403,14 +403,13 @@ function ImageRef({ src, alt }: { src: string; alt: string }) {
   );
 }
 
-function Blocks({ blocks }: { blocks: Block[] }) {
+function Blocks({ blocks, top }: { blocks: Block[]; top: number }) {
   return (
     <>
       {blocks.map((b, i) => {
         switch (b.type) {
           case "heading": {
-            // Headings inside a report sit under the page's own title, so they start one level down.
-            const Tag = `h${Math.min(6, b.level + 1)}` as "h2";
+            const Tag = `h${Math.min(6, b.level + top - 1)}` as "h2";
             return (
               <Tag key={i}>
                 <Inlines nodes={b.children} />
@@ -428,7 +427,7 @@ function Blocks({ blocks }: { blocks: Block[] }) {
           case "quote":
             return (
               <blockquote key={i}>
-                <Blocks blocks={b.children} />
+                <Blocks blocks={b.children} top={top} />
               </blockquote>
             );
           case "hr":
@@ -436,7 +435,7 @@ function Blocks({ blocks }: { blocks: Block[] }) {
           case "list": {
             const items = b.items.map((item, j) => (
               <li key={j}>
-                {item.length === 1 && item[0]!.type === "paragraph" ? <Inlines nodes={item[0]!.children} /> : <Blocks blocks={item} />}
+                {item.length === 1 && item[0]!.type === "paragraph" ? <Inlines nodes={item[0]!.children} /> : <Blocks blocks={item} top={top} />}
               </li>
             ));
             return b.ordered ? (
@@ -456,11 +455,12 @@ function Blocks({ blocks }: { blocks: Block[] }) {
 }
 
 /** `foreign`: written outside the desk, so it may not link into this site. */
-export function Markdown({ source, foreign: outside = false }: { source: string; foreign?: boolean }) {
+/** `top`: the level its first heading level is shown at, one under the page's own title unless a section's header sits between. */
+export function Markdown({ source, foreign: outside = false, top = 2 }: { source: string; foreign?: boolean; top?: number }) {
   const blocks = useMemo(() => (outside ? foreign(parse(source)) : parse(source)), [source, outside]);
   return (
     <div class="prose">
-      <Blocks blocks={blocks} />
+      <Blocks blocks={blocks} top={top} />
     </div>
   );
 }

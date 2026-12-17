@@ -5,7 +5,7 @@ import { signedEngagement } from "./access.ts";
 import { byLoad, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import { taskModelNanos, type Config } from "./config.ts";
+import { jobModelBudget, taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
@@ -354,7 +354,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const prompt = skillsPrompt(terms);
       for (const [i, room] of sized.budgets.entries()) {
         const input = quotedInput(partTerms(terms, i + 1), prompt, { model: config.model.name, effort: config.model.effort, maxTokens: output, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
-        if (room < leastBudget(config.model.name, output, input)) throw new DeskError(400, "brief_over_price", `Part ${i + 1}'s brief and the skills it names are more than its share of the price covers. Raise its share, split the hire into fewer parts, or shorten the brief. Nothing was quoted.`);
+        const least = leastBudget(config.model.name, output, input);
+        if (room >= least) continue;
+        // What one hire may use in all is shared out over its parts, so a share that would hold it alone can still fall short.
+        if (jobModelBudget(config, BigInt(terms.parts![i]!.amount))! >= least) throw new DeskError(400, "brief_over_price", `This hire's ${terms.parts!.length} parts together need more model use than this desk gives one hire, which leaves part ${i + 1} too little for its brief and the skills it names. Shorten the briefs, name fewer skills, or split the work into fewer parts. Nothing was quoted.`);
+        throw new DeskError(400, "brief_over_price", `Part ${i + 1}'s brief and the skills it names are more than its share of the price covers. Raise its share, split the hire into fewer parts, or shorten the brief. Nothing was quoted.`);
       }
       return;
     }

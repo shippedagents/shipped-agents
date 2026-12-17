@@ -383,8 +383,8 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
 }
 
 /**
- * A hire's parts, each read from its own section and nothing else, under the number and the title the report gives it: no
- * part's text can reach past its own section here, whatever it holds.
+ * A hire's parts, each read from its own section and nothing else, under a header its text cannot make: the number, the
+ * title and the subagent, apart from the text, whose headings start two levels below it.
  */
 function PartSections({ d }: { d: Parameters<typeof outputsOf>[0] }) {
   const outputs = outputsOf(d);
@@ -395,17 +395,26 @@ function PartSections({ d }: { d: Parameters<typeof outputsOf>[0] }) {
         const entry = d.subagents!.parts[i]!;
         return (
           <section key={i} class="section hire-part" aria-labelledby={`part-${i + 1}`}>
-            <h2 id={`part-${i + 1}`}>
-              Part {i + 1}: {shown(d.parts![i]!.title)}
-            </h2>
+            <header class="part-head">
+              <span class="part-no">
+                Part {i + 1} of {outputs.length}
+              </span>
+              <h2 id={`part-${i + 1}`}>{shown(d.parts![i]!.title)}</h2>
+              <p class="part-state">
+                {output && entry.state === "delivered" ? (
+                  <>
+                    Delivered by subagent <span class="addr">{short(entry.subagent)}</span>, {plural(entry.record.requests, "request")}
+                  </>
+                ) : (
+                  "Not delivered"
+                )}
+              </p>
+            </header>
             {output && entry.state === "delivered" ? (
-              <>
-                <p class="part-state">
-                  Delivered by subagent <span class="addr">{short(entry.subagent)}</span>, {plural(entry.record.requests, "request")}
-                </p>
-                <Markdown source={shown(output.summary)} />
-                <Markdown source={shown(output.body)} />
-              </>
+              <div class="part-text">
+                <Markdown source={shown(output.summary)} top={4} />
+                <Markdown source={shown(output.body)} top={4} />
+              </div>
             ) : (
               <p>This part was not delivered. {entry.state === "not_delivered" ? shown(entry.why) : ""}</p>
             )}
@@ -456,7 +465,10 @@ export function ReportPage({ taskId }: { taskId: string }) {
         await connect();
         return;
       }
-      setResult(await client.report(task.id, { allowUnattested: config.runtime === "dev" }));
+      const read = await client.report(task.id, { allowUnattested: config.runtime === "dev", partLogs: false });
+      setResult(read);
+      // A hundred parts' logs come after the report, which reads without them.
+      if (read.report?.deliverable.subagents) void client.partLogs(read).then(setResult, setError);
     } catch (e) {
       if (!(e instanceof Sealed)) return setError(e);
       // A job delivered in two steps: the report is held, and its parties read step one in its place.

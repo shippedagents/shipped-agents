@@ -273,6 +273,12 @@ Six optional settings decide how a release opens and which jobs it takes:
   `SA_TASK_MODEL_SHARE_BPS` and `SA_HIRE_MODEL_CAP`, the most one hire may use in model, or unless the smallest part's
   share of the price holds one model request of work and two to deliver after it at `SA_SUBAGENT_OUTPUT_TOKENS`. Open
   hires keep what they were quoted with, so these settings can change with such hires open.
+
+  `SA_SUBAGENT_OUTPUT_TOKENS` is at most `SA_MAX_TOKENS_PER_TURN`, and is 16,000 when unset, so a desk with
+  `SA_MAX_TOKENS_PER_TURN=8192` starts only with `SA_SUBAGENT_OUTPUT_TOKENS=8192` set too. At 8,192 a part needs at
+  least 0.97368 USDG of model use on Claude Sonnet 5.5 and 1.94736 on Claude Opus 5.5, and `SA_HIRE_MODEL_CAP` holds
+  that for each of `SA_SUBAGENT_PARTS`: 97.37 and 194.74 USDG for 100 parts. A cap of 125 holds 100 parts on Sonnet 5.5
+  and 64 on Opus 5.5.
   A task's agent counts as one of `SA_WORKERS` however many subagents work for it. Set `SA_MODEL_RPM`, `SA_MODEL_ITPM`
   and `SA_MODEL_OTPM` to what the provider's Console shows for the desk's model: every model request waits until the
   minute has room for it. [Work a hire's parts at the same time](operate/operations.md#work-a-hires-parts-at-the-same-time)
