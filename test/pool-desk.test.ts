@@ -16,7 +16,7 @@ const hires: Hire[] = [];
 let d: DeskWorld;
 let agentId: string;
 before(async () => {
-  d = await deskWorld({ env: { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "11" }, quick: (reads) => ({ ...reads, getBalance: (args: never) => (quickly++, reads.getBalance(args)) }) as PublicClient, bondPool: { room: (bond, hire = {}) => (asked.push(bond), hires.push(hire), room), networkFee: () => fee, promised: () => kept, fuel: async () => true, firstBonds: () => true } });
+  d = await deskWorld({ env: { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "11" }, quick: (reads) => ({ ...reads, getBalance: (args: never) => (quickly++, reads.getBalance(args)) }) as PublicClient, bondPool: { room: (bond, hire = {}) => (asked.push(bond), hires.push(hire), room), networkFee: () => fee, promised: () => kept, fuel: async () => true, firstBonds: () => true, bonding: () => ({ bonds: true, paid: 1, bonded: 0 }) } });
   agentId = await d.addAgent("pool");
 });
 after(() => d.stop());
@@ -57,8 +57,10 @@ test("with the bond pool on, an agent without USDG takes a hire, and the pool's 
   await refused({ code: "stale" }, "300", /^Shipped cannot post a bond for this hire right now\. Nothing was signed\. Ask again in a few minutes\.$/);
   await refused({ code: "gas" }, "none", /^Shipped cannot cover the network fees of a new hire right now\. Nothing was signed\.$/);
   await refused({ code: "gas_day", at }, null, new RegExp(`^Shipped has paid all the network fees it pays for hires in a day\\. Nothing was signed\\. Ask again after ${iso}\\.$`));
-  await refused({ code: "client_open" }, null, /^This wallet has no accepted hire yet, so Shipped takes on no more for it until one in progress settles\. Nothing was signed\. The limit ends with its first accepted hire\.$/, 429, "too_many_open_hires");
-  await refused({ code: "no_first_bond" }, null, /^This hire no longer carries the bond its quote names\. Nothing was signed\. Ask for a new quote, which says what it carries\.$/, 409, "bond_changed");
+  await refused({ code: "client_open" }, null, /^This wallet has no hire that was paid in full and accepted yet, so Shipped takes on no more for it until the one in progress settles\. Nothing was signed\. The limit ends with its first such hire\.$/, 429, "too_many_open_hires");
+  await refused({ code: "first_open", at }, null, new RegExp(`^Shipped is holding as many first hires waiting for their payment as it takes at once\\. Nothing was signed\\. Ask again after ${iso}\\.$`));
+  await refused({ code: "first_address", at }, null, new RegExp(`^A first hire asked for from this network address is waiting for its payment\\. Fund that job, or ask again after ${iso}\\. Nothing was signed\\.$`), 429, "too_many_open_hires");
+  await refused({ code: "no_bond" }, null, /^This hire no longer carries the bond its quote names\. Nothing was signed\. Ask for a new quote, which says what it carries\.$/, 409, "bond_changed");
 
   // The pool can be spoken for between the quote and its accept: the accept reads it again and records nothing.
   room = { ...busy, at: null };

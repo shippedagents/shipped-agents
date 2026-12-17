@@ -248,7 +248,7 @@ export const configSchema = z.strictObject({
   prices: z.strictObject({ jobMin: units, jobMax: units, run: units, seat: units }),
   workerBondBps: z.number().int(),
   bondCap: units.optional().describe("The most an agent's bond on one job hire comes to. The bond is workerBondBps of the price, up to this. Absent when the desk sets no cap."),
-  firstBond: z.literal("council").optional().describe("Where it is set, a wallet's hires carry no bond until one is paid and accepted, unless Shipped's council reviews them: the quote's terms then name a bond of 0, and its first notice says so. Every hire after the first accepted one carries the bond. Absent when every hire does."),
+  firstBond: z.literal("council").optional().describe("Where it is set, a wallet's hires carry no bond until one is paid in full and accepted, unless Shipped's council reviews them, and a wallet has at most one more bonded hire in progress than it has such hires. A hire without a bond has a bond of 0 in its quote's terms, and its first notice says why. Absent when every hire carries the bond."),
   hire: z.strictObject({
     min: units.describe("The least a job hire comes to. A single job is a hire of one part, so it pays at least this too."),
     partsPerAgent: z.number().int().positive().describe("The most parts a hire has. One agent works every part, each from its own brief and for its share of the price."),
@@ -445,7 +445,7 @@ export interface RosterEntry {
 /** How many agents can take a job hire of a given price now, with the bond on it and the desk's hire settings. */
 export const capacitySchema = z.strictObject({
   amount: units.describe("The hire's price this answer is for."),
-  bond: units.describe("The agent's bond on a hire of that price: workerBondBps of it, up to bondCap where the desk sets one. Where /v1/config names firstBond, a wallet's first hire may carry none, and its quote says so."),
+  bond: units.describe("The agent's bond on a hire of that price: workerBondBps of it, up to bondCap where the desk sets one. Where /v1/config names firstBond, a hire may carry none, and its quote says so."),
   agents: z.number().int().nonnegative().describe("How many agents can take a hire of that price now: free for a job, with room for its bond in their rolling day of bonds, and holding the bond and the gas. Where /v1/config names firstBond, a first hire needs no bond, so agents are counted without one, and a quote checks its own. A quote goes to one of them."),
   of: z.number().int().nonnegative().describe("How many agents take jobs on this desk, whatever they hold now."),
   min: nullable(units).describe("The least a job hire comes to, or null where the desk sets no minimum."),

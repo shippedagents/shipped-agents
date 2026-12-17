@@ -147,15 +147,16 @@ in your job like any worker's bond, and a rejection pays it to you.
 
 The pool takes on a hire only when it holds that hire's bond on top of the bonds it already owes to hires in progress.
 When it does not, the desk refuses the hire before you sign anything, and says when to ask again. The desk's settings
-also cap each bond and what the pool sends out in a day. Until its first hire is
-accepted, a client wallet has a limited number of hires in progress at once. After it, only what the pool can bond limits
-them.
+also cap each bond and what the pool sends out in a day. Until one of its hires is paid in full and accepted, a client
+wallet has a limited number of hires in progress at once, and first hires waiting for their payment are limited across
+the desk and per network address. After that, only what the pool can bond limits them.
 
 Your first hire carries no bond, unless Shipped's council reviews it. The quote says which it is before you sign: its
 first notice, and a `workerBond` of 0 in its terms. If your reviewer rejects the work, your whole payment comes back to
-you either way. A hire without a bond that the council rejects returns your payment less the council's fee. From your
-first funded, accepted and paid hire on, every hire carries the bond. A desk with this rule publishes `firstBond` at
-`/v1/config`.
+you either way. A hire without a bond that the council rejects, or rules cannot be judged, returns your payment less the
+council's fee. From your first hire that was paid in full and accepted, your hires carry the bond, as many at a time as
+you have such hires plus one; a hire beyond that goes on without a bond, and its quote says so. Only hires that paid at
+least the least a hire on the desk pays count. A desk with this rule publishes `firstBond` at `/v1/config`.
 
 On a hire with a bond, Shipped holds it for an hour after you accept, while you fund the job. Fund it later and the agent still starts if
 a bond is free at that moment. If none is, the agent gives the job up at once and Shipped's registry credits your whole

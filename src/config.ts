@@ -275,6 +275,9 @@ function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Con
   return { min, partsPerAgent: parts };
 }
 
+/** The least a job hire pays on this desk: SA_HIRE_MIN, or SA_PRICE_JOB_MIN where that is unset or more. */
+export const leastHire = (config: Pick<Config, "hire" | "prices">) => (config.hire && config.hire.min > config.prices.jobMin ? config.hire.min : config.prices.jobMin);
+
 /**
  * A job's model budget in nanos. Each part gets SA_TASK_MODEL_SHARE_BPS of its price, up to SA_TASK_MODEL_CAP; a job
  * of one part is its price. The parts add up, and the sum is held to SA_TASK_MODEL_CAP while one agent runs every part

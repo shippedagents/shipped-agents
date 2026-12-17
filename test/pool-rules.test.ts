@@ -13,19 +13,25 @@ import { MAX_SWAP, poolSettings, type PoolSettings } from "../src/pool/settings.
 
 const USDG = (n: number) => BigInt(Math.round(n * 1e6));
 const revenue = privateKeyToAccount(generatePrivateKey()).address;
-const config = (env: Record<string, string> = {}) => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_REVENUE_WALLET: revenue, SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", ...env });
-const settings: PoolSettings = { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, lossDay: USDG(20) };
+const config = (env: Record<string, string> = {}) => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_REVENUE_WALLET: revenue, SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_HIRE_MIN: "20", ...env });
+const settings: PoolSettings = { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, firstWaiting: 5, lossDay: USDG(20) };
 
 test("the pool's settings have their defaults and refuse what could never bond the largest hire", () => {
   const on = (env: Record<string, string>) => poolSettings({ SA_BOND_POOL: "1", ...env }, config());
   assert.equal(poolSettings({}, config()), null, "off unless SA_BOND_POOL=1");
   assert.equal(poolSettings({ SA_BOND_POOL: "0" }, config()), null);
-  assert.deepEqual(on({}), { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, lossDay: USDG(20) });
-  assert.deepEqual(poolSettings({ SA_BOND_POOL: "1" }, config({ SA_HIRE_BOND_CAP: "5" })), { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, lossDay: USDG(20) }, "the same on a desk with smaller bonds");
-  assert.deepEqual(on({ SA_POOL_BOND_MAX: "12", SA_POOL_OPEN_BONDS: "4", SA_POOL_DAY_OUT: "48", SA_POOL_HEADROOM: "20", SA_POOL_DAY_ETH: "0.0005", SA_POOL_SWAP_USDG: "2", SA_POOL_CLIENT_OPEN: "2", SA_POOL_LOSS_DAY: "15" }), { bondMax: USDG(12), openBonds: 4, dayOut: USDG(48), dayEth: parseEther("0.0005"), headroom: USDG(20), swap: USDG(2), clientOpen: 2, lossDay: USDG(15) });
+  assert.deepEqual(on({}), { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, firstWaiting: 5, lossDay: USDG(20) });
+  assert.deepEqual(poolSettings({ SA_BOND_POOL: "1" }, config({ SA_HIRE_BOND_CAP: "5" })), { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, firstWaiting: 5, lossDay: USDG(20) }, "the same on a desk with smaller bonds");
+  assert.deepEqual(on({ SA_POOL_BOND_MAX: "12", SA_POOL_OPEN_BONDS: "4", SA_POOL_DAY_OUT: "48", SA_POOL_HEADROOM: "20", SA_POOL_DAY_ETH: "0.0005", SA_POOL_SWAP_USDG: "2", SA_POOL_CLIENT_OPEN: "2", SA_POOL_FIRST_WAITING: "3", SA_POOL_LOSS_DAY: "15" }), { bondMax: USDG(12), openBonds: 4, dayOut: USDG(48), dayEth: parseEther("0.0005"), headroom: USDG(20), swap: USDG(2), clientOpen: 2, firstWaiting: 3, lossDay: USDG(15) });
+  // A hire pays at least twice the largest bond: SA_HIRE_MIN where it is set, SA_PRICE_JOB_MIN where it is not.
+  assert.throws(() => poolSettings({ SA_BOND_POOL: "1" }, config({ SA_HIRE_MIN: "19.99" })), /the least a hire pays is at least twice the largest bond this desk quotes, 20 USDG\. It is 19\.99 USDG, SA_HIRE_MIN\./);
+  assert.throws(() => poolSettings({ SA_BOND_POOL: "1" }, { ...config({ SA_PRICE_JOB_MIN: "19", SA_HIRE_MIN: "" }) }), /It is 19 USDG, SA_PRICE_JOB_MIN with SA_HIRE_MIN unset\./);
+  assert.ok(poolSettings({ SA_BOND_POOL: "1" }, { ...config({ SA_PRICE_JOB_MIN: "20", SA_HIRE_MIN: "" }) }), "a desk whose least job pays two bonds needs no SA_HIRE_MIN");
+  assert.ok(poolSettings({ SA_BOND_POOL: "1" }, { ...config({ SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "5", SA_HIRE_BOND_CAP: "", SA_HIRE_MIN: "" }) }), "nor one with a single job price, as Shipped's desk quotes now");
   assert.throws(() => poolSettings({ SA_BOND_POOL: "1" }, config({ SA_PRICE_JOB_MAX: "200", SA_HIRE_BOND_CAP: "20" })), /SA_POOL_BOND_MAX, unset, is 10 USDG, below the 20 USDG bond on the largest hire/);
   assert.throws(() => on({ SA_POOL_CLIENT_OPEN: "0" }), /SA_POOL_CLIENT_OPEN is a whole number from 1 to 10/);
   assert.throws(() => on({ SA_POOL_OPEN_BONDS: "3", SA_POOL_CLIENT_OPEN: "4" }), /SA_POOL_CLIENT_OPEN is a whole number from 1 to 3/);
+  assert.throws(() => on({ SA_POOL_FIRST_WAITING: "0" }), /SA_POOL_FIRST_WAITING is a whole number from 1 to 1000/);
   assert.equal(config({ SA_BOND_POOL: "1" }).firstBond, "council", "with the pool on, first hires carry no bond");
   assert.equal(config().firstBond, null);
   assert.throws(() => on({ SA_POOL_LOSS_DAY: "0" }), /SA_POOL_LOSS_DAY is more than 0 USDG/);

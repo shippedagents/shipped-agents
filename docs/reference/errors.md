@@ -317,7 +317,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
 | `rate_limited` | Too many requests from this address. Try again in … seconds. (and 2 more) | Any route but `/health` and `/ready` |
-| `too_many_open_hires` | This wallet has no accepted hire yet, so Shipped takes on no more for it until one in progress settles. Nothing was …. The limit ends with its first accepted hire. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `too_many_open_hires` | This wallet has no hire that was paid in full and accepted yet, so Shipped takes on no more for it until the one in progress settles. Nothing was …. The limit ends with its first such hire. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many_open_quotes` | You hold … open quotes for this wallet. Accept one, or ask again once one expires: each lasts an hour. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many_queued` | … messages sent on sessions wait to start on this seat. Send more once one has started, or send this one signed. | `/v1/seats` |
 | `too_many_quotes` | This wallet took up too many quotes in a short time. Nothing was charged. Try again in … seconds. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -342,7 +342,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 12 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 13 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `chain_unavailable` | The signature could not be checked right now. Try again in a minute. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews |
 | `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |
 | `no_agent` | This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

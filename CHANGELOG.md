@@ -52,17 +52,25 @@ All notable changes to this project are recorded here. The format follows
   quotes count only when two chain readers on different hosts agree on them.
   - An accepted hire holds its bond for an hour while its client funds the job. Funded later, it starts if a bond is
     free, and otherwise the agent gives it up at once and the client is credited its whole payment.
-  - A wallet's hires carry no bond until one is funded, accepted and paid, unless Shipped's council reviews them. From
-    then on every hire is bonded. The quote's first notice, its terms, `/v1/config` (`firstBond`), the hire page, the CLI
-    and the MCP tools say which it is before anything is signed.
+  - A wallet's hires carry no bond until one is paid in full and accepted, unless Shipped's council reviews them. From
+    then on a wallet has one more bonded hire in progress than it has such hires, each priced at least at the least a
+    hire pays, and its other hires go on without a bond. The quote's first notice, its terms, `/v1/config`
+    (`firstBond`), the hire page, the CLI and the MCP tools say which it is before anything is signed. The desk does not
+    start with the pool on while the least a hire pays (`SA_HIRE_MIN`, or `SA_PRICE_JOB_MIN` while it is unset) is below
+    twice the largest bond it quotes.
   - Quotes and accepts the pool cannot bond are refused before anything is signed: 503 `agent_unavailable`, naming when
     a bond frees up or the day's network fees clear where the pool knows, and 429 `too_many_open_hires` for a wallet with
-    no accepted hire yet while it has as many hires in progress as `SA_POOL_CLIENT_OPEN` allows. A wallet with an
-    accepted hire may have as many hires open as the pool can bond.
+    no paid hire yet while it has as many hires in progress as `SA_POOL_CLIENT_OPEN` allows. A wallet with a paid hire
+    may have as many hires open as the pool can take.
+  - First hires, from wallets with no paid hire, have their job opened at Shipped's gas before the client pays, since
+    the registry takes a payment only into an open job. At most `SA_POOL_FIRST_WAITING` of them wait for their payment
+    across the desk and one per network address, each for the hour after its acceptance, and they spend at most half of
+    `SA_POOL_DAY_ETH`, so the rest stays for clients with a paid hire.
   - Once bonds that went to clients come to `SA_POOL_LOSS_DAY` in a day, a first hire carries no bond even when the
     council reviews it. Nobody is refused for it.
-  - Gas to finish a job is estimated as it is sent and goes out whatever `SA_POOL_DAY_ETH` has left, and the pool keeps
-    back the ETH for it.
+  - Gas to finish a job is estimated as it is sent and goes out whatever `SA_POOL_DAY_ETH` has left. The pool keeps back
+    the ETH to finish every job in progress at four times today's gas, at what Robinhood Chain charges for each send, and
+    buys enough for ten jobs.
   - `SA_POOL_BOND_MAX`, `SA_POOL_OPEN_BONDS`, `SA_POOL_DAY_OUT`, `SA_POOL_DAY_ETH` and `SA_POOL_SWAP_USDG` limit what it
     moves, and no operator request moves its money. Every send is journalled before it is signed and resolved from the
     chain after a restart.

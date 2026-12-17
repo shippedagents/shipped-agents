@@ -4,8 +4,8 @@ import { CONCEDE_GAS, gasFee, JOB_GAS } from "../agents.ts";
 import type { GasBook } from "../accounts.ts";
 import { board as boardContract } from "../board/chain.ts";
 import { boardReserve } from "../board/fleet.ts";
-import { confirm, SendError, submit, USDG, type Chains } from "../chain.ts";
-import type { Config } from "../config.ts";
+import { confirm, SendError, sendGas, submit, USDG, type Chains } from "../chain.ts";
+import { leastHire, type Config } from "../config.ts";
 import { pooledFloor, type Need } from "../funding.ts";
 import { spending } from "../gas.ts";
 import { DAY, type Authorization, type Authorized, type Books, type Ledger } from "../ledger.ts";
@@ -23,8 +23,9 @@ import { Disagreement, READ_TIMEOUT, type Seen, type Witness } from "./witness.t
 /** The pool's key in the enclave's keystore, sealed like every agent's. */
 export const POOL_KEY = "bond-pool";
 /**
- * Gas units the pool budgets for one of its own sends, a USDG transfer or an ETH send. On Robinhood Chain most of a
- * send's cost is posting it to the parent chain, which is why this is several times what the transfer executes.
+ * Gas units the pool budgets for one of its own sends, a USDG transfer or an ETH send: more than twice a USDG transfer on
+ * Robinhood Chain (66,208), with room for the part a send pays for posting to the parent chain, which read 0 to 217 gas
+ * in December 2026 and can grow.
  */
 export const POOL_SEND_GAS = 150_000n;
 /** Sends the pool makes for one hire: the gas to open its job, the gas to work it, and its bond. */
@@ -32,10 +33,23 @@ const HIRE_SENDS = 3n;
 /** What a hire adds in gas with the pool on: those sends, and the agent's sending the money back. */
 export const HIRE_POOL_GAS = POOL_SEND_GAS * (HIRE_SENDS + 1n);
 /**
- * Gas units the pool keeps back for each job in progress, so it can always be finished: what collecting and sending on
- * its money, or giving it up, takes at four times the gas price the agent got its gas at.
+ * Gas units of each send finishing a job can take of its agent, the costliest way, as Robinhood Chain charged them in
+ * December 2026 (receipts on Shipped's registry, whose parent-chain part read 0 to 217 gas): posting its evidence (30,119),
+ * giving the job up (no give-up is on the registry yet: the settlement it runs took up to 286,988 in a finalize, and a
+ * reason adds about 5,000), collecting its money (up to 65,416), and sending it on and paying a client back (a USDG
+ * transfer from an agent's wallet, 66,208 each).
  */
-const FINISH_GAS = CONCEDE_GAS * 3n;
+export const FINISH_SENDS = [30_119n, 292_000n, 65_416n, 66_208n, 66_208n] as const;
+/** How far the gas price may rise between a job's start and its end with the job still finished. */
+export const FINISH_RISE = 4n;
+/**
+ * Gas units, at today's price, the pool keeps back for each job in progress, so it can always be finished at
+ * FINISH_RISE times that price: each send as the agent estimates it (a quarter on top) and is sent its gas (a quarter
+ * more), with the pool's own send of that gas.
+ */
+export const FINISH_GAS = FINISH_RISE * FINISH_SENDS.reduce((sum, units) => sum + (sendGas(units) * 5n) / 4n + POOL_SEND_GAS, 0n);
+/** Jobs in progress whose finishing the pool keeps ETH for when it buys its own, whether or not they are open yet. */
+const FINISH_JOBS = 10n;
 /** Gas units a swap budgets: its two approvals, the swap, and taking an approval back should it fail. */
 const SWAP_GAS = POOL_SEND_GAS * 5n;
 /** How long an accepted hire holds its bond before its client has funded the job. */
@@ -87,7 +101,7 @@ interface Snapshot {
 }
 
 export interface PoolDeps {
-  config: Pick<Config, "chainId" | "revenueWallet" | "caps" | "env" | "prices" | "workerBondBps" | "bondCap" | "councilReadsStepOne">;
+  config: Pick<Config, "chainId" | "revenueWallet" | "caps" | "env" | "prices" | "hire" | "workerBondBps" | "bondCap" | "councilReadsStepOne">;
   settings: PoolSettings;
   chains: Chains;
   store: Store;
@@ -119,6 +133,17 @@ export interface Hire {
   client?: string;
   council?: boolean;
   gas?: bigint;
+  /** The network address the hire's quote was asked from, as the desk keys it. */
+  caller?: string;
+  /** The hire itself, where it is already recorded, so it does not count against its own room. */
+  task?: string;
+}
+
+/** Whether a client's next hire carries a bond, from its hires paid in full and accepted and its bonded hires in progress. */
+export interface Bonding {
+  bonds: boolean;
+  paid: number;
+  bonded: number;
 }
 
 /**
@@ -135,7 +160,14 @@ export type Room =
   | { code: "gas" }
   | { code: "gas_day"; at: number }
   | { code: "client_open" }
-  | { code: "no_first_bond" };
+  | { code: "first_open"; at: number }
+  | { code: "first_address"; at: number }
+  | { code: "no_bond" };
+
+/** How many first hires one network address may have waiting for their payment at once. */
+const FIRST_PER_ADDRESS = 1;
+/** The share of the rolling day's ETH that first hires may spend, in basis points: the rest is kept for paying clients. */
+export const FIRST_DAY_BPS = 5_000n;
 
 /**
  * Shipped's bond pool: one wallet whose key is generated and sealed in the enclave like the agents' keys. It sends a
@@ -208,9 +240,9 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
   ];
   const dayEth = () => ethOut().reduce((sum, e) => sum + e.wei, 0n);
   /** When the rolling day has room for `wei` more, going by when each send leaves the window. */
-  function ethFreesAt(wei: bigint) {
+  function ethFreesAt(wei: bigint, limit = settings.dayEth) {
     let used = dayEth();
-    for (const e of ethOut().sort((a, b) => a.at - b.at)) if (settings.dayEth - (used -= e.wei) >= wei) return e.at + DAY;
+    for (const e of ethOut().sort((a, b) => a.at - b.at)) if (limit - (used -= e.wei) >= wei) return e.at + DAY;
     return now() + DAY;
   }
   /** When the rolling day has room for `bond` beyond what is promised, going by when each send in it leaves the window. */
@@ -319,22 +351,54 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
    */
   const firstBonds = () => store.tasks.bondsLost(now() - DAY).reduce((sum, l) => sum + bondOf(store.tasks.get(l.id)!), 0n) < settings.lossDay;
 
-  /** Hires this client has in progress, bonded or not; an accept nobody funded counts for the hour its promise lasts. */
-  const openOf = (client: string) =>
+  /** The least a hire pays to count toward its client's paid hires. */
+  const leastPaid = leastHire(config);
+  /** Hires in progress, bonded or not, other than `except`; an accept nobody funded counts for the hour its promise lasts. */
+  const inProgress = (except?: string) =>
     store.tasks.inState("opening", "awaiting_funds", "working", "delivered")
-      .filter((t) => t.product === "job" && !t.parent && t.client.toLowerCase() === client.toLowerCase() && t.job_ended_at === null && (t.funded_at !== null || t.state === "working" || t.state === "delivered" || promised(t))).length;
+      .filter((t) => t.product === "job" && !t.parent && t.id !== except && t.job_ended_at === null && (t.funded_at !== null || t.state === "working" || t.state === "delivered" || promised(t)));
+  /** When an unfunded hire stops holding its place: its promise has lapsed. */
+  const lapsedAt = (t: TaskRow) => t.created_at + PROMISE + SEEN_WITHIN;
+  const ofClient = (client: string, except?: string) => inProgress(except).filter((t) => t.client.toLowerCase() === client.toLowerCase());
+
+  /**
+   * Whether this client's next hire carries a bond. A client may have one more bonded hire in progress than it has hires
+   * paid in full and accepted, each of at least the least a hire pays. Further hires go on without a bond. Before its
+   * first such hire, that is one bonded hire, and only where Shipped's council reviews it and the day's losses allow.
+   */
+  function bonding(client: string, council: boolean, except?: string): Bonding {
+    const paid = store.tasks.paid(client, leastPaid);
+    const bonded = ofClient(client, except).filter((t) => bondOf(t) > 0n).length;
+    return { bonds: (paid > 0 || (council && firstBonds())) && bonded < paid + 1, paid, bonded };
+  }
+
+  /**
+   * First hires waiting for their payment, from wallets with no hire paid in full and accepted: each had its job opened
+   * on chain at Shipped's gas. They count for the hour from their acceptance, and only those asked for from `caller`
+   * where it is given. Oldest first.
+   */
+  const firstWaiting = (caller?: string, except?: string) =>
+    inProgress(except)
+      .filter((t) => t.funded_at === null && (t.state === "opening" || t.state === "awaiting_funds") && lapsedAt(t) > now() && store.tasks.paid(t.client, leastPaid) === 0)
+      .filter((t) => caller === undefined || store.quotes.get(t.quote_id)?.caller === caller);
 
   /**
    * Why a new hire with this bond cannot be promised now, or null when it can. Read without touching the chain, from the
    * last snapshot, so a quote and an accept decide at once; a snapshot older than FRESH refuses. Without a client, as
    * when the desk asks which agents could take a hire, only the pool's own room is read.
    */
-  function room(bond: bigint, { client, council = false, gas: lacking = 0n }: Hire = {}): Room | null {
-    // Until a client has paid for a hire, it has so many open at a time, and a bond only on one the council reviews.
-    if (client !== undefined && !store.tasks.paidBefore(client)) {
-      if (openOf(client) >= settings.clientOpen) return { code: "client_open" };
-      if (bond > 0n && !(council && firstBonds())) return { code: "no_first_bond" };
+  function room(bond: bigint, { client, council = false, gas: lacking = 0n, caller, task }: Hire = {}): Room | null {
+    // Until a client has paid for a hire, it has so many open at a time, and so many may wait for their payment across
+    // the desk and from one network address.
+    const first = client !== undefined && store.tasks.paid(client, leastPaid) === 0;
+    if (first) {
+      if (ofClient(client, task).length >= settings.clientOpen) return { code: "client_open" };
+      const waiting = firstWaiting(undefined, task);
+      if (waiting.length >= settings.firstWaiting) return { code: "first_open", at: lapsedAt(waiting[waiting.length - settings.firstWaiting]!) };
+      const near = caller === undefined ? [] : firstWaiting(caller, task);
+      if (near.length >= FIRST_PER_ADDRESS) return { code: "first_address", at: lapsedAt(near[near.length - FIRST_PER_ADDRESS]!) };
     }
+    if (client !== undefined && bond > 0n && !bonding(client, council, task).bonds) return { code: "no_bond" };
     const v = view();
     if (v === null) return { code: "stale" };
     // A hire without a bond takes only gas.
@@ -344,7 +408,9 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     if (why?.code === "open_bonds") return { ...why, at: lapses((_, hires) => v.holds.length - hires < settings.openBonds) };
     if (why) return why;
     const sends = lacking + HIRE_SENDS * POOL_SEND_GAS * fee + leftToSend(v.holds);
-    if (fee > 0n && dayEth() + sends > settings.dayEth) return { code: "gas_day", at: ethFreesAt(sends) };
+    // A first hire spends of the day's ETH only up to its share, so that the rest stays for clients who have paid.
+    const dayLimit = first ? (settings.dayEth * FIRST_DAY_BPS) / 10_000n : settings.dayEth;
+    if (fee > 0n && dayEth() + sends > dayLimit) return { code: "gas_day", at: ethFreesAt(sends, dayLimit) };
     return fee > 0n && v.eth < sends + finishing(v.holds) + FINISH_GAS * fee ? { code: "gas" } : null;
   }
 
@@ -355,7 +421,7 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
    */
   function claim(task: TaskRow): Room | null {
     if (bondOf(task) <= 0n || claimed(task.id) || topUps(task).some((e) => e.status !== "failed")) return null;
-    const why = promised(task) ? null : room(bondOf(task), { client: task.client, council: termsOf(task).review?.reviewer === "council" });
+    const why = promised(task) ? null : room(bondOf(task), { client: task.client, council: termsOf(task).review?.reviewer === "council", task: task.id });
     if (why === null) store.db.prepare("insert or ignore into pool_claims (task_id, at) values (?, ?)").run(task.id, now());
     return why;
   }
@@ -536,7 +602,8 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
   const approve = (call: { to: Address; data: Hex }) => spending({ purpose: "pool" }, async () => confirm(reads, await submit(chains.writer(account), account, call)));
 
   /**
-   * Buys ETH with USDG when the pool's ETH is below what the floors it covers, its hires and its own sends need. A swap
+   * Buys ETH with USDG when the pool's ETH is below what the floors it covers, its hires and its own sends need, with the
+   * finishing of FINISH_JOBS jobs kept however few are in progress, so a run of hires finds it there. A swap
    * spends only what is free beyond the promised bonds and one more bond, at most SA_POOL_SWAP_USDG, and its least ETH
    * out is set from a price the route did not make. It is tried at most four times a day and an hour apart, failed
    * tries included, and only while the day's ETH holds its gas or finishing a job depends on it. It is in the journal
@@ -546,7 +613,7 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     await revokeApproval();
     const v = view();
     if (!v || !route) return;
-    const want = short + ownGas() + heldGas(v.holds) + hireGas() * fee;
+    const want = short + ownGas() + atLeast(heldGas(v.holds), FINISH_JOBS * FINISH_GAS * fee) + hireGas() * fee;
     if (v.eth >= want) return;
     const tries = entries("swap").filter((e) => e.at > now() - DAY);
     if (tries.length >= SWAPS_PER_DAY || (tries.at(-1)?.at ?? 0) > now() - SWAP_EVERY) return;
@@ -756,7 +823,7 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
    */
   function missing(): bigint | null {
     const v = view();
-    if (v && !config.councilReadsStepOne && !store.tasks.anyPaid()) return 0n;
+    if (v && !config.councilReadsStepOne && !store.tasks.anyPaid(leastPaid)) return 0n;
     return v && atLeast(largest - v.held - outOf(v) - owedBack(), 0n);
   }
 
@@ -851,17 +918,19 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
       free: v ? formatUnits(freeOf(v), 6) : null,
       aboveTarget: v ? formatUnits(excessOf(v, settings), 6) : null,
       day: { out: formatUnits(dayOut(), 6), eth: formatEther(dayEth()) },
+      /** The ETH it keeps for its own sends, the next hire's and finishing every job in progress at four times today's gas. */
+      ethKept: v ? formatEther(ownGas() + heldGas(v.holds)) : null,
       /** What has to be sent to the pool before it can bond the largest hire the desk quotes; "0" while it can, or will once hires settle. */
       missing: lacks === null ? null : formatUnits(lacks, 6),
       lostThisWeek: formatUnits(lost(7 * DAY), 6),
-      limits: { bondMax: formatUnits(settings.bondMax, 6), openBonds: settings.openBonds, dayOut: formatUnits(settings.dayOut, 6), dayEth: formatEther(settings.dayEth), headroom: formatUnits(settings.headroom, 6), swap: formatUnits(settings.swap, 6), clientOpen: settings.clientOpen, lossDay: formatUnits(settings.lossDay, 6) },
+      limits: { bondMax: formatUnits(settings.bondMax, 6), openBonds: settings.openBonds, dayOut: formatUnits(settings.dayOut, 6), dayEth: formatEther(settings.dayEth), headroom: formatUnits(settings.headroom, 6), swap: formatUnits(settings.swap, 6), clientOpen: settings.clientOpen, firstWaiting: settings.firstWaiting, lossDay: formatUnits(settings.lossDay, 6) },
       sweepsTo: config.revenueWallet,
       swaps: route ? "on" : "off",
       holds: all.map((h) => ({ task: h.task, job: store.tasks.get(h.task)?.job_id ?? null, bond: formatUnits(h.bond, 6), state: h.state === "reserved" ? "promised" : "out" })),
     };
   }
 
-  return { address, holds, promised, claim, firstBonds, room, networkFee, topUp, fuel, refresh, pass, uncovered, alerts, status, settings, close: () => journal.close() };
+  return { address, holds, promised, claim, firstBonds, bonding, room, networkFee, topUp, fuel, refresh, pass, uncovered, alerts, status, settings, close: () => journal.close() };
 }
 
 export type BondPool = ReturnType<typeof bondPool>;

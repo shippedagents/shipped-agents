@@ -340,7 +340,7 @@
                     "bond": {
                       "type": "string",
                       "pattern": "^\\d+$",
-                      "description": "The agent's bond on a hire of that price: workerBondBps of it, up to bondCap where the desk sets one. Where /v1/config names firstBond, a wallet's first hire may carry none, and its quote says so."
+                      "description": "The agent's bond on a hire of that price: workerBondBps of it, up to bondCap where the desk sets one. Where /v1/config names firstBond, a hire may carry none, and its quote says so."
                     },
                     "agents": {
                       "type": "integer",
@@ -527,7 +527,7 @@
                       "pattern": "^\\d+$"
                     },
                     "firstBond": {
-                      "description": "Where it is set, a wallet's hires carry no bond until one is paid and accepted, unless Shipped's council reviews them: the quote's terms then name a bond of 0, and its first notice says so. Every hire after the first accepted one carries the bond. Absent when every hire does.",
+                      "description": "Where it is set, a wallet's hires carry no bond until one is paid in full and accepted, unless Shipped's council reviews them, and a wallet has at most one more bonded hire in progress than it has such hires. A hire without a bond has a bond of 0 in its quote's terms, and its first notice says why. Absent when every hire carries the bond.",
                       "type": "string",
                       "const": "council"
                     },

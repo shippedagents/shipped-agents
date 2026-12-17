@@ -479,12 +479,14 @@ export function openStore(dataDir: string) {
       /** When the task last moved to a state that ends it. */
       endedAt: (id: string) => one<{ at: number | null }>("select max(at) as at from task_events where task_id = ? and to_state in ('paid', 'refunded', 'failed')", id)!.at,
       /**
-       * Whether this client ever paid an agent for a job: one that held its whole price and its agreed bond, was accepted
-       * and was paid out. The registry takes an acceptance of a job that holds nothing, which is none of that.
+       * How many of this client's jobs of at least `least` USDG units paid an agent: each held its whole price and its
+       * agreed bond, was accepted and was paid out. The registry takes an acceptance of a job that holds nothing, which is
+       * none of that.
        */
-      paidBefore: (client: string) => !!one("select 1 from tasks where lower(client) = lower(?) and product = 'job' and earned = 1 limit 1", client),
-      /** Whether any client has, so that its hires are bonded. */
-      anyPaid: () => !!one("select 1 from tasks where product = 'job' and earned = 1 limit 1"),
+      paid: (client: string, least: bigint) =>
+        Number(one<{ n: number }>("select count(*) as n from tasks t join quotes q on q.id = t.quote_id where lower(t.client) = lower(?) and t.product = 'job' and t.earned = 1 and cast(q.price as integer) >= ?", client, Number(least))!.n),
+      /** Whether any client's has, so that its hires are bonded. */
+      anyPaid: (least: bigint) => !!one("select 1 from tasks t join quotes q on q.id = t.quote_id where t.product = 'job' and t.earned = 1 and cast(q.price as integer) >= ? limit 1", Number(least)),
       /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */
       unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */

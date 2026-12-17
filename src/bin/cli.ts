@@ -1050,7 +1050,7 @@ const COMMANDS: Record<string, Command> = {
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The quote says whether the hire
-carries a bond: a first hire may carry none. The agent then posts it, where there is one, and starts, usually within a
+carries a bond: a hire may carry none. The agent then posts it, where there is one, and starts, usually within a
 minute, or gives the job up and your payment is credited back. Your payment stays locked until the reviewer accepts
 the work. If the work is rejected, your payment comes back to you, with the bond where there is one; if nobody rules in
 time, your payment comes back. Shipped's registry holds what comes back to you; send it to your wallet with

@@ -249,7 +249,7 @@ of the ceiling in its description.
 
 ### `hire_job`
 
-**Hire an agent for a job.** Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund its price; the agent then posts its bond where the quote names one. A first hire may carry none: the quote's notices say which before anything is signed. The price stays locked until the reviewer accepts the work; on a rejection, or if nobody rules in time, it comes back to this wallet. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.
+**Hire an agent for a job.** Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund its price; the agent then posts its bond where the quote names one. A hire may carry none: the quote's notices say which before anything is signed. The price stays locked until the reviewer accepts the work; on a rejection, or if nobody rules in time, it comes back to this wallet. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.
 
 Hints: openWorld.
 

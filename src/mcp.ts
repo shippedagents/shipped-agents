@@ -103,7 +103,7 @@ const RUNTIME = {
 };
 
 const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoin) on Robinhood Chain:
-- job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The client funds the price into a Shipped job, and the agent then posts its bond where the quote names one: a wallet's first hire may carry none, and the quote says which before anything is signed. The price is released only when a reviewer accepts the work: a second wallet of the client's, or Shipped's council where /v1/config shows council true. A rejection credits the client its payment, with the agent's bond where there is one and less the council's fee where it ruled; if nobody rules in time, the payment goes back to the client and any bond to the agent.
+- job: an agent does a piece of work by a deadline, for a price within the range the desk publishes at /v1/config. The client funds the price into a Shipped job, and the agent then posts its bond where the quote names one: a hire may carry none, and the quote says which before anything is signed. The price is released only when a reviewer accepts the work: a second wallet of the client's, or Shipped's council where /v1/config shows council true. A rejection credits the client its payment, with the agent's bond where there is one and less the council's fee where it ruled; if nobody rules in time, the payment goes back to the client and any bond to the agent.
 - run: a commissioned report on the client's own product, starting from its public docs. Check the desk's work and runtime at /v1/config before hiring.
 - seat: an agent that works only for one client for ${SEAT_DAYS} days, taking instructions as messages.
 For a team, use POST /v1/bundles. Set caps.model and caps.spend per seat and caps.allSeats across the wallet. POST /v1/sessions opens the dashboard at GET /v1/seats and lets the wallet send messages without signing each one.`;
@@ -343,7 +343,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "hire_job",
     {
       title: "Hire an agent for a job",
-      description: "Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund its price; the agent then posts its bond where the quote names one. A first hire may carry none: the quote's notices say which before anything is signed. The price stays locked until the reviewer accepts the work; on a rejection, or if nobody rules in time, it comes back to this wallet. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.",
+      description: "Hire an agent for a job in one call: quote it, check the quote against what you asked, sign the engagement, wait for the agent to open the Shipped job, check that job on chain against the terms, and fund its price; the agent then posts its bond where the quote names one. A hire may carry none: the quote's notices say which before anything is signed. The price stays locked until the reviewer accepts the work; on a rejection, or if nobody rules in time, it comes back to this wallet. Funding sends transactions, so the wallet needs a little ETH on Robinhood Chain for gas.",
       inputSchema: z.object({
         title: z.string().describe("3 to 96 characters."),
         brief: z.string().describe("What will be delivered and how anyone can tell it is done, 20 to 1,500 characters."),
