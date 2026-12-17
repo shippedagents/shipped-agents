@@ -163,8 +163,8 @@ supply is listed separately as not checked, never as passed.
 | `settings_measured` | The desk's settings are fixed by the measurement | The `shipped-agents` service has an `environment:` block, `SA_DEV` is absent or `0`, and nothing but a secret is taken from outside the file: `allowed_envs` names only secrets a service takes; a secret appears only as `NAME: ${NAME}` or `NAME: ${NAME?message}` in the `environment:` of the service that takes it; no other line holds `$` or a name `allowed_envs` lists; no `env_file`, `extends`, `include` or `build`; every line is plain YAML (no escapes, anchors, tags or block scalars). A failure reads "Not fixed by the measurement: …" |
 | `intel` | The hardware is genuine and up to date | The quote's signature chain reaches Intel's root, the QE identity holds, and the TCB status is accepted (below) |
 
-The secrets that may come from encrypted variables instead of the compose are `SA_ANTHROPIC_API_KEY`, `SA_RPC_URL`,
-`SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET`, `SA_BLOCKED_PAYEES` (or its older name
+The secrets that may come from encrypted variables instead of the compose are `SA_ANTHROPIC_API_KEY`,
+`SA_ANTHROPIC_API_KEY_BACKUP`, `SA_RPC_URL`, `SA_RPC_URL_<chainId>`, `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET`, `SA_BLOCKED_PAYEES` (or its older name
 `BLOCKED_PAYEES`) and `SA_BLOCKED_WALLETS` for the `shipped-agents` service, and `CLOUDFLARE_API_TOKEN` for
 `dstack-ingress`
 ([The enclave](../enclave.md#what-the-enclave-protects-and-what-it-does-not) says what each could change).
