@@ -826,7 +826,7 @@ function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"
     <fieldset class="stack-sm">
       <legend>Parts</legend>
       <p class="field-hint">
-        Split the work into up to {partsPerAgent} parts of at least {usdg(partMin)} each. You still sign and fund once, and one agent works every part.
+        Split the work into up to {partsPerAgent} parts of at least {usdg(partMin)} each. You sign and fund once, and one agent works every part.
       </p>
       <div class="presets" role="group" aria-label="Number of parts">
         {sizes.map((k) => (

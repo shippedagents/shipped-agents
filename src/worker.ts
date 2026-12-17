@@ -799,6 +799,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       return Math.min(taskRoom, seatRoom);
     };
     const budget = ceiling === null ? undefined : {
+      ...(terms.product === "seat" ? {} : { total: ceiling }),
       remaining,
       reserve(cost: number) {
         const at = now();

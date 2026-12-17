@@ -268,12 +268,11 @@ Six optional settings decide how a release opens and which jobs it takes:
   `SA_PRICE_JOB_MIN=11` and `SA_PRICE_JOB_MAX` of at least 100. A fixed job price, `SA_PRICE_JOB_MIN` and
   `SA_PRICE_JOB_MAX` both 100, leaves no room for a second part, and the desk does not start with it.
 - `SA_HIRE_BOND_CAP`: the most the agent's bond on one job is, in USDG. With `SA_WORKER_BOND_BPS` at 1000 and this at
-  10, the agent's bond on a hire is 10% of the hire, up to 10 USDG.
-- `SA_TASK_MODEL_SHARE_BPS`: cost control for jobs, with `SA_TASK_MODEL_CAP` as its ceiling. Each part of a job may
-  use this share of its price in model cost, up to the cap, and a job's parts together at most the cap. Runs and seats
-  keep the cap, and board jobs their own model limits. The desk does not start when `SA_PRICE_JOB_MIN` or
-  `SA_HIRE_MIN` would not cover one model request at this share. One request on the default model reserves 5.08192
-  USDG, so at 5000 a part pays at least 10.17 USDG, and the desk above sets `SA_PRICE_JOB_MIN=11`.
+  10, the agent's bond on a hire is 10% of the hire, up to 10 USDG. A job accepted before the cap was set or lowered
+  posts the bond its terms name, and `SA_BOND_DAY` stretches to hold that one bond.
+- `SA_TASK_MODEL_SHARE_BPS`: cost control for jobs. It bounds each job's model spend by the job's price, with
+  `SA_TASK_MODEL_CAP` as the ceiling; runs and seats keep the cap, and board jobs their own model limits. The desk does
+  not start with a value that leaves the smallest job it takes too little for one model request.
 - `SA_COUNCIL_READS_STEP_ONE`: `1` offers Shipped's council as a job's reviewer, and `/v1/config` then shows
   `council: true`. Set it only once Shipped's council reads step one on this desk: a member signs its read for the
   desk's public address, the one `SA_PUBLIC_URL` names. A council that does not would rule on nothing, and the agent

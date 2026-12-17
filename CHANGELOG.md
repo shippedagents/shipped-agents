@@ -8,12 +8,11 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS`, with `SA_TASK_MODEL_CAP` as its ceiling. Each part of a job may use
-  that share of its price in model cost, up to the cap, and a job's parts together at most the cap while one agent
-  runs every part; a plain job is one part, and runs and seats keep the cap. Board jobs keep their own model limits. The desk does not start
-  when the smallest part it takes, `SA_PRICE_JOB_MIN` or `SA_HIRE_MIN`, would not cover one model request: on the
-  default model at 5000, a part of at least 10.17 USDG. The figure is the desk's own: no quote, task, page or tool
-  shows it.
+- Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS` bounds a job's model spend by its price, with `SA_TASK_MODEL_CAP` as
+  the ceiling. Runs and seats keep the cap, and board jobs their own model limits. The desk does not start with a
+  value that leaves the smallest job it takes too little for one model request.
+- A run with a model budget is warned at four fifths of it and told to deliver while one more request still fits, so
+  a job near its budget delivers what it has.
 - The CLI, the client library and both MCP servers build as npm packages: `@shippedagents/cli`,
   `@shippedagents/client`, `@shippedagents/mcp` and `@shippedagents/jobs-mcp`. `node ops/packages.ts --check` bundles
   and packs each one, refuses any file outside `dist/`, any secret or private path and any declaration that imports a

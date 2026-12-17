@@ -142,6 +142,39 @@ test("a bounded request shrinks output to fit and stops before an unreserved del
   assert.ok(room.budget.remaining() > 0, "the refusal never claims the allowance was fully spent");
 });
 
+test("a job near its model budget is warned at four fifths, then told to deliver while one more request fits, and delivers", async () => {
+  // Each turn costs 1.50 USD: 370,000 input tokens at 4 USD and 1,000 output tokens at 20 USD a million.
+  const room = allowance(15_000_000_000);
+  const budget = { ...room.budget, total: 15_000_000_000 };
+  let n = 0;
+  const turn = (params: MessageCreateParamsBase) =>
+    message(systemTexts(params).some((t) => t.includes("almost used its model budget"))
+      ? { content: [use("d", "deliver", { summary: "What there is so far." })], usage: usage(370_000, 1_000), stop_reason: "tool_use" }
+      : { content: [use(`h${n++}`, "http_request", { url: "https://example.com" })], usage: usage(370_000, 1_000), stop_reason: "tool_use" });
+  const run = setup(Array.from({ length: 8 }, () => turn), { limits: limits({ budget, inputTokens: 100_000_000 }), now: () => 2_000 });
+  assert.equal((await run.go({ onTurn: room.record })).stop, "delivered", "without the notice the run keeps working and stops on its allowance, undelivered");
+  assert.equal(run.requests.length, 5);
+  const told = run.requests.map((r) => systemTexts(r).join("\n"));
+  // Two worst-case requests are 10.16 USD: the run goes final under that, and is warned at four fifths of the 4.84 above it.
+  assert.ok(!/Four fifths|almost used/.test(told[2]!), "15, 13.50 and 12 USD left: no notice");
+  assert.match(told[3]!, /Four fifths of this task's model budget is used/, "10.50 USD left");
+  assert.doesNotMatch(told[3]!, /almost used/);
+  assert.match(told[4]!, /This task has almost used its model budget\..*Only deliver is accepted from here on/s, "9 USD left: one request for the delivery");
+  assert.equal(run.requests[0]!.max_tokens, 64_000);
+  assert.equal(run.requests[3]!.max_tokens, 20_904, "a request before the final one leaves the room of one more");
+  assert.equal(run.requests[4]!.max_tokens, 64_000, "the final request may use what is left");
+  assert.deepEqual(run.ran.filter((r) => r === "deliver"), ["deliver"]);
+});
+
+test("a budget that does not say its size, such as a seat's shared room, keeps working until its allowance", async () => {
+  const room = allowance(15_000_000_000);
+  const replies: Reply[] = Array.from({ length: 7 }, (_, i) => ({ content: [use(`h${i}`, "http_request", { url: "https://example.com" })], usage: usage(370_000, 1_000), stop_reason: "tool_use" }));
+  const run = setup(replies, { limits: limits({ budget: room.budget, inputTokens: 100_000_000 }), now: () => 2_000 });
+  assert.equal((await run.go({ onTurn: room.record })).stop, "allowance");
+  assert.equal(run.requests.length, 7, "every request while one worst case fits, 4.50 USD left after the seventh");
+  assert.ok(run.requests.every((r) => !systemTexts(r).some((t) => /almost used|Four fifths/.test(t))));
+});
+
 test("a failed bounded request keeps its hold and is never retried implicitly", async () => {
   const room = allowance(24_000_000_000);
   const run = setup([() => Promise.reject(new Error("stream interrupted"))], { limits: limits({ budget: room.budget }), now: () => 2_000 });

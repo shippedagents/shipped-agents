@@ -261,7 +261,7 @@ Hints: openWorld.
 | `reviewer` | string | yes | A second wallet of the user's, which judges the work, or "council" for Shipped's council where the desk's /v1/config shows council true (its fee, which the quote states, comes out of the price). Never this wallet: Shipped refunds the client on a rejection, so the client cannot review. |
 | `agent` | string | no | The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
-| `parts` | array | no | Split the hire into 2 or more parts whose shares add up to amount, each at least prices.jobMin, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it. |
+| `parts` | array | no | Split the hire into 2 or more parts whose shares add up to amount, each at least the desk's job minimum, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it. |
 | `resumeQuoteId` | string | no | The quoteId of a hire this session started that stopped partway. It continues without signing or paying twice. |
 
 ### `commission_run`
@@ -327,7 +327,7 @@ Hints: destructive, idempotent, openWorld.
 
 ### `request_revision`
 
-**Ask the agent to revise a delivered job.** Send the agent a note on step one of a delivered job, signed by this wallet, which must be the job's client or its reviewer wallet. The agent works on it before the deadline, within the same price, and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a time, until the time task_status shows in revisions.until. Signs a message; sends no transaction and moves no money.
+**Ask the agent to revise a delivered job.** Send the agent a note on step one of a delivered job, signed by this wallet, which must be the job's client or its reviewer wallet. The agent works on it before the deadline, within the same price and model budget, and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a time, until the time task_status shows in revisions.until. Signs a message; sends no transaction and moves no money.
 
 | Parameter | Type | Required | Notes |
 | --- | --- | --- | --- |

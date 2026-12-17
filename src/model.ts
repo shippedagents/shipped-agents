@@ -37,6 +37,11 @@ export interface ModelBudget {
    * service refused before it started, which it never charges.
    */
   reserve: (costNanos: number) => (((turn: number, used: TurnUsage) => void) & { release?: () => void }) | null;
+  /**
+   * The task's whole model budget in nanodollars. With it the run is warned at four fifths and told to deliver while
+   * one more request still fits. Left out where the room is shared, as on a seat.
+   */
+  total?: number;
 }
 
 /** The longest wait between tries of a refused request, in seconds, and the longest `retry-after` the desk honours. */
@@ -402,7 +407,9 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         const room = budget.remaining();
         if (!price || !Number.isSafeInteger(room) || room < minimum.costNanos) return { text: "", stop: "allowance", refusal: null };
         const input = minimum.costNanos - MIN_OUTPUT * price.output * 1000;
-        params.max_tokens = Math.min(params.max_tokens, 128_000, Math.floor((room - input) / (price.output * 1000)));
+        // Before the run goes final, a request leaves the room of one more: the turn that delivers.
+        const spare = budget.total !== undefined && !final() ? minimum.costNanos : 0;
+        params.max_tokens = Math.min(params.max_tokens, 128_000, Math.max(MIN_OUTPUT, Math.floor((room - spare - input) / (price.output * 1000))));
         bound = boundedUsage(settings.model, params.max_tokens);
         settle = budget.reserve(bound.costNanos);
         if (!settle) return { text: "", stop: "allowance", refusal: null };
@@ -514,15 +521,18 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       if (final()) return;
       const stop = l.stop?.();
       if (stop) return goFinal(stop);
+      const money = l.budget ? moneyLeft(l.budget) : null;
       if (past(state.turns, l.turns, true) || past(state.input, l.inputTokens, true) || past(state.output, l.outputTokens, true)) {
         const which = past(state.turns, l.turns, true) ? `its ${plural(l.turns, "model turn")}` : past(state.input, l.inputTokens, true) ? `its ${l.inputTokens.toLocaleString("en")} input tokens` : `its ${l.outputTokens.toLocaleString("en")} output tokens`;
         goFinal(`This task has used ${which}.`);
+      } else if (money === "final") {
+        goFinal("This task has almost used its model budget.");
       } else if (at >= (l.finalAt ?? l.cutoff - 120)) {
         goFinal("This task is about to reach its cutoff.");
       } else if (at >= l.wrapUpAt) {
         const minutes = Math.max(1, Math.round((l.cutoff - at) / 60));
         notify("wrap_up", `Most of the time for this task is gone: about ${minutes} minutes are left before the run is cut off at ${new Date(l.cutoff * 1000).toISOString()}${l.deadline ? ` (the client's deadline is ${new Date(l.deadline * 1000).toISOString()})` : ""}. Wrap up: finish the step you are on, then call deliver. Whatever is not delivered by the cutoff is lost.`);
-      } else if (past(state.input, l.inputTokens * 0.8, true) || past(state.output, l.outputTokens * 0.8, true) || past(state.turns, l.turns * 0.8, true)) {
+      } else if (money === "low" || past(state.input, l.inputTokens * 0.8, true) || past(state.output, l.outputTokens * 0.8, true) || past(state.turns, l.turns * 0.8, true)) {
         notify("budget_80", "Four fifths of this task's model budget is used. Plan to deliver within the next few turns; time_left shows what remains.");
       }
     }
@@ -532,6 +542,19 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const of = (limit: number | undefined) => (limit === undefined ? "" : ` of ${count(limit)}`);
       const minutes = limits ? `; ${Math.floor((now() - limits.startedAt) / 60)} of ${Math.round((limits.cutoff - limits.startedAt) / 60)} minutes` : "";
       return `[meter] turn ${state.turns}${of(limits?.turns)}; context ${count(state.context ?? 0)} tokens; input ${count(state.input)}${of(limits?.inputTokens)} tokens, ${count(state.cacheRead ?? 0)} of them read from cache; output ${count(state.output)}${of(limits?.outputTokens)} tokens; cost $${((state.costNanos ?? 0) / 1e9).toFixed(2)} at the desk's prices${minutes}`;
+    }
+
+    /**
+     * Where a model budget stands. Every request holds one request's worst case, so the run goes final while the budget
+     * still holds two: the turn it is told on, and the one that delivers. The warning comes at four fifths of the rest.
+     */
+    function moneyLeft(budget: ModelBudget): "final" | "low" | null {
+      if (budget.total === undefined || !priceOf(settings.model)) return null;
+      const last = 2 * boundedUsage(settings.model, MIN_OUTPUT).costNanos;
+      const room = budget.remaining();
+      if (!Number.isSafeInteger(room) || room < last) return "final";
+      if (budget.total > last && room <= last + (budget.total - last) / 5) return "low";
+      return null;
     }
 
     function goFinal(why: string) {

@@ -422,14 +422,14 @@ test("enroll once, inspect without a ticket, review before bonding, recover afte
   assert.deepEqual(state.calls, ["login", "model", "login", "ticket", "approve", "accept", "login", "upload", "deliver"]);
 });
 
-test("a 5 USDG board job drafts on the release's job model settings, which do not reach board work", async (t) => {
+test("a 5 USDG board job drafts with a job model share and cap set, which do not reach board work", async (t) => {
   const { open, state, config, raw } = setup(t, false, 5_000_000);
-  const release = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_CAPS: "[]", SA_ENGAGEMENT_REGISTRY: zeroAddress,
+  const capped = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_CAPS: "[]", SA_ENGAGEMENT_REGISTRY: zeroAddress,
     SA_HIRE_MIN: "100", SA_PRICE_JOB_MIN: "11", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10",
     SA_TASK_MODEL_CAP: "50", SA_TASK_MODEL_SHARE_BPS: "5000", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" });
-  Object.assign(config, { taskCostNanos: release.taskCostNanos, taskModelShareBps: release.taskModelShareBps, env: release.env });
-  // As a desk job, half of 5 USDG would not cover one desk model request; the board's report reserve is its own.
-  const share = jobModelBudget(release, BigInt(raw.rewardMicro))!;
+  Object.assign(config, { taskCostNanos: capped.taskCostNanos, taskModelShareBps: capped.taskModelShareBps, env: capped.env });
+  // As a desk job at this share, 5 USDG would not cover one desk model request; the board's report reserve is its own.
+  const share = jobModelBudget(capped, BigInt(raw.rewardMicro))!;
   assert.equal(share, 2_500_000_000);
   assert.ok(share < boundedUsage(config.model.name, MIN_OUTPUT).costNanos);
   const { run } = open();

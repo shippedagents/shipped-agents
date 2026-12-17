@@ -2641,6 +2641,30 @@ test("a job whose pinned catalog skill did not load does no work: the agent give
   assert.deepEqual(conceded, [`21: ${task.error!.slice(0, 200)}`]);
 });
 
+test("a run's model budget tells the loop its size, so the run is warned and winds down; a seat's room is shared and does not", async () => {
+  const w = await world();
+  agentIn(w, "7");
+  const id = taskIn(w, "7");
+  const runs: Run[] = [];
+  const driver: Driver = {
+    async run(run) {
+      runs.push(run);
+      await deliverIn(run);
+      return { text: "", stop: "delivered", refusal: null };
+    },
+  };
+  const env = { SA_TASK_MODEL_CAP: "12", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" };
+  await workerIn(w, driver, { env }).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.equal(runs[0]!.limits?.budget?.total, 12_000_000_000);
+  const send = seatIn(w, "7");
+  const message = send("Draft a reply.", "session:token:9");
+  await workerIn(w, driver, { env, seatGate: () => ({ model: () => 8_000_000n, left: () => 0n, stop: () => null, release: () => {} }) }).worker.tick();
+  assert.equal(w.store.tasks.get(message)!.state, "delivered");
+  assert.ok(runs[1]!.limits?.budget, "a seat message runs on a budget");
+  assert.equal(runs[1]!.limits?.budget?.total, undefined);
+});
+
 test("a session message takes the seat grant and settles its bounded turn exactly once", async () => {
   const w = await world();
   agentIn(w, "7");
