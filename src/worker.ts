@@ -71,6 +71,7 @@ const EVIDENCE_POSTED = parseAbiItem("event EvidencePosted(uint256 indexed deedI
 const ROUND_NOTICES = new Set(["final", "wrap_up", "nudge"]);
 const STANDS = "The delivery before it stands, and the reviewer can still accept it.";
 const RULED_FIRST = "The job was ruled on before the agent delivered again, so the ruling is on the delivery before it.";
+const CUT_OFF = "The run reached its cutoff before a delivery.";
 const PAST_DEADLINE = "The job's deadline passed before the agent's new delivery was on the job, so the delivery before it stands.";
 const NO_BUDGET = `The agent had used its model budget for this job, so it could not work on the note. ${STANDS}`;
 const RELEASE_HELD = "The accepted delivery could not be matched to the confirmed record on chain. The report stays sealed while the desk checks it.";
@@ -424,7 +425,7 @@ export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
 export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, modelKeys = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; modelKeys?: Pick<DeskKeys, "out"> | null; clock?: () => number }) {
   const now = clock;
-  /** The desk's model keys are all out of credit: no model run starts until an operator restores one. */
+  /** None of the desk's model keys can be used: no model run starts until an operator restores one. */
   const held = () => modelKeys?.out() === true;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
@@ -584,6 +585,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (escrow >= price + bond) return startUnseen(task, agent, book);
     // A bond the chain refused, or the agent could not cover, is not tried again: the job is given up.
     if (book.payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "failed" && book.status(e.seq).reason !== DID_NOT_LAND)) return cannotBond(task, agent);
+    // With no model key the work could not start, so the bond waits too. A job that runs out of time is given up unbonded.
+    if (held()) return;
     await inTurn(agent, () => postBond(store.tasks.get(task.id)!, agent, book, bond));
   }
 
@@ -830,7 +833,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
 
   function limitsOf(task: TaskRow, terms: Terms, saved: RunState | null): RunLimits {
-    const startedAt = saved?.startedAt ?? now();
+    // The time a run was held for the desk's own model keys is not time it had to work in.
+    const startedAt = saved ? saved.startedAt + (saved.heldAt === undefined ? 0 : now() - saved.heldAt) : now();
     const deadline = terms.product === "seat" ? null : terms.deadline;
     // A job's acceptance checks run after its work and before its deadline, so the work ends early enough for all of them.
     const checks = terms.product === "job" && roomyOf(task, terms) ? checksSeconds(terms.checks ?? [], inputBytesOf(terms), shell.archiveMax) : 0;
@@ -1079,6 +1083,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       return "The run stopped after it had spent, and there is no saved conversation to resume it from.";
     }
     const limits = limitsOf(task, terms, saved);
+    if (saved?.heldAt !== undefined) {
+      const { heldAt: _, ...going } = saved;
+      runs.save(task.id, { ...going, startedAt: limits.startedAt });
+    }
     if (now() >= limits.cutoff) return "The task's time ran out before the work could start.";
     // A checked run that would start with less than the least work and its checks gets neither: the checks are not
     // squeezed into the work.
@@ -1135,10 +1143,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         try {
           done = await readWithin(delivery, lines, hash, limit);
         } catch (error) {
-          if (!keysOut(error)) throw error;
-          // No desk key has credit: the report waits to be read rather than go out unread, and the run waits with it.
-          runs.dropReading(task.id, hash);
-          throw new ToolError("reading_waits", "The desk could not read the report just now, so it was not taken. Call deliver again with the same report.");
+          // No desk key can pay for it: the report waits to be read rather than go out unread, and the run waits with it,
+          // at this delivery, on its last turn too.
+          if (keysOut(error)) runs.dropReading(task.id, hash);
+          throw error;
         }
         runs.storeReading(task.id, hash, done);
       }
@@ -1394,7 +1402,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (outcome.stop === "aborted") return "aborted";
     if (outcome.refusal) return `The model declined the brief (${outcome.refusal}).`;
     const reasons: Record<string, string> = {
-      deadline: "The run reached its cutoff before a delivery.",
+      deadline: CUT_OFF,
       budget: "The run used its model budget and did not deliver when asked to.",
       allowance: "The next model request could not fit safely within the remaining allowance. Some allowance may remain; no further model request was made.",
       end_turn: "The model stopped without delivering.",
@@ -2107,8 +2115,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       } catch (error) {
         const message = (error as Error).message.slice(0, 300);
         log(`task ${task.id}: ${message}`, "warn");
-        // No model key with credit: the work waits for one and loses no try, as nothing it did failed.
-        if (keysOut(error)) return backoff(task, 1);
+        // No model key the desk can use: the work waits for one and loses no try or time, as nothing it did failed.
+        if (keysOut(error)) {
+          const state = runs.load(task.id);
+          if (state && state.heldAt === undefined) runs.save(task.id, { ...state, heldAt: now() });
+          return backoff(task, 1);
+        }
         if (kind === "revise") return revisionMissed(task, message);
         if (kind !== "work") return backoff(task, 1);
         const tries = runs.attempt(task.id);
@@ -2226,7 +2238,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const working = store.tasks.inState("working").sort((a, b) => Number(b.product === "job") - Number(a.product === "job"));
     const bonded = new Set([...working.filter((t) => t.product === "job").map((t) => t.agent_id), ...revising]);
     for (const task of working) {
-      if (running.size >= settings.workers || held()) break;
+      if (running.size >= settings.workers) break;
+      // With no model key a run waits, and only what needs no model goes on: a delivery made is finished, and a job whose
+      // time is up is given up rather than held past its deadline.
+      const waits = held() && !runs.delivery(task.id);
+      const late = waits && task.product === "job" && now() >= termsOf(task).deadline! - settings.margin;
+      if (waits && !late) continue;
       if (task.product !== "job" && (bonded.has(task.agent_id) || bonding.has(task.agent_id))) continue;
       if (task.product === "seat" && task.parent === null) continue;
       if (running.has(task.agent_id) || inflight.has(task.id) || !due(task)) continue;
@@ -2238,7 +2255,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         if ("wait" in gate) continue;
         gates.set(task.id, gate);
       }
-      const step = launch(task, "work", work);
+      const step = launch(task, "work", late ? (t, agent) => fail(t, agent, CUT_OFF) : work);
       if (step) started.push(step);
       else ended(task.id);
     }

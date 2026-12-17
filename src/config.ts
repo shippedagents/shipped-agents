@@ -83,7 +83,7 @@ export interface Config {
   taskCostNanos: number | null;
   /** SA_TASK_MODEL_SHARE_BPS: a job part's model budget as a share of its price, at most taskCostNanos. Null: the cap alone. */
   taskModelShareBps: number | null;
-  model: { apiKey: string | null; backupKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
+  model: { apiKey: string | null; backupKeys: string[]; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
   buy: boolean;
@@ -565,7 +565,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
     poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_POOL_AGENTS),
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
-    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKey: env.SA_ANTHROPIC_API_KEY_BACKUP || null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
+    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKeys: (env.SA_ANTHROPIC_API_KEY_BACKUP ?? "").split(",").map((key) => key.trim()).filter(Boolean), name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
     buy: env.SA_CARD_SELLER !== undefined,
     pccsUrl: env.SA_PCCS_URL || undefined,

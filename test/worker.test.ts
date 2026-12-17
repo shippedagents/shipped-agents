@@ -2167,37 +2167,96 @@ test("a reading that cannot run leaves the code rules to decide and says why, ne
   assert.deepEqual(clean.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" });
 });
 
-test("with no desk key left, a report waits to be read: it is not taken unread, nothing is metered, and the next delivery reads it", async () => {
-  let out = true;
+test("a report whose reading no desk key can pay for waits at its delivery, on the run's last turn too, and is read once a key is back", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", brief: "Make a first paid call." });
+  // The keys run out as the report is read.
+  let out = false;
+  let dry = true;
   const calls: unknown[] = [];
   const passing = readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } }), calls);
   const reader: MessagesApi = {
     stream(params, options) {
-      if (out) return { finalMessage: async () => Promise.reject(new ModelKeysOut()) } as never;
-      return passing.stream(params, options);
+      if (!dry) return passing.stream(params, options);
+      out = true;
+      return { finalMessage: async () => Promise.reject(new ModelKeysOut()) } as never;
     },
   };
-  const { w, id, outs, task } = await readAndDeliver(reader, backed, { times: 1 });
-  assert.deepEqual(outs.map((o) => [o.ok, (o.output as { error?: string }).error]), [[false, "reading_waits"]]);
-  assert.doesNotMatch(JSON.stringify(outs), /credit|Anthropic|key/i, "the agent is told nothing of the desk's keys");
-  assert.equal(task.state, "working", "not delivered unread");
-  assert.equal(openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" }).readings(id), 0, "the reading is not counted");
-  assert.deepEqual(openUsage(w.store.db).checkUsageFor(id), [], "nothing metered");
+  // One turn of work, then the two turns a run has to deliver in: the report comes on the very last.
+  const model = stub([use("toolu_1", "look_around", {}), use("toolu_2", "look_around", {}), use("toolu_3", "deliver", backed)]);
+  let begun = false;
+  const driver: Driver = { run: (run) => ((begun ||= (readStart(run), true)), model.driver.run(run)) };
+  const start = () => workerIn(w, driver, { env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1", SA_MAX_ITERATIONS: "1" }, reader, modelKeys: { out: () => out } }).worker.tick();
+  await start();
+  assert.equal(model.requests.length, 3);
+  assert.equal(w.store.tasks.get(id)!.state, "working", "neither delivered unread nor ended for want of turns");
+  assert.deepEqual([openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" }).readings(id), openUsage(w.store.db).checkUsageFor(id).length], [0, 0], "nothing read, nothing metered");
+  await start();
+  assert.equal(model.requests.length, 3, "held while no key can be used");
 
-  // A key is back: the agent delivers again, and the report is read.
-  out = false;
-  const again: Driver = {
-    async run(run) {
-      readStart(run);
-      const done = await invoke(run.tools.find((x) => x.name === "deliver")!, backed, run.transcript, "toolu_again");
-      return { text: "", stop: done.ok ? "delivered" : "aborted", refusal: null };
+  out = dry = false;
+  await start();
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  assert.equal(model.requests.length, 3, "the same delivery goes on, with no turn more");
+  assert.equal(calls.length, 1);
+  const report = JSON.parse(task.report!) as { deliverable: Taken; transcript: { type: string; id?: string; detail?: string }[] };
+  assert.deepEqual(report.deliverable.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" });
+  assert.equal(report.transcript.filter((l) => l.type === "tool_call" && l.id === "toolu_3").length, 1, "its call is in the record once");
+  assert.deepEqual(report.transcript.filter((l) => l.type === "end").map((l) => l.detail), ["The desk paused this run here.", "The agent delivered the result."]);
+  assert.doesNotMatch(task.report!, /credit balance|Anthropic API key|API key of the desk/, "the report says nothing of the desk's keys");
+});
+
+test("time a run is held for want of a key is not time it had: it goes on with what was left", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  let out = false;
+  let t = 1_800_000_000;
+  const left: number[] = [];
+  const driver: Driver = {
+    run: async (run) => {
+      left.push(run.limits!.cutoff - t);
+      if (left.length > 1) return { text: "", stop: "aborted", refusal: null };
+      run.checkpoint!.save({ version: 1, messages: [], started: [], results: {}, turns: 1, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: run.limits!.startedAt });
+      t += 600;
+      out = true;
+      throw new ModelKeysOut();
     },
   };
-  await workerIn(w, again, { env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1" }, reader }).worker.tick();
-  const read = w.store.tasks.get(id)!;
-  assert.equal(read.state, "delivered");
-  assert.equal(calls.length, 1);
-  assert.deepEqual((JSON.parse(read.report!) as { deliverable: Taken }).deliverable.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" });
+  const start = () => workerIn(w, driver, { clock: () => t, modelKeys: { out: () => out } }).worker.tick();
+  await start();
+  t += 10 * 3_600;
+  await start();
+  assert.equal(left.length, 1);
+  out = false;
+  await start();
+  assert.deepEqual(left, [7_200, 6_600], "ten hours held, ten minutes used");
+  assert.equal(w.store.tasks.get(id)!.state, "working");
+});
+
+test("while no model key can be used, a job whose time is up is given up, one with time left waits, and no bond is posted", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  const conceded: string[] = [];
+  const posted: string[] = [];
+  usdgHeld = 5_000_000n;
+  for (const n of ["1", "2"]) agentIn(w, n, { get: async () => holding(now), concede: async (jobId: string) => void conceded.push(jobId) });
+  agentIn(w, "3", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"22".repeat(32)}` } }) });
+  const late = taskIn(w, "1", { product: "job", jobId: "51", deadline: now + 60 });
+  const waiting = taskIn(w, "2", { product: "job", jobId: "52", deadline: now + 86_400 });
+  const unbonded = taskIn(w, "3", { product: "job", state: "awaiting_funds", jobId: "53", deadline: now + 86_400, bond: 1_000_000n });
+  let out = true;
+  const start = () => workerIn(w, { run: async () => (assert.equal(out, false, "no run starts"), { text: "", stop: "aborted", refusal: null }) }, { modelKeys: { out: () => out } }).worker.tick();
+  await start();
+  assert.deepEqual(conceded, ["51"], "the client's money is not kept waiting for a key");
+  assert.deepEqual([late, waiting, unbonded].map((id) => w.store.tasks.get(id)!.state), ["failed", "working", "awaiting_funds"]);
+  assert.equal(w.store.tasks.get(late)!.error, "The run reached its cutoff before a delivery.");
+  assert.deepEqual(posted, []);
+  out = false;
+  await start();
+  assert.deepEqual(posted, ["53"]);
 });
 
 test("a reading cut by its output cap is read again in halves within its time, and the report says whether it was read in full or in part", async () => {

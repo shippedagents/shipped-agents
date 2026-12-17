@@ -233,14 +233,20 @@ const ENDINGS: Record<Outcome["stop"], string> = {
   unreadable: "The run stopped because the desk could not read its own record of what the run had used.",
 };
 
+/** What the record says where the desk held a run, whatever it waited for: the reason is the operator's. */
+const PAUSED = "The desk paused this run here.";
+
 let calls = 0;
 
 /**
  * Every tool call and result is written to the transcript before the model sees the result. A refused call comes back
- * as an error the model can read; the refusal itself is the policy working, so it is not retried.
+ * as an error the model can read; the refusal itself is the policy working, so it is not retried. A call that needs one
+ * of the desk's own model calls while no key can pay for it has no result yet: it goes up, and is made again, under the
+ * same entry in the record, when the run goes on.
  */
 export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcript, id = `call-${++calls}`): Promise<{ ok: boolean; output: unknown }> {
-  transcript.add({ type: "tool_call", id, name: spec.name, input });
+  const entry = transcript.lines().findLast((l) => (l.type === "tool_call" || l.type === "tool_result") && l.id === id);
+  if (entry?.type !== "tool_call") transcript.add({ type: "tool_call", id, name: spec.name, input });
   const parsed = spec.input.safeParse(input);
   let result: { ok: boolean; output: unknown };
   if (!parsed.success) result = { ok: false, output: { error: "bad_input", detail: `${parsed.error.issues.map((i) => `${i.path.join(".") || "input"}: ${i.message}`).join("; ")}. Fix the input and call again.` } };
@@ -248,6 +254,7 @@ export async function invoke(spec: ToolSpec, input: unknown, transcript: Transcr
     try {
       result = { ok: true, output: await spec.run(parsed.data as never, { id }) };
     } catch (error) {
+      if (keysOut(error)) throw error;
       const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "failed";
       const data = (error as { data?: unknown }).data;
       result = { ok: false, output: { error: code, detail: (error as Error).message.slice(0, 600), ...(data && typeof data === "object" ? data : {}) } };
@@ -400,6 +407,12 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         run.transcript.add({ type: "end", stop: outcome.stop, detail: outcome.refusal ? `${ENDINGS.refusal} Category: ${outcome.refusal}.` : ENDINGS[outcome.stop] });
         return outcome;
       } catch (error) {
+        // The record is the client's and can be public, so a wait for the desk's own model key is said as a pause, once.
+        if (keysOut(error)) {
+          const last = run.transcript.lines().at(-1);
+          if (last?.type !== "end" || last.stop !== "paused") run.transcript.add({ type: "end", stop: "paused", detail: PAUSED });
+          throw error;
+        }
         run.transcript.add({ type: "end", stop: "error", detail: `The run stopped on an error: ${(error as Error).message.slice(0, 300)}` });
         throw error;
       }
@@ -789,7 +802,16 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         } else if (!state.results[use.id]) {
           state.started.push(use.id);
           save();
-          state.results[use.id] = await execute(use, room);
+          try {
+            state.results[use.id] = await execute(use, room);
+          } catch (error) {
+            // Held for a desk key: not done and not lost, so the run starts with this call when it goes on.
+            if (keysOut(error)) {
+              state.started = state.started.filter((id) => id !== use.id);
+              save();
+            }
+            throw error;
+          }
           save();
         }
         left -= textBytes(state.results[use.id]!.content);

@@ -17,7 +17,7 @@ import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
 import { connect, DEEDS, meterSends, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
-import { CREDIT_ALERTS, deskKeys, KEYS_OUT } from "./deskkey.ts";
+import { CREDIT_ALERTS, deskKeys, KEYS_OUT, type DeskKeys } from "./deskkey.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
 import { openEnclave, type Enclave } from "./enclave.ts";
 import { openFeatured, readerCheck } from "./featured.ts";
@@ -232,19 +232,19 @@ export async function boot(config: Config, options: BootOptions) {
     pause.pause("SA_PAUSED=1 at start");
     log.warn("desk: paused at start by SA_PAUSED: no new quote, accept or paid hire is taken until ops resume");
   } else if (pause.state()) log.warn("desk: paused since before this start: no new quote, accept or paid hire is taken until ops resume", { since: pause.state()!.since, reason: pause.state()!.reason });
-  // The desk's own model keys. A call refused for credit goes once more on the backup; with no key left, the desk
+  // The desk's own model keys. A call on a key Anthropic refuses goes once more on the next one; with no key left, the desk
   // pauses itself so it takes no new work, and the worker holds model work until an operator restores a key.
   const modelKeys = config.model.apiKey
     ? deskKeys({
         primary: config.model.apiKey,
-        backup: config.model.backupKey,
+        backups: config.model.backupKeys,
         model: config.model.name,
         ...(options.modelFetch ? { fetch: options.modelFetch } : {}),
         log: (message, level) => log[level](message),
         onOut: () => {
           if (pause.state()) return;
           pause.pause(KEYS_OUT);
-          log.error("desk: paused itself: no Anthropic API key has credit, so no new quote, accept or paid hire is taken until ops resume");
+          log.error("desk: paused itself: no Anthropic API key can be used, so no new quote, accept or paid hire is taken until ops resume");
         },
       })
     : null;
@@ -434,7 +434,7 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; modelKeys?: Pick<DeskKeys, "tick"> | null; work?: Work; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
   const { till, alerts, refreshJobFunds } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
@@ -476,6 +476,7 @@ export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto
     ...(booted.boardAuto ? [loop([["board-auto", () => booted.boardAuto!.tick()]])] : []),
     ...(till ? [loop([["till", () => till.push()]])] : []),
     ...(booted.trading ? [loop([["trading", () => booted.trading!.tick()]])] : []),
+    ...(booted.modelKeys && booted.work !== "scripted" ? [loop([["model-keys", () => booted.modelKeys!.tick()]])] : []),
     ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),
   ];
   const tick = () => Promise.all(passes.map((pass) => pass())).then(() => {});

@@ -13,8 +13,8 @@ import { PAUSED_DETAIL } from "../src/pause.ts";
 import { world, type World } from "./anvil.ts";
 
 // The desk as deployed, on its own two keys, with Anthropic's answers given by the test: nothing leaves the machine.
-const PRIMARY = `sk-ant-api03-${"p".repeat(90)}AA`;
-const BACKUP = `sk-ant-api03-${"b".repeat(90)}AA`;
+const FIRST = `sk-ant-api03-${"p".repeat(90)}AA`;
+const SECOND = `sk-ant-api03-${"b".repeat(90)}AA`;
 const MODEL = "claude-opus-5-5";
 
 let w: World;
@@ -24,23 +24,24 @@ let config: Config;
 const operator = privateKeyToAccount(generatePrivateKey());
 const lines: string[] = [];
 const sent: string[] = [];
-const credit = { primary: true, backup: true };
+const credit = { first: true, second: true };
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const anthropic = (async (url: string | URL | Request, init?: RequestInit) => {
   const key = (new Headers(init?.headers).get("authorization") ?? "").replace(/^Bearer /, "");
-  const name = key === PRIMARY ? "primary" : key === BACKUP ? "backup" : "other";
-  // The one-token call that confirms a refusal goes to the Messages API; the test's own calls read a model.
-  if (!String(url).endsWith("/v1/messages")) sent.push(name);
+  const name = key === FIRST ? "first" : key === SECOND ? "second" : "other";
+  // Whether Anthropic takes a key is asked at the models endpoint, which no credit is needed for.
+  if (!String(url).endsWith("/v1/messages")) return json(200, { type: "model", id: MODEL, display_name: "Claude Opus 5.5", created_at: "2026-06-01T00:00:00Z" });
+  if ((JSON.parse(String(init?.body)) as { max_tokens: number }).max_tokens > 1) sent.push(name);
   if (name === "other") return json(401, { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } });
   if (!credit[name]) return json(400, { type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits." } });
-  return json(200, { type: "model", id: MODEL, display_name: "Claude Opus 5.5", created_at: "2026-06-01T00:00:00Z" });
+  return json(200, { id: "msg", type: "message", role: "assistant", model: MODEL, content: [], stop_reason: "end_turn", stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } });
 }) as typeof fetch;
 
 before(async () => {
   w = await world();
   dir = mkdtempSync(join(tmpdir(), "sa-desk-key-"));
-  config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PAY_CHAINS: "", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test", SA_OPERATORS: operator.address, SA_ANTHROPIC_API_KEY: PRIMARY, SA_ANTHROPIC_API_KEY_BACKUP: BACKUP });
+  config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_PAY_CHAINS: "", SA_DATA_DIR: join(dir, "data"), SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: w.registry, SA_PUBLIC_URL: "http://desk.test", SA_OPERATORS: operator.address, SA_ANTHROPIC_API_KEY: FIRST, SA_ANTHROPIC_API_KEY_BACKUP: SECOND });
   desk = await openDesk(config, { webDir: join(dir, "no-web"), modelFetch: anthropic, logger: logger({ write: (line) => void lines.push(line) }) });
 });
 
@@ -68,26 +69,26 @@ const quiet = async () => {
   return checks;
 };
 /** A desk model call, as any of the desk's clients makes one. */
-const call = () => desk.booted.modelKeys!.client(0).models.retrieve(MODEL);
+const call = () => desk.booted.modelKeys!.client(0).messages.create({ model: MODEL, max_tokens: 64, messages: [{ role: "user", content: "Say done." }] });
 const alerts = async () => {
   await desk.booted.alerts.pass();
   return (await ops("GET", "/v1/ops/alerts")).body as { alerts: { kind: string; detail: string }[] };
 };
 
-test("the desk moves to its backup key when the first runs dry, pauses itself when both have, and an operator brings it back", async () => {
+test("the desk moves to its next key when the first runs dry, pauses itself when none is left, and an operator brings it back", async () => {
   await quiet();
-  assert.deepEqual(((await ops("GET", "/v1/ops/model-key")).body.modelKey as { using: string }).using, "primary");
+  assert.deepEqual(((await ops("GET", "/v1/ops/model-key")).body.modelKey as { using: number }).using, 1);
 
-  // The first key runs dry: the call is answered on the backup.
-  credit.primary = false;
+  // The first key runs dry: the call is answered on the second.
+  credit.first = false;
   await call();
-  assert.deepEqual(sent, ["primary", "backup"]);
+  assert.deepEqual(sent, ["first", "second"]);
   await quiet();
-  assert.deepEqual((await alerts()).alerts.filter((a) => a.kind.startsWith("model")).map((a) => a.kind), ["model_key_backup"]);
+  assert.deepEqual((await alerts()).alerts.filter((a) => a.kind.startsWith("model")).map((a) => a.kind), ["model_key_last"]);
   assert.equal(desk.booted.pause.state(), null, "the desk still takes work");
 
-  // Then the backup: the call is refused unsent to the model, and the desk stops taking new work.
-  credit.backup = false;
+  // Then the second: the call is refused unsent to the model, and the desk stops taking new work.
+  credit.second = false;
   await assert.rejects(call(), (error: unknown) => keysOut(error));
   assert.deepEqual(desk.booted.pause.state()?.reason, KEYS_OUT);
   // In public the desk is paused, as for any pause, and no more.
@@ -104,26 +105,27 @@ test("the desk moves to its backup key when the first runs dry, pauses itself wh
   await assert.rejects(call(), (error: unknown) => keysOut(error));
   assert.equal(sent.length, before, "nothing is sent while no key has credit");
 
-  // The owner tops the backup up; the operator says so, then resumes.
-  credit.backup = true;
-  const moved = await ops("POST", "/v1/ops/model-key", { use: "backup" });
-  assert.deepEqual([moved.status, (moved.body.modelKey as { using: string; out: boolean }).using, (moved.body.modelKey as { out: boolean }).out], [200, "backup", false]);
+  // The owner tops the second up; the operator has it tried, then resumes.
+  credit.second = true;
+  const moved = await ops("POST", "/v1/ops/model-key", { key: 2 });
+  assert.deepEqual([moved.status, (moved.body.modelKey as { using: number }).using, (moved.body.modelKey as { out: boolean }).out], [200, 2, false]);
   assert.ok(desk.booted.pause.state(), "still paused until the operator resumes");
   assert.equal((await ops("POST", "/v1/ops/resume", {})).status, 200);
   await call();
-  assert.equal(sent.at(-1), "backup");
-  assert.deepEqual((await alerts()).alerts.filter((a) => a.kind === "paused" || a.kind.startsWith("model")).map((a) => a.kind), ["model_key_backup"]);
+  assert.equal(sent.at(-1), "second");
+  assert.deepEqual((await alerts()).alerts.filter((a) => a.kind === "paused" || a.kind.startsWith("model")).map((a) => a.kind), ["model_key_last"]);
 
-  // And back to the primary once it has credit again.
-  credit.primary = true;
-  assert.equal(((await ops("POST", "/v1/ops/model-key", { use: "primary" })).body.modelKey as { using: string }).using, "primary");
+  // And back to the first once it has credit again.
+  credit.first = true;
+  assert.equal(((await ops("POST", "/v1/ops/model-key", { key: 1 })).body.modelKey as { using: number }).using, 1);
+  assert.deepEqual(await ops("POST", "/v1/ops/model-key", { key: 3 }), { status: 409, body: { error: "no_such_key", detail: "This desk has 2 model keys. Name one by its position, from 1." } });
   await call();
-  assert.equal(sent.at(-1), "primary");
+  assert.equal(sent.at(-1), "first");
   assert.deepEqual((await alerts()).alerts.filter((a) => a.kind.startsWith("model")), []);
 
   // Neither key is in any log line, alert or answer.
   const said = [...lines, JSON.stringify(await ops("GET", "/v1/ops/status")), JSON.stringify(await ready())].join("\n");
   assert.ok(!said.includes("p".repeat(40)) && !said.includes("b".repeat(40)));
-  assert.match(said, /model: the desk's primary Anthropic API key was refused \(its credit balance is too low\), so its model calls now go out on the backup key/);
-  assert.match(said, /desk: paused itself: no Anthropic API key has credit/);
+  assert.match(said, /model: the desk's Anthropic API key 1 of 2 was refused \(its credit balance is too low\), so its model calls now go out on key 2/);
+  assert.match(said, /desk: paused itself: no Anthropic API key can be used/);
 });

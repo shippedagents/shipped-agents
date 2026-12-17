@@ -3050,14 +3050,14 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
-- `409` The desk has a dedicated board worker (board_hold), or no Anthropic API key of the desk has credit (model_keys_out).
+- `409` The desk has a dedicated board worker (board_hold), or no Anthropic API key of the desk can be used (model_keys_out).
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
 
 ### `GET /v1/ops/model-key`
 
-Which of the desk's own Anthropic API keys its model calls go out on (primary, or the backup in SA_ANTHROPIC_API_KEY_BACKUP), whether it has a backup, and which key Anthropic refused for credit or billing, when and why. Never a key.
+The desk's own Anthropic API keys by position, SA_ANTHROPIC_API_KEY first and then those of SA_ANTHROPIC_API_KEY_BACKUP: which one its model calls go out on, and which Anthropic refused, when and why. Never any part of a key.
 
 Use **operator**.
 
@@ -3079,7 +3079,7 @@ Answers:
 
 ### `POST /v1/ops/model-key`
 
-Say a key has credit again: the desk's model calls go out on it from now on, and work held for a key starts again. A desk that paused itself for want of keys stays paused until ops resume.
+Try one key again now, with a one-token call when it ran out of credit. If it answers, new model calls go out on the earliest key that can be used, and work held for a key starts again. A desk that paused itself for want of keys stays paused until ops resume.
 
 Use **operator**.
 
@@ -3093,16 +3093,16 @@ Body:
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `use` | "primary" \| "backup" | yes |  |
+| `key` | integer | yes |  |
 
 Answers:
 
-- `200` The keys' state.
-- `400` use is not primary or backup.
+- `200` The keys' state after the try.
+- `400` key is not a position.
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
-- `409` The desk has no backup key (no_backup_key).
+- `409` The desk has no key at that position (no_such_key).
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

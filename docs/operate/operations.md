@@ -164,8 +164,10 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | Kind | Raised when | Key |
 | --- | --- | --- |
 | `paused` | An operator paused the desk, or it started with `SA_PAUSED=1`; the detail holds the reason. Cleared by `ops resume` ([Pause new work](#pause-new-work)) | `paused` |
-| `model_key_backup` | Anthropic refused the desk's primary model key for credit or billing, and its model calls go out on the backup key. Cleared by `ops model-key primary` or a restart ([The desk's model keys](#the-desks-model-keys)) | `model-keys` |
-| `model_keys_out` | Anthropic refused every model key the desk has for credit or billing: the desk paused itself, and model work waits. Cleared by `ops model-key` once a key has credit again | `model-keys` |
+| `model_key_moved` | Anthropic refused the desk's earlier model keys, and its model calls go out on a later one. Raised again at each move, and cleared once the earliest key works again ([The desk's model keys](#the-desks-model-keys)) | `model-key:<position>` |
+| `model_key_last` | One of the desk's model keys is left that can be used | `model-key-last:<position>` |
+| `model_key_refused` | A key the desk would move to cannot be used, or Anthropic refused the one in use and has not confirmed it | `model-key-refused:<position>` or `model-key-unsure` |
+| `model_keys_out` | None of the desk's model keys can be used: the desk paused itself, and model work waits. Cleared once one works again | `model-keys` |
 | `loop_failing` | A background loop failed 4 passes in a row: one of the desk's 15-second loops, or the indexer's sync every 30 seconds. The `board-auto` loop fails while it cannot read the board | `loop:<desk, seats, pool, gas, till, alerts, board-auto or indexer>` |
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
@@ -412,63 +414,78 @@ lifts it until the next start. While the desk is paused:
 
 ## The desk's model keys
 
-The desk pays for its own model calls with `SA_ANTHROPIC_API_KEY`: the brief review, the reading of reports, every
-agent's run, and the drafts and checks of outside board jobs. A second Anthropic API key in `SA_ANTHROPIC_API_KEY_BACKUP` keeps the desk working when the first runs out
-of credit. Both are encrypted variables of the release ([Secrets](../release.md#secrets)); a backup that is the same key
-as the primary counts as none, and the desk says so at start.
+The desk pays for its own model calls: the brief review, the reading of reports, every agent's run, and the drafts and
+checks of outside board jobs. They go out on `SA_ANTHROPIC_API_KEY`. `SA_ANTHROPIC_API_KEY_BACKUP` holds the Anthropic
+API keys after it: one, or up to four separated by commas, used in their order. Both are encrypted variables of the
+release ([Secrets](../release.md#secrets)). A key that repeats counts once, and a fifth backup is left out; the desk says
+so at start. The desk names its keys by position alone, the first being key 1.
 
-The desk moves to the backup when Anthropic refuses a call on the primary in one of these ways:
+A model call goes out on the earliest key that can be used. The desk moves past a key when Anthropic refuses a call on
+it in one of these ways:
 
 - a `402`, or any error of type `billing_error`;
 - the error code `enforced_spend_limit_reached` or `contract_spend_limit_reached`;
 - a `400` whose message is Anthropic's low-credit message, word for word: "Your credit balance is too low to access the
   Anthropic API. Please go to Plans & Billing to upgrade or purchase credits."
+- a `401`, `403` or `404`, when Anthropic's models endpoint then says it does not take the key, or does not let it use
+  the desk's model.
 
-The desk never searches an error's text beyond that, since an error can quote what the request carried. Before it
-moves, it confirms with the smallest call there is, one token on the same key: only a second refusal for credit or
-billing marks the key spent. If that call goes through, the desk stays on the key and the refused call fails as any
-other. A rate limit, an overload or a bad request does not move it, since another key would not change those. Neither
-does a `401` for an invalid key: that is a release to fix, and the desk reports it as it reports any failed call.
+The desk never searches an error's text beyond that, since an error can quote what the request carried. A refusal for
+credit is confirmed with the smallest call there is, one token on the same key, and only a second refusal marks the key:
 
-The refused call goes out once more on the backup, word for word. Anthropic answered the first with a refusal and did
-no work for it, so the call is answered and metered once: a run's model allowance holds it once and settles it with the
-backup's answer. Later calls go straight to the backup, and the desk stays there until a restart or
-`ops model-key primary`. It logs the switch at `warn` and raises `model_key_backup`.
+| The confirming call | What the desk does |
+| --- | --- |
+| is refused for credit too | marks the key, and sends the first call once more on the next key |
+| goes through | sends the first call once more on the same key |
+| gets no answer (a rate limit, an overload, an error, no connection) | marks nothing. The work waits, loses no try, and is tried again a minute later; `model_key_refused` is raised meanwhile |
 
-When Anthropic refuses the backup too, or refuses the primary on a desk with no backup, no key has credit. The desk
-then:
+A rate limit, an overload or a bad request moves nothing, since another key would not change those. Anthropic does no
+work for a call it refuses, so the call is answered and metered once: a run's model allowance holds it once and settles
+it with the answer that came.
 
-- pauses itself, as `ops pause` would, with the reason "No Anthropic API key has credit.", unless it is paused already.
+Credit that comes by the month comes back, so a key out of credit is tried again once a day with the same one-token
+call. Once it answers, new calls go out on the earliest key that works. A call already under way stays on the key it went
+out on.
+
+Every key is also checked as the desk starts and every ten minutes, at Anthropic's models endpoint, which costs nothing
+and says whether the key is taken. One that is not is passed over before any work is sent on it, and used again once it
+is. Each key is checked apart, so a bad one never holds up the others.
+
+When no key can be used, the desk:
+
+- pauses itself, as `ops pause` would, with the reason "No Anthropic API key can be used.", unless it is paused already.
   Clients are told only that the desk is not taking new work ([Pause new work](#pause-new-work));
-- sends no model call at all until an operator restores a key;
-- holds work already under way: a run keeps its transcript and its place, its model hold is released, and the wait is
-  not counted as a failed try. A report waiting to be read is not taken unread: the agent is asked to deliver it again,
-  and it is read once a key is back. A job's deadline does not move: one that passes while it waits is given up once a
-  key is back, as any job that runs out of time;
+- sends no model call until a key works again, by a daily try or an operator's;
+- holds work already under way: a run keeps its transcript and its place, and its model hold is released. The wait is
+  not counted as a failed try or as part of the run's time. A report about to be read waits at its delivery, on the run's
+  last turn too, and goes on from there with no turn more;
+- goes on with what needs no model: a delivery already made is finished, and a job whose time is up is given up, so its
+  client is credited back. No bond is posted on a job that could not start;
 - releases the hold of a brief review it could not send, so the review budget stays whole, and counts nothing for a
   board draft or check it could not send;
 - raises `model_keys_out` beside `paused` and logs `desk: paused itself` at `error`;
-- refuses `ops resume` with `409 model_keys_out` until a key is restored.
+- refuses `ops resume` with `409 model_keys_out` until a key works.
 
-To bring the desk back, add credit to the key's organization in the Anthropic Console, then put the desk on that key
-and resume:
+To bring the desk back, add credit to a key's organization in the Anthropic Console, have the desk try that key by its
+position, then resume:
 
 ```sh
-npm run cli -- ops model-key backup
+npm run cli -- ops model-key 2
 npm run cli -- ops resume
 ```
 
-`ops model-key primary` or `ops model-key backup` clears that key's refusal, and the next call goes out on it. If
-Anthropic refuses it again, the desk moves or pauses as before. `ops model-key` alone, and `ops status`, print one line:
-`Model calls go out on the primary key, with a backup key set.`, `ON THE BACKUP MODEL KEY: …` with when and why the
-primary was refused, or `NO MODEL KEY WITH CREDIT: …` with what to do. The answers never hold a key.
+`ops model-key <position>` tries one key now: with a one-token call when it ran out of credit, and at the models endpoint
+otherwise. If it answers, calls go out on the earliest key that works. `ops model-key` alone, and `ops status`, print one
+line: `Model calls go out on key 1 of 3.`, the same with each refused key, when and why, or
+`NO MODEL KEY THE DESK CAN USE: …` with what to do. No answer holds any part of a key.
 
-The desk's credit is for operators alone. `/ready` shows the `model` check as before and leaves `model_key_backup` and
-`model_keys_out` out of its `attention` check; a desk with no key left shows only that it is paused, as for any pause.
-`ops status`, `ops model-key`, `ops alerts` and the alert webhook carry the detail.
+The desk's keys are for operators alone. `/ready` shows the `model` check as before and leaves these alerts out of its
+`attention` check; a desk with no key left shows only that it is paused, as for any pause. Where a run was held, its
+record, which its report carries, says "The desk paused this run here." and no more. `ops status`, `ops model-key`,
+`ops alerts` and the alert webhook carry the detail.
 
-The desk keeps which key it is on in memory alone: a restart starts on the primary with nothing refused. Replacing a key
-means changing the release's encrypted variables.
+The desk keeps which keys were refused in memory alone: a restart starts again from the first. Replacing a key means
+changing the release's encrypted variables.
 
 ## Invite only
 
@@ -1934,9 +1951,11 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `seats: a renewal's catalog pick was not added` | warn | A catalog skill a renewal picked could not be added. | Check the catalog product. |
 | `mail: sending paused for seat <id> because <reason>` | warn | Three hard bounces in a week, or a spam complaint, paused the seat's outgoing mail; raises `mail_paused`. | Review it, then `ops resume-mail <agentId> <reason>` ([Seat mail](#seat-mail)). |
 | `mail: waking seat <id> failed: …` | warn | Mail to a seat could not start a run. | If it repeats, `ops seat`. |
-| `model: the desk's primary Anthropic API key was refused (<why>), so its model calls now go out on the backup key …` | warn | Anthropic refused the primary key for credit or billing, and the call went once more on the backup; raises `model_key_backup`. | Add credit to the primary key's organization, then `ops model-key primary` ([The desk's model keys](#the-desks-model-keys)). |
-| `model: the desk's <key> Anthropic API key was refused (<why>), and no other key of the desk has credit …`, `desk: paused itself: no Anthropic API key has credit …` | error | No model key has credit: the desk paused itself and holds model work; raises `model_keys_out`. | Add credit, `ops model-key primary` or `ops model-key backup`, then `ops resume`. |
-| `SA_ANTHROPIC_API_KEY_BACKUP is the same key as SA_ANTHROPIC_API_KEY, so the desk has no backup key.` | warn, at boot | The backup is the primary again. | Set a key from another organization, or none. |
+| `model: the desk's Anthropic API key <n> of <m> was refused (<why>), so its model calls now go out on key …` | warn | Anthropic refused the key in use, and the call went once more on the next; raises `model_key_moved`, or `model_key_last` when one is left. | Add credit to that key's organization. The desk tries it again once a day; `ops model-key <n>` tries it now ([The desk's model keys](#the-desks-model-keys)). |
+| `model: the desk's Anthropic API key <n> of <m> was refused (<why>). Its model calls go out on key … as before.` | warn | A key the desk would move to cannot be used; raises `model_key_refused`. | Restore that key, or replace it in the next release. |
+| `model: Anthropic takes the desk's API key <n> of <m> again …` | info | A refused key works again, and new calls go out on the earliest that does. | Nothing. |
+| `model: the desk's Anthropic API key <n> of <m> was refused (<why>), and no other key of the desk can be used …`, `desk: paused itself: no Anthropic API key can be used …` | error | The desk paused itself and holds model work; raises `model_keys_out`. | Restore a key, `ops model-key <n>`, then `ops resume`. |
+| `SA_ANTHROPIC_API_KEY_BACKUP repeats a key the desk already has …`, `SA_ANTHROPIC_API_KEY_BACKUP holds more than 4 keys …` | warn, at boot | The repeated key counts once, or the keys past the fourth are not used. | Set each key once, four at most. |
 | `screen: the review timed out`, `… answered <status>`, `… failed`, `screen: the review's answer could not be read` | warn | The brief screen could not judge a brief; clients get 503 `screening_unavailable`. | Check the model key and the provider's status. |
 | `desk: agent cannot take a job` | warn | The pool agent holds too little ETH for the gas this job and its funded jobs still waiting for their bond can take of it (opening this one, reckoned from its brief, then the bond's approval and funding, the evidence, a concession), or too little USDG for their bonds. Accept answers 503 `agent_unavailable` and nothing is recorded. | `ops funding`, and send what it lists. |
 | `desk: refused a wallet` | warn | A wallet on `SA_BLOCKED_WALLETS` asked for a quote as the client or was named as a job's reviewer (`step` `quote`), or signed to accept a job (`accept`) or to pay for a run or a seat (`pay`). It was answered `403 wallet_refused` with "This desk does not take work from this wallet", and nothing was recorded or charged. The line names the wallet, its `role` and the `step`. | Nothing; the list is the operator's to keep. |
@@ -2015,7 +2034,7 @@ development mode only.
 | --- | --- |
 | `ops alerts` lists an alert, or `/ready` fails `attention` | Act on its `detail`. The alert clears by itself once the cause is gone. |
 | `ops status` says PAUSED, or the `paused` alert is raised | Lift the pause with `ops resume` once its reason is resolved ([Pause new work](#pause-new-work)). |
-| `model_key_backup` or `model_keys_out` is raised | Add credit to the refused key's organization, then `ops model-key primary` or `backup`, and `ops resume` if the desk paused itself ([The desk's model keys](#the-desks-model-keys)). |
+| `model_key_moved`, `model_key_last`, `model_key_refused` or `model_keys_out` is raised | Restore the key the alert names, then `ops model-key <position>`, and `ops resume` if the desk paused itself ([The desk's model keys](#the-desks-model-keys)). |
 | `ops funding` lists a need | Send it from the treasury: `ops funding --batch <file>` writes the transfers for the Safe's Transaction Builder ([Fund from the Safe](#fund-from-the-safe)). Nothing else funds the desk or its agents. |
 | A submission is in `ops catalog` | Approve or reject it. |
 | A seat's outgoing mail is paused | Review the bounces or the complaint, then `ops resume-mail <agentId> <reason>`. |
@@ -2042,7 +2061,7 @@ reviewer, and the step.
 | `pause <reason>` | `POST /v1/ops/pause` |
 | `resume` | `POST /v1/ops/resume` |
 | `model-key` | `GET /v1/ops/model-key` |
-| `model-key primary` or `model-key backup` | `POST /v1/ops/model-key` |
+| `model-key <position>` | `POST /v1/ops/model-key` |
 | `invite <wallet> [--note <who>]` | `POST /v1/ops/invites` |
 | `invite --code [--uses] [--expires] [--note]` | `POST /v1/ops/invites/codes` |
 | `uninvite <wallet>` | `DELETE /v1/ops/invites/<wallet>` |

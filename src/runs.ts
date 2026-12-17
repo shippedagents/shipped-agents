@@ -76,6 +76,8 @@ export interface RunState {
   /** Turns the model has had since it was told to deliver now. */
   finalTurns: number;
   startedAt: number;
+  /** Since when the run waits for something of the desk's own, such as a model key. The wait is not time the run had. */
+  heldAt?: number;
   /** The request as the first turn built it. A resumed run sends exactly this, whatever changed on disk meanwhile. */
   request?: FrozenRequest;
   /** MCP servers taken out of the request for the rest of the run, and why. */

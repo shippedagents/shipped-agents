@@ -536,9 +536,9 @@ Commands:
   status                       Whether the desk takes new work, first, then what needs a person.
   pause <reason>               Take no new quote, accept or paid hire; work already accepted goes on. The reason is for
                                the log, the alert and status, never for clients.
-  resume                       Take new work again. Refused while no model key has credit.
-  model-key [primary|backup]   Which Anthropic API key the desk's model calls go out on, and which Anthropic refused
-                               for credit. Naming one says it has credit again: the calls go out on it from now on.
+  resume                       Take new work again. Refused while no model key can be used.
+  model-key [<position>]       Which of the desk's Anthropic API keys its model calls go out on, and which Anthropic
+                               refused, by position. Naming one tries it now; calls go to the earliest that works.
   invite <wallet> [--note <who>]
                                Put a wallet on the invite list: while SA_INVITE_ONLY is on, it gets quotes and hires.
   invite --code [--uses 1] [--expires 14d] [--note <who>]

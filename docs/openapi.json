@@ -33072,7 +33072,7 @@
             }
           },
           "409": {
-            "description": "The desk has a dedicated board worker (board_hold), or no Anthropic API key of the desk has credit (model_keys_out).",
+            "description": "The desk has a dedicated board worker (board_hold), or no Anthropic API key of the desk can be used (model_keys_out).",
             "content": {
               "application/json": {
                 "schema": {
@@ -33116,7 +33116,7 @@
     },
     "/v1/ops/model-key": {
       "get": {
-        "summary": "Which of the desk's own Anthropic API keys its model calls go out on (primary, or the backup in SA_ANTHROPIC_API_KEY_BACKUP), whether it has a backup, and which key Anthropic refused for credit or billing, when and why. Never a key.",
+        "summary": "The desk's own Anthropic API keys by position, SA_ANTHROPIC_API_KEY first and then those of SA_ANTHROPIC_API_KEY_BACKUP: which one its model calls go out on, and which Anthropic refused, when and why. Never any part of a key.",
         "tags": [
           "operator"
         ],
@@ -33228,7 +33228,7 @@
         }
       },
       "post": {
-        "summary": "Say a key has credit again: the desk's model calls go out on it from now on, and work held for a key starts again. A desk that paused itself for want of keys stays paused until ops resume.",
+        "summary": "Try one key again now, with a one-token call when it ran out of credit. If it answers, new model calls go out on the earliest key that can be used, and work held for a key starts again. A desk that paused itself for want of keys stays paused until ops resume.",
         "tags": [
           "operator"
         ],
@@ -33270,16 +33270,14 @@
               "schema": {
                 "type": "object",
                 "properties": {
-                  "use": {
-                    "type": "string",
-                    "enum": [
-                      "primary",
-                      "backup"
-                    ]
+                  "key": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 9007199254740991
                   }
                 },
                 "required": [
-                  "use"
+                  "key"
                 ],
                 "additionalProperties": false
               }
@@ -33288,7 +33286,7 @@
         },
         "responses": {
           "200": {
-            "description": "The keys' state.",
+            "description": "The keys' state after the try.",
             "content": {
               "application/json": {
                 "schema": {
@@ -33301,7 +33299,7 @@
             }
           },
           "400": {
-            "description": "use is not primary or backup.",
+            "description": "key is not a position.",
             "content": {
               "application/json": {
                 "schema": {
@@ -33341,7 +33339,7 @@
             }
           },
           "409": {
-            "description": "The desk has no backup key (no_backup_key).",
+            "description": "The desk has no key at that position (no_such_key).",
             "content": {
               "application/json": {
                 "schema": {
