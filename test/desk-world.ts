@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createTestClient, createWalletClient, encodeFunctionData, http, type Address, type Hash, type Hex, type LocalAccount, type PrivateKeyAccount } from "viem";
+import { createTestClient, createWalletClient, encodeFunctionData, http, type Address, type Hash, type Hex, type LocalAccount, type PrivateKeyAccount, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { x402Client, wrapFetchWithPayment } from "@x402/fetch";
 import { toClientEvmSigner } from "@x402/evm";
@@ -67,7 +67,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, bondPool = null }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; bondPool?: DeskDeps["bondPool"] } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, bondPool = null, quick }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue; bondPool?: DeskDeps["bondPool"]; quick?: (reads: PublicClient) => PublicClient } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -185,7 +185,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   // Trading as server.ts wires it, on a venue the test hands in: never Hyperliquid's own API.
   const trading = config.trading.on && venue ? openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, venue) }) : null;
   if (trading) wipers.push(trading.wiper);
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, bondPool });
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, trading, bondPool, ...(quick ? { quick: quick(chains.reads) } : {}) });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const woken: Parameters<typeof seats.wake>[] = [];

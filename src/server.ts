@@ -14,7 +14,7 @@ import { backupCheck } from "./backup-check.ts";
 import { archive, awaitRestore, backupSchedule, tidy } from "./backup.ts";
 import { openCatalog, type Catalog } from "./catalog.ts";
 import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
-import { connect, DEEDS, meterSends, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
+import { connect, DEEDS, meterSends, quickReads, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
@@ -29,7 +29,8 @@ import { bondPool as openBondPool, POOL_KEY, type BondPool } from "./pool/pool.t
 import { ROBINHOOD_CHAIN, robinhoodRoute } from "./pool/route.ts";
 import { poolSettings } from "./pool/settings.ts";
 import { termsOf as termsOfRow } from "./quote.ts";
-import { readersOf, witness } from "./pool/witness.ts";
+import { plural } from "./plural.ts";
+import { readersOf, serving, witness } from "./pool/witness.ts";
 import { deskWipers, openHoldings, type Holdings, type Wiper } from "./lifecycle.ts";
 import { inviteGate, openInvites, type Invites } from "./invites.ts";
 import { openPause, type Pause } from "./pause.ts";
@@ -218,9 +219,18 @@ export async function boot(config: Config, options: BootOptions) {
   // Shipped's bond pool (SA_BOND_POOL): a sealed wallet that sends each job's bond to its agent as the agent posts it.
   const pooling = poolSettings(env, config);
   const readers = pooling ? (options.readers?.(chains) ?? readersOf(chains.urls)) : [];
-  if (pooling && readers.length < 2) throw new Error("SA_BOND_POOL moves money only on balances two chain readers agree on: give SA_RPC_URL endpoints on two hosts or more.");
+  const poolAccount = pooling && keys.loadOrCreate(POOL_KEY);
+  const endpoints = poolAccount ? await serving(readers, { chainId: config.chainId, address: poolAccount.address }) : { able: [], refused: [], silent: [] };
+  // Named by place, never by address: an endpoint's URL can hold its key.
+  const places = (at: number[]) => at.map((i) => i + 1).join(", ");
+  if (pooling && endpoints.able.length < 2) {
+    throw new Error(`SA_BOND_POOL moves money only on balances two chain readers agree on, at the newest block and at the safe block some ten minutes behind it. SA_RPC_URL names ${plural(readers.length, "host")}${endpoints.refused.length ? `, and number ${places(endpoints.refused)} answered without serving balances that far back` : ""}. Give it endpoints on two hosts that do.`);
+  }
+  if (endpoints.refused.length) log.warn("pool: the bond pool does not read the endpoints that serve no balances at the safe block", { hosts: places(endpoints.refused) });
+  if (endpoints.silent.length) log.warn("pool: some endpoints did not answer, so what they serve is not known yet", { hosts: places(endpoints.silent) });
   // Automatic board work, opened further down: the bond pool keeps its bonds and gas on the agents and leaves them there.
   const boardWork = { keeps: (agentId: string) => boardAuto?.keeps(agentId) ?? 0n, gas: (agentId: string) => boardAuto?.gas(agentId) ?? 0n, holds: (agentId: string) => boardAuto?.holds(agentId) ?? false };
+  const witnessed = witness(endpoints.able, { chainId: config.chainId, token: USDG });
   const bondPool: BondPool | null = pooling && openBondPool({
     config,
     settings: pooling,
@@ -228,15 +238,17 @@ export async function boot(config: Config, options: BootOptions) {
     store,
     books,
     agents: pool,
-    account: keys.loadOrCreate(POOL_KEY),
+    account: poolAccount!,
     journal: openLedger(join(config.dataDir, "pool", "journal.jsonl")),
-    witness: witness(readers, { chainId: config.chainId, token: USDG }),
+    witness: witnessed,
     policy,
     termsOf: (task) => termsOfRow(store.quotes.get((task.parent ? (store.tasks.get(task.parent) ?? task) : task).quote_id)!),
     needs: () => fundingNeeds({ config, chains, pool, desk: deskAccount.address, store, books, usage, extra: [], bonded: true, boardWork }),
     desk: deskAccount.address,
     boardWork,
-    route: config.chainId === ROBINHOOD_CHAIN ? robinhoodRoute(chains.reads) : null,
+    hireGas: () => desk.hireGas(),
+    gas,
+    route: config.chainId === ROBINHOOD_CHAIN ? robinhoodRoute(witnessed) : null,
     log,
   });
   const limits = limiter(store.db);
@@ -276,7 +288,7 @@ export async function boot(config: Config, options: BootOptions) {
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
   const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue), log });
   wipers.push(trading.wiper);
-  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, bondPool });
+  const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited, bondPool, quick: quickReads(chains) });
   const parts: Parts = { ...early, desk };
 
   const extra = options.hooks?.(parts);
@@ -395,7 +407,7 @@ export async function boot(config: Config, options: BootOptions) {
     if (pause.state() || (config.inviteOnly && !invites.count())) return;
     await desk.refreshJobFunds();
   };
-  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, bondPool };
+  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, bondPool, funding };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
   const board = openBoard({ config, enclave, pool, store, pause }, chains);
@@ -448,7 +460,7 @@ export type Booted = Awaited<ReturnType<typeof boot>>;
  * once, so a restart reconciles before it waits; one part failing does not stop the others. `stop` resolves once the
  * passes in flight and every worker step in flight have finished.
  */
-export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; bondPool?: Pick<BondPool, "pass"> | null; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
+export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto?: Pick<BoardAuto, "tick">; bondPool?: Pick<BondPool, "pass" | "refresh"> | null; desk: Pick<Desk, "tick"> & Partial<Pick<Desk, "idle">>; worker: Pick<Worker, "start" | "stop">; pool: Pick<AgentPool, "keep">; till?: Pick<Till, "push">; holdings?: Pick<Holdings, "tick">; seats?: Pick<Seats, "fire">; staged?: Pick<StagedSkills, "sweep">; alerts?: Pick<Attention, "loop" | "pass">; gas?: Pick<GasBook, "reconcile">; chains?: Chains; trading?: Pick<Trading, "tick">; log: Logger; metrics: Pick<Metrics, "count"> }, { every = 15_000 } = {}) {
   let stopped = false;
   const { till, alerts, refreshJobFunds } = booted;
   /** A loop whose parts run one after another; a pass starts only once the one before has finished. */
@@ -488,8 +500,9 @@ export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto
     ]),
     ...(refreshJobFunds ? [loop([["job-funds", refreshJobFunds]])] : []),
     ...(booted.boardAuto ? [loop([["board-auto", () => booted.boardAuto!.tick()]])] : []),
-    // The pool's sends wait for their receipts, so it has a loop of its own, as the till does.
-    ...(booted.bondPool ? [loop([["bond-pool", () => booted.bondPool!.pass()]])] : []),
+    // The pool's sends wait for their receipts, so it has a loop of its own, as the till does, and the balances quotes
+    // count on are read by another, which nothing it sends holds up.
+    ...(booted.bondPool ? [loop([["bond-pool-read", () => booted.bondPool!.refresh()]]), loop([["bond-pool", () => booted.bondPool!.pass()]])] : []),
     ...(till ? [loop([["till", () => till.push()]])] : []),
     ...(booted.trading ? [loop([["trading", () => booted.trading!.tick()]])] : []),
     ...(alerts ? [loop([["alerts", () => alerts.pass()]])] : []),

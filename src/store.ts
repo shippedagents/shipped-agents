@@ -449,15 +449,18 @@ export function openStore(dataDir: string) {
           )!.n,
         ),
       /**
-       * When the reviewer wallets this client named rejected its started jobs, oldest first, from `since` on: the
-       * rejections that cost an agent its bond. The council's rulings are Shipped's and are not listed.
+       * Started jobs a reviewer wallet the client named rejected from `since` on, oldest first: the rulings that cost a
+       * bond and that the client's side decides. The council's are Shipped's and are not listed.
        */
-      rejections: (client: string, since: number) =>
-        all<{ at: number }>(
-          "select at from (select (select max(e.at) from task_events e where e.task_id = t.id and e.to_state = 'refunded') as at from tasks t join quotes q on q.id = t.quote_id where lower(t.client) = lower(?) and t.product = 'job' and t.parent is null and t.outcome = 'rejected' and json_extract(q.terms, '$.review.reviewer') <> 'council' and exists (select 1 from task_events e where e.task_id = t.id and e.to_state = 'working')) where at >= ? order by at",
-          client,
+      rejectedByClients: (since: number) =>
+        all<{ id: string; at: number }>(
+          "select id, at from (select t.id, (select max(e.at) from task_events e where e.task_id = t.id and e.to_state = 'refunded') as at from tasks t join quotes q on q.id = t.quote_id where t.product = 'job' and t.parent is null and t.outcome = 'rejected' and json_extract(q.terms, '$.review.reviewer') <> 'council' and exists (select 1 from task_events e where e.task_id = t.id and e.to_state = 'working')) where at >= ? order by at",
           since,
-        ).map((r) => r.at),
+        ),
+      /** When the task last moved to a state that ends it. */
+      endedAt: (id: string) => one<{ at: number | null }>("select max(at) as at from task_events where task_id = ? and to_state in ('paid', 'refunded', 'failed')", id)!.at,
+      /** Whether a job of this client's was ever accepted, and so paid. */
+      paidBefore: (client: string) => !!one("select 1 from tasks where lower(client) = lower(?) and product = 'job' and outcome = 'accepted' limit 1", client),
       /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */
       unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */

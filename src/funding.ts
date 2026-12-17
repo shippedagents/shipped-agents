@@ -69,14 +69,14 @@ export interface BoardWork {
 }
 
 /**
- * What a pool agent keeps below the bond a board step needs (src/board/chain.ts `funded`), and the job bonds its gas
- * covers. With the bond pool on, job bonds come from the pool as each is posted, so the agent keeps one task's purchases
- * beside the board's bond, as its floor (`pooledFloor`) does.
+ * What a pool agent keeps below the bond a board step needs (src/board/chain.ts `funded`), and the jobs its gas covers.
+ * With the bond pool on, the bond and the gas of each job come from the pool as the job needs them, so beside the
+ * board's bond the agent keeps one task's purchases, as its floor (`pooledFloor`) does, and no gas for jobs.
  */
 export function boardWalletFloor(config: Config) {
   const floor = poolFloor(config);
   if ((config.env ?? process.env).SA_BOND_POOL !== "1") return floor;
-  return { ...floor, bondFloor: floor.cap?.perJob ?? 0n };
+  return { ...floor, bondFloor: floor.cap?.perJob ?? 0n, bonds: 0n };
 }
 
 /**
@@ -179,12 +179,13 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   for (const agent of agents) {
     // A pool agent takes a job only with the gas for everything that job and its other funded jobs can need of it
     // (src/desk.ts), so its floor covers as many jobs as its bonds do, each with the longest brief, at what gas costs now.
-    const jobs = agent.row.kind === "pool" ? poolGas(bonds, fee) : 0n;
+    // With the bond pool on, the pool sends each job's gas as the job needs it, and an agent without one needs none.
+    const jobs = agent.row.kind === "pool" && !bonded ? poolGas(bonds, fee) : 0n;
     const room = agent.row.evidence === null && registration > jobs ? registration : jobs;
     const onBoard = board !== null && agent.row.kind === "pool";
     // With the bond pool on, it also keeps the gas automatic board work holds back on the agent.
     const autoGas = bonded && agent.row.kind === "pool" ? boardWork?.gas(agent.row.agent_id) ?? 0n : 0n;
-    const floor = (room > MIN_GAS ? room : MIN_GAS) + (onBoard ? board.gas : 0n) + autoGas;
+    const floor = bonded && agent.row.kind === "pool" && agent.row.evidence !== null && !onBoard && autoGas === 0n ? 0n : (room > MIN_GAS ? room : MIN_GAS) + (onBoard ? board.gas : 0n) + autoGas;
     await gas(agent.account.address, floor, `${jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`}${onBoard ? " and the board's gas budget" : ""}${autoGas > 0n ? " and its automatic board work's gas" : ""}`);
     if (agent.row.kind === "seat" && store && usage) {
       const h = store.seats.live(agent.row.agent_id);

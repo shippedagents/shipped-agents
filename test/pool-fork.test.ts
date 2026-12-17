@@ -12,6 +12,7 @@ import { forkEndpoints, forkPatience, startFork, usdgFromWhale } from "../ops/an
 import type { Views } from "../src/api.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
+import { accountsOf } from "../src/accounts.ts";
 import { IDENTITY_REGISTRY, USDG } from "../src/chain.ts";
 import { createClient } from "../src/client.ts";
 import { loadConfig } from "../src/config.ts";
@@ -21,15 +22,19 @@ import { boot } from "../src/server.ts";
 
 /**
  * The bond pool on an anvil fork of Robinhood Chain, with Shipped's live job registry, USDG, Uniswap and Chainlink:
- * seeded with 10 USDG and 0.0001 ETH, it pays a new agent's registration gas, sends a hire's bond just before the
- * agent posts it, refuses the next hire while that bond is out, takes the bond and the pay back at settlement, buys
- * gas with USDG when its ETH runs low and sends on to revenue only what is above its target. A rejected hire then
- * takes its bond to the client. Off unless SA_FORK_TEST=1; every key is fresh and nothing reaches a real network.
+ * given the seed `ops funding` asks for and nothing else, it pays a new agent's registration and the gas of each job as
+ * the job needs it, sends a hire's bond just before the agent posts it, refuses the next hire while that bond is out,
+ * takes the bond and the pay back at settlement, buys its own gas with USDG and sends on to revenue only what is above
+ * its target. A rejected hire then takes its bond to the client, and the pool asks for another. No agent is given
+ * anything by hand. Off unless SA_FORK_TEST=1; every key is fresh and nothing reaches a real network.
  */
 const enabled = process.env.SA_FORK_TEST === "1";
 const PORT = 8714;
 const LOCAL = `http://127.0.0.1:${PORT}`;
-/** The desk reads the fork through this, which answers as Robinhood Chain does: no priority fee. Anvil suggests 1 gwei. */
+/**
+ * The desk reads the fork through this, which answers as Robinhood Chain does: no priority fee, and no
+ * eth_fillTransaction. Anvil suggests 1 gwei, and from 1.8 fills it in through that method as well.
+ */
 const DESK_PORT = 8715;
 const DESK_RPC = `http://127.0.0.1:${DESK_PORT}`;
 const chain = defineChain({ id: 4663, name: "fork", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [LOCAL] } } });
@@ -71,10 +76,10 @@ before(async () => {
     for await (const chunk of req) chunks.push(chunk as Buffer);
     const asked = JSON.parse(Buffer.concat(chunks).toString()) as { id: number; method: string } | { id: number; method: string }[];
     const calls = Array.isArray(asked) ? asked : [asked];
-    const tips = new Set(calls.filter((c) => c.method === "eth_maxPriorityFeePerGas").map((c) => c.id));
-    const forwarded = calls.filter((c) => !tips.has(c.id));
+    const own = new Map(calls.flatMap((c) => (c.method === "eth_maxPriorityFeePerGas" ? [[c.id, { result: "0x0" }]] : c.method === "eth_fillTransaction" ? [[c.id, { error: { code: -32601, message: "the method eth_fillTransaction does not exist/is not available" } }]] : []) as [number, object][]));
+    const forwarded = calls.filter((c) => !own.has(c.id));
     const answers = forwarded.length ? ((await (await fetch(LOCAL, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Array.isArray(asked) ? forwarded : forwarded[0]) })).json()) as unknown) : [];
-    const all = [...(Array.isArray(answers) ? answers : [answers]), ...[...tips].map((id) => ({ jsonrpc: "2.0", id, result: "0x0" }))];
+    const all = [...(Array.isArray(answers) ? answers : [answers]), ...[...own].map(([id, answer]) => ({ jsonrpc: "2.0", id, ...answer }))];
     res.setHeader("content-type", "application/json");
     res.end(JSON.stringify(Array.isArray(asked) ? all : all[0]));
   }).listen(DESK_PORT, "127.0.0.1");
@@ -83,14 +88,15 @@ before(async () => {
   await fund(deployer.address, "1", "0");
   const deployed = await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [IDENTITY_REGISTRY] });
   const registry = (await pub.waitForTransactionReceipt({ hash: deployed })).contractAddress!;
-  const config = loadConfig({ SA_DATA_DIR: dataDir, SA_DEV: "1", SA_RPC_URL: DESK_RPC, SA_ENGAGEMENT_REGISTRY: registry, SA_REVENUE_WALLET: revenue, SA_PUBLIC_URL: "http://desk.test", SA_IDLE_SEATS: "0", SA_CAPS: "[]", SA_PRICE_JOB_MIN: "10", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "20", SA_BOND_POOL: "1", SA_POOL_HEADROOM: "10" });
+  const config = loadConfig({ SA_DATA_DIR: dataDir, SA_DEV: "1", SA_RPC_URL: DESK_RPC, SA_ENGAGEMENT_REGISTRY: registry, SA_REVENUE_WALLET: revenue, SA_PUBLIC_URL: "http://desk.test", SA_IDLE_SEATS: "0", SA_CAPS: "[]", SA_PRICE_JOB_MIN: "10", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "30", SA_BOND_POOL: "1", SA_POOL_HEADROOM: "10" });
   const stub: Views = { agentPage: async () => null, agentData: async () => null, agentsIndex: async () => "", registration: () => null, domainRegistration: () => ({}), agentCard: () => ({}), llmsTxt: () => "", skillMd: () => "" };
   const driver = scriptedDriver(() => [{ tool: "deliver", input: { summary: "Delivered on the fork.", body: "# Result\n\nThe pool bonded this hire.", stuck: [] } }]);
   const quiet = { info: () => {}, warn: () => {}, error: () => {}, child: () => quiet };
   // Two clients of the one fork stand in for the desk's readers on separate hosts.
   const readers = () => [0, 1].map(() => createPublicClient({ chain, transport: http(DESK_RPC, { timeout: 60_000 }) }) as PublicClient);
   app = await boot(config, { driver, views: () => stub, screen: () => async () => ({ decision: "take" as const, code: "taken", reason: "Fork test.", retryAfter: null }), logger: quiet, readers } as never);
-  await fund(app.deskAccount.address, "1", "0");
+  // The desk wallet is funded as it was before the pool: its own floor and a little over.
+  await fund(app.deskAccount.address, "0.0002", "0");
 });
 
 after(async () => {
@@ -106,15 +112,19 @@ after(async () => {
 test("the seed bonds the first hire, the hire's earnings come back to the pool, and only what is above the target reaches revenue", { skip: !enabled && "set SA_FORK_TEST=1 to run the bond pool on a fork of Robinhood Chain" }, async () => {
   const pool = app.bondPool!;
   assert.ok(pool, "SA_BOND_POOL=1 runs the pool");
-  await pool.refresh();
-  // The seed, once, from the Safe: one bond and gas to start.
-  assert.deepEqual(pool.uncovered([]).map((n) => [n.token, n.amount]), [["USDG", "10"], ["ETH", "0.0001"]]);
-  await fund(pool.address, "0.0001", "10");
-
-  // A new agent's registration gas comes from the pool.
   await app.pool.keep();
   const [waiting] = app.pool.waiting();
   assert.ok(waiting, "the desk wants a pool agent");
+  // The seed, once, from the Safe: what the pool asks for, and nothing to any other wallet.
+  await pool.refresh();
+  const asked = await app.funding();
+  assert.deepEqual(asked.map((n) => [n.address, n.token]), [[pool.address, "USDG"], [pool.address, "ETH"]]);
+  const seed = asked[1]!.amount!;
+  assert.equal(asked[0]!.amount, "10");
+  assert.ok(Number(seed) > 0.00005 && Number(seed) <= 0.00012, `0.00005 ETH of it registers the agent (${seed})`);
+  await fund(pool.address, seed, "10");
+
+  // A new agent's registration gas comes from the pool.
   assert.equal(await pub.getBalance({ address: waiting.wallet }), 0n);
   await pool.pass();
   const gas = await pub.getBalance({ address: waiting.wallet });
@@ -122,8 +132,6 @@ test("the seed bonds the first hire, the hire's earnings come back to the pool, 
   await app.pool.keep();
   const agent = app.pool.all().find((a) => a.row.kind === "pool")!;
   assert.ok(agent.row.evidence, "the agent registered on its own gas from the pool");
-  // Agents carry their job gas from earlier releases; this one is given its share the same way.
-  await anvilTest.setBalance({ address: agent.account.address, value: parseEther("0.01") });
 
   const [clientKey, reviewerKey, otherKey] = [generatePrivateKey(), generatePrivateKey(), generatePrivateKey()];
   await fund(privateKeyToAccount(clientKey).address, "1", "100");
@@ -131,6 +139,7 @@ test("the seed bonds the first hire, the hire's earnings come back to the pool, 
   await fund(privateKeyToAccount(otherKey).address, "1", "100");
   const request = (key: `0x${string}`) => ({ product: "job" as const, client: privateKeyToAccount(key).address, title: "Fork hire", brief: "Collect the dataset and summarize it in one page.", amount: "100", deadline: Math.floor(Date.now() / 1000) + 2 * 3600, reviewer: privateKeyToAccount(reviewerKey).address });
   await pool.refresh();
+  await app.refreshJobFunds();
   const { task } = await clientFor(clientKey).hireJob(request(clientKey));
   assert.deepEqual(pool.holds(), [{ task: task.id, bond: 10_000_000n, state: "reserved" }]);
 
@@ -162,8 +171,9 @@ test("the seed bonds the first hire, the hire's earnings come back to the pool, 
   assert.equal(await usdg(agent.account.address), 0n, "the agent keeps none of it");
   assert.equal(await usdg(revenue), 0n, "nothing reaches revenue before the pool has its target");
 
-  // Its ETH runs low: the pool buys gas with USDG it holds beyond the next bond, then sweeps what is above its target.
-  await anvilTest.setBalance({ address: pool.address, value: parseEther("0.00002") });
+  // The seed's gas saw the hire through. With pay in hand the pool buys its own, then sweeps what is above its target.
+  const spent = parseEther(seed) - (await pub.getBalance({ address: pool.address }));
+  assert.ok(spent > 0n && spent < parseEther(seed), `the pool sent and spent ${spent} wei`);
   await travel(3_601);
   await pool.pass();
   const swaps = app.bondPool!.status();
@@ -172,12 +182,17 @@ test("the seed bonds the first hire, the hire's earnings come back to the pool, 
   assert.ok(eth > parseEther("0.0002"), `the swap bought ETH (${eth})`);
   const left = await pub.readContract({ address: ROBINHOOD_ROUTE.permit2, abi: parseAbi(["function allowance(address, address, address) view returns (uint160, uint48, uint48)"]), functionName: "allowance", args: [pool.address, USDG, ROBINHOOD_ROUTE.router] });
   assert.equal(left[0], 0n, "the swap used its whole approval");
+  const standing = await pub.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [pool.address, ROBINHOOD_ROUTE.permit2] });
+  assert.equal(standing, 0n, "and the token's own");
   const swept = await usdg(revenue);
+  const booked = accountsOf({ config: app.config, store: app.store, books: app.books }).report({ from: 0, to: Math.floor(Date.now() / 1000) + 60, label: "fork" }, {}, {}).totals as { item: string; amount: string }[];
+  assert.deepEqual(["revenue", "to_pool"].map((item) => booked.find((l) => l.item === item)?.amount), ["98.9", "10"], "the books hold the pay as revenue, and the bond as money that came back");
   assert.equal(await usdg(pool.address), 10_000_000n, "the pool keeps its target: no hires open, 10 USDG of headroom");
   assert.equal(swept, 108_900_000n - 10_000_000n - 500_000n, "revenue gets the rest, less the 0.5 USDG the swap spent");
 
   // A rejected hire takes its bond to the client, and the pool then waits for earnings before the next.
   await pool.refresh();
+  await app.refreshJobFunds();
   const second = await clientFor(otherKey).hireJob(request(otherKey));
   await app.worker.tick();
   await app.worker.tick();
@@ -192,4 +207,7 @@ test("the seed bonds the first hire, the hire's earnings come back to the pool, 
   assert.equal(pool.status().lostThisWeek, "10");
   const next = await desk()("http://desk.test/v1/quotes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(request(clientKey)) });
   assert.equal(next.status, 503, "an empty pool takes no hire");
+  assert.match(((await next.json()) as { detail: string }).detail, /^Shipped has no bond to post for a new hire of this size/);
+  assert.deepEqual((await app.funding()).map((n) => [n.address, n.token, n.amount]), [[pool.address, "USDG", "10"]], "and the Safe is asked for one bond");
+  assert.equal(pool.alerts()[0]?.key, "bond_pool:empty");
 });

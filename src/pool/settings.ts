@@ -14,7 +14,7 @@ export interface PoolSettings {
   openBonds: number;
   /** The most USDG that leaves the pool in a rolling day, to agents and into swaps; sweeps to revenue are apart (SA_POOL_DAY_OUT). */
   dayOut: bigint;
-  /** The most ETH that leaves the pool in a rolling day, as gas for the desk and its agents (SA_POOL_DAY_ETH). */
+  /** The most ETH that leaves the pool in a rolling day: gas it sends, and the gas of its own transactions (SA_POOL_DAY_ETH). */
   dayEth: bigint;
   /** What the pool keeps free beyond the bonds of open hires: its target is those bonds plus this (SA_POOL_HEADROOM). */
   headroom: bigint;
@@ -23,19 +23,18 @@ export interface PoolSettings {
   /** The most hires of one client the pool bonds at once, from acceptance until the job ends (SA_POOL_CLIENT_OPEN). */
   clientOpen: number;
   /**
-   * The most rejections a client's own reviewer made of started jobs in the last 30 days for the pool to bond that
-   * client's next hire (SA_POOL_CLIENT_REJECTS). A council ruling is Shipped's and does not count.
+   * Once bonds lost to reviewers clients named come to this in a rolling day, a wallet with no accepted hire gets a
+   * bond only for a hire Shipped's council reviews (SA_POOL_LOSS_DAY). A council ruling is Shipped's and does not count.
    */
-  clientRejects: number;
+  lossDay: bigint;
 }
 
-export const POOL_SETTINGS = ["SA_BOND_POOL", "SA_POOL_BOND_MAX", "SA_POOL_OPEN_BONDS", "SA_POOL_DAY_OUT", "SA_POOL_DAY_ETH", "SA_POOL_HEADROOM", "SA_POOL_SWAP_USDG", "SA_POOL_CLIENT_OPEN", "SA_POOL_CLIENT_REJECTS"] as const;
+export const POOL_SETTINGS = ["SA_BOND_POOL", "SA_POOL_BOND_MAX", "SA_POOL_OPEN_BONDS", "SA_POOL_DAY_OUT", "SA_POOL_DAY_ETH", "SA_POOL_HEADROOM", "SA_POOL_SWAP_USDG", "SA_POOL_CLIENT_OPEN", "SA_POOL_LOSS_DAY"] as const;
 
-/** The limits the owner set on 17 December 2026, each a measured setting. */
-export const POOL_DEFAULTS = { bondMax: 10_000_000n, openBonds: 10, dayOut: 100_000_000n, dayEth: parseEther("0.001"), headroom: 30_000_000n, swap: 5_000_000n, clientOpen: 1, clientRejects: 1 };
+/** What each limit is while its setting is unset. */
+export const POOL_DEFAULTS = { bondMax: 10_000_000n, openBonds: 10, dayOut: 100_000_000n, dayEth: parseEther("0.001"), headroom: 30_000_000n, swap: 5_000_000n, clientOpen: 1, lossDay: 20_000_000n };
 
 const MAX_OPEN_BONDS = 1_000;
-const MAX_CLIENT_REJECTS = 20;
 /** A swap tops up gas: it never needs more than this, and a typo in the setting cannot spend the pool on one trade. */
 export const MAX_SWAP = 25_000_000n;
 export const MIN_SWAP = 500_000n;
@@ -43,10 +42,10 @@ const MAX_DAY_ETH = parseEther("0.05");
 
 const say = (units: bigint) => `${Number(units) / 1e6} USDG`;
 
-function count(env: NodeJS.ProcessEnv, key: string, fallback: number, max: number, min = 1): number {
+function count(env: NodeJS.ProcessEnv, key: string, fallback: number, max: number): number {
   const raw = env[key];
   if (raw === undefined || raw === "") return fallback;
-  if (!/^\d+$/.test(raw) || Number(raw) < min || Number(raw) > max) throw new Error(`${key} is a whole number from ${min} to ${max}.`);
+  if (!/^\d+$/.test(raw) || Number(raw) < 1 || Number(raw) > max) throw new Error(`${key} is a whole number from 1 to ${max}.`);
   return Number(raw);
 }
 
@@ -95,6 +94,5 @@ export function poolSettings(env: NodeJS.ProcessEnv = process.env, config: Pick<
   const swap = usdg(env, "SA_POOL_SWAP_USDG", POOL_DEFAULTS.swap);
   if (swap < MIN_SWAP || swap > MAX_SWAP) throw new Error(`SA_POOL_SWAP_USDG is from ${say(MIN_SWAP)} to ${say(MAX_SWAP)}.`);
   const clientOpen = count(env, "SA_POOL_CLIENT_OPEN", Math.min(POOL_DEFAULTS.clientOpen, openBonds), openBonds);
-  const clientRejects = count(env, "SA_POOL_CLIENT_REJECTS", POOL_DEFAULTS.clientRejects, MAX_CLIENT_REJECTS, 0);
-  return { bondMax, openBonds, dayOut, dayEth: eth(env, "SA_POOL_DAY_ETH", POOL_DEFAULTS.dayEth), headroom, swap, clientOpen, clientRejects };
+  return { bondMax, openBonds, dayOut, dayEth: eth(env, "SA_POOL_DAY_ETH", POOL_DEFAULTS.dayEth), headroom, swap, clientOpen, lossDay: usdg(env, "SA_POOL_LOSS_DAY", POOL_DEFAULTS.lossDay) };
 }

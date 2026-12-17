@@ -1,5 +1,6 @@
 import { encodeAbiParameters, encodeFunctionData, erc20Abi, getAddress, parseAbi, zeroAddress, type Address, type Hex, type PublicClient } from "viem";
 import { USDG } from "../chain.ts";
+import type { Witness } from "./witness.ts";
 
 /** A price the route did not make: USDG units for one ETH, and when its source last updated it. */
 export interface Price {
@@ -18,6 +19,10 @@ export interface Plan {
 export interface Route {
   price(): Promise<Price>;
   plan(from: Address, amountIn: bigint, price: Price): Promise<Plan>;
+  /** The USDG approval a swap that failed may have left standing. */
+  allowance(from: Address): Promise<bigint>;
+  /** The call that takes it back. */
+  revoke: { to: Address; data: Hex };
 }
 
 export const ROBINHOOD_CHAIN = 4663;
@@ -78,13 +83,17 @@ export function minOutOf(quoted: bigint, oracleOut: bigint): bigint {
 }
 
 /**
- * USDG to ETH on Robinhood Chain through Uniswap's UniversalRouter, one pool, exact in. Each swap approves exactly its
- * amount to Permit2 and to the router through Permit2 for half an hour, so nothing stays approved once it has run.
+ * USDG to ETH on Robinhood Chain through Uniswap's UniversalRouter, one pool, exact in. The price, the quote and the
+ * standing approval are each read on two chain readers at one block, as the pool's balances are. Each swap approves
+ * exactly its amount: USDG to Permit2, which the swap uses up and a swap that failed has taken back (`revoke`), and
+ * Permit2 to the router, which lapses in half an hour.
  */
-export function robinhoodRoute(reads: PublicClient, { now = () => Math.floor(Date.now() / 1000), contracts = ROBINHOOD_ROUTE } = {}): Route {
-  async function feed(address: Address) {
-    const [round, decimals] = await Promise.all([reads.readContract({ address, abi: feedAbi, functionName: "latestRoundData" }), reads.readContract({ address, abi: feedAbi, functionName: "decimals" })]);
-    const [, answer, , updatedAt] = round;
+export function robinhoodRoute({ agreed }: Pick<Witness, "agreed">, { now = () => Math.floor(Date.now() / 1000), contracts = ROBINHOOD_ROUTE } = {}): Route {
+  const feed = async (reads: PublicClient, address: Address, blockNumber: bigint) => {
+    const [round, decimals] = await Promise.all([reads.readContract({ address, abi: feedAbi, functionName: "latestRoundData", blockNumber }), reads.readContract({ address, abi: feedAbi, functionName: "decimals", blockNumber })]);
+    return { address, answer: round[1], updatedAt: round[3], decimals };
+  };
+  function checked({ address, answer, updatedAt, decimals }: Awaited<ReturnType<typeof feed>>) {
     if (answer <= 0n) throw new RouteError(`Chainlink's feed at ${address} answers ${answer}.`);
     if (Number(updatedAt) < now() - FEED_AGE) throw new RouteError(`Chainlink's feed at ${address} was last updated at ${new Date(Number(updatedAt) * 1000).toISOString()}, over ${FEED_AGE / 3_600} hours ago.`);
     return { answer, decimals, updatedAt: Number(updatedAt) };
@@ -92,15 +101,16 @@ export function robinhoodRoute(reads: PublicClient, { now = () => Math.floor(Dat
 
   return {
     async price() {
-      const [eth, usdg] = await Promise.all([feed(contracts.ethUsd), feed(contracts.usdgUsd)]);
+      const { value } = await agreed((reads, blockNumber) => Promise.all([feed(reads, contracts.ethUsd, blockNumber), feed(reads, contracts.usdgUsd, blockNumber)]));
+      const [eth, usdg] = [checked(value[0]), checked(value[1])];
       // USD per ETH over USD per USDG, in USDG units.
       const usdgPerEth = (eth.answer * 10n ** 6n * 10n ** BigInt(usdg.decimals)) / (usdg.answer * 10n ** BigInt(eth.decimals));
       return { usdgPerEth, updatedAt: Math.min(eth.updatedAt, usdg.updatedAt) };
     },
 
     async plan(from, amountIn, price) {
-      const { result } = await reads.simulateContract({ account: from, address: contracts.quoter, abi: quoterAbi, functionName: "quoteExactInputSingle", args: [{ poolKey: contracts.key, zeroForOne: false, exactAmount: amountIn, hookData: "0x" }] });
-      const quoted = result[0];
+      // The amount alone: the quoter's own gas figure depends on the node that ran it.
+      const { value: quoted } = await agreed(async (reads, blockNumber) => (await reads.simulateContract({ account: from, address: contracts.quoter, abi: quoterAbi, functionName: "quoteExactInputSingle", args: [{ poolKey: contracts.key, zeroForOne: false, exactAmount: amountIn, hookData: "0x" }], blockNumber })).result[0]);
       const minOut = minOutOf(quoted, ethFor(amountIn, price));
       const deadline = BigInt(now() + 1_800);
       const swap = encodeAbiParameters([exactInSingle], [{ poolKey: contracts.key, zeroForOne: false, amountIn, amountOutMinimum: minOut, hookData: "0x" }]);
@@ -119,5 +129,8 @@ export function robinhoodRoute(reads: PublicClient, { now = () => Math.floor(Dat
         ],
       };
     },
+
+    allowance: async (from) => (await agreed((reads, blockNumber) => reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [from, contracts.permit2], blockNumber }))).value,
+    revoke: { to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [contracts.permit2, 0n] }) },
   };
 }

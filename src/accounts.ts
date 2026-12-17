@@ -142,6 +142,16 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
   return {
     meter,
     reconcile,
+    /** What a wallet's own transactions cost since `since`, in wei, and how many of them are not mined yet. */
+    cost(chainId: number, wallet: Address, since: number): { wei: bigint; open: number } {
+      const rows = all<Pick<GasRow, "state" | "fee" | "nonce">>("select state, fee, nonce from gas where chain_id = ? and wallet = ? and at > ? and state in ('sent', 'mined')", chainId, wallet.toLowerCase(), since);
+      return { wei: rows.reduce((sum, r) => sum + BigInt(r.fee ?? 0), 0n), open: new Set(rows.filter((r) => r.state === "sent").map((r) => r.nonce)).size };
+    },
+    /** How a job's settlement split what it held, as booked, or null for one that paid the agent nothing. */
+    settlement(taskId: string): { revenue: bigint; bondBack: bigint } | null {
+      const row = all<{ revenue: string; bond_back: string }>("select revenue, bond_back from job_settlements where task_id = ?", taskId)[0];
+      return row ? { revenue: BigInt(row.revenue), bondBack: BigInt(row.bond_back) } : null;
+    },
     /** Every version this process signed at a wallet's nonce, oldest first: what a stuck nonce holds and since when. */
     versions(chainId: number, wallet: Address, nonce: number): GasRow[] {
       return all<GasRow>("select * from gas where chain_id = ? and wallet = ? and nonce = ? order by at, rowid", chainId, wallet.toLowerCase(), nonce);
@@ -167,8 +177,9 @@ export type GasBook = ReturnType<typeof gasBook>;
  *   included.
  * - made_good: the part of that payback the registry did not credit the agent over the bond it kept, Shipped's fee,
  *   which came out of the agent's float. With a bond posted, that fee is its lost bond instead.
- * - revenue: what reached the revenue wallet. That is the till's releases for runs and seats, and each job's sweep,
- *   which is what the registry paid for the job less the bond it returned, net of every fee the registry took.
+ * - revenue: what Shipped earned. That is the till's releases for runs and seats, and each job's pay as its agent sweeps
+ *   it to the revenue wallet or the bond pool: what the registry paid for the job less the bond it returned, net of
+ *   every fee the registry took.
  * - registry_fee: Shipped's fee on the job's share of the price. bond_fee: its fee on the returned bond. reviewer_fee:
  *   the worker's part of a reviewer's fee, such as the council's. On a paid job, revenue and these three fees add up to
  *   the job's share of the price. A job its reviewer left silent pays none of the price and returns the bond less
@@ -179,10 +190,11 @@ export type GasBook = ReturnType<typeof gasBook>;
  * - bond_locked, bond_returned, bond_lost: worker bonds at face value, locked once the client funded the job, returned
  *   to the float as the ruling shares them, and lost when the job was rejected or conceded. On a job its reviewer left
  *   silent, the bond comes back less Shipped's fee on it and the split's rounding, which are lost.
- *   collected: what Shipped paid the agent out, bonds included.
+ *   collected: what Shipped paid the agent out, bonds included. to_pool: returned bonds and surplus an agent sent back
+ *   to the bond pool, which is Shipped's money moving between its wallets, and in no margin.
  * - margin: revenue less spend, model, gas, lost bonds and made_good, per asset.
  */
-export const ITEMS = ["taken", "refunded", "revenue", "registry_fee", "bond_fee", "reviewer_fee", "spend", "spend_open", "model", "gas", "bond_locked", "bond_returned", "bond_lost", "made_good", "collected"] as const;
+export const ITEMS = ["taken", "refunded", "revenue", "registry_fee", "bond_fee", "reviewer_fee", "spend", "spend_open", "model", "gas", "bond_locked", "bond_returned", "bond_lost", "made_good", "collected", "to_pool"] as const;
 export type Item = (typeof ITEMS)[number];
 
 export interface Line {
@@ -328,7 +340,16 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
           add({ ...base, item: "refunded", label: "made_good" });
           if (taskId) paidBack.set(taskId, (paidBack.get(taskId) ?? 0n) + base.units);
         }
-        if (e.kind === "sweep") add({ ...base, item: "revenue", label: "", product: "job" });
+        if (e.kind === "sweep" || e.kind === "return") {
+          // An agent sends the bond pool the bond a job gave back together with the job's pay, and its surplus. Only the
+          // pay is revenue: the rest is the pool's own money, moving between Shipped's wallets.
+          const split = taskId ? all<{ bond_back: string; revenue: string }>("select bond_back, revenue from job_settlements where task_id = ?", taskId)[0] : undefined;
+          const [bond, paid] = split ? [BigInt(split.bond_back), BigInt(split.revenue)] : [0n, 0n];
+          // A sweep of the pay alone, as without the pool, is no more than it. The bond goes back first.
+          const pay = e.kind === "return" && !split ? 0n : split && base.units > paid ? (base.units > bond ? base.units - bond : 0n) : base.units;
+          add({ ...base, item: "revenue", label: "", product: "job", units: pay });
+          add({ ...base, item: "to_pool", label: "", product: "job", units: base.units - pay });
+        }
       }
     }
     const settled = new Set(all<{ task_id: string }>("select task_id from job_settlements").map((j) => j.task_id));

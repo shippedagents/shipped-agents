@@ -1,6 +1,7 @@
 import { encodeFunctionData, erc20Abi, formatEther, formatUnits, getAddress, isAddressEqual, TransactionReceiptNotFoundError, zeroAddress, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
 import type { Agent, AgentPool } from "../agents.ts";
-import { gasFee, MIN_GAS } from "../agents.ts";
+import { CONCEDE_GAS, gasFee, JOB_GAS } from "../agents.ts";
+import type { GasBook } from "../accounts.ts";
 import { board as boardContract } from "../board/chain.ts";
 import { boardReserve } from "../board/fleet.ts";
 import { confirm, SendError, submit, USDG, type Chains } from "../chain.ts";
@@ -13,10 +14,11 @@ import { resolve } from "../payments.ts";
 import type { Policy } from "../policy.ts";
 import type { Terms } from "../quote.ts";
 import { LIVE, type Store, type TaskRow } from "../store.ts";
+import { bondOf as bondOn } from "../terms-shape.ts";
 import { excessOf, freeOf, outOf, refusal, reservedOf, sendable, spendable, targetOf, type Hold, type PoolView, type Refusal } from "./book.ts";
 import type { Price, Route } from "./route.ts";
 import { MIN_SWAP, type PoolSettings } from "./settings.ts";
-import { Disagreement, type Witness } from "./witness.ts";
+import { Disagreement, READ_TIMEOUT, type Seen, type Witness } from "./witness.ts";
 
 /** The pool's key in the enclave's keystore, sealed like every agent's. */
 export const POOL_KEY = "bond-pool";
@@ -25,12 +27,18 @@ export const POOL_KEY = "bond-pool";
  * send's cost is posting it to the parent chain, which is why this is several times what the transfer executes.
  */
 export const POOL_SEND_GAS = 150_000n;
-/** What a hire adds in gas with the pool on: the pool sends the bond, the agent collects and sends the money back. */
-export const HIRE_POOL_GAS = POOL_SEND_GAS * 3n;
-/** Sends the pool keeps the gas for, whatever else it pays for. */
-const OWN_SENDS = 8n;
-/** How old a snapshot may be for a quote or an accept to count on it. */
-const FRESH = 45;
+/** Sends the pool makes for one hire: the gas to open its job, the gas to work it, and its bond. */
+const HIRE_SENDS = 3n;
+/** What a hire adds in gas with the pool on: those sends, and the agent's sending the money back. */
+export const HIRE_POOL_GAS = POOL_SEND_GAS * (HIRE_SENDS + 1n);
+/** Gas units a swap budgets: its two approvals, the swap, and taking an approval back should it fail. */
+const SWAP_GAS = POOL_SEND_GAS * 5n;
+/** How long an accepted hire holds its bond before its client has funded the job. */
+export const PROMISE = 3_600;
+/** Past that, how long the desk may take to see a payment that landed in time. */
+const SEEN_WITHIN = 300;
+/** How old a snapshot may be for a quote or an accept to count on it: the pool is read every 15 seconds, and a read takes a few. */
+const FRESH = 60;
 /** How often the pool funds floors, refills its gas, sweeps and takes agents' surplus back. */
 const SLOW_EVERY = 300;
 const SWEEP_MIN = 1_000_000n;
@@ -43,13 +51,24 @@ const PRICE_EVERY = 600;
 const RETURN_MIN = 500_000n;
 /** A settled send is taken to be in every snapshot read this long after it was recorded. */
 const LANDED_WITHIN = 3_600;
-/** How long a send may stay unresolved, or the readers keep disagreeing, before a person is told. */
+/** How far the desk's clock and a block's may be apart when a ledger entry is held against a balance. */
+const CLOCK_SLACK = 120;
+/** How long a send may stay unresolved, or a step keep failing, before a person is told. */
 const STUCK = 1_800;
 
 const ETH: Address = zeroAddress;
 const usdg = (units: bigint) => `${formatUnits(units, 6)} USDG`;
 /** Sends whose outcome the ledger does not know yet. */
 const unresolved = (book: Ledger, filter: (e: Authorized) => boolean = () => true) => book.payments(filter).filter((e) => e.status === "pending" || e.status === "sent");
+/** A job the registry has settled and the desk has recorded. */
+const final = (task: TaskRow) => task.state === "paid" || task.state === "refunded" || (task.state === "failed" && task.outcome !== null);
+const least = (a: bigint, b: bigint) => (a < b ? a : b);
+const atLeast = (a: bigint, b: bigint) => (a > b ? a : b);
+/** `work`, given up on after `ms`. */
+const within = <T>(work: Promise<T>, ms: number): Promise<T> => {
+  let timer: NodeJS.Timeout;
+  return Promise.race([work, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`no answer in ${ms} ms`)), ms); })]).finally(() => clearTimeout(timer));
+};
 const transfer = (to: Address, amount: bigint): Hex => encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, amount] });
 
 interface Snapshot {
@@ -63,7 +82,7 @@ interface Snapshot {
 }
 
 export interface PoolDeps {
-  config: Pick<Config, "chainId" | "revenueWallet" | "caps" | "env">;
+  config: Pick<Config, "chainId" | "revenueWallet" | "caps" | "env" | "prices" | "workerBondBps" | "bondCap">;
   settings: PoolSettings;
   chains: Chains;
   store: Store;
@@ -79,6 +98,10 @@ export interface PoolDeps {
   desk: Address;
   /** Automatic board work (src/board/auto.ts): the USDG it keeps in an agent's wallet, and whether a board job is open. */
   boardWork?: { keeps(agentId: string): bigint; holds(agentId: string): boolean } | null;
+  /** The gas units the largest hire the desk quotes can take of its agent, from opening its job to the end. */
+  hireGas?: () => bigint;
+  /** The desk's gas book: what the pool's own transactions cost, and how each job settled. */
+  gas?: Pick<GasBook, "cost" | "settlement"> | null;
   route?: Route | null;
   log?: Logger;
   now?: () => number;
@@ -86,11 +109,27 @@ export interface PoolDeps {
 
 export type TopUp = "ready" | "wait";
 
-/** Why the pool cannot promise a bond now. `at`, for a full day, is when enough of it frees up. */
-export type Room = Exclude<Refusal, { code: "day" }> | { code: "day"; left: bigint; bond: bigint; at: number } | { code: "stale" } | { code: "gas" } | { code: "client_open" } | { code: "client_rejects"; at: number };
+/** The hire a bond is for: its client, whether the council reviews it, and the ETH its agent lacks for it. */
+export interface Hire {
+  client?: string;
+  council?: boolean;
+  gas?: bigint;
+}
 
-/** How far back a client's rejections count against its next pool-bonded hire. */
-const REJECTS_WITHIN = 30 * DAY;
+/**
+ * Why the pool cannot promise a bond now, or null when it can. `at` is when enough frees up at the latest, where the
+ * pool knows. `empty`: everything the pool holds and has out together is less than the bond, so only money sent to it
+ * helps.
+ */
+export type Room =
+  | Extract<Refusal, { code: "over_bond_max" }>
+  | (Extract<Refusal, { code: "open_bonds" }> & { at: number | null })
+  | (Extract<Refusal, { code: "short" }> & { at: number | null; empty: boolean })
+  | (Extract<Refusal, { code: "day" }> & { at: number })
+  | { code: "stale" }
+  | { code: "gas" }
+  | { code: "client_open" }
+  | { code: "council_only"; at: number };
 
 /**
  * Shipped's bond pool: one wallet whose key is generated and sealed in the enclave like the agents' keys. It sends a
@@ -102,11 +141,15 @@ const REJECTS_WITHIN = 30 * DAY;
  * restart resolves it from the chain and never sends it twice. Money moves only on balances that two chain readers on
  * different hosts agree on at one block.
  */
-export function bondPool({ config, settings, chains, store, books, agents, account, journal, witness, policy, termsOf, needs, desk, boardWork = null, route = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: PoolDeps) {
+export function bondPool({ config, settings, chains, store, books, agents, account, journal, witness, policy, termsOf, needs, desk, boardWork = null, hireGas = () => 0n, gas = null, route = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: PoolDeps) {
   const address = account.address;
   const reads = chains.reads;
   const board = boardReserve(config.env ?? process.env);
   const floor = pooledFloor(config);
+  const largest = bondOn(config.prices.jobMax, config.workerBondBps, config.bondCap);
+  // Accepted hires whose bond the pool holds beyond the first hour, because their client funded the job.
+  store.db.exec("create table if not exists pool_claims (task_id text primary key, at integer not null)");
+  const claimed = (task: string) => !!store.db.prepare("select 1 from pool_claims where task_id = ?").get(task);
   let snap: Snapshot | null = null;
   let fee = 0n;
   let price: (Price & { readAt: number }) | null = null;
@@ -117,7 +160,16 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
   const returning = new Set<string>();
   /** Floors the pool covers and could not fund, by wallet and token, since when. */
   const unmet = new Map<string, { since: number; detail: string }>();
+  /** Agents whose next step waits for gas the pool could not send, since when. */
+  const dry = new Map<string, { since: number; detail: string }>();
   let disagreeing: { since: number; error: string } | null = null;
+  /** Since when a sweep that is due has not gone out, and why. */
+  let unswept: { since: number; error: string } | null = null;
+  /** Since when the pool holds less than one bond, with nothing out to come back. */
+  let empty: number | null = null;
+  /** The failed swap whose approval is known to be taken back. */
+  let revoked = -1;
+  let reading: Promise<void> | null = null;
   let queue: Promise<unknown> = Promise.resolve();
 
   /** One pool send at a time: each decides on what the one before left. */
@@ -143,7 +195,11 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
   const inDay = (kinds: Authorization["kind"][], asset: Address) => journal.payments((e) => kinds.includes(e.kind) && isAddressEqual(e.asset, asset) && e.at > now() - DAY).filter((e) => e.status !== "failed");
   const total = (list: { amount: string }[]) => list.reduce((sum, e) => sum + BigInt(e.amount), 0n);
   const dayOut = () => total(inDay(["topup", "swap"], USDG));
-  const dayEth = () => total(inDay(["topup"], ETH));
+  /** ETH out in the rolling day: the gas it sent, and what its own transactions cost, with those not yet mined at their budget. */
+  function dayEth() {
+    const own = gas?.cost(config.chainId, address, now() - DAY) ?? { wei: 0n, open: 0 };
+    return total(inDay(["topup"], ETH)) + own.wei + BigInt(own.open) * POOL_SEND_GAS * fee;
+  }
   /** When the rolling day has room for `bond` beyond what is promised, going by when each send in it leaves the window. */
   function dayFreesAt(bond: bigint, reserved: bigint) {
     let used = dayOut() + reserved;
@@ -164,8 +220,15 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
   const ownBond = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status !== "failed");
 
   /**
+   * Whether the pool still holds a bond for an accepted hire it has not sent one to: for an hour from its acceptance,
+   * and past it only once its client has funded the job and the pool took it on again (`claim`). So an accept nobody
+   * funds gives its bond back to other hires within about an hour, whatever its deadline.
+   */
+  const promised = (task: TaskRow) => claimed(task.id) || (task.funded_at === null && now() < task.created_at + PROMISE + SEEN_WITHIN);
+
+  /**
    * The hires that count on the pool, from the desk's own records: a job accepted and not ended whose bond the pool has
-   * not sent is promised; one it sent, until the job ends, is out.
+   * not sent is promised, while the promise lasts; one it sent, until the job ends, is out.
    */
   function holds(): Hold[] {
     const list: Hold[] = [];
@@ -174,58 +237,105 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
       const bond = bondOf(task);
       if (bond <= 0n) continue;
       if (topUps(task).some((e) => e.status !== "failed")) list.push({ task: task.id, bond, state: "out" });
-      else if ((task.state === "opening" || task.state === "awaiting_funds") && task.job_ended_at === null && !ownBond(task)) list.push({ task: task.id, bond, state: "reserved" });
+      else if ((task.state === "opening" || task.state === "awaiting_funds") && task.job_ended_at === null && !ownBond(task) && promised(task)) list.push({ task: task.id, bond, state: "reserved" });
     }
     return list;
   }
 
-  const ownGas = (fee: bigint) => POOL_SEND_GAS * fee * OWN_SENDS;
+  /**
+   * ETH the pool keeps for the hires it already took, in wei: the sends each still needs, and the gas its agent lacks
+   * to work it, since opening the job left the agent only what giving it up takes.
+   */
+  const heldGas = (holds: readonly Hold[]) => BigInt(holds.filter((h) => h.state === "reserved").length) * (2n * POOL_SEND_GAS + JOB_GAS - CONCEDE_GAS) * fee;
+  /** What it keeps besides, whatever else it pays for: the next hire's sends, and a swap that buys more. */
+  const ownGas = () => (HIRE_SENDS * POOL_SEND_GAS + SWAP_GAS) * fee;
 
   function view(): (PoolView & { eth: bigint }) | null {
     if (!snap || now() - snap.readAt > FRESH) return null;
     return { held: snap.held - pendingOut(USDG, snap.block), eth: snap.eth - pendingOut(ETH, snap.block), holds: holds(), dayOut: dayOut() };
   }
 
-  async function refresh() {
+  /**
+   * Reads the pool's balances and the gas price. Two rounds of reads on every reader at once, each held to READ_TIMEOUT,
+   * so an endpoint that hangs costs a few seconds and the next quote finds a fresh snapshot. Calls that overlap share
+   * one read.
+   */
+  const refresh = (): Promise<void> => (reading ??= read().finally(() => { reading = null; }));
+
+  async function read() {
+    let seen: Seen;
+    let rate: bigint | null;
     try {
-      const [seen, rate] = await Promise.all([witness.balances([address]), gasFee(reads)]);
-      fee = rate;
-      snap = { block: seen.block, at: seen.at, held: seen.token.get(address)!, eth: seen.eth.get(address)!, readAt: now() };
-      disagreeing = null;
+      [seen, rate] = await Promise.all([witness.balances([address]), within(gasFee(reads), READ_TIMEOUT).catch(() => null)]);
     } catch (error) {
       if (!(error instanceof Disagreement)) throw error;
       disagreeing = { since: disagreeing?.since ?? now(), error: error.message };
       throw error;
     }
-    for (const e of [...outflows(USDG), ...outflows(ETH)]) {
-      if (e.status !== "settled" || landed.has(e.seq) || e.at <= now() - LANDED_WITHIN) continue;
-      const tx = journal.status(e.seq).tx;
-      const receipt = tx ? await reads.getTransactionReceipt({ hash: tx }).catch((error) => (error instanceof TransactionReceiptNotFoundError ? null : Promise.reject(error))) : null;
-      if (receipt) landed.set(e.seq, receipt.blockNumber);
+    disagreeing = null;
+    // The desk's own endpoint may be the one that hangs: the fee then comes from the block the readers agreed on.
+    fee = rate ?? (seen.baseFee * 12n) / 10n;
+    snap = { block: seen.block, at: seen.at, held: seen.token.get(address)!, eth: seen.eth.get(address)!, readAt: now() };
+    const open = [...outflows(USDG), ...outflows(ETH)].filter((e) => e.status === "settled" && !landed.has(e.seq) && e.at > now() - LANDED_WITHIN);
+    // Not known yet, a settled send counts as pending, which only understates what the pool holds.
+    await Promise.allSettled(open.map(async (e) => landed.set(e.seq, (await within(reads.getTransactionReceipt({ hash: journal.status(e.seq).tx! }), READ_TIMEOUT)).blockNumber)));
+  }
+
+  /** When the unfunded promises that stand now will have lapsed far enough that `enough` is met, or null when they never do. */
+  function lapses(enough: (freed: bigint, hires: number) => boolean): number | null {
+    let freed = 0n;
+    const unfunded = holds().filter((h) => h.state === "reserved" && !claimed(h.task)).map((h) => ({ ...h, at: store.tasks.get(h.task)!.created_at + PROMISE + SEEN_WITHIN })).sort((a, b) => a.at - b.at);
+    for (const [i, h] of unfunded.entries()) {
+      freed += h.bond;
+      if (enough(freed, i + 1)) return h.at;
     }
+    return null;
+  }
+
+  /** While the day's losses to client-named reviewers are at the limit, when they fall below it; null while they are below. */
+  function lossesUntil(): number | null {
+    const lost = store.tasks.rejectedByClients(now() - DAY).map((r) => ({ at: r.at, bond: bondOf(store.tasks.get(r.id)!) }));
+    let sum = lost.reduce((all, l) => all + l.bond, 0n);
+    if (sum < settings.lossDay) return null;
+    for (const l of lost) if ((sum -= l.bond) < settings.lossDay) return l.at + DAY;
+    return null;
   }
 
   /**
    * Why a new hire with this bond cannot be promised now, or null when it can. Read without touching the chain, from the
-   * last snapshot, so a quote and an accept decide at once; a snapshot older than FRESH refuses.
+   * last snapshot, so a quote and an accept decide at once; a snapshot older than FRESH refuses. Without a client, as
+   * when the desk asks which agents could take a hire, only the pool's own room is read.
    */
-  function room(bond: bigint, client?: string): Room | null {
-    // One client's hires: the pool bonds only so many at once, and none after too many recent rejections by its reviewer.
-    // Without a client, as when the desk asks which agents could take a hire, only the pool's own room is read.
+  function room(bond: bigint, { client, council = false, gas: lacking = 0n }: Hire = {}): Room | null {
     if (client !== undefined) {
-      const times = store.tasks.rejections(client, now() - REJECTS_WITHIN);
-      if (times.length > settings.clientRejects) return { code: "client_rejects", at: times[times.length - settings.clientRejects - 1]! + REJECTS_WITHIN };
       const mine = holds().filter((h) => store.tasks.get(h.task)?.client.toLowerCase() === client.toLowerCase()).length;
       if (mine >= settings.clientOpen) return { code: "client_open" };
+      // Once the day's losses to client-named reviewers reach the limit, a wallet that never paid for a job gets a bond
+      // only for a hire the council reviews. Wallets with an accepted job carry on.
+      const until = council || store.tasks.paidBefore(client) ? null : lossesUntil();
+      if (until !== null) return { code: "council_only", at: until };
     }
     const v = view();
     if (v === null) return { code: "stale" };
     const why = refusal(bond, v, settings);
     if (why?.code === "day") return { ...why, at: dayFreesAt(bond, reservedOf(v)) };
+    if (why?.code === "short") return { ...why, at: lapses((freed) => freeOf(v) + freed >= bond), empty: v.held + outOf(v) + owedBack() < bond };
+    if (why?.code === "open_bonds") return { ...why, at: lapses((_, hires) => v.holds.length - hires < settings.openBonds) };
     if (why) return why;
-    // Gas for this bond's transfer and for every promised one.
-    const sends = BigInt(v.holds.filter((h) => h.state === "reserved").length + 1);
-    return fee > 0n && v.eth < POOL_SEND_GAS * fee * sends ? { code: "gas" } : null;
+    const needed = lacking + HIRE_SENDS * POOL_SEND_GAS * fee + heldGas(v.holds);
+    return fee > 0n && (v.eth < needed || dayEth() + needed > settings.dayEth) ? { code: "gas" } : null;
+  }
+
+  /**
+   * Holds the bond of a hire whose client has funded its job until the agent posts it. Funded in its first hour, the
+   * promise simply stands. Funded later, the hire is taken on again like a new one, from what the pool has then: null
+   * once it is held, else why it is not, and nothing is.
+   */
+  function claim(task: TaskRow): Room | null {
+    if (bondOf(task) <= 0n || claimed(task.id) || topUps(task).some((e) => e.status !== "failed")) return null;
+    const why = promised(task) ? null : room(bondOf(task), { client: task.client, council: termsOf(task).review?.reviewer === "council" });
+    if (why === null) store.db.prepare("insert or ignore into pool_claims (task_id, at) values (?, ?)").run(task.id, now());
+    return why;
   }
 
   /**
@@ -305,6 +415,36 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     });
   }
 
+  /**
+   * Sees that an agent's wallet holds `wei` of ETH for the next step of a job, sending it what it lacks: an agent holds
+   * no gas for jobs it does not have. False while the pool cannot send it, or its last send is not known to have landed.
+   */
+  async function fuel(agent: Pick<Agent, "account" | "row">, wei: bigint, what: string): Promise<boolean> {
+    const wallet = agent.account.address;
+    return locked(async () => {
+      const scope = `gas:${wallet.toLowerCase()}`;
+      for (const e of unresolved(journal, (p) => p.scope === scope)) if (inflight.has(e.seq) || (await resolve(chains, journal, e, address)).status === "sent") return false;
+      await refresh().catch(() => {});
+      const v = view();
+      const has = v && (await witness.balances([wallet]).catch(() => null))?.eth.get(wallet);
+      if (v === null || has === null || has === undefined) return false;
+      const landed = () => {
+        dry.delete(wallet);
+        return true;
+      };
+      if (has >= wei) return landed();
+      const amount = wei - has;
+      const why = dayEth() + amount > settings.dayEth ? "the day's ETH is used up" : v.eth < amount + 2n * POOL_SEND_GAS * fee ? "the pool's ETH is low" : null;
+      if (why) {
+        log.warn("pool: an agent's gas waits", { agent: agent.row.agent_id, what, eth: formatEther(amount), why });
+        dry.set(wallet, { since: dry.get(wallet)?.since ?? now(), detail: `Agent ${agent.row.agent_id} lacks ${formatEther(amount)} ETH to ${what}, held back because ${why}.` });
+        return false;
+      }
+      const entry = authorize({ kind: "topup", agentId: agent.row.agent_id, scope, client: null, product: null, purpose: `Gas to ${what}`.slice(0, 200), asset: ETH, amount, to: wallet });
+      return send(entry.seq, { to: wallet, value: amount }).then(landed, (error: Error) => (log.warn("pool: an agent's gas did not land", { agent: agent.row.agent_id, error }), false));
+    });
+  }
+
   /** Sends nobody in this process is still waiting on, from before a restart: settled or failed from the chain. */
   async function settleOpen() {
     for (const e of unresolved(journal)) {
@@ -345,7 +485,7 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
         // A top-up whose outcome is not known yet is not sent again.
         if (unresolved(journal, (e) => e.scope === scope).length) continue;
         const why = n.asset === null
-          ? dayEth() + amount > settings.dayEth ? "the day's ETH is used up" : v.eth - amount < ownGas(fee) ? "the pool's ETH is low" : null
+          ? dayEth() + amount > settings.dayEth ? "the day's ETH is used up" : v.eth - amount < ownGas() + heldGas(v.holds) ? "the pool's ETH is low" : null
           : spendable(v, settings) - settings.bondMax < amount ? "no USDG is free beyond the promised bonds and the next one" : v.eth < POOL_SEND_GAS * fee ? "the pool's ETH is low" : null;
         if (why) {
           open.add(key);
@@ -360,37 +500,58 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     for (const key of unmet.keys()) if (!open.has(key)) unmet.delete(key);
   }
 
+  /** Takes back the approval a swap that failed left standing, which lets Permit2 move that much USDG until it is. */
+  async function revokeApproval() {
+    const last = entries("swap").at(-1);
+    if (!route || !last || last.status !== "failed" || last.seq === revoked) return;
+    if ((await route.allowance(address)) > 0n) await approve(route.revoke);
+    revoked = last.seq;
+  }
+
+  /** An approval moves nothing, so it is in the gas book alone. */
+  const approve = (call: { to: Address; data: Hex }) => spending({ purpose: "pool" }, async () => confirm(reads, await submit(chains.writer(account), account, call)));
+
   /**
-   * Buys ETH with USDG when the pool's ETH is below what the floors it covers and its own sends need. A swap spends
-   * only what is free beyond the promised bonds and one more bond, at most SA_POOL_SWAP_USDG, at most four a day and an
-   * hour apart, and its least ETH out is set from a price the route did not make.
+   * Buys ETH with USDG when the pool's ETH is below what the floors it covers, its hires and its own sends need. A swap
+   * spends only what is free beyond the promised bonds and one more bond, at most SA_POOL_SWAP_USDG, and its least ETH
+   * out is set from a price the route did not make. It is tried at most four times a day and an hour apart, failed
+   * tries included, and only while the day's ETH holds its gas. It is in the journal before its approvals are sent.
    */
   async function refillGas(short: bigint) {
+    await revokeApproval();
     const v = view();
     if (!v || !route) return;
-    const want = short + ownGas(fee) * 2n;
+    const want = short + ownGas() + heldGas(v.holds) + hireGas() * fee;
     if (v.eth >= want) return;
-    const swaps = entries("swap").filter((e) => e.status !== "failed" && e.at > now() - DAY);
-    if (swaps.length >= SWAPS_PER_DAY || (swaps.at(-1)?.at ?? 0) > now() - SWAP_EVERY) return;
+    const tries = entries("swap").filter((e) => e.at > now() - DAY);
+    if (tries.length >= SWAPS_PER_DAY || (tries.at(-1)?.at ?? 0) > now() - SWAP_EVERY) return;
     if (unresolved(journal, (e) => e.kind === "swap").length) return;
+    if (v.eth < SWAP_GAS * fee || dayEth() + SWAP_GAS * fee > settings.dayEth) return void log.warn("pool: no gas to buy gas with", { eth: formatEther(v.eth), day: formatEther(dayEth()) });
     const budget = spendable(v, settings) - settings.bondMax;
     const rate = await route.price();
     // Twice the shortfall at Chainlink's price, in steps of 0.1 USDG, from MIN_SWAP to SA_POOL_SWAP_USDG.
     const step = 100_000n;
-    const need = ((want - v.eth) * 2n * rate.usdgPerEth) / 10n ** 18n;
-    let amount = ((need + step - 1n) / step) * step;
-    if (amount < MIN_SWAP) amount = MIN_SWAP;
-    if (amount > settings.swap) amount = settings.swap;
+    const lacking = ((want - v.eth) * 2n * rate.usdgPerEth) / 10n ** 18n;
+    const amount = least(atLeast(((lacking + step - 1n) / step) * step, MIN_SWAP), settings.swap);
     if (amount > budget) {
-      log.warn("pool: gas is low and no USDG is free to buy more", { eth: formatEther(v.eth), free: usdg(budget > 0n ? budget : 0n) });
+      log.warn("pool: gas is low and no USDG is free to buy more", { eth: formatEther(v.eth), free: usdg(atLeast(budget, 0n)) });
       return;
     }
     const plan = await route.plan(address, amount, rate);
-    // The approvals move nothing; the swap is in the journal before it is signed.
-    for (const call of plan.calls.slice(0, -1)) await spending({ purpose: "pool" }, async () => confirm(reads, await submit(chains.writer(account), account, call)));
     const entry = authorize({ kind: "swap", agentId: "pool", scope: "gas", client: null, product: null, purpose: `USDG to ETH, at least ${formatEther(plan.minOut)} ETH`, asset: USDG, amount, to: plan.router });
     log.info("pool: buying gas", { usdg: usdg(amount), quoted: formatEther(plan.quoted), least: formatEther(plan.minOut) });
-    await send(entry.seq, plan.calls.at(-1)!).catch((error: Error) => log.warn("pool: the swap did not land", { error }));
+    try {
+      for (const call of plan.calls.slice(0, -1)) await approve(call);
+    } catch (error) {
+      journal.fail(entry.seq, `its approvals did not land: ${(error as Error).message}`.slice(0, 200));
+      throw error;
+    }
+    try {
+      await send(entry.seq, plan.calls.at(-1)!);
+    } catch (error) {
+      log.warn("pool: the swap did not land", { error });
+      await revokeApproval();
+    }
   }
 
   /**
@@ -402,47 +563,122 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     if (!v || !config.revenueWallet) return;
     const last = entries("sweep").filter((e) => e.status !== "failed").at(-1);
     if (last && last.at > now() - SWEEP_EVERY) return;
-    const safe = await witness.balances([address], "safe");
-    const held = safe.token.get(address)! - pendingOut(USDG, safe.block);
-    const amount = excessOf({ held: held < v.held ? held : v.held, holds: v.holds }, settings);
-    if (amount < SWEEP_MIN || v.eth < POOL_SEND_GAS * fee) return;
-    const entry = authorize({ kind: "sweep", agentId: "pool", scope: "revenue", client: null, product: null, purpose: "Above the bond pool's target, to revenue", asset: USDG, amount, to: config.revenueWallet });
-    log.info("pool: moving what is above the target to revenue", { amount: usdg(amount), to: config.revenueWallet });
-    await send(entry.seq, { to: USDG, data: transfer(config.revenueWallet, amount) }).catch((error: Error) => log.warn("pool: the sweep did not land", { error }));
+    if (excessOf(v, settings) < SWEEP_MIN) {
+      unswept = null;
+      return;
+    }
+    try {
+      const safe = await witness.balances([address], "safe");
+      const amount = excessOf({ held: least(safe.token.get(address)! - pendingOut(USDG, safe.block), v.held), holds: v.holds }, settings);
+      if (amount >= SWEEP_MIN) {
+        if (v.eth < POOL_SEND_GAS * fee) throw new Error("the pool holds too little ETH for the transfer");
+        const entry = authorize({ kind: "sweep", agentId: "pool", scope: "revenue", client: null, product: null, purpose: "Above the bond pool's target, to revenue", asset: USDG, amount, to: config.revenueWallet });
+        log.info("pool: moving what is above the target to revenue", { amount: usdg(amount), to: config.revenueWallet });
+        await send(entry.seq, { to: USDG, data: transfer(config.revenueWallet, amount) });
+      }
+      unswept = null;
+    } catch (error) {
+      unswept = { since: unswept?.since ?? now(), error: (error as Error).message.slice(0, 300) };
+      throw error;
+    }
+  }
+
+  const postedBy = (task: TaskRow) => books(task.agent_id).payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").filter((e) => e.status === "settled");
+
+  /**
+   * What an agent still holds of the pool's from jobs that ended: a bond the job gave back when nobody ruled or its
+   * ruling split it, with any pay that came with it, and a bond that was never posted. An accepted job's money the
+   * worker sends itself, and a lost bond went to the client.
+   */
+  function dueBack(agent: Agent): { task: TaskRow; amount: bigint }[] {
+    const book = books(agent.id);
+    const list: { task: TaskRow; amount: bigint }[] = [];
+    for (const e of journal.payments((p) => p.kind === "topup" && p.scope.startsWith("task:") && p.agentId === agent.row.agent_id).filter((p) => p.status === "settled")) {
+      const task = store.tasks.get(e.scope.slice(5));
+      if (!task || !final(task)) continue;
+      const ended = store.tasks.endedAt(task.id) ?? task.updated_at;
+      // Sent back for this job already, or with the rest of an idle agent's surplus since.
+      if (book.payments((p) => (p.kind === "return" || p.kind === "sweep") && isAddressEqual(p.to, address) && (p.scope === e.scope || (p.scope === "pool" && p.at >= ended))).some((p) => p.status !== "failed")) continue;
+      const split = gas?.settlement(task.id);
+      const amount = !postedBy(task).length ? BigInt(e.amount) : split ? split.bondBack + split.revenue : 0n;
+      if (amount >= RETURN_MIN) list.push({ task, amount });
+    }
+    return list;
+  }
+  const poolAgents = () => wallets().live.filter((a) => a.row.kind === "pool");
+  const owedBack = () => poolAgents().flatMap(dueBack).reduce((sum, d) => sum + d.amount, 0n);
+
+  /**
+   * USDG in an agent's wallet that other work counts on: its floor and its board work's bonds, a bond on its way into
+   * another job, what it collected for a job not finished yet, and payments with no outcome. Read after the balance it
+   * is held against, so nothing in that balance goes uncounted.
+   */
+  function spokenFor(agent: Agent, seenAt: number): bigint {
+    const book = books(agent.id);
+    let sum = floor + (boardWork?.keeps(agent.row.agent_id) ?? 0n);
+    for (const task of store.tasks.forAgent(agent.row.agent_id)) {
+      if (task.product !== "job" || final(task)) continue;
+      const bonded = postedBy(task).some((e) => e.at < seenAt - CLOCK_SLACK);
+      if (!bonded) sum += total(topUps(task).filter((e) => e.status !== "failed"));
+      sum += total(book.payments((e) => e.scope === `task:${task.id}` && e.kind === "float").filter((e) => e.status !== "failed"));
+    }
+    return sum + total(unresolved(book, (e) => e.chainId === config.chainId && isAddressEqual(e.asset, USDG) && ["payment", "refund", "return", "sweep"].includes(e.kind)));
+  }
+
+  /** Sends USDG from an agent to the pool through the agent's own ledger. */
+  async function giveBack(agent: Agent, scope: string, amount: bigint, purpose: string) {
+    const wallet = agent.account.address;
+    const book = books(agent.id);
+    if (!(await fuel(agent, POOL_SEND_GAS * fee, "send a bond back"))) return;
+    returning.add(agent.row.agent_id);
+    const entry = book.authorize(policy, wallet, { kind: "return", agentId: agent.row.agent_id, scope, client: null, mark: null, product: null, skill: null, purpose, chainId: config.chainId, asset: USDG, amount, to: address });
+    try {
+      const onSigned = (hash: Hash, nonce: number) => book.sent(entry.seq, { tx: hash, nonce });
+      const receipt = await spending({ purpose: "pool", agentId: agent.row.agent_id }, async () => confirm(reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data: transfer(address, amount) }, onSigned), { onSigned }));
+      book.settle(entry.seq, receipt.transactionHash);
+      log.info("pool: took USDG back from an agent", { agent: agent.row.agent_id, scope, amount: usdg(amount) });
+    } catch (error) {
+      const unknown = error instanceof SendError ? error.code === "unknown" : book.status(entry.seq).status === "sent";
+      if (!unknown) book.fail(entry.seq, (error as Error).message.slice(0, 200));
+      log.warn("pool: an agent's USDG did not come back", { agent: agent.row.agent_id, scope, error });
+    } finally {
+      returning.delete(agent.row.agent_id);
+    }
   }
 
   /**
-   * Takes back from an idle pool agent what it holds in USDG above its floor: a bond the job paid back after a default
-   * split, board pay, a bond sent for a job that never started. Only while it has no work under way or waiting for its
-   * reviewer and no board allowance standing, so nothing it is about to post or sweep is taken.
+   * Takes back the bonds of jobs that ended, job by job, while their agent works on others: what the agent holds beyond
+   * what that work counts on, up to what the job left with it. What its other work needs of it stays, and the pool
+   * would have sent the agent that much anyway.
+   */
+  async function takeBondsBack() {
+    for (const agent of poolAgents()) {
+      if (agents.rotating(agent.row.agent_id) || returning.has(agent.row.agent_id)) continue;
+      const [due] = dueBack(agent);
+      if (!due) continue;
+      const wallet = agent.account.address;
+      const seen = await witness.balances([wallet]);
+      const amount = least(due.amount, seen.token.get(wallet)! - spokenFor(agent, seen.at));
+      if (amount >= RETURN_MIN) await giveBack(agent, `task:${due.task.id}`, amount, "Bond back to the bond pool");
+    }
+  }
+
+  /**
+   * Takes back from an idle pool agent what it holds in USDG above its floor, such as board pay. Only while it has no
+   * work under way or waiting for its reviewer and no board allowance standing, so nothing it is about to post or sweep
+   * is taken.
    */
   async function takeBack() {
-    for (const agent of wallets().live) {
-      if (agent.row.kind !== "pool" || agents.rotating(agent.row.agent_id) || returning.has(agent.row.agent_id)) continue;
+    for (const agent of poolAgents()) {
+      if (agents.rotating(agent.row.agent_id) || returning.has(agent.row.agent_id)) continue;
       if (store.tasks.forAgent(agent.row.agent_id).some((t) => LIVE.includes(t.state) || t.state === "delivered")) continue;
-      const book = books(agent.id);
-      if (unresolved(book).length) continue;
+      if (unresolved(books(agent.id)).length) continue;
       const wallet = agent.account.address;
       if (board && (await reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, boardContract] })) > 0n) continue;
       if (boardWork?.holds(agent.row.agent_id)) continue;
       const seen = await witness.balances([wallet]);
-      const balance = seen.token.get(wallet)!;
-      const amount = balance - floor - (boardWork?.keeps(agent.row.agent_id) ?? 0n);
-      if (amount < RETURN_MIN) continue;
-      returning.add(agent.row.agent_id);
-      const entry = book.authorize(policy, wallet, { kind: "sweep", agentId: agent.row.agent_id, scope: "pool", client: null, mark: null, product: null, skill: null, purpose: "Back to the bond pool", chainId: config.chainId, asset: USDG, amount, to: address });
-      try {
-        const onSigned = (hash: Hash, nonce: number) => book.sent(entry.seq, { tx: hash, nonce });
-        const receipt = await spending({ purpose: "pool", agentId: agent.row.agent_id }, async () => confirm(reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data: transfer(address, amount) }, onSigned), { onSigned }));
-        book.settle(entry.seq, receipt.transactionHash);
-        log.info("pool: took back an agent's surplus", { agent: agent.row.agent_id, amount: usdg(amount) });
-      } catch (error) {
-        const unknown = error instanceof SendError ? error.code === "unknown" : book.status(entry.seq).status === "sent";
-        if (!unknown) book.fail(entry.seq, (error as Error).message.slice(0, 200));
-        log.warn("pool: an agent's surplus did not come back", { agent: agent.row.agent_id, error });
-      } finally {
-        returning.delete(agent.row.agent_id);
-      }
+      const amount = seen.token.get(wallet)! - floor - (boardWork?.keeps(agent.row.agent_id) ?? 0n);
+      if (amount >= RETURN_MIN) await giveBack(agent, "pool", amount, "Back to the bond pool");
     }
   }
 
@@ -451,20 +687,23 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     for (const agent of wallets().live) {
       if (returning.has(agent.row.agent_id)) continue;
       const book = books(agent.id);
-      for (const e of unresolved(book, (p) => p.scope === "pool" && p.kind === "sweep")) {
+      for (const e of unresolved(book, (p) => p.kind === "return")) {
         await resolve(chains, book, e, agent.account.address).catch((error: Error) => log.warn("pool: a send back to the pool could not be resolved", { agent: agent.row.agent_id, error }));
       }
     }
   }
 
   /**
-   * One pass of the pool's loop: read the pool, resolve what a restart left open, and every few minutes fund the floors
-   * it covers, buy gas when it runs low, sweep what is above the target and take back idle agents' surplus.
+   * One pass of the loop that moves the pool's money: resolve what a restart left open, take back the bonds of jobs
+   * that ended, and every few minutes fund the floors it covers, buy gas when it runs low, sweep what is above the
+   * target and take back idle agents' surplus. Its sends wait for their receipts, so the snapshot quotes count on is
+   * read by a loop of its own (`refresh`).
    */
   async function pass() {
     await refresh();
     await settleOpen();
     await settleReturns();
+    await takeBondsBack().catch((error: Error) => log.warn("pool: no bond taken back this pass", { error }));
     if (now() - lastSlow < SLOW_EVERY) return;
     lastSlow = now();
     if (route && (!price || now() - price.readAt > PRICE_EVERY)) {
@@ -472,6 +711,7 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     }
     const list = await needs();
     await locked(async () => {
+      await refresh();
       await keepFloors(list);
       const { pooled, funded } = wallets();
       const short = list.filter((n) => n.asset === null && covered(n, pooled, funded)).reduce((sum, n) => sum + BigInt(n.units ?? "0"), 0n);
@@ -481,41 +721,89 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
     await takeBack();
   }
 
-  /** The floors the pool does not cover, for the Safe's funding batch, with the pool's one seed while it has none. */
-  function uncovered(list: Need[]): Need[] {
+  /**
+   * What the pool lacks to bond the largest hire the desk quotes, with every bond that can still come back counted: 0n
+   * while it can, or will once the hires in progress settle. Only money sent to the pool makes it up. Null while the
+   * pool could not be read.
+   */
+  function missing(): bigint | null {
+    const v = view();
+    return v && atLeast(largest - v.held - outOf(v) - owedBack(), 0n);
+  }
+
+  /**
+   * The ETH the pool lacks to take one hire from start to settlement and then buy its own: the floors it covers that
+   * are short, the gas the best-supplied agent lacks for the job, and its own sends and swap, with a quarter on top for
+   * a gas price that moves. 0n while it holds that, or can buy it.
+   */
+  async function missingGas(list: Need[]): Promise<bigint> {
+    const v = view();
+    if (!v) return 0n;
+    const { pooled, funded } = wallets();
+    const floors = list.filter((n) => n.asset === null && covered(n, pooled, funded)).reduce((sum, n) => sum + BigInt(n.units ?? "0"), 0n);
+    const all = poolAgents().map((a) => a.account.address);
+    const seen = all.length ? await witness.balances(all) : null;
+    const best = all.reduce((most, a) => atLeast(most, seen!.eth.get(a)!), 0n);
+    // A desk with no agent yet takes its first hire with the agent that registers, on what registering leaves it.
+    const job = all.length ? atLeast(hireGas() * fee - best, 0n) : 0n;
+    // With a hire in progress, what is left of it: its settlement pays for the next one's.
+    const hire = v.holds.length ? heldGas(v.holds) : job + HIRE_SENDS * POOL_SEND_GAS * fee;
+    const need = floors + hire + SWAP_GAS * fee;
+    const buys = route !== null && v.eth >= SWAP_GAS * fee && spendable(v, settings) >= settings.bondMax + MIN_SWAP;
+    if (v.eth >= need || buys) return 0n;
+    const step = 10n ** 13n;
+    return (((need * 5n) / 4n - v.eth + step - 1n) / step) * step;
+  }
+
+  /** The floors the pool does not cover, for the Safe's funding batch, with what the pool itself lacks to take a hire. */
+  async function uncovered(list: Need[]): Promise<Need[]> {
     const { pooled, funded } = wallets();
     const rest = list.filter((n) => !covered(n, pooled, funded));
-    if (journal.entries().length || !snap) return rest;
-    const seed = [
-      { asset: USDG, token: "USDG", decimals: 6, floor: settings.bondMax, has: snap.held, why: "bond pool: its seed, one bond" },
-      { asset: null, token: "ETH", decimals: 18, floor: MIN_GAS * 2n, has: snap.eth, why: "bond pool: its seed of gas" },
-    ];
-    for (const s of seed) {
-      if (s.has >= s.floor) continue;
-      const units = s.floor - s.has;
-      rest.push({ address, token: s.token, chain: "Robinhood Chain", chainId: config.chainId, asset: s.asset, decimals: s.decimals, floor: s.floor.toString(), units: units.toString(), amount: formatUnits(units, s.decimals), why: s.why });
+    const v = view();
+    if (!v) return rest;
+    const eth = await missingGas(list).catch(() => 0n);
+    for (const s of [
+      { asset: USDG, token: "USDG", decimals: 6, units: missing() ?? 0n, has: v.held, why: "bond pool: holds less than one bond, with none to come back" },
+      { asset: null, token: "ETH", decimals: 18, units: eth, has: v.eth, why: "bond pool: gas for one hire and for buying its own after it" },
+    ]) {
+      if (s.units > 0n) rest.push({ address, token: s.token, chain: "Robinhood Chain", chainId: config.chainId, asset: s.asset, decimals: s.decimals, floor: (s.has + s.units).toString(), units: s.units.toString(), amount: formatUnits(s.units, s.decimals), why: s.why });
     }
     return rest;
   }
 
-  /** What needs a person: readers that keep disagreeing, a send that stays open, gas the pool cannot cover. */
+  /** What needs a person: a pool with no bond left, readers that disagree, a sweep or send that stays open, gas it cannot cover. */
   function alerts(): { key: string; detail: string; since: number }[] {
     const list: { key: string; detail: string; since: number }[] = [];
+    const lacks = missing();
+    if (lacks !== null) empty = lacks > 0n ? empty ?? now() : null;
+    if (lacks && empty !== null) list.push({ key: "bond_pool:empty", detail: `The bond pool holds ${usdg(view()!.held)} and no bond is out to come back, so the desk takes no hire of its largest size. Send ${usdg(lacks)} to ${address}. Bonds lost in the last 7 days: ${usdg(lost(7 * DAY))}.`, since: empty });
     for (const [key, u] of unmet) if (now() - u.since > STUCK) list.push({ key: `bond_pool:floor:${key}`, detail: u.detail, since: u.since });
-    if (disagreeing && now() - disagreeing.since > STUCK) list.push({ key: "bond_pool:readers", detail: `The bond pool has not had two agreeing chain readers since ${new Date(disagreeing.since * 1000).toISOString()}: ${disagreeing.error}`, since: disagreeing.since });
+    for (const [wallet, d] of dry) if (now() - d.since > STUCK) list.push({ key: `bond_pool:agent_gas:${wallet.toLowerCase()}`, detail: d.detail, since: d.since });
+    if (disagreeing && (snap === null || now() - disagreeing.since > STUCK)) list.push({ key: "bond_pool:readers", detail: `The bond pool has not had two agreeing chain readers since ${new Date(disagreeing.since * 1000).toISOString()}: ${disagreeing.error}`, since: disagreeing.since });
+    if (unswept && now() - unswept.since >= STUCK) list.push({ key: "bond_pool:sweep", detail: `The bond pool has held money above its target since ${new Date(unswept.since * 1000).toISOString()} and could not send it on to revenue: ${unswept.error}`, since: unswept.since });
     for (const e of unresolved(journal, (p) => p.at < now() - STUCK)) {
       list.push({ key: `bond_pool:send:${e.seq}`, detail: `The bond pool's ${e.kind} of ${isAddressEqual(e.asset, ETH) ? `${formatEther(BigInt(e.amount))} ETH` : usdg(BigInt(e.amount))} to ${e.to} has had no outcome since ${new Date(e.at * 1000).toISOString()}.`, since: e.at });
     }
     const v = view();
-    if (v && fee > 0n && v.eth < ownGas(fee)) list.push({ key: "bond_pool:gas", detail: `The bond pool holds ${formatEther(v.eth)} ETH, under the gas for ${OWN_SENDS} of its own sends, and ${route ? "has no USDG free to buy more" : "no swap route on this chain"}.`, since: snap!.readAt });
+    if (v && fee > 0n && v.eth < HIRE_SENDS * POOL_SEND_GAS * fee) list.push({ key: "bond_pool:gas", detail: `The bond pool holds ${formatEther(v.eth)} ETH, under the gas for one hire's sends, and ${route ? "has not been able to buy more" : "no swap route on this chain"}.`, since: snap!.readAt });
     return list;
+  }
+
+  /** What bonds cost the pool in the last `seconds`: those a ruling or the agent's giving up sent to the client, and the fee on those that came back. */
+  function lost(seconds: number): bigint {
+    const ids = new Set(journal.payments((e) => e.kind === "topup" && e.scope.startsWith("task:")).filter((e) => e.status === "settled").map((e) => e.scope.slice(5)));
+    return [...ids].reduce((sum, id) => {
+      const task = store.tasks.get(id);
+      const posted = task && final(task) && (store.tasks.endedAt(id) ?? task.updated_at) > now() - seconds ? total(postedBy(task)) : 0n;
+      return posted === 0n ? sum : sum + atLeast(posted - (gas?.settlement(id)?.bondBack ?? 0n), 0n);
+    }, 0n);
   }
 
   /** The pool as an operator reads it: balances, target, what it holds for which hire, and its limits. */
   function status() {
     const v = view();
     const all = holds();
-    const lost = journal.payments((e) => e.kind === "topup" && e.scope.startsWith("task:") && e.at > now() - 7 * DAY).filter((e) => e.status === "settled" && store.tasks.get(e.scope.slice(5))?.outcome === "rejected");
+    const lacks = missing();
     return {
       address,
       block: snap ? snap.block.toString() : null,
@@ -529,15 +817,17 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
       free: v ? formatUnits(freeOf(v), 6) : null,
       aboveTarget: v ? formatUnits(excessOf(v, settings), 6) : null,
       day: { out: formatUnits(dayOut(), 6), eth: formatEther(dayEth()) },
-      lostThisWeek: formatUnits(total(lost), 6),
-      limits: { bondMax: formatUnits(settings.bondMax, 6), openBonds: settings.openBonds, dayOut: formatUnits(settings.dayOut, 6), dayEth: formatEther(settings.dayEth), headroom: formatUnits(settings.headroom, 6), swap: formatUnits(settings.swap, 6), clientOpen: settings.clientOpen, clientRejects: settings.clientRejects },
+      /** What has to be sent to the pool before it can bond the largest hire the desk quotes; "0" while it can, or will once hires settle. */
+      missing: lacks === null ? null : formatUnits(lacks, 6),
+      lostThisWeek: formatUnits(lost(7 * DAY), 6),
+      limits: { bondMax: formatUnits(settings.bondMax, 6), openBonds: settings.openBonds, dayOut: formatUnits(settings.dayOut, 6), dayEth: formatEther(settings.dayEth), headroom: formatUnits(settings.headroom, 6), swap: formatUnits(settings.swap, 6), clientOpen: settings.clientOpen, lossDay: formatUnits(settings.lossDay, 6) },
       sweepsTo: config.revenueWallet,
       swaps: route ? "on" : "off",
       holds: all.map((h) => ({ task: h.task, job: store.tasks.get(h.task)?.job_id ?? null, bond: formatUnits(h.bond, 6), state: h.state === "reserved" ? "promised" : "out" })),
     };
   }
 
-  return { address, holds, room, networkFee, topUp, refresh, pass, uncovered, alerts, status, settings, close: () => journal.close() };
+  return { address, holds, promised, claim, room, networkFee, topUp, fuel, refresh, pass, uncovered, alerts, status, settings, close: () => journal.close() };
 }
 
 export type BondPool = ReturnType<typeof bondPool>;

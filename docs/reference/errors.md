@@ -188,7 +188,6 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_owner` | … is listed by another wallet. Only … can update it. | `/v1/catalog` |
 | `not_taking_work` | This wallet has … that count against it, and the desk takes no new work from a wallet with …. … The count does not lift with time. Nothing was charged. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_the_holder` | Only the client who holds this seat can read it. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/seats` |
-| `recent_rejections` | Shipped posts no bond for this wallet's hires for now, after recent rejections on its earlier hires. Nothing was …. Ask again after …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `sealed` | Varies. | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/evidence/{n}` |
 | `wallet_refused` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 
@@ -230,6 +229,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `busy` | Another restore check is in progress. (and 6 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
 | `changed` | The stored bundle does not match its hash. (and 1 more) | `/v1/catalog`; `/v1/ops` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
+| `council_required` | Until …, a wallet with no accepted hire yet names Shipped's council as its reviewer. Nothing was …. Ask for a quote with the council as the reviewer, or ask again after that. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `hash_mismatch` | The files staged are not the ones the terms name. Nothing was installed. Send the files the terms name. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `inputs_missing` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -341,7 +341,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 9 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `agent_unavailable` | The agent on this quote no longer takes work. Ask for a new quote. (and 11 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `chain_unavailable` | The signature could not be checked right now. Try again in a minute. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `/v1/tasks/{taskId}/delivery` for a job Shipped's council reviews |
 | `mail_off` | This desk does not send or receive mail, so a seat keeps no contacts. | `/v1/seats` |
 | `no_agent` | This seat's agent is busy for a few minutes. Nothing was signed. Ask for the renewal quote again then. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

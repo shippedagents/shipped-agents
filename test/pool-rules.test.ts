@@ -1,28 +1,32 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseEther } from "viem";
+import { createPublicClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, erc20Abi, numberToHex, parseAbi, parseEther, type Address, type Hex, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { loadConfig, DEV_PRICES } from "../src/config.ts";
 import { excessOf, freeOf, refusal, reservedOf, sendable, spendable, targetOf, type Hold, type PoolView } from "../src/pool/book.ts";
-import { ethFor, minOutOf, RouteError } from "../src/pool/route.ts";
+import { ethFor, minOutOf, RouteError, robinhoodRoute, ROBINHOOD_ROUTE } from "../src/pool/route.ts";
+import { silent } from "../src/log.ts";
+import { loops } from "../src/server.ts";
+import { USDG as USDG_TOKEN } from "../src/chain.ts";
+import { witness } from "../src/pool/witness.ts";
 import { MAX_SWAP, poolSettings, type PoolSettings } from "../src/pool/settings.ts";
 
 const USDG = (n: number) => BigInt(Math.round(n * 1e6));
 const revenue = privateKeyToAccount(generatePrivateKey()).address;
 const config = (env: Record<string, string> = {}) => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_REVENUE_WALLET: revenue, SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", ...env });
-const settings: PoolSettings = { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, clientRejects: 1 };
+const settings: PoolSettings = { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, lossDay: USDG(20) };
 
-test("the pool's settings default to the owner's limits and refuse what could never bond the largest hire", () => {
+test("the pool's settings have their defaults and refuse what could never bond the largest hire", () => {
   const on = (env: Record<string, string>) => poolSettings({ SA_BOND_POOL: "1", ...env }, config());
   assert.equal(poolSettings({}, config()), null, "off unless SA_BOND_POOL=1");
   assert.equal(poolSettings({ SA_BOND_POOL: "0" }, config()), null);
-  assert.deepEqual(on({}), { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, clientRejects: 1 });
-  assert.deepEqual(poolSettings({ SA_BOND_POOL: "1" }, config({ SA_HIRE_BOND_CAP: "5" })), { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, clientRejects: 1 }, "the same on a desk with smaller bonds");
-  assert.deepEqual(on({ SA_POOL_BOND_MAX: "12", SA_POOL_OPEN_BONDS: "4", SA_POOL_DAY_OUT: "48", SA_POOL_HEADROOM: "20", SA_POOL_DAY_ETH: "0.0005", SA_POOL_SWAP_USDG: "2", SA_POOL_CLIENT_OPEN: "2", SA_POOL_CLIENT_REJECTS: "0" }), { bondMax: USDG(12), openBonds: 4, dayOut: USDG(48), dayEth: parseEther("0.0005"), headroom: USDG(20), swap: USDG(2), clientOpen: 2, clientRejects: 0 });
+  assert.deepEqual(on({}), { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, lossDay: USDG(20) });
+  assert.deepEqual(poolSettings({ SA_BOND_POOL: "1" }, config({ SA_HIRE_BOND_CAP: "5" })), { bondMax: USDG(10), openBonds: 10, dayOut: USDG(100), dayEth: parseEther("0.001"), headroom: USDG(30), swap: USDG(5), clientOpen: 1, lossDay: USDG(20) }, "the same on a desk with smaller bonds");
+  assert.deepEqual(on({ SA_POOL_BOND_MAX: "12", SA_POOL_OPEN_BONDS: "4", SA_POOL_DAY_OUT: "48", SA_POOL_HEADROOM: "20", SA_POOL_DAY_ETH: "0.0005", SA_POOL_SWAP_USDG: "2", SA_POOL_CLIENT_OPEN: "2", SA_POOL_LOSS_DAY: "15" }), { bondMax: USDG(12), openBonds: 4, dayOut: USDG(48), dayEth: parseEther("0.0005"), headroom: USDG(20), swap: USDG(2), clientOpen: 2, lossDay: USDG(15) });
   assert.throws(() => poolSettings({ SA_BOND_POOL: "1" }, config({ SA_PRICE_JOB_MAX: "200", SA_HIRE_BOND_CAP: "20" })), /SA_POOL_BOND_MAX, unset, is 10 USDG, below the 20 USDG bond on the largest hire/);
   assert.throws(() => on({ SA_POOL_CLIENT_OPEN: "0" }), /SA_POOL_CLIENT_OPEN is a whole number from 1 to 10/);
   assert.throws(() => on({ SA_POOL_OPEN_BONDS: "3", SA_POOL_CLIENT_OPEN: "4" }), /SA_POOL_CLIENT_OPEN is a whole number from 1 to 3/);
-  assert.throws(() => on({ SA_POOL_CLIENT_REJECTS: "21" }), /SA_POOL_CLIENT_REJECTS is a whole number from 0 to 20/);
+  assert.throws(() => on({ SA_POOL_LOSS_DAY: "0" }), /SA_POOL_LOSS_DAY is more than 0 USDG/);
   assert.throws(() => poolSettings({ SA_POOL_HEADROOM: "30" }, config()), /SA_POOL_HEADROOM goes with SA_BOND_POOL=1/);
   assert.throws(() => poolSettings({ SA_BOND_POOL: "yes" }, config()), /SA_BOND_POOL is 1/);
   assert.throws(() => on({ SA_POOL_BOND_MAX: "9.99" }), /below the 10 USDG bond on the largest hire/);
@@ -176,5 +180,54 @@ test("free never counts a promise twice, whatever order hires end in", () => {
     const v: PoolView = { held, holds, dayOut: 0n };
     assert.equal(freeOf(v), held - holds.filter((h) => h.state === "reserved").reduce((a, h) => a + h.bond, 0n));
     assert.ok(excessOf(v, settings) <= (freeOf(v) > settings.headroom ? freeOf(v) - settings.headroom : 0n));
+  }
+});
+
+/** One RPC host that answers for the route's contracts, with the ETH price and the quote it is told to give. */
+function host({ eth = 1_441n * 10n ** 8n, quote = 3_460_000_000_000_000n }: { eth?: bigint; quote?: bigint } = {}) {
+  const feedAbi = parseAbi(["function latestRoundData() view returns (uint80, int256, uint256, uint256, uint80)", "function decimals() view returns (uint8)"]);
+  const asked: string[] = [];
+  const answer = (to: Address, data: Hex): Hex => {
+    if (to.toLowerCase() === ROBINHOOD_ROUTE.quoter.toLowerCase()) return encodeAbiParameters([{ type: "uint256" }, { type: "uint256" }], [quote, BigInt(asked.length)]);
+    if (to.toLowerCase() === USDG_TOKEN.toLowerCase()) return encodeFunctionResult({ abi: erc20Abi, functionName: "allowance", result: 5n });
+    if (decodeFunctionData({ abi: feedAbi, data }).functionName === "decimals") return encodeFunctionResult({ abi: feedAbi, functionName: "decimals", result: 8 });
+    const price = to.toLowerCase() === ROBINHOOD_ROUTE.ethUsd.toLowerCase() ? eth : 10n ** 8n;
+    return encodeFunctionResult({ abi: feedAbi, functionName: "latestRoundData", result: [1n, price, 0n, BigInt(Math.floor(Date.now() / 1000)), 1n] });
+  };
+  return createPublicClient({ transport: custom({ async request({ method, params }: { method: string; params?: unknown[] }) {
+    if (method === "eth_chainId") return "0x1237";
+    if (method === "eth_getBlockByNumber") return { number: "0x64", hash: `0x${"ab".repeat(32)}`, timestamp: numberToHex(Math.floor(Date.now() / 1000)), baseFeePerGas: "0x1312d00", transactions: [] };
+    const call = params![0] as { to: Address; data: Hex };
+    asked.push(`${call.to}@${params![1]}`);
+    return answer(call.to, call.data);
+  } }, { retryCount: 0 }) }) as PublicClient;
+}
+
+test("the price, the quote and the approval a swap goes by are each what two chain readers say at one block", async () => {
+  const from = privateKeyToAccount(generatePrivateKey()).address;
+  const route = (...hosts: PublicClient[]) => robinhoodRoute(witness(hosts, { chainId: 4663, token: USDG_TOKEN }));
+  const price = await route(host(), host()).price();
+  assert.equal(price.usdgPerEth, USDG(1_441));
+  const plan = await route(host(), host()).plan(from, USDG(5), price);
+  assert.equal(plan.quoted, 3_460_000_000_000_000n, "the quoter's gas figure, which differs between nodes, is not compared");
+  assert.equal(await route(host(), host()).allowance(from), 5n);
+  await assert.rejects(route(host(), host({ eth: 2_882n * 10n ** 8n })).price(), /disagree/, "one host's price moves nothing");
+  await assert.rejects(route(host(), host({ quote: 1_000n })).plan(from, USDG(5), price), /disagree/, "nor one host's quote");
+  await assert.rejects(route(host()).price(), /2 chain readers agree/);
+});
+
+test("the balances quotes count on go on being read while the pool waits on one of its own sends", async () => {
+  let reads = 0;
+  let release = () => {};
+  const idle = async () => {};
+  const running = loops({ desk: { tick: idle }, worker: { start: () => {}, stop: idle }, pool: { keep: idle }, log: silent as never, metrics: { count: () => {} }, bondPool: { refresh: async () => void reads++, pass: () => new Promise<void>((resolve) => { release = resolve; }) } } as never, { every: 10 });
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.ok(reads > 3, `read ${reads} times behind a send that never landed`);
+  } finally {
+    release();
+    const stopping = running.stop();
+    release();
+    await stopping;
   }
 });

@@ -88,17 +88,19 @@ test("with the bond pool on, a pool agent keeps one task's purchases, and the bo
   const chains = { reads: { getBalance: async () => 0n, readContract: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: 24_002_400n }) } } as unknown as Chains;
   const config = loadConfig(settings);
   const needs = async (boardWork: Parameters<typeof fundingNeeds>[0]["boardWork"]) => (await fundingNeeds({ config, chains, pool, desk, bonded: true, boardWork })).filter((n) => n.address === account.address);
-  const [gas, usdg] = await needs(null);
+  const [usdg, ...more] = await needs(null);
+  assert.deepEqual(more, [], "no gas at all: each job's comes from the pool as the job needs it, whatever SA_BOND_DAY is");
   assert.equal(usdg!.amount, "20", "one task's purchases at the 20 USDG cap; job bonds come from the pool");
   assert.doesNotMatch(usdg!.why, /board/);
   const board = { keeps: (id: string) => (id === "1" ? 750_000n : 0n), gas: (id: string) => (id === "1" ? 100_000_000_000_000n : 0n) };
   const [boardGas, boardUsdg] = await needs(board);
   assert.equal(boardUsdg!.amount, "20.75", "and the 0.75 USDG of board bonds its automatic work keeps");
   assert.equal(boardUsdg!.why, "agent 1: the bonds its automatic board work keeps and one task's purchases at its 20 USDG cap");
-  assert.equal(parseEther(boardGas!.amount!) - parseEther(gas!.amount!), 100_000_000_000_000n, "and the gas it keeps");
+  assert.equal(parseEther(boardGas!.amount!), 150_000_000_000_000n, "and the gas it keeps, above the 0.00005 ETH a board step leaves");
   assert.match(boardGas!.why, /its automatic board work's gas/);
   // A board step checks the wallet against the same floor, so the pool's top-ups are enough for it.
   assert.equal(boardWalletFloor(loadConfig({ ...settings, SA_BOND_POOL: "1", SA_REVENUE_WALLET: desk })).bondFloor, 20_000_000n);
+  assert.equal(boardWalletFloor(loadConfig({ ...settings, SA_BOND_POOL: "1", SA_REVENUE_WALLET: desk })).bonds, 0n, "with no gas kept for jobs");
   assert.deepEqual(boardWalletFloor(config), poolFloor(config), "without the pool, a day of job bonds as before");
 });
 

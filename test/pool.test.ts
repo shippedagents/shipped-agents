@@ -1,26 +1,30 @@
 import { after, before, beforeEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createPublicClient, createTestClient, createWalletClient, custom, encodeFunctionData, erc20Abi, http, parseEther, type Address, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { gasBook, type GasBook } from "../src/accounts.ts";
 import type { Agent } from "../src/agents.ts";
-import { chainOf, USDG, type Chains } from "../src/chain.ts";
+import { chainOf, DEEDS, meterSends, quickReads, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import type { Need } from "../src/funding.ts";
 import { books as openBooks, ledger, type Books, type Ledger } from "../src/ledger.ts";
 import { deskPolicy } from "../src/policy.ts";
-import { bondPool, type BondPool } from "../src/pool/pool.ts";
+import { bondPool, PROMISE, type BondPool } from "../src/pool/pool.ts";
+import type { Route } from "../src/pool/route.ts";
 import type { PoolSettings } from "../src/pool/settings.ts";
-import { witness } from "../src/pool/witness.ts";
+import { readersOf, serving, witness } from "../src/pool/witness.ts";
 import type { Terms } from "../src/quote.ts";
 import { openStore, type Store, type TaskRow } from "../src/store.ts";
 import { world, type World } from "./anvil.ts";
 import { usdg3009Abi, usdg3009Runtime } from "./fixtures/usdg3009.ts";
 
 const U = (n: number) => BigInt(Math.round(n * 1e6));
-const settings: PoolSettings = { bondMax: U(10), openBonds: 10, dayOut: U(100), dayEth: parseEther("0.01"), headroom: U(30), swap: U(5), clientOpen: 1, clientRejects: 1 };
+const settings: PoolSettings = { bondMax: U(10), openBonds: 10, dayOut: U(100), dayEth: parseEther("0.01"), headroom: U(30), swap: U(5), clientOpen: 1, lossDay: U(20) };
 
 let w: World;
 let chains: Chains;
@@ -33,12 +37,13 @@ let account: PrivateKeyAccount;
 let agentAccount: PrivateKeyAccount;
 let agent: Agent;
 let pool: BondPool;
+let gas: GasBook;
 let offset = 0;
 let needs: Need[] = [];
 const bonds = new Map<string, bigint>();
 const revenue = privateKeyToAccount(generatePrivateKey()).address;
 const desk = privateKeyToAccount(generatePrivateKey()).address;
-const config = () => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_CHAIN_ID: "31337", SA_REVENUE_WALLET: revenue, SA_CAPS: "[]", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10" });
+const config = () => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_CHAIN_ID: "31337", SA_REVENUE_WALLET: revenue, SA_CAPS: "[]", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "100" });
 const now = () => Math.floor(Date.now() / 1000) + offset;
 
 const mint = async (to: Address, units: bigint) => {
@@ -48,26 +53,10 @@ const mint = async (to: Address, units: bigint) => {
 const balance = (address: Address) => w.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] });
 const readers = (count = 2): PublicClient[] => Array.from({ length: count }, () => createPublicClient({ chain: chains.chain, transport: http(w.url) }) as PublicClient);
 
-function open(options: { readers?: PublicClient[]; settings?: PoolSettings; boardWork?: { keeps(agentId: string): bigint; holds(agentId: string): boolean } } = {}) {
-  return bondPool({
-    config: { ...config(), revenueWallet: revenue },
-    settings: options.settings ?? settings,
-    chains,
-    store,
-    books,
-    agents: { get: (id) => (String(id) === agent.row.agent_id ? agent : null), all: () => [agent], waiting: () => [], rotating: () => false },
-    account,
-    journal,
-    witness: witness(options.readers ?? readers(), { chainId: 31337, token: USDG }),
-    policy: deskPolicy(config()),
-    termsOf: (task) => ({ review: { workerBond: String(bonds.get(task.id) ?? 0n), bondAfterFunding: true } }) as Terms,
-    needs: async () => needs,
-    desk,
-    boardWork: options.boardWork,
-    now,
-  });
-}
+type Options = { readers?: PublicClient[]; settings?: PoolSettings; chains?: Chains; route?: Route; boardWork?: { keeps(agentId: string): bigint; holds(agentId: string): boolean } };
+const open = (options: Options = {}) => bondPool({ ...poolDeps(), ...options, witness: witness(options.readers ?? readers(), { chainId: 31337, token: USDG }) });
 
+const fresh = () => privateKeyToAccount(generatePrivateKey());
 let n = 0;
 function hire(bond: bigint, state: TaskRow["state"] = "awaiting_funds", client: Address = privateKeyToAccount(generatePrivateKey()).address, reviewer = "0x" + "77".repeat(20)) {
   const id = `task-${++n}`;
@@ -91,6 +80,8 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "sa-pool-"));
   store = openStore(dir);
   books = openBooks(join(dir, "ledgers"));
+  gas = gasBook(store.db);
+  meterSends(gas.meter);
   journal?.close();
   journal = ledger(join(dir, "pool", "journal.jsonl"));
   account = privateKeyToAccount(generatePrivateKey());
@@ -111,7 +102,7 @@ test("a hire's bond goes from the pool to its agent once, exactly as signed, and
   await pool.refresh();
   assert.equal(pool.room(U(10)), null, "the seed covers one bond");
   const task = hire(U(10));
-  assert.deepEqual(pool.room(U(10)), { code: "short", free: 0n, bond: U(10) }, "and only one, while that one is promised");
+  assert.deepEqual(pool.room(U(10)), { code: "short", free: 0n, bond: U(10), at: task.created_at + PROMISE + 300, empty: false }, "and only one, while that one is promised");
   assert.deepEqual(pool.holds(), [{ task: task.id, bond: U(10), state: "reserved" }]);
 
   assert.equal(await pool.topUp(task, agent), "ready");
@@ -183,14 +174,21 @@ test("money moves only on balances two chain readers agree on, and readers that 
   await mint(account.address, U(10));
   const honest = readers(1)[0]!;
   const local = http(w.url)({ chain: chains.chain });
-  const lying = createPublicClient({ chain: chains.chain, transport: custom({ async request({ method, params }) { const answer = await local.request({ method, params } as never); return method === "eth_getBalance" ? `0x${(BigInt(answer as string) + 1n).toString(16)}` : answer; } }) }) as PublicClient;
+  let lie = true;
+  const lying = createPublicClient({ chain: chains.chain, transport: custom({ async request({ method, params }) { const answer = await local.request({ method, params } as never); return lie && method === "eth_getBalance" ? `0x${(BigInt(answer as string) + 1n).toString(16)}` : answer; } }) }) as PublicClient;
   const split = open({ readers: [honest, lying] });
   await assert.rejects(split.refresh(), /disagree/);
   assert.deepEqual(split.room(U(1)), { code: "stale" });
   const task = hire(U(5));
   assert.equal(await split.topUp(task, agent), "wait");
   assert.equal(await balance(account.address), U(10), "nothing left the pool");
+  assert.match(split.alerts()[0]?.key ?? "", /^bond_pool:readers$/, "a pool never read since the start says so at once");
+  lie = false;
+  await split.refresh();
   assert.deepEqual(split.alerts(), []);
+  lie = true;
+  await assert.rejects(split.refresh(), /disagree/);
+  assert.deepEqual(split.alerts(), [], "a disagreement may pass");
   offset = 1_801;
   assert.match(split.alerts()[0]?.key ?? "", /^bond_pool:readers$/);
   const alone = open({ readers: [honest] });
@@ -212,7 +210,7 @@ test("a pass funds the gas floors the pool covers, leaves the rest to the Safe, 
   assert.equal(await balance(seat), 0n, "a seat agent's spending is the client's, not the pool's");
   assert.equal(await balance(revenue), U(20), "50 held, 30 the target: 20 to revenue");
   assert.equal(await balance(account.address), U(30));
-  const left = withWaiting.uncovered([...needs, need(waiting, null, parseEther("0.00005"), 0n, "new pool agent: registers")]);
+  const left = await withWaiting.uncovered([...needs, need(waiting, null, parseEther("0.00005"), 0n, "new pool agent: registers")]);
   assert.deepEqual(left.map((l) => l.why), ["seat agent 9: spending"]);
 
   // Earnings that landed after the safe block are not swept until the chain has gone past them.
@@ -227,34 +225,17 @@ test("a pass funds the gas floors the pool covers, leaves the rest to the Safe, 
   assert.equal(await balance(account.address), U(30));
 });
 
-test("the pool bonds one open hire per client, and none for a client whose own reviewer rejected more than once in 30 days", async () => {
+test("the pool bonds one open hire per client", async () => {
   await mint(account.address, U(40));
   await pool.refresh();
-  const client = privateKeyToAccount(generatePrivateKey()).address;
+  const client = fresh().address;
   const first = hire(U(10), "awaiting_funds", client);
-  assert.deepEqual(pool.room(U(10), client), { code: "client_open" });
-  assert.deepEqual(pool.room(U(10), client.toLowerCase()), { code: "client_open" }, "whatever the address's case");
-  assert.equal(pool.room(U(10), privateKeyToAccount(generatePrivateKey()).address), null, "another client's hire is taken");
+  assert.deepEqual(pool.room(U(10), { client }), { code: "client_open" });
+  assert.deepEqual(pool.room(U(10), { client: client.toLowerCase() }), { code: "client_open" }, "whatever the address's case");
+  assert.equal(pool.room(U(10), { client: fresh().address }), null, "another client's hire is taken");
   assert.equal(pool.room(U(10)), null, "without a client, the pool's own room alone");
   store.tasks.move(first.id, "awaiting_funds", "failed");
-  assert.equal(pool.room(U(10), client), null, "once the hire ends, the next one is taken");
-
-  const rejected = (reviewer?: string, started = true) => {
-    const t = hire(U(10), started ? "working" : "awaiting_funds", client, reviewer);
-    if (started) store.tasks.move(t.id, "working", "delivered");
-    store.tasks.move(t.id, started ? "delivered" : "awaiting_funds", "refunded", { outcome: "rejected" });
-  };
-  rejected();
-  assert.equal(pool.room(U(10), client), null, "one rejection in 30 days is allowed");
-  rejected("council");
-  rejected(undefined, false);
-  assert.equal(pool.room(U(10), client), null, "the council's rulings, and rejections before the agent started, do not count");
-  rejected();
-  const [oldest] = store.tasks.rejections(client, 0);
-  assert.deepEqual(pool.room(U(10), client), { code: "client_rejects", at: oldest! + 30 * 86_400 }, "a second one stops the pool bonding this client's hires until the first is 30 days old");
-  offset += 30 * 86_400 + 1;
-  await pool.refresh();
-  assert.equal(pool.room(U(10), client), null);
+  assert.equal(pool.room(U(10), { client }), null, "once the hire ends, the next one is taken");
 });
 
 test("an agent's floor beyond a bond, as its board bonds can make it, is topped up one bond at a time", async () => {
@@ -283,7 +264,7 @@ test("an idle pool agent's surplus comes back to the pool, through the agent's o
   assert.equal(await balance(agentAccount.address), 0n);
   assert.equal(await balance(account.address), U(3));
   const back = books("7").payments((e) => e.scope === "pool");
-  assert.deepEqual(back.map((e) => [e.kind, e.status, e.amount, e.to]), [["sweep", "settled", String(U(3)), account.address]]);
+  assert.deepEqual(back.map((e) => [e.kind, e.status, e.amount, e.to]), [["return", "settled", String(U(3)), account.address]]);
 });
 
 test("an agent keeps what its automatic board work needs, and keeps all of it while a board job is open", async () => {
@@ -299,22 +280,281 @@ test("an agent keeps what its automatic board work needs, and keeps all of it wh
   assert.equal(await balance(account.address), U(2));
 });
 
-test("the pool asks the Safe for its seed until it has one, and says what it holds for which hire", async () => {
+test("the pool asks the Safe for what one hire takes, and for no more once it holds that", async () => {
   await pool.refresh();
-  assert.deepEqual(pool.uncovered([]).map((s) => [s.address, s.token, s.amount]), [[account.address, "USDG", "10"]], "it holds gas already, so only one bond is asked for");
+  assert.deepEqual((await pool.uncovered([])).map((s) => [s.address, s.token, s.amount]), [[account.address, "USDG", "10"]], "it holds gas already, so only one bond is asked for");
   await test_.setBalance({ address: account.address, value: 0n });
   await pool.refresh();
-  assert.deepEqual(pool.uncovered([]).map((s) => [s.token, s.amount]), [["USDG", "10"], ["ETH", "0.0001"]], "10 USDG and 0.0001 ETH: one bond and the gas to start");
-  await mint(account.address, U(10));
-  await test_.setBalance({ address: account.address, value: parseEther("0.0001") });
+  const seed = await pool.uncovered([]);
+  assert.deepEqual(seed.map((s) => s.token), ["USDG", "ETH"]);
+  await mint(account.address, BigInt(seed[0]!.units!));
+  await test_.setBalance({ address: account.address, value: BigInt(seed[1]!.units!) });
   await pool.refresh();
-  assert.deepEqual(pool.uncovered([]), []);
+  assert.equal(pool.room(U(10), { client: fresh().address }), null, "and with it the pool takes a hire");
+  assert.deepEqual(await pool.uncovered([]), []);
 
   const task = hire(U(10));
   const status = pool.status();
   assert.deepEqual([status.held, status.promised, status.target, status.free, status.openBonds, status.sweepsTo], ["10", "10", "40", "0", 1, revenue]);
   assert.deepEqual(status.holds, [{ task: task.id, job: task.job_id, bond: "10", state: "promised" }]);
-  assert.deepEqual(status.limits, { bondMax: "10", openBonds: 10, dayOut: "100", dayEth: "0.01", headroom: "30", swap: "5", clientOpen: 1, clientRejects: 1 });
+  assert.deepEqual(status.limits, { bondMax: "10", openBonds: 10, dayOut: "100", dayEth: "0.01", headroom: "30", swap: "5", clientOpen: 1, lossDay: "20" });
+  assert.deepEqual(await pool.uncovered([]), [], "nor anything while the hire is in progress");
+});
+
+test("an accept nobody funds gives its bond back within about an hour, and funded later the hire is bonded again only from what is free", async () => {
+  await mint(account.address, U(10));
+  await pool.refresh();
+  const late = hire(U(10));
+  const busy = pool.room(U(10), { client: fresh().address });
+  assert.deepEqual(busy, { code: "short", free: 0n, bond: U(10), at: late.created_at + PROMISE + 300, empty: false }, "the refusal knows when the bond comes free");
+  offset = PROMISE + 301;
+  await pool.refresh();
+  assert.deepEqual(pool.holds(), [], "an hour on, the unfunded accept holds nothing");
+  assert.equal(pool.room(U(10), { client: fresh().address }), null, "and another client is served");
+
+  // Another hire takes the bond, and then the first client funds after all.
+  const taken = hire(U(10));
+  assert.equal(pool.claim(taken), null);
+  assert.equal(pool.claim(store.tasks.get(late.id)!)?.code, "short", "nothing is promised twice");
+  assert.deepEqual(pool.holds().map((h) => h.task), [taken.id]);
+  assert.equal(await pool.topUp(late, agent), "wait", "and no bond goes out for it");
+  store.tasks.move(taken.id, "awaiting_funds", "failed");
+
+  // With the bond free again, the late hire is taken on, and keeps it however long its agent takes.
+  assert.equal(pool.claim(store.tasks.get(late.id)!), null);
+  store.tasks.update(late.id, { funded_at: now() });
+  offset += 20 * 3_600;
+  const restarted = open();
+  await restarted.refresh();
+  assert.deepEqual(restarted.holds(), [{ task: late.id, bond: U(10), state: "reserved" }], "a restart remembers it");
+  assert.equal(restarted.room(U(10), { client: fresh().address })?.code, "short");
+  assert.equal(await restarted.topUp(store.tasks.get(late.id)!, agent), "ready");
+});
+
+/** The job's bond as the worker posts it: out of the agent's wallet, and in its ledger. */
+async function posts(task: TaskRow, bond: bigint) {
+  const entry = books("7").authorize(deskPolicy(config()), agentAccount.address, { kind: "bond", agentId: "7", scope: `task:${task.id}`, client: null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: 31337, asset: USDG, amount: bond, to: DEEDS });
+  const hash = await createWalletClient({ account: agentAccount, chain: chains.chain, transport: http(w.url) }).sendTransaction({ to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [DEEDS, bond] }) });
+  await w.reads.waitForTransactionReceipt({ hash });
+  books("7").settle(entry.seq, hash);
+}
+/** A hire bonded by the pool and at work. */
+async function working(bond: bigint, client?: Address, reviewer?: string) {
+  const task = hire(bond, "awaiting_funds", client, reviewer);
+  assert.equal(await pool.topUp(task, agent), "ready");
+  await posts(task, bond);
+  store.tasks.move(task.id, "awaiting_funds", "working");
+  return task;
+}
+const reject = (task: TaskRow) => {
+  store.tasks.move(task.id, "working", "delivered");
+  store.tasks.move(task.id, "delivered", "refunded", { outcome: "rejected" });
+};
+
+test("a pool with no bond left says so, asks for what it lacks and counts every bond it lost", async () => {
+  await mint(account.address, U(10));
+  const first = await working(U(10));
+  await pool.refresh();
+  assert.deepEqual([pool.alerts(), await pool.uncovered([])], [[], []], "with its bond in a job that can still return it, the pool is busy, not empty");
+  reject(first);
+  const [alert] = pool.alerts();
+  assert.equal(alert?.key, "bond_pool:empty");
+  assert.match(alert!.detail, new RegExp(`Send 10 USDG to ${account.address}\\. Bonds lost in the last 7 days: 10 USDG\\.$`));
+  assert.deepEqual((await pool.uncovered([])).map((n) => [n.address, n.token, n.amount]), [[account.address, "USDG", "10"]]);
+  assert.deepEqual(pool.room(U(10), { client: fresh().address }), { code: "short", free: 0n, bond: U(10), at: null, empty: true });
+
+  // A partial top-up is asked for the rest alone; a bond lost because the agent gave the job up counts too.
+  await mint(account.address, U(4));
+  await pool.refresh();
+  assert.deepEqual([(await pool.uncovered([]))[0]!.amount, pool.status().missing], ["6", "6"]);
+  await mint(account.address, U(6));
+  const given = await working(U(10));
+  store.tasks.move(given.id, "working", "failed");
+  assert.equal(pool.status().lostThisWeek, "10", "not before the registry settles it");
+  store.tasks.update(given.id, { outcome: "conceded" });
+  assert.equal(pool.status().lostThisWeek, "20");
+});
+
+test("bonds lost to clients' own reviewers past the day's limit leave first hires to the council, until the losses age", async () => {
+  await mint(account.address, U(60));
+  await pool.refresh();
+  const paid = fresh().address;
+  const good = hire(U(10), "working", paid);
+  store.tasks.move(good.id, "working", "delivered");
+  store.tasks.move(good.id, "delivered", "paid", { outcome: "accepted" });
+  const newcomer = fresh().address;
+  reject(await working(U(10)));
+  reject(await working(U(10), undefined, "council"));
+  await pool.refresh();
+  assert.equal(pool.room(U(10), { client: newcomer }), null, "one loss, and one the council ruled, are under the limit");
+  const second = await working(U(10));
+  reject(second);
+  await pool.refresh();
+  const first = store.tasks.rejectedByClients(0)[0]!;
+  assert.deepEqual(pool.room(U(10), { client: newcomer }), { code: "council_only", at: first.at + 86_400 });
+  assert.equal(pool.room(U(10), { client: newcomer, council: true }), null, "a hire the council reviews goes on");
+  assert.equal(pool.room(U(10), { client: paid }), null, "and so does a client with an accepted hire");
+  assert.equal(pool.room(U(10)), null);
+  offset = 86_401;
+  await pool.refresh();
+  assert.equal(pool.room(U(10), { client: newcomer }), null);
+});
+
+test("a bond a job gave back returns to the pool while its agent works on, less what its other jobs need", async () => {
+  await mint(account.address, U(40));
+  const silent = await working(U(10));
+  store.tasks.move(silent.id, "working", "delivered");
+  // Nobody ruled: the registry paid the bond back less its 1%, and the agent collected it.
+  await mint(agentAccount.address, U(9.9));
+  gas.settled({ taskId: silent.id, jobId: "1", price: U(100), bond: U(10), credit: U(9.9), revenue: 0n, bondBack: U(9.9), reviewerFee: 0n, registryFee: 0n, bondFee: U(0.1) });
+  store.tasks.move(silent.id, "delivered", "refunded", { outcome: "silence" });
+  // The same agent has a bond in hand for its next job, and is at work on a third.
+  const next = hire(U(10));
+  assert.equal(await pool.topUp(next, agent), "ready");
+  hire(U(10), "working");
+  // Its work has spent 3 USDG of what the wallet holds.
+  const bought = await createWalletClient({ account: agentAccount, chain: chains.chain, transport: http(w.url) }).sendTransaction({ to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [fresh().address, U(3)] }) });
+  await w.reads.waitForTransactionReceipt({ hash: bought });
+  assert.equal(await balance(agentAccount.address), U(16.9));
+  await pool.pass();
+  assert.equal(await balance(agentAccount.address), U(10), "the next job's bond stays whole");
+  assert.equal(await balance(account.address), U(40 - 20 + 6.9));
+  assert.deepEqual(books("7").payments((e) => e.kind === "return").map((e) => [e.scope, e.status, e.amount]), [[`task:${silent.id}`, "settled", String(U(6.9))]]);
+  // That job ends before its bond is posted: the whole bond comes back.
+  store.tasks.move(next.id, "awaiting_funds", "refunded", { outcome: "conceded" });
+  await pool.pass();
+  await pool.pass();
+  assert.equal(await balance(agentAccount.address), 0n);
+  assert.equal(books("7").payments((e) => e.kind === "return").length, 2, "each once");
+});
+
+test("an agent gets the gas a step needs when it needs it, and only what it lacks", async () => {
+  await pool.refresh();
+  await test_.setBalance({ address: agentAccount.address, value: parseEther("0.001") });
+  assert.equal(await pool.fuel(agent, parseEther("0.003"), "open job 1"), true);
+  assert.equal(await w.reads.getBalance({ address: agentAccount.address }), parseEther("0.003"));
+  assert.equal(await pool.fuel(agent, parseEther("0.003"), "open job 1"), true);
+  assert.deepEqual(topups().map((e) => [e.agentId, e.amount]), [["7", String(parseEther("0.002"))]], "one send");
+  assert.equal(await pool.fuel(agent, parseEther("0.5"), "open job 2"), false, "the day's ETH bounds it");
+  assert.equal(topups().length, 1);
+  offset = 1_801;
+  assert.deepEqual(pool.alerts().map((a) => a.key), [`bond_pool:agent_gas:${agentAccount.address.toLowerCase()}`]);
+});
+
+/** A route whose swap the chain refuses after its approval landed. */
+function brokenRoute() {
+  const spender = fresh().address;
+  let plans = 0;
+  const call = (functionName: "approve" | "transferFrom", args: readonly unknown[]) => ({ to: USDG, data: encodeFunctionData({ abi: erc20Abi, functionName, args } as never) });
+  const route: Route = {
+    price: async () => ({ usdgPerEth: U(1_500), updatedAt: now() }),
+    plan: async (_from, amount) => (plans++, { router: spender, quoted: 1n, minOut: 1n, calls: [call("approve", [spender, amount]), call("transferFrom", [spender, spender, 1n])] }),
+    allowance: (from) => w.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [from, spender] }),
+    revoke: call("approve", [spender, 0n]),
+  };
+  return { route, plans: () => plans };
+}
+
+test("a swap that fails counts as one of the day's tries, leaves no approval, and its gas counts against the day's ETH", async () => {
+  await mint(account.address, U(50));
+  const { route, plans } = brokenRoute();
+  // Enough for the swap's own gas, and short of what the pool wants to hold.
+  const low = async () => test_.setBalance({ address: account.address, value: parseEther("0.005") });
+  await low();
+  needs = [{ address: desk, asset: null, floor: String(parseEther("0.9")), units: String(parseEther("0.9")), amount: "0.9", token: "ETH", decimals: 18, chain: "local", chainId: 31337, why: "desk: gas" }];
+  const swapping = open({ route });
+  await swapping.pass();
+  assert.deepEqual(journal.payments((e) => e.kind === "swap").map((e) => e.status), ["failed"]);
+  assert.equal(await route.allowance(account.address), 0n, "the approval is taken back");
+  const spent = parseEther(swapping.status().day.eth);
+  assert.ok(spent > 0n && spent === gas.cost(31337, account.address, 0).wei, `its gas counts (${spent})`);
+  for (let i = 0; i < 40; i++) {
+    offset += 901;
+    await low();
+    await swapping.pass();
+  }
+  assert.equal(plans(), 4, "four tries in a day, an hour apart, though every one failed");
+
+  offset += 2 * 86_400;
+  await low();
+  const capped = open({ route, settings: { ...settings, dayEth: 1_000n } });
+  await capped.pass();
+  assert.equal(plans(), 4, "none at all once the day's ETH would not hold its gas");
+});
+
+test("a sweep that cannot read the safe block raises an alert, and clears once it goes out", async () => {
+  await mint(account.address, U(50));
+  await test_.mine({ blocks: 40 });
+  let shallow = true;
+  // As a public endpoint that keeps only recent state: balances at an older block are refused.
+  const pruned = readers().map(() => {
+    const local = http(w.url)({ chain: chains.chain });
+    return createPublicClient({ chain: chains.chain, transport: custom({ async request({ method, params }: { method: string; params?: unknown[] }) {
+      const tag = method === "eth_call" || method === "eth_getBalance" ? params?.[1] : undefined;
+      const head = BigInt((await local.request({ method: "eth_blockNumber" } as never)) as string);
+      if (shallow && typeof tag === "string" && tag.startsWith("0x") && BigInt(tag) < head - 10n) throw Object.assign(new Error("historical state is not available"), { code: -32000 });
+      return local.request({ method, params } as never);
+    } }, { retryCount: 0 }) }) as PublicClient;
+  });
+  const before = await balance(revenue);
+  const stuck = open({ readers: pruned });
+  await stuck.pass();
+  assert.equal(await balance(revenue), before);
+  offset += 1_801;
+  await stuck.pass();
+  const [alert] = stuck.alerts();
+  assert.equal(alert?.key, "bond_pool:sweep");
+  assert.match(alert!.detail, /could not send it on to revenue: Only 0 chain readers answered for the safe block/);
+  shallow = false;
+  offset += 301;
+  await stuck.pass();
+  assert.equal(await balance(revenue), before + U(20));
+  assert.deepEqual(stuck.alerts(), []);
+});
+
+/** An endpoint that takes the connection and never answers. */
+async function hanging() {
+  const server: Server = createServer(() => {});
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, stop: () => (server.closeAllConnections(), server.close()) };
+}
+
+test("an endpoint that never answers holds up neither the pool's snapshot nor the desk's", async () => {
+  await mint(account.address, U(10));
+  const dead = await hanging();
+  try {
+    const slow = createPublicClient({ chain: chains.chain, transport: http(dead.url, { timeout: 15_000 }) }) as PublicClient;
+    const beside = open({ readers: [...readersOf([dead.url]), ...readers()], chains: { ...chains, reads: slow } });
+    const started = Date.now();
+    await beside.refresh();
+    assert.ok(Date.now() - started < 6_000, `read in ${Date.now() - started} ms`);
+    assert.equal(beside.room(U(10), { client: fresh().address }), null, "and a hire is taken");
+    const quick = quickReads({ chain: chains.chain, urls: [dead.url, w.url] });
+    const asked = Date.now();
+    assert.equal(await quick.getBalance({ address: account.address }), parseEther("1"));
+    assert.ok(Date.now() - asked < 4_000, `answered by the next endpoint in ${Date.now() - asked} ms`);
+  } finally {
+    dead.stop();
+  }
+});
+
+test("at boot, an endpoint that cannot serve balances behind the safe block is not a reader, and a silent one may still be", async () => {
+  await test_.mine({ blocks: 80 });
+  const local = http(w.url)({ chain: chains.chain });
+  const head = await w.reads.getBlockNumber({ cacheTime: 0 });
+  const reader = (answer: (method: string, params: unknown[] | undefined) => unknown) => createPublicClient({ chain: chains.chain, transport: custom({ request: async ({ method, params }: { method: string; params?: unknown[] }) => answer(method, params) ?? local.request({ method, params } as never) }, { retryCount: 0 }) }) as PublicClient;
+  // Holds balances to the safe block and a few blocks past it, as Robinhood Chain's public endpoint does on some days.
+  const shallow = reader((method, params) => { if (method === "eth_getBalance" && BigInt(params![1] as string) < head - 40n) throw Object.assign(new Error("historical state is not available"), { code: -32000 }); });
+  const other = reader((method) => (method === "eth_chainId" ? "0x1" : undefined));
+  const dead = await hanging();
+  try {
+    const all = [readers()[0]!, shallow, other, readersOf([dead.url])[0]!];
+    const { able, refused, silent } = await serving(all, { chainId: 31337, address: account.address, tries: 1 });
+    assert.deepEqual([refused, silent], [[1, 2], [3]]);
+    assert.deepEqual(able, [all[0], all[3]]);
+  } finally {
+    dead.stop();
+  }
 });
 
 function poolDeps() {
@@ -332,6 +572,7 @@ function poolDeps() {
     termsOf: (task: TaskRow) => ({ review: { workerBond: String(bonds.get(task.id) ?? 0n), bondAfterFunding: true } }) as Terms,
     needs: async () => needs,
     desk,
+    gas,
     now,
   };
 }
