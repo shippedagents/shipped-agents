@@ -2167,6 +2167,39 @@ test("a reading that cannot run leaves the code rules to decide and says why, ne
   assert.deepEqual(clean.report!.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" });
 });
 
+test("with no desk key left, a report waits to be read: it is not taken unread, nothing is metered, and the next delivery reads it", async () => {
+  let out = true;
+  const calls: unknown[] = [];
+  const passing = readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } }), calls);
+  const reader: MessagesApi = {
+    stream(params, options) {
+      if (out) return { finalMessage: async () => Promise.reject(new ModelKeysOut()) } as never;
+      return passing.stream(params, options);
+    },
+  };
+  const { w, id, outs, task } = await readAndDeliver(reader, backed, { times: 1 });
+  assert.deepEqual(outs.map((o) => [o.ok, (o.output as { error?: string }).error]), [[false, "reading_waits"]]);
+  assert.doesNotMatch(JSON.stringify(outs), /credit|Anthropic|key/i, "the agent is told nothing of the desk's keys");
+  assert.equal(task.state, "working", "not delivered unread");
+  assert.equal(openRuns(w.store.db, w.enclave.sealer, { publicUrl: "https://desk.test" }).readings(id), 0, "the reading is not counted");
+  assert.deepEqual(openUsage(w.store.db).checkUsageFor(id), [], "nothing metered");
+
+  // A key is back: the agent delivers again, and the report is read.
+  out = false;
+  const again: Driver = {
+    async run(run) {
+      readStart(run);
+      const done = await invoke(run.tools.find((x) => x.name === "deliver")!, backed, run.transcript, "toolu_again");
+      return { text: "", stop: done.ok ? "delivered" : "aborted", refusal: null };
+    },
+  };
+  await workerIn(w, again, { env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1" }, reader }).worker.tick();
+  const read = w.store.tasks.get(id)!;
+  assert.equal(read.state, "delivered");
+  assert.equal(calls.length, 1);
+  assert.deepEqual((JSON.parse(read.report!) as { deliverable: Taken }).deliverable.run.check.reading, { readings: 1, model: "claude-opus-5-5", outcome: "passed", why: null, coverage: "full" });
+});
+
 test("a reading cut by its output cap is read again in halves within its time, and the report says whether it was read in full or in part", async () => {
   const two = { ...backed, findings: [...backed.findings, { title: "The start page has a plain title", text: "The Start page is titled Start and holds one paragraph.", requests: [1], support: [], detour: false, guess: false }] };
   const replies = (halves: ("ok" | "cut" | "invalid")[], first: "cut" | "invalid" = "cut"): MessagesApi => {

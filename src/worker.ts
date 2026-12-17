@@ -1132,7 +1132,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         const limit = readingLimit(limits.cutoff, now());
         if (limit === null) return { problems: code, notes: [], reading: note("not_run", "too little time was left before the cutoff") };
         if (!runs.startReading(task.id, hash, now())) return { problems: code, notes: [], reading: note("not_run", "a reading of this report was already under way") };
-        done = await readWithin(delivery, lines, hash, limit);
+        try {
+          done = await readWithin(delivery, lines, hash, limit);
+        } catch (error) {
+          if (!keysOut(error)) throw error;
+          // No desk key has credit: the report waits to be read rather than go out unread, and the run waits with it.
+          runs.dropReading(task.id, hash);
+          throw new ToolError("reading_waits", "The desk could not read the report just now, so it was not taken. Call deliver again with the same report.");
+        }
         runs.storeReading(task.id, hash, done);
       }
       if (!done.reading) return { problems: code, notes: [], reading: note("not_run", done.why, done.model) };
@@ -1155,7 +1162,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
           usage.recordCheck(task.id, hash, n, out.used, now());
           return out;
         } catch (e) {
-          usage.recordCheck(task.id, hash, n, (e as { used?: TurnUsage }).used ?? readingBound(model, settings.reading.input), now());
+          // A call no desk key could pay for was never sent, so there is nothing to meter.
+          if (!keysOut(e)) usage.recordCheck(task.id, hash, n, (e as { used?: TurnUsage }).used ?? readingBound(model, settings.reading.input), now());
           throw e;
         }
       };
@@ -1169,6 +1177,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         const whole = await once();
         return { reading: whole.reading, model: whole.used.model, coverage: "full", why: null, record: whole.recordCoverage };
       } catch (e) {
+        if (keysOut(e)) throw e;
         const why = failed(e);
         if (!(e instanceof Unfinished) || delivery.run.findings.length < 2) return { reading: null, model, coverage: "none", why };
         // Read again in halves of the findings, in the time the first try left.
@@ -1184,6 +1193,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
             records.push(out.recordCoverage);
             reader2 = out.used.model;
           } catch (err) {
+            if (keysOut(err)) throw err;
             failed(err);
           }
         }
@@ -1214,7 +1224,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
             usage.recordCheck(task.id, key, n, out.used, now());
             return out.edited;
           } catch (e) {
-            usage.recordCheck(task.id, key, n, (e as { used?: TurnUsage }).used ?? editBound(model), now());
+            if (!keysOut(e)) usage.recordCheck(task.id, key, n, (e as { used?: TurnUsage }).used ?? editBound(model), now());
             log(`task ${task.id}: the report's edit did not finish: ${(e as Error).message}`, "warn");
             throw e;
           }

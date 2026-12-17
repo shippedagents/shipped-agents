@@ -350,7 +350,7 @@ otherwise, with each check's result:
 | `rpc` | the chain answers with its block number within 5 seconds; otherwise its detail says the desk could not read the chain through `SA_RPC_URL` |
 | `registry` | there is contract code at `SA_ENGAGEMENT_REGISTRY`; when the RPC does not answer, its detail says that instead |
 | `agent` | a pool agent that is not retired has recorded evidence |
-| `model` | `SA_ANTHROPIC_API_KEY` is set, and a desk key has credit; its detail names the model, and says when the desk is on its backup key ([The desk's model keys](operations.md#the-desks-model-keys)) |
+| `model` | `SA_ANTHROPIC_API_KEY` is set; otherwise its detail says the desk takes no work |
 | `payments` | always; its detail says whether x402 is on and names the till |
 | `indexer` | the indexer is at most 600 blocks behind the head; its detail reads "N blocks behind the head." |
 | `attention` | nothing needs a person: "Nothing needs a person.", or "Not checked yet." before the alerts loop's first pass. Otherwise it fails with the kinds only, such as "Needs a person: funding."; `ops alerts` has the details ([Alerts](operations.md#alerts)) |

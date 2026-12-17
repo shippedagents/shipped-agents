@@ -17,7 +17,7 @@ import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
 import { connect, DEEDS, meterSends, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
-import { deskKeys, KEYS_OUT, modelReady } from "./deskkey.ts";
+import { CREDIT_ALERTS, deskKeys, KEYS_OUT } from "./deskkey.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
 import { openEnclave, type Enclave } from "./enclave.ts";
 import { openFeatured, readerCheck } from "./featured.ts";
@@ -238,6 +238,7 @@ export async function boot(config: Config, options: BootOptions) {
     ? deskKeys({
         primary: config.model.apiKey,
         backup: config.model.backupKey,
+        model: config.model.name,
         ...(options.modelFetch ? { fetch: options.modelFetch } : {}),
         log: (message, level) => log[level](message),
         onOut: () => {
@@ -341,14 +342,16 @@ export async function boot(config: Config, options: BootOptions) {
           : store.agents.list().find((a) => a.kind === "pool" && a.status !== "retired" && a.evidence);
         return agent ? { ok: true, detail: `pool agent ${agent.agent_id}` } : { ok: false, detail: "No pool agent is registered and attested yet." };
       }),
-      run("model", async () => (work === "scripted" ? { ok: true, detail: SCRIPTED } : modelKeys ? modelReady(modelKeys.view(), config.model.name) : { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set: the desk cannot review briefs or run agents, so it takes no work." })),
+      run("model", async () => (work === "scripted" ? { ok: true, detail: SCRIPTED } : config.model.apiKey ? { ok: true, detail: config.model.name } : { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set: the desk cannot review briefs or run agents, so it takes no work." })),
       run("payments", async () => (facilitator ? { ok: true, detail: `x402 into the till ${tillAccount.address}` } : { ok: true, detail: "x402 is off: no revenue wallet is set." })),
       // A paused desk still serves the work it took, so the pause is said here without failing readiness.
       run("work", async () => ({ ok: true, detail: pause.state() ? "Paused: no new quote, accept or paid hire is taken; work already accepted goes on." : "Taking new work." })),
       ...[...probes].map(([name, probe]) => run(name, probe)),
     ]);
-    const { alerts: open, checkedAt } = alerts.list();
-    // Kinds only: what each one is about is for operators, at GET /v1/ops/alerts.
+    // Kinds only: what each one is about is for operators, at GET /v1/ops/alerts. The desk's credit is for them alone.
+    const listed = alerts.list();
+    const open = listed.alerts.filter((a) => !CREDIT_ALERTS.has(a.kind));
+    const checkedAt = listed.checkedAt;
     checks.attention = checkedAt === null ? { ok: true, detail: "Not checked yet." } : open.length ? { ok: false, detail: `Needs a person: ${[...new Set(open.map((a) => a.kind))].join(", ")}.` } : { ok: true, detail: "Nothing needs a person." };
     return { ok: Object.values(checks).every((c) => c.ok), checks };
   }

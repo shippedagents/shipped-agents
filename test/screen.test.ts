@@ -9,6 +9,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { zeroAddress } from "viem";
 import { USDG } from "../src/chain.ts";
+import { ModelKeysOut } from "../src/deskkey.ts";
 import { NATIVE, type Policy } from "../src/policy.ts";
 import type { Terms } from "../src/quote.ts";
 import { changeFor, createScreen, rules, screenSettings, type ScreenApi } from "../src/screen.ts";
@@ -106,6 +107,13 @@ test("a malformed review cannot retry without enough allowance for a second requ
   const run = setup([malformed, answer()], { modelCapNanos: 6_000_000_000 });
   assert.equal((await run.screen.screen(terms())).code, "screen_budget");
   assert.equal(run.requests.length, 1);
+});
+
+test("a review no desk key could pay for was never sent, so its hold on the budget goes", async () => {
+  const run = setup([() => Promise.reject(new ModelKeysOut()), answer()], { modelCapNanos: 6_000_000_000 });
+  assert.equal((await run.screen.screen(terms())).code, "screen_unavailable");
+  assert.equal((run.db.prepare("select count(*) as n from screen_budget").get() as { n: number }).n, 0);
+  assert.equal((await run.screen.screen(terms())).decision, "take", "the budget is whole for the next review");
 });
 
 test("missing and invalid review usage retain the full reservation", async () => {

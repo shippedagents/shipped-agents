@@ -1,4 +1,4 @@
-import Anthropic, { type Middleware } from "@anthropic-ai/sdk";
+import Anthropic, { type APIRequest, type Middleware, type MiddlewareNext } from "@anthropic-ai/sdk";
 import { formatTime } from "./client/checks.ts";
 
 /**
@@ -45,27 +45,31 @@ export const keysOut = (error: unknown): boolean => {
 };
 
 const SPEND_LIMITS = new Set(["enforced_spend_limit_reached", "contract_spend_limit_reached"]);
+/** Anthropic's answer to a call on an organization with no credit left, word for word. */
+const LOW_CREDIT = "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.";
 
 /**
- * Why Anthropic refused a request over the key's credit or billing, or null for any other answer: out of credit (400),
- * payment required (402) or a billing error of any status, a spend limit reached, or a permission refusal that names
- * billing. A rate limit, an overload or a bad request is not: another key would not change it.
+ * Why Anthropic refused a request over the key's credit or billing, or null for any other answer. Only what Anthropic
+ * alone writes counts: a 402, an error of type `billing_error`, a spend-limit error code, or its low-credit message
+ * whole. Free text is never searched, since an error can quote what a request carried. A rate limit, an overload or a
+ * bad request is not one: another key would not change it.
  */
 export async function creditRefusal(response: Response): Promise<string | null> {
   if (![400, 402, 403, 429].includes(response.status)) return null;
   const body = (await response.clone().json().catch(() => null)) as { error?: { type?: unknown; message?: unknown; details?: { error_code?: unknown } | null } } | null;
   const error = body?.error ?? {};
-  const message = typeof error.message === "string" ? error.message : "";
   if (response.status === 402 || error.type === "billing_error") return "Anthropic refused it over billing";
-  if (SPEND_LIMITS.has(String(error.details?.error_code))) return "its organization reached its spend limit";
-  if (response.status === 400 && /credit balance/i.test(message)) return "its credit balance is too low";
-  if (response.status === 403 && /billing|credit|payment/i.test(message)) return "Anthropic refused it over billing";
+  const code = error.details?.error_code;
+  if (typeof code === "string" && SPEND_LIMITS.has(code)) return "its organization reached its spend limit";
+  if (response.status === 400 && error.type === "invalid_request_error" && error.message === LOW_CREDIT) return "its credit balance is too low";
   return null;
 }
 
-export function deskKeys({ primary, backup = null, fetch, now = () => Math.floor(Date.now() / 1000), log = () => {}, onOut = () => {} }: {
+export function deskKeys({ primary, backup = null, model, fetch, now = () => Math.floor(Date.now() / 1000), log = () => {}, onOut = () => {} }: {
   primary: string;
   backup?: string | null;
+  /** The model of the one-token call that confirms a refusal. */
+  model: string;
   /** What the clients send requests with: the platform's fetch, unless a test gives one. */
   fetch?: typeof globalThis.fetch;
   now?: () => number;
@@ -92,8 +96,26 @@ export function deskKeys({ primary, backup = null, fetch, now = () => Math.floor
       log(`model: the desk's ${name} Anthropic API key was refused (${why}), so its model calls now go out on the ${using} key until ops model-key or a restart.`, "warn");
       return;
     }
-    log(`model: the desk's ${name} Anthropic API key was refused (${why}), and it has no other key with credit: it takes no new work, and work under way waits.`, "error");
+    log(`model: the desk's ${name} Anthropic API key was refused (${why}), and no other key of the desk has credit: the desk takes no new work, and work under way waits for a key.`, "error");
     if (out()) onOut();
+  }
+
+  /**
+   * The smallest call there is, once, on the key just refused: only a second refusal for credit or billing marks it
+   * spent, so no one request can move the desk off a key that works. The SDK's own headers go with it unchanged.
+   */
+  async function confirmed(name: KeyName, request: APIRequest, next: MiddlewareNext): Promise<string | null> {
+    const headers = new Headers(request.headers);
+    for (const header of ["x-api-key", "anthropic-beta", "content-length", "idempotency-key"]) headers.delete(header);
+    headers.set("authorization", `Bearer ${values[name]}`);
+    headers.set("content-type", "application/json");
+    headers.set("accept", "application/json");
+    const body = JSON.stringify({ model, max_tokens: 1, messages: [{ role: "user", content: "." }] });
+    const probe = await next({ url: new URL("/v1/messages", request.url).toString(), method: "POST", headers, body, ...(request.signal ? { signal: request.signal } : {}) }).catch(() => null);
+    if (!probe) return null;
+    const why = await creditRefusal(probe);
+    await probe.body?.cancel().catch(() => {});
+    return why;
   }
 
   /**
@@ -112,7 +134,8 @@ export function deskKeys({ primary, backup = null, fetch, now = () => Math.floor
       headers.delete("x-api-key");
       headers.set("authorization", `Bearer ${values[name]}`);
       const response = await next({ ...request, headers });
-      const why = await creditRefusal(response);
+      if (!(await creditRefusal(response))) return response;
+      const why = await confirmed(name, request, next);
       if (!why) return response;
       spend(name, why);
       if (!again && !out()) return response;
@@ -161,6 +184,5 @@ export type DeskKeys = ReturnType<typeof deskKeys>;
 /** The reason of the pause the desk sets itself when no key has credit: for operators alone, as every pause reason is. */
 export const KEYS_OUT = "No Anthropic API key has credit. Add credit, run ops model-key primary or backup, then ops resume.";
 
-/** The readiness check of the desk's model, which says which key without showing one. */
-export const modelReady = (view: DeskKeyView, model: string) =>
-  view.out ? { ok: false, detail: "No model key has credit: the desk takes no new work, and work under way waits until an operator restores a key." } : { ok: true, detail: view.using === "backup" ? `${model}, on the backup key` : model };
+/** Alerts about the desk's credit: operators see them, the public readiness check never names them. */
+export const CREDIT_ALERTS: ReadonlySet<string> = new Set(["model_key_backup", "model_keys_out"]);

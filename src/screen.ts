@@ -8,6 +8,7 @@ import { hashJson, USDG } from "@shippedcalls/sdk";
 import type { Note } from "./log.ts";
 import type { Advice, Unreviewed } from "./shapes.ts";
 import type { AssetRule, Policy } from "./policy.ts";
+import { keysOut } from "./deskkey.ts";
 import { boundedUsage, boundedUsageOf, STANDARD_REQUEST, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import type { Terms } from "./quote.ts";
 import type { Product } from "./store.ts";
@@ -561,6 +562,8 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
           if (unmetered) throw unmetered;
         } else if (bound) throw new Error("The review returned no model usage.");
       } catch (error) {
+        // No desk key had credit, so the review was never sent: its hold on the review budget goes.
+        if (reserved && keysOut(error)) db.prepare("delete from screen_budget where id = ?").run(reserved);
         const kind = error instanceof Anthropic.APIConnectionTimeoutError || (error as Error).name === "TimeoutError" || (error as Error).name === "AbortError" ? "timed out" : error instanceof Anthropic.APIError ? `answered ${error.status ?? "without a status"}` : "failed";
         log(`screen: the review ${kind}: ${(error as Error).message.slice(0, 200)}`, "warn");
         return retry("screen_unavailable", UNAVAILABLE, "Try again in a minute.", 60);

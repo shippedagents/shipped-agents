@@ -27,10 +27,11 @@ const sent: string[] = [];
 const credit = { primary: true, backup: true };
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-const anthropic = (async (_url: string | URL | Request, init?: RequestInit) => {
+const anthropic = (async (url: string | URL | Request, init?: RequestInit) => {
   const key = (new Headers(init?.headers).get("authorization") ?? "").replace(/^Bearer /, "");
   const name = key === PRIMARY ? "primary" : key === BACKUP ? "backup" : "other";
-  sent.push(name);
+  // The one-token call that confirms a refusal goes to the Messages API; the test's own calls read a model.
+  if (!String(url).endsWith("/v1/messages")) sent.push(name);
   if (name === "other") return json(401, { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } });
   if (!credit[name]) return json(400, { type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits." } });
   return json(200, { type: "model", id: MODEL, display_name: "Claude Opus 5.5", created_at: "2026-06-01T00:00:00Z" });
@@ -55,7 +56,17 @@ const ops = async (method: "GET" | "POST", path: string, body?: unknown) => {
   const res = await desk.booted.app.request(path, { method, headers: { ...headers, ...(text ? { "content-type": "application/json" } : {}) }, body: text || undefined });
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 };
-const ready = async () => ((await (await desk.booted.app.request("/ready")).json()) as { checks: Record<string, { ok: boolean; detail: string }> }).checks;
+const ready = async () => {
+  await desk.booted.alerts.pass();
+  return ((await (await desk.booted.app.request("/ready")).json()) as { checks: Record<string, { ok: boolean; detail: string }> }).checks;
+};
+/** The public readiness check says nothing of the desk's credit: the model is ready, and no alert about it is named. */
+const quiet = async () => {
+  const checks = await ready();
+  assert.deepEqual(checks.model, { ok: true, detail: MODEL });
+  assert.doesNotMatch(checks.attention!.detail, /model|key|credit/i);
+  return checks;
+};
 /** A desk model call, as any of the desk's clients makes one. */
 const call = () => desk.booted.modelKeys!.client(0).models.retrieve(MODEL);
 const alerts = async () => {
@@ -64,14 +75,14 @@ const alerts = async () => {
 };
 
 test("the desk moves to its backup key when the first runs dry, pauses itself when both have, and an operator brings it back", async () => {
-  assert.deepEqual((await ready()).model, { ok: true, detail: MODEL });
+  await quiet();
   assert.deepEqual(((await ops("GET", "/v1/ops/model-key")).body.modelKey as { using: string }).using, "primary");
 
   // The first key runs dry: the call is answered on the backup.
   credit.primary = false;
   await call();
   assert.deepEqual(sent, ["primary", "backup"]);
-  assert.deepEqual((await ready()).model, { ok: true, detail: `${MODEL}, on the backup key` });
+  await quiet();
   assert.deepEqual((await alerts()).alerts.filter((a) => a.kind.startsWith("model")).map((a) => a.kind), ["model_key_backup"]);
   assert.equal(desk.booted.pause.state(), null, "the desk still takes work");
 
@@ -79,7 +90,8 @@ test("the desk moves to its backup key when the first runs dry, pauses itself wh
   credit.backup = false;
   await assert.rejects(call(), (error: unknown) => keysOut(error));
   assert.deepEqual(desk.booted.pause.state()?.reason, KEYS_OUT);
-  assert.equal((await ready()).model!.ok, false);
+  // In public the desk is paused, as for any pause, and no more.
+  assert.match((await quiet()).attention!.detail, /^Needs a person: paused[,.]/);
   const quote = await desk.booted.app.request("/v1/quotes", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ product: "run", client: operator.address, docsUrl: "https://docs.example.com/start", brief: "Sign up from the docs and make one paid call." }) });
   assert.equal(quote.status, 503);
   assert.deepEqual((await quote.json()) as unknown, { error: "paused", detail: PAUSED_DETAIL }, "a client is told the desk takes no work, never why");

@@ -46,25 +46,39 @@ function streamed(content: Block[], { input = 1_000, output = 200 } = {}) {
   return new Response(events.map(([event, data]) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`).join(""), { headers: { "content-type": "text/event-stream" } });
 }
 
-/** Anthropic's API as the desk's keys meet it: each key answers with what the test gives it, and every request is kept. */
-function anthropic(answers: Record<string, () => Response>) {
-  const sent: { key: string; body: string }[] = [];
+type Answer = (probe: boolean) => Response;
+
+/**
+ * Anthropic's API as the desk's keys meet it: each key answers with what the test gives it, told whether the request is
+ * the one-token call that confirms a refusal, and every request is kept.
+ */
+function anthropic(answers: Record<string, Answer>) {
+  const sent: { key: string; body: string; probe: boolean; headers: Headers }[] = [];
   const fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
-    const auth = new Headers(init?.headers).get("authorization") ?? "";
-    const key = auth.replace(/^Bearer /, "");
-    sent.push({ key: key === PRIMARY ? "primary" : key === BACKUP ? "backup" : "other", body: String(init?.body ?? "") });
+    const headers = new Headers(init?.headers);
+    const key = (headers.get("authorization") ?? "").replace(/^Bearer /, "");
+    const body = String(init?.body ?? "");
+    const parsed = (() => {
+      try {
+        return JSON.parse(body) as { max_tokens?: number; messages?: { content?: unknown }[] };
+      } catch {
+        return null;
+      }
+    })();
+    const probe = parsed?.max_tokens === 1 && parsed.messages?.[0]?.content === ".";
+    sent.push({ key: key === PRIMARY ? "primary" : key === BACKUP ? "backup" : "other", body, probe, headers });
     const answer = answers[key === PRIMARY ? "primary" : "backup"];
     if (!answer) throw new Error("no answer for this key");
-    return answer();
+    return answer(probe);
   }) as typeof globalThis.fetch;
-  return { fetch, sent };
+  return { fetch, sent, calls: () => sent.filter((s) => !s.probe).map((s) => s.key), probes: () => sent.filter((s) => s.probe).map((s) => s.key) };
 }
 
-function keysWith(answers: Record<string, () => Response>, { backup = BACKUP as string | null } = {}) {
+function keysWith(answers: Record<string, Answer>, { backup = BACKUP as string | null } = {}) {
   const api = anthropic(answers);
   const lines: string[] = [];
   let outs = 0;
-  const keys = deskKeys({ primary: PRIMARY, backup, fetch: api.fetch, log: (message, level) => lines.push(`${level} ${message}`), onOut: () => void outs++ });
+  const keys = deskKeys({ primary: PRIMARY, backup, model: MODEL, fetch: api.fetch, log: (message, level) => lines.push(`${level} ${message}`), onOut: () => void outs++ });
   return { keys, ...api, lines, outs: () => outs };
 }
 
@@ -79,8 +93,13 @@ test("a refusal for credit or billing is told from every other refusal, which an
   assert.equal(await said(refusal(400, "billing_error", "Billing.")), "Anthropic refused it over billing");
   assert.equal(await said(refusal(429, "rate_limit_error", "Monthly usage threshold reached.", "enforced_spend_limit_reached")), "its organization reached its spend limit");
   assert.equal(await said(refusal(429, "rate_limit_error", "Contract limit.", "contract_spend_limit_reached")), "its organization reached its spend limit");
-  assert.equal(await said(refusal(403, "permission_error", "This organization's billing is disabled.")), "Anthropic refused it over billing");
+  assert.equal(await said(refusal(403, "billing_error", "Billing.")), "Anthropic refused it over billing");
   for (const other of [
+    // Free text is never searched: an error can quote a tool's name or a field the request carried.
+    refusal(403, "permission_error", "This organization's billing is disabled."),
+    refusal(400, "invalid_request_error", "tools.0.name: 'credit balance' is not a valid name"),
+    refusal(400, "invalid_request_error", `${"Your credit balance is too low to access the Anthropic API."} Quoted from the request.`),
+    refusal(429, "rate_limit_error", "Rate limited.", "enforced_spend_limit_reached_by_name"),
     refusal(429, "rate_limit_error", "Number of request tokens has exceeded your per-minute rate limit."),
     refusal(529, "overloaded_error", "Overloaded"),
     refusal(400, "invalid_request_error", "max_tokens: Field required"),
@@ -99,8 +118,13 @@ test("a call the primary key cannot pay for goes once more on the backup, and th
   const k = keysWith({ primary: NO_CREDIT, backup: () => streamed([{ type: "text", text: "done" }]) });
   const message = await ask(k.keys);
   assert.equal((message.content[0] as { text: string }).text, "done");
-  assert.deepEqual(k.sent.map((s) => s.key), ["primary", "backup"], "the same call, once on each key");
-  assert.equal(k.sent[0]!.body, k.sent[1]!.body, "word for word");
+  assert.deepEqual(k.calls(), ["primary", "backup"], "the same call, once on each key");
+  assert.deepEqual(k.probes(), ["primary"], "after one confirming call on the refused key");
+  const [first, second] = k.sent.filter((s) => !s.probe);
+  assert.equal(first!.body, second!.body, "word for word");
+  const probe = k.sent.find((s) => s.probe)!;
+  assert.equal(probe.headers.get("user-agent"), first!.headers.get("user-agent"), "with the SDK's own headers");
+  assert.equal(probe.headers.get("anthropic-beta"), null);
   assert.deepEqual(k.keys.view(), { using: "backup", backup: true, spent: { primary: { at: k.keys.view().spent.primary!.at, why: "its credit balance is too low" }, backup: null }, out: false });
   const [alert] = k.keys.alerts();
   assert.equal(alert!.kind, "model_key_backup");
@@ -109,21 +133,31 @@ test("a call the primary key cannot pay for goes once more on the backup, and th
 
   // Later calls go straight to the backup, the primary untried.
   await ask(k.keys);
-  assert.deepEqual(k.sent.map((s) => s.key), ["primary", "backup", "backup"]);
+  assert.deepEqual(k.calls(), ["primary", "backup", "backup"]);
   assert.equal(k.outs(), 0);
 
   // An operator says the primary has credit; it has not, so the call goes once more on the backup, as the first did.
   k.keys.use("primary");
   assert.equal((await ask(k.keys)).content.length, 1);
-  assert.deepEqual(k.sent.slice(-2).map((s) => s.key), ["primary", "backup"]);
+  assert.deepEqual(k.calls().slice(-2), ["primary", "backup"]);
   assert.equal(k.keys.view().using, "backup");
   for (const line of [...k.lines, ...k.keys.alerts().map((a) => a.detail), JSON.stringify(k.keys.view())]) noKey(line);
+});
+
+test("a refusal the confirming call does not repeat moves nothing", async () => {
+  // Refused once for credit, then the one-token call goes through: the key has credit, and the caller sees the refusal.
+  const k = keysWith({ primary: (probe) => (probe ? json(200, { type: "message", content: [], usage: { input_tokens: 1, output_tokens: 1 } }) : NO_CREDIT()), backup: () => streamed([{ type: "text", text: "done" }]) });
+  await assert.rejects(ask(k.keys), (error: unknown) => error instanceof Anthropic.BadRequestError);
+  assert.deepEqual([k.calls(), k.probes()], [["primary"], ["primary"]]);
+  assert.deepEqual(k.keys.view().spent, { primary: null, backup: null });
+  assert.deepEqual(k.keys.alerts(), []);
 });
 
 test("a rate limit or an overload stays on the key it came from", async () => {
   const k = keysWith({ primary: () => refusal(429, "rate_limit_error", "Rate limited."), backup: () => streamed([{ type: "text", text: "done" }]) });
   await assert.rejects(ask(k.keys), (error: unknown) => error instanceof Anthropic.RateLimitError);
-  assert.deepEqual(k.sent.map((s) => s.key), ["primary"]);
+  assert.deepEqual(k.calls(), ["primary"]);
+  assert.deepEqual(k.probes(), []);
   assert.equal(k.keys.view().using, "primary");
   assert.deepEqual(k.keys.alerts(), []);
 });
@@ -163,7 +197,7 @@ test("a run's turn the primary cannot pay for is answered on the backup and mete
   const r = boundedRun(k.keys);
   const outcome = await r.run();
   assert.equal(outcome.stop, "delivered");
-  assert.deepEqual(k.sent.map((s) => s.key), ["primary", "backup"]);
+  assert.deepEqual(k.calls(), ["primary", "backup"]);
   assert.equal(r.held.reserved, 1, "one hold for the turn");
   assert.equal(r.held.released, 0);
   assert.equal(r.held.settled.length, 1, "settled once, with the backup's answer");
@@ -175,19 +209,20 @@ test("with no key left a run stops before its next call, frees its hold, and the
   const r = boundedRun(k.keys);
   const stopped = await r.run().then(() => null, (error: unknown) => error);
   assert.ok(stopped instanceof ModelKeysOut && keysOut(stopped), "the run waits for a key; it did not end");
-  assert.deepEqual(k.sent.map((s) => s.key), ["primary", "backup"]);
+  assert.deepEqual(k.calls(), ["primary", "backup"]);
+  assert.deepEqual(k.probes(), ["primary", "backup"]);
   assert.deepEqual([r.held.reserved, r.held.released, r.held.settled.length], [1, 1, 0], "nothing was charged, so nothing is held or metered");
   assert.equal(k.outs(), 1);
   assert.equal(k.keys.out(), true);
   const [alert] = k.keys.alerts();
   assert.equal(alert!.kind, "model_keys_out");
   assert.match(alert!.detail, /^The desk has no Anthropic API key with credit: its primary key was refused at .*, and its backup key was refused at .*\. It paused itself .* work under way waits for a key without failing\. Add credit, run ops model-key primary or ops model-key backup, then ops resume\.$/);
-  assert.match(k.lines.join("\n"), /^error model: the desk's backup Anthropic API key was refused \(Anthropic refused it over billing\), and it has no other key with credit/m);
+  assert.match(k.lines.join("\n"), /^error model: the desk's backup Anthropic API key was refused \(Anthropic refused it over billing\), and no other key of the desk has credit: the desk takes no new work/m);
 
   // Nothing is sent while no key has credit, a run without an allowance included.
   const again = await loopDriver(messagesOf(k.keys), { model: MODEL, effort: "high", maxTokens: 8_192, compactAt: 150_000 }).run({ system: "RULES", prompt: "Do the work.", tools: [], transcript: transcript(join(temp(), "t.jsonl")), research: false, checkpoint: { load: () => null, save: () => {} } }).then(() => null, (error: unknown) => error);
   assert.ok(keysOut(again));
-  assert.equal(k.sent.length, 2, "no request left the desk");
+  assert.equal(k.sent.length, 4, "no request left the desk");
   assert.equal(k.outs(), 1, "told once");
 
   // An operator restores the backup: the desk is on it, with the primary still out.
@@ -199,11 +234,11 @@ test("with no key left a run stops before its next call, frees its hold, and the
 test("a desk with no backup key is out once its key is refused, and says it has no backup", async () => {
   const k = keysWith({ primary: NO_CREDIT }, { backup: null });
   await assert.rejects(ask(k.keys), (error: unknown) => keysOut(error));
-  assert.deepEqual(k.sent.map((s) => s.key), ["primary"]);
+  assert.deepEqual(k.calls(), ["primary"]);
   assert.equal(k.outs(), 1);
   assert.match(k.keys.alerts()[0]!.detail, /its primary key was refused at .*, and no backup key is set\. .* run ops model-key primary, then ops resume\.$/);
   assert.throws(() => k.keys.use("backup"), /no backup key/);
   // The same key twice is no backup.
-  const same = deskKeys({ primary: PRIMARY, backup: PRIMARY, log: () => {} });
+  const same = deskKeys({ primary: PRIMARY, backup: PRIMARY, model: MODEL, log: () => {} });
   assert.equal(same.view().backup, false);
 });

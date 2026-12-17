@@ -260,6 +260,8 @@ export function openRuns(db: DatabaseSync, sealer: Sealer, { publicUrl }: { publ
      * unread. False when a reading of it was already started: it is not run again.
      */
     startReading: (taskId: string, delivery: Hash, at = now()) => Number(db.prepare("insert into report_readings (task_id, delivery, reading, at) values (?, ?, null, ?) on conflict do nothing").run(taskId, delivery, at).changes) === 1,
+    /** Forgets a reading started here that never reached the model, so the report is read when it is delivered again. */
+    dropReading: (taskId: string, delivery: Hash) => void db.prepare("delete from report_readings where task_id = ? and delivery = ? and reading is null").run(taskId, delivery),
     /** Stores the result of a reading this process started. False when there is no started reading of it to finish. */
     storeReading(taskId: string, delivery: Hash, reading: unknown): boolean {
       const sealed = sealer.seal(Buffer.from(JSON.stringify(reading)), `run:${taskId}:reading:${delivery}`);
