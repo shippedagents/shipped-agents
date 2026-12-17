@@ -10,7 +10,7 @@ import { autoSettings, boardAuto, openBoardAuto, type AutoDeps, type AutoSetting
 import { board, codeHash, type Call } from "../src/board/chain.ts";
 import { boardGateway, createGateway } from "../src/board/gateway.ts";
 import { RULES, lengthProblem, screenTerms, screenText, statedLimits, type Rule, type Snapshot } from "../src/board/rules.ts";
-import { APPEAL, SILENCE, stepState } from "../src/board/settle.ts";
+import { APPEAL, mayLand, SILENCE, stepState } from "../src/board/settle.ts";
 import { witness } from "../src/board/witness.ts";
 import { checkReserve, reportReserve } from "../src/board/write.ts";
 import { CHAIN_ID, SendError, USDG } from "../src/chain.ts";
@@ -72,6 +72,8 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
     standing: new Map<Hash, "held" | "passed" | "free">(),
     /** ETH each wallet holds for gas, when a test sets it. */
     balance: new Map<Address, bigint>(),
+    /** Seconds a send waits in the wallet's queue before it is signed. */
+    queue: 0,
     onSend: (_: Call["operation"]) => {},
     onModel: (_: string) => {},
     /** A model call of this kind that never returns, as when the desk stops in the middle of it. */
@@ -173,6 +175,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
           throw new DeskError(409, "board_hold", `The agent's wallet holds too little ETH for this ${call.operation}. Fund the agent's gas, then run the command again.`);
         }
         reserve(wei);
+        h.now += h.queue;
         const hash = digest(`${call.operation}:${h.sent.length}`);
         const nonce = h.sent.length;
         h.sent.push({ operation: call.operation, hash, wallet: address });
@@ -1193,6 +1196,39 @@ test("a claim whose transaction never reached the chain is sent again, and a wal
   const paid = await claim();
   assert.deepEqual([paid.state, paid.status, paid.row!.state], ["sent", 3, "paid"]);
   assert.deepEqual(sent("claim"), ["claim", "claim", "claim", "claim"]);
+});
+
+test("the wait for a claim counts from its signing, and an entry without a nonce waits only while the node has it", async (t) => {
+  const { h, auto, post, sent, crew } = harness(t);
+  post({ id: 312 });
+  auto.start();
+  await auto.tick();
+  h.now += 72 * HOUR + 600;
+  const claim = () => auto.step({ action: "claim", agentId: String(crew[0]!.agentId), job: 312 });
+  const last = () => job(auto, 312)!.transactions.at(-1)!;
+
+  // Signed after 100 seconds behind another send, then the desk stops before the broadcast.
+  h.queue = 100;
+  h.crash = { operation: "claim", mined: false, signedOnly: true };
+  await assert.rejects(claim(), /between signing/);
+  h.queue = 0;
+  assert.equal(last().at, h.now, "the time of signing, not of the ask");
+  h.now += 110;
+  assert.equal((await claim()).state, "waiting", "two minutes have not passed since it was signed");
+  h.now += 11;
+  assert.equal((await claim()).state, "sent");
+  assert.deepEqual(sent("claim"), ["claim", "claim"]);
+
+  // Journalled before the desk kept nonces: waited for while the node has it, passed over once it does not.
+  const now = 1_000_000;
+  const asked: (number | undefined)[] = [];
+  const node = (where: "held" | "free") => ({ standing: async (_hash: Hash, nonce?: number) => (asked.push(nonce), where) });
+  const old = { operation: "claim" as const, wei: "1", hash: digest("old") };
+  assert.equal(await mayLand({ ...old, at: now - 3_600 }, node("held"), now), true);
+  assert.equal(await mayLand({ ...old, at: now - 3_600 }, node("free"), now), false);
+  assert.equal(await mayLand(old, node("free"), now), false, "with no time either, older than any wait");
+  assert.equal(await mayLand({ ...old, at: now - 60 }, node("free"), now), true);
+  assert.deepEqual(asked, [undefined, undefined, undefined, undefined]);
 });
 
 test("a claim or appeal for a job the loop never took goes to the pool agent's journal", async (t) => {

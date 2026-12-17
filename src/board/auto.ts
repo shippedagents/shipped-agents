@@ -371,7 +371,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         txs.push(tx);
         persist();
       }, (hash, nonce) => {
-        Object.assign(tx, { hash, nonce });
+        Object.assign(tx, { hash, nonce, at: now() });
         persist();
       });
     } catch (error) {
@@ -927,7 +927,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         const result = await takeStep({
           step: action, job, reason, txs, persist: () => update(job, { gas: JSON.stringify(txs) }),
           wallet: { receipt: wallet.receipt, standing: wallet.standing, send: (call, reserve, record) => wallet.send(agent, call, BigInt(row.bond), reserve, record) },
-          read: witness.job, mine: { wallet: row.wallet as Address, reportHash: reportOf(row).statement.reportHash, now: now() },
+          read: witness.job, mine: { wallet: row.wallet as Address, reportHash: reportOf(row).statement.reportHash, now: now() }, clock: now,
         });
         if (result.state === "sent") log.info(`board-auto: ${action} sent by the operator`, { job, agent: agentId, ...(reason && { reason }) });
         // The next pass settles the job if the readers lag behind the transaction now.

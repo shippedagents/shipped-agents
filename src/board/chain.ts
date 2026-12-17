@@ -150,11 +150,11 @@ export function boardWallet(chains: Chains, wallet: Address, floor: Pick<ReturnT
   }
 
   /**
-   * Where a transaction with no receipt stands: "held" while a node has it or another transaction waits at its nonce,
-   * "passed" once another transaction took its nonce, so it can never land, and "free" while nothing waits at its nonce,
-   * as after a broadcast that never reached the node.
+   * Where a transaction with no receipt stands: "held" while the desk's node has it or another transaction waits at its
+   * nonce, "passed" once another transaction took its nonce, so it can never land, and "free" while nothing waits at its
+   * nonce, as after a broadcast that never reached the node. Without its nonce, only whether the node has it.
    */
-  async function standing(hash: Hash, nonce: number): Promise<"held" | "passed" | "free"> {
+  async function standing(hash: Hash, nonce?: number): Promise<"held" | "passed" | "free"> {
     // Counted before the lookup, so a transaction of ours that lands in between is found by it.
     const [mined, pending] = await Promise.all([
       reads.getTransactionCount({ address: wallet, blockTag: "latest" }),
@@ -165,6 +165,7 @@ export function boardWallet(chains: Chains, wallet: Address, floor: Pick<ReturnT
       throw error;
     });
     if (known) return "held";
+    if (nonce === undefined) return "free";
     if (mined > nonce) return "passed";
     return pending <= nonce ? "free" : "held";
   }

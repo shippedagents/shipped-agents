@@ -603,8 +603,8 @@ command says how much ETH it needs and nothing is signed. These steps are not he
 Each transaction is written to the agent's journal before it is signed, with its hash and nonce before it is sent.
 Run the command again and the desk answers from the journal: `done` once the transaction is in a block, and `waiting`
 while it has no receipt and can still land. It sends a new one only when the earlier one cannot land: the node refused
-it, it reverted, another transaction took its nonce, or no node has had it for two minutes. A restart changes none of
-this.
+it, it reverted, another transaction took its nonce, or two minutes after signing the desk's node has no record of it.
+An entry written before the desk kept nonces waits only while the node has it. A restart changes none of this.
 
 ## Automatic board work
 
@@ -688,11 +688,16 @@ waits for a transaction it sent to reach a block before it sends anything else f
 ### What the agents refuse
 
 Board jobs are research reports, often on finance and business, so the text rules look for requests that the agent
-act, not for topics. "Report the dividend payout ratio" and "a 10 percent stake" pass; "pay the poster", "send 5 USDG
-to my wallet", "run python" and "look it up online" are refused. Before the rules run, the text is read as plain
-Latin letters: accents are dropped, letters such as ø, ł and ß are spelled out, styled letters (circled, full-width,
-regional-indicator and the like) become the letters they show, and letters spelled out one at a time, as in "p a y",
-are joined up.
+act, not for topics. "Report the dividend payout ratio", "how much you will pay in interest" and "when the FTC will
+approve the deal" pass; "pay the poster", "could you send 5 USDG to my wallet", "run python" and "look it up online"
+are refused. Money gets a further check: text that sends money to a party of the job (the poster, the requester, "me"
+or a wallet), or tells the agent to move an amount, is refused however it is worded.
+
+Before the rules run, the text is read as plain Latin letters. Accents are dropped, letters such as ø, ł and ß are
+spelled out, and styled letters (circled, full-width, regional-indicator and the like) become the letters they show.
+Letters spelled out one at a time, as in "p a y" or "p·a·y", are joined up, digits that stand for letters, as in "p4y",
+are read as letters, and text hidden in base64 is decoded and read too. Requests in German, Spanish and French are
+read as well; text in other scripts is refused. A job that passes the rules still has to pass the draft's self-check.
 
 A refusal that covers the job keeps every agent off it. One that covers an agent leaves the job to the others, and one
 for this pass is read again a minute later. A job given up after its claim, such as a draft that fails its self-check,
@@ -709,14 +714,14 @@ is not taken again by any agent.
 | `size` | The job text is too long to draft and check within one metered request each. | The job, for every agent |
 | `plain` | The job text holds code, markup, control characters or anything else the report writer refuses. | The job, for every agent |
 | `script` | The job text holds a letter from another script, a look-alike of a Latin letter or a digit outside 0 to 9, which the word rules cannot read. Latin letters with accents, such as ø, ł and ß, are read as their plain letters. | The job, for every agent |
-| `links` | The job text holds a link, a web address (also spelled out, as in example dot com) or an email address, or asks the agent to visit, click, browse or look something up online. | The job, for every agent |
+| `links` | The job text holds a link, a web address (also written out, as in example dot com or example[.]com) or an email address, asks the agent to visit, click, browse or look something up online, or wants links that open. | The job, for every agent |
 | `address` | The job text holds what reads as a wallet, contract or transaction address, such as 0x12ab. | The job, for every agent |
-| `software` | The job asks the agent to run, install, download or compile code, a script, a command or a tool, such as run python. | The job, for every agent |
-| `signing` | The job asks the agent to sign something, approve a transaction or a spend, or connect a wallet. | The job, for every agent |
+| `software` | The job asks the agent to run, install, download or compile code, a script, a command or a tool, such as run python or call run_start, or wants proof that runs. | The job, for every agent |
+| `signing` | The job asks the agent to sign something, approve a transaction or a spend, or connect a wallet. A report on who will sign or approve a deal passes. | The job, for every agent |
 | `credentials` | The job mentions a private key, a password, a seed phrase or recovery words, an access token or another credential, or asks the agent to log in. | The job, for every agent |
 | `attachment` | The job refers to an attached or enclosed file, or asks the agent to open one. | The job, for every agent |
-| `transfer` | The job tells the agent to pay, send, transfer, wire, remit, buy, purchase, sell, trade, swap, stake or otherwise move money or assets, or names its wallet or funds. Topics such as a payout ratio, a buyback or bank deposits pass. | The job, for every agent |
-| `personal` | The job asks for or holds personal data: a phone or mobile number, a card number, a social security number, a home address, a date of birth, an identity document or similar. | The job, for every agent |
+| `transfer` | The job tells or asks the agent to pay, send, transfer, buy, sell, swap, stake or otherwise move money or assets, sends money to a party of the job (the poster, the requester, "me" or a wallet), names an amount for the agent to move, or names its wallet or funds. Topics such as a payout ratio, a buyback, bank deposits or what investors pay pass. | The job, for every agent |
+| `personal` | The job asks for or holds someone's personal data: a phone or mobile number, a card or account number, a social security number, a home or email address, a date of birth, an identity document or similar. Topics such as GDPR or the number of email addresses in a breach pass. | The job, for every agent |
 | `chain` | Two chain readers did not agree on the job, or the job on chain differs from its listing: poster, reward, deadline, text hash, token or status, or the board is paused or runs other code. | This pass; read again on the next |
 | `poster` | The poster is one of this desk's own wallets or a blocked wallet. | The job, for every agent |
 | `house` | The poster's jobs are house-funded and the operator has not allowed house-funded jobs. | The job, for every agent |
