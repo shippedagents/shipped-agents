@@ -2,13 +2,14 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { shown } from "../hostile.ts";
 import { busyWait, type MessagesApi } from "../model.ts";
-import { boundedUsageOf, priceOf, STANDARD_REQUEST } from "../prices.ts";
+import { boundedUsageOf, priceOf, promptBytes, STANDARD_REQUEST } from "../prices.ts";
 
 const REQUEST_BYTES = 24_576;
 const INPUT = REQUEST_BYTES + 8_192;
 const OUTPUT = 2_048;
 
-// Reserve one token per serialized byte plus room for provider framing and the response schema.
+// Reserve one token per serialized byte, counted as `promptBytes` counts them, plus room for provider framing and the
+// response schema.
 export function reportReserve(model: string): bigint {
   const price = priceOf(model);
   if (!price) throw new Error("The report model needs a published price.");
@@ -36,7 +37,7 @@ export function validateReportInput(brief: string, source: string): void {
   if (!plain(source, 12_000) || source.trim().length < 8) {
     throw new Error("Supply a plain report reference without links, contact details, credentials or code.");
   }
-  if (Buffer.byteLength(JSON.stringify({ brief, source })) > REQUEST_BYTES - 4_096) {
+  if (promptBytes({ brief, source }) > REQUEST_BYTES - 4_096) {
     throw new Error("The report request exceeds the reserved input size.");
   }
 }
@@ -83,7 +84,7 @@ export async function writeReport({ brief, source, model, api, budgetNanos, wait
     thinking: { type: "adaptive", display: "omitted" },
     output_config: { effort: "low", format: { type: "json_schema", schema } },
   };
-  if (Buffer.byteLength(JSON.stringify(params)) > REQUEST_BYTES) throw new Error("The report request exceeds the reserved input size.");
+  if (promptBytes(params) > REQUEST_BYTES) throw new Error("The report request exceeds the reserved input size.");
 
   // A request the provider refused with a status never started: tried again after a wait while it is refused for load.
   let waited = 0;

@@ -179,7 +179,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
   const shell = shellSettings(config.env);
   const shellDir = shell.on ? (shell.dir ?? mkdtempSync(join(tmpdir(), "sa-shell-"))) : null;
   const files = shellDir ? workroomFiles({ settings: { ...shell, dir: shellDir }, sealer: enclave.sealer, store }) : null;
-  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited });
+  const deskApi = createDesk({ config, chains, store, pool, books, policy, provider: desk.address, till, limits, holdings, usage, catalog, screen, log, needsFunds, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, pause, invited, skillsPrompt: (terms) => seatSkills.preview(terms) });
   const auth = operatorAuth({ db: store.db, reads: w.reads, operators: config.operators, desk: config.publicUrl });
   const notes = (agentId: string) => notebook(dataDir, `seat-${agentId}`, enclave.sealer);
   const woken: Parameters<typeof seats.wake>[] = [];

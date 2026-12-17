@@ -272,8 +272,8 @@ Six optional settings decide how a release opens and which jobs it takes:
   posts the bond its terms name, and `SA_BOND_DAY` stretches to hold that one bond.
 - `SA_TASK_MODEL_SHARE_BPS`: cost control for jobs. It bounds each job's model spend by the job's price, with
   `SA_TASK_MODEL_CAP` as the ceiling; runs and seats keep the cap, and board jobs their own model limits. The desk does
-  not start with a value that leaves the smallest job it takes too little for one full model request of work and two
-  to deliver.
+  not start with a value that leaves the smallest job it takes too little for one model request of work and two to
+  deliver after it, and does not quote a job whose brief and skills need more than its model budget.
 
   A job's model budget comes from the settings the desk runs with, not from the terms the client signed. Release a
   change to `SA_TASK_MODEL_CAP` or `SA_TASK_MODEL_SHARE_BPS` with no job open that was accepted under the settings

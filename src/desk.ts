@@ -5,7 +5,7 @@ import { signedEngagement } from "./access.ts";
 import { byLoad, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import type { Config } from "./config.ts";
+import { taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
@@ -27,7 +27,9 @@ import { bundleLimit, bundleRequest, bundleSeat, openBundles } from "./bundles.t
 import { LAPSE_RULE, LIVE, outcomeOf, type AgentRow, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { hasDelivery } from "./runs.ts";
 import { PUBLIC_TITLES } from "./terms-shape.ts";
-import { sent, workerSettings } from "./worker.ts";
+import { quotedInput, sent, workerSettings } from "./worker.ts";
+import { modelSettings } from "./model-settings.ts";
+import { leastBudget, priceOf as modelPrice } from "./prices.ts";
 import { shellSettings } from "./workroom/launcher.ts";
 import type { SeatUsage } from "./usage.ts";
 
@@ -120,9 +122,11 @@ export interface DeskDeps {
   pause?: Pick<Pause, "refuse">;
   /** Invite only (src/invites.ts): refuses a wallet not on the list while SA_INVITE_ONLY is on. */
   invited?: (wallet: string) => void;
+  /** The system-prompt text of the skills a job or a run with these terms loads, to size its first request. */
+  skillsPrompt?: (terms: Terms) => string;
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {} }: DeskDeps) {
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, skillsPrompt }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -311,6 +315,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const own = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, ...(own ? { figure: own } : {}) });
+      if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }));
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
@@ -322,6 +327,20 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
       throw error;
     }
+  }
+
+  /**
+   * A job or a run whose first request, with its brief and the skills it loads, needs more than its model budget holds
+   * to work one request and deliver after it is not quoted. The client is told what to change, never the budget.
+   */
+  function refuseOversized(terms: Terms) {
+    const budget = taskModelNanos(config, terms);
+    if (budget === null || !skillsPrompt || !modelPrice(config.model.name)) return;
+    const model = modelSettings(config.env);
+    const input = quotedInput(terms, skillsPrompt(terms), { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
+    if (budget >= leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), input)) return;
+    if (terms.product === "job") throw new DeskError(400, "brief_over_price", "This job's brief and the skills it names are more than its price covers. Raise the price, or shorten the brief or name fewer skills. Nothing was quoted.");
+    throw new DeskError(400, "brief_over_price", "This run's brief is more than the run price covers. Shorten the brief. Nothing was quoted.");
   }
 
   /** The terms of the latest month of the seat an agent works now, or null when nobody holds it. */

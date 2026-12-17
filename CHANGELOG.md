@@ -10,11 +10,21 @@ All notable changes to this project are recorded here. The format follows
 
 - Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS` bounds a job's model spend by its price, with `SA_TASK_MODEL_CAP` as
   the ceiling. Runs and seats keep the cap, and board jobs their own model limits. The desk does not start with a
-  value that leaves the smallest job it takes too little for one full model request of work and two to deliver.
+  value that leaves the smallest job it takes too little for one model request of work and two to deliver after it.
 - Under `SA_TASK_MODEL_CAP` each model request is held at the most it can cost: what it reads, bounded before it is
-  sent, and its full output, in place of a whole context window. Jobs and runs keep room to deliver in, two requests
-  at the size of their next: they are warned once four fifths of the room above those two is used, and told to
-  deliver while both still fit. A revision starts only with that room left, so it never rewrites a delivery blind.
+  sent, and its full output, in place of a whole context window. What it reads is counted as a token for each byte
+  of its text decomposed to NFKD, a bound the tokenizer's own normalization cannot exceed; a tool result counts as its
+  own text.
+- Jobs and runs keep room to deliver after every request of work: two requests at full output, reading all that
+  request may add. A request of work shrinks its output to keep that room, a round's tool results get the room it
+  leaves and are cut to fit, and a run that cannot work one more request beside it delivers. A final reply cut off at
+  its output limit gets the last final turn. A run is warned once four fifths of the room above one more request of
+  work and its delivery is used. A revision starts only with that room left, so it never rewrites a delivery blind.
+- A job or run whose brief and skills make its first request need more than its model budget holds is refused at the
+  quote with `brief_over_price`, and checked again before any work starts.
+- A request whose measured usage goes past what it was held at, or whose server tool loop runs past the desk's 10
+  steps, stops its run. Like a request the desk could not measure, it counts toward every cap and is never billed to a
+  seat.
 - The CLI, the client library and both MCP servers build as npm packages: `@shippedagents/cli`,
   `@shippedagents/client`, `@shippedagents/mcp` and `@shippedagents/jobs-mcp`. `node ops/packages.ts --check` bundles
   and packs each one, refuses any file outside `dist/`, any secret or private path and any declaration that imports a

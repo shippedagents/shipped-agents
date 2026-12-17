@@ -6,10 +6,10 @@ import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { modelSettings } from "./model-settings.ts";
-import { boundedUsage, leastBudget, MIN_OUTPUT } from "./prices.ts";
+import { boundedUsage, leastBudget, MIN_OUTPUT, promptBytes, START_INPUT } from "./prices.ts";
 import { bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
-import { sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
+import { describeDomain, sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 
 /** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
 function parsedAddress(address: string) {
@@ -418,6 +418,12 @@ const SIGN_ENTRY_FIELDS = [...SIGN_DOMAIN_FIELDS, "types"] as const;
  * SA_SIGN_DOMAINS: a JSON array of domains, each with exactly a name, a version, a salt and the message types it signs,
  * each type by its EIP-712 type string. Unset or empty: none.
  */
+/**
+ * What the signing domains a desk lists add to a request's tools at most, in prompt bytes: \`sign_typed_data\` names
+ * the domains an active skill declares, and at most every one listed.
+ */
+export const signingInput = (domains: readonly SignDomain[]) => (domains.length ? promptBytes(domains.map(describeDomain).join("; ")) : 0);
+
 function signDomainsOf(value: string | undefined): SignDomain[] {
   if (!value) return [];
   const shape = `a JSON array of EIP-712 domains, each with exactly ${SIGN_ENTRY_FIELDS.join(", ")}`;
@@ -586,11 +592,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
   if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {
-    // Every job and run gets room for one full model request of work and two to deliver, at the first request's size.
+    // Every job and run gets room for one model request of work at the least output and two at full output to deliver
+    // after it, at the first request's size, with the signing domains this desk lists. A quote and a task as it starts
+    // are held to their own first request.
     const model = modelSettings(env);
-    const least = leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens));
+    const least = leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), START_INPUT + signingInput(config.signDomains));
     const say = (units: bigint) => `${formatUnits(units, 6)} USDG`;
-    const needs = `the ${say((BigInt(least) + 999n) / 1000n)} a task needs for one full model request of work and two to deliver`;
+    const needs = `the ${say((BigInt(least) + 999n) / 1000n)} a task needs for one model request of work and two to deliver after it`;
     if (!Number.isSafeInteger(config.taskCostNanos)) throw new Error("SA_TASK_MODEL_CAP must fit the meter's range.");
     if (config.taskCostNanos < least) throw new Error(`SA_TASK_MODEL_CAP is under ${needs}. Raise it, or lower SA_MAX_TOKENS_PER_TURN.`);
     const parts = [["SA_PRICE_JOB_MIN", config.prices.jobMin], ...(config.hire ? [["SA_HIRE_MIN", config.hire.min] as const] : [])] as const;

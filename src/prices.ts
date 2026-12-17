@@ -38,25 +38,47 @@ export const chargedAt = (model: string): Prices => priceOf(model) ?? HIGHEST;
 
 /** The largest context window Anthropic documents for any model: no step of a request reads more. */
 const CONTEXT_WINDOW = 1_000_000;
-/** The iterations the server's tool loop runs in one request before it pauses: Anthropic's documented default. */
+/**
+ * The most steps the desk lets one request take in the server's tool loop, as `usage.iterations` lists them: the desk's
+ * own bound, not a limit the API states. A response that lists more than its request allows stops the run
+ * (`loopedPast`), charged what it reports.
+ */
 const SERVER_LOOP = 10;
 /** The most output tokens one response holds on any model Anthropic documents. */
 const MAX_OUTPUT = 128_000;
 export const SEARCH_NANOS = 10_000_000;
 export const MIN_OUTPUT = 4_096;
 /**
- * Tokens the API may add to a request beyond its JSON read at a token a byte: its own text for tools and thinking, and
- * the markers around each turn and block. A request's input is bounded by its bytes and this.
+ * Tokens the API may add to a request beyond its text read at a token a byte (`promptBytes`): its own text for tools
+ * and thinking, and the markers around each turn and block. A request's input is bounded by its bytes and this.
  */
 export const FRAMING = 8_192;
 /**
- * What a run's first request reads, in tokens, for the budget it starts with: the desk's rules and the built-in skills
- * in the system prompt, the desk's tool definitions and a job's opening with a brief of 1,500 characters, at a token a
- * byte, with the API's framing. Such a job's first request comes to about 39,000; a test holds it under this.
+ * What a job's first request reads, in tokens, for the least budget a desk boots with: the desk's rules and the
+ * built-in skills in the system prompt, the most the desk's tools can take (`DESK_TOOLS`, src/worker.ts) and a job's
+ * opening with a brief of 1,500 characters, at a token a byte, with the API's framing. A test holds the quote's count
+ * of such a job under this, so a desk that boots can quote a plain job at its least price. A quote, and a task as it
+ * starts, are held to the size of their own first request.
  */
-export const START_INPUT = 48_000;
-/** The requests a run's model budget must hold from the start: one full request of work, and two for the delivery. */
-export const START_REQUESTS = 3;
+export const START_INPUT = 52_000;
+/** What the runtime may add to a round beyond its tool results, in prompt bytes: a notice, the meter line, a nudge. */
+export const NOTES = 4_096;
+/**
+ * The least room a round's tool results keep, in prompt bytes, when a working request is sized. After the reply they
+ * get all the room the delivery leaves, which is at least this unless the reply was counted larger than its output.
+ */
+export const RESULTS_FLOOR = 32_768;
+
+/**
+ * An upper bound on the tokens `value` adds to a request, sent as JSON: the bytes of that JSON once every character is
+ * decomposed to NFKD. The tokenizer reads text normalized to NFKC, each token at least one byte of it. No code point a
+ * normalized text can hold is shorter in UTF-8 than its canonical decomposition, so a text's NFKD is never shorter than
+ * its NFKC, and NFKD decomposes each character on its own, so the bound of each part holds for the text they make
+ * together. JSON escapes only add bytes.
+ */
+export const promptBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value).normalize("NFKD"));
+/** The same bound for text the model reads as it is, such as a tool's result: its own characters, not JSON-escaped. */
+export const textBytes = (text: string) => Buffer.byteLength(text.normalize("NFKD"));
 export const STANDARD_REQUEST = { service_tier: "standard_only", inference_geo: "global" } as const;
 
 export interface TurnUsage {
@@ -70,7 +92,10 @@ export interface TurnUsage {
   webFetches: number;
   /** Nanodollars, so sums stay exact integers. */
   costNanos: number;
-  /** Charged at an estimate, because the response's own counts could not be read. */
+  /**
+   * Kept out of a seat's bill: charged at an estimate because the response's own counts could not be read, or at what a
+   * response reported past the bound its request was held at. It counts toward every cap and the desk's own totals.
+   */
   estimated?: true;
 }
 
@@ -94,6 +119,7 @@ function reach(params: MessageCreateParamsBase, read: number) {
   const serverRuns = mcp || of("web_search").length + of("web_fetch").length + of("code_execution").length > 0;
   const compacts = params.context_management?.edits?.some((edit) => edit.type.startsWith("compact")) ?? false;
   return {
+    loop: serverRuns ? SERVER_LOOP : 1,
     steps: (serverRuns ? SERVER_LOOP : 1) + (compacts ? 1 : 0),
     read: Math.min(CONTEXT_WINDOW, read + fetches * fetchBound + (open ? CONTEXT_WINDOW : 0)),
     written: Math.min(params.max_tokens, MAX_OUTPUT),
@@ -108,10 +134,10 @@ export type RequestBound = TurnUsage & { steps: number; holdNanos: number };
 /**
  * The most one request on a priced model can cost, from the request itself. `input` bounds the tokens it reads; each
  * is priced at the model's highest input-side price, the cache write the request asks for included, and max_tokens of
- * output at the output price. With server tools the server's loop may run its 10 steps, each reading the request and
- * what the tools add to it (up to max_content_tokens for each fetch, and the context window for a search, code, an MCP
- * call or a fetch with no such limit, as no documented limit bounds them), and every search max_uses allows pays its
- * fee. No step reads more than the context window. `holdNanos` is the cost with the search fees.
+ * output at the output price. With server tools it may take the desk's 10 steps (`SERVER_LOOP`), each reading the
+ * request and what the tools add to it (up to max_content_tokens for each fetch, and the context window for a search,
+ * code, an MCP call or a fetch with no such limit, as no documented limit bounds them), and every search max_uses
+ * allows pays its fee. No step reads more than the context window. `holdNanos` is the cost with the search fees.
  */
 export function requestBound(model: string, params: MessageCreateParamsBase, input: number): RequestBound {
   const price = priceOf(model);
@@ -124,17 +150,38 @@ export function requestBound(model: string, params: MessageCreateParamsBase, inp
   return { model, input: r.steps * r.read, output: r.steps * r.written, cacheRead: 0, write5m: 0, write1h: 0, webSearches: r.searches, webFetches: r.fetches, costNanos, estimated: true, steps: r.steps, holdNanos: costNanos + r.searches * SEARCH_NANOS };
 }
 
-/**
- * The most a run's first request can cost at `output` tokens of output: it reads `START_INPUT` tokens, has no server
- * tools, and is priced as `requestBound` prices it.
- */
-export const startNanos = (model: string, output: number) => requestBound(model, { model, max_tokens: output, messages: [] }, START_INPUT).holdNanos;
+/** What the request after one that read `input` and wrote `output` reads, with `results` bytes of tool results. */
+export const nextInput = (input: number, output: number, results = RESULTS_FLOOR) => input + output + results + FRAMING + NOTES;
 
-/** The least model budget a job or run may have: `START_REQUESTS` first requests at `output` tokens of output. */
-export const leastBudget = (model: string, output: number) => START_REQUESTS * startNanos(model, output);
+const holdAt = (model: string, params: MessageCreateParamsBase, input: number, output: number) => requestBound(model, { ...params, max_tokens: output }, input).holdNanos;
+
+/**
+ * The room a run's delivery takes when its next request reads `input`: two requests at `output`, the first and, should
+ * it not deliver, the second, which reads the first's reply and what its round added.
+ */
+export const deliveryNanos = (model: string, params: MessageCreateParamsBase, input: number, output: number) => holdAt(model, params, input, output) + holdAt(model, params, nextInput(input, output), output);
+
+/** The room a working request that reads `input` needs at `written` tokens of output: itself, and the delivery after it. */
+export const workingNanos = (model: string, params: MessageCreateParamsBase, input: number, written: number, output: number) => holdAt(model, params, input, written) + deliveryNanos(model, params, nextInput(input, written), output);
+
+/**
+ * The least model budget a job or run may have when its first request reads `input` tokens: one request of work at
+ * `MIN_OUTPUT`, and the two of its delivery after it at `output`, with no server tools, priced as `requestBound` prices
+ * them.
+ */
+export const leastBudget = (model: string, output: number, input = START_INPUT) => workingNanos(model, { model, max_tokens: output, messages: [] }, input, MIN_OUTPUT, output);
 
 /** A response whose usage cannot be metered: it gives a count that is not a whole number of zero or more. */
 export class Unmetered extends Error {}
+
+/** A response metered past what its request was held at, or past the steps the desk allows a request: measured, and over. */
+export class Overrun extends Unmetered {}
+
+/** The turns of the server's tool loop a response lists in its usage: its `message` entries. */
+export const stepsListed = (message: BetaMessage) => (Array.isArray(message.usage?.iterations) ? message.usage.iterations.filter((it) => it?.type === "message").length : 0);
+
+/** Whether a response's tool loop took more turns than the desk allows its request: `SERVER_LOOP` with server tools, one without. */
+export const loopedPast = (message: BetaMessage, params: MessageCreateParamsBase) => stepsListed(message) > reach(params, 0).loop;
 
 /**
  * Whether `used` has gone past `limit`, or reached it when `reaching` is set. Only two finite numbers can be within a
@@ -239,7 +286,7 @@ export function boundedUsageOf(message: BetaMessage, requested: string, output: 
     if (!model || priceOf(model) !== priceOf(requested)) throw new Unmetered("The model service answered the reserved request with a different model.");
   }
   const used = usageOf(message, requested, note);
-  if (used.input + used.cacheRead + used.write5m + used.write1h > bound.input || used.output > output || used.write1h > 0 || used.webSearches > 0 || used.webFetches > 0 || used.costNanos > bound.costNanos) throw new Unmetered("The model service reported usage beyond the reserved request bound.");
+  if (used.input + used.cacheRead + used.write5m + used.write1h > bound.input || used.output > output || used.write1h > 0 || used.webSearches > 0 || used.webFetches > 0 || used.costNanos > bound.costNanos) throw new Overrun("The model service reported usage beyond the reserved request bound.");
   return used;
 }
 
@@ -251,9 +298,9 @@ export function contextOf(message: BetaMessage): number {
 
 /**
  * What a response is charged when its own counts cannot be read: a bound on what `params` could read and write, at the
- * table's highest prices, every input token at its highest input-side price. The request runs in at most the server
- * loop's 10 steps when the server runs tools for it (search, fetch, code or MCP servers), and in one otherwise, plus
- * one when it may compact. Each step reads the request (its size in bytes, or the compaction trigger when larger) and
+ * table's highest prices, every input token at its highest input-side price. The request runs in at most the desk's 10
+ * steps (`SERVER_LOOP`) when the server runs tools for it (search, fetch, code or MCP servers), and in one otherwise,
+ * plus one when it may compact. Each step reads the request (`promptBytes`, or the compaction trigger when larger) and
  * what the server adds: up to max_content_tokens for each fetch, and the whole context window for a search, code, an
  * MCP call or a fetch without that limit, as no documented limit bounds them; no step reads more than the window. Each
  * step writes max_tokens, at most the 128,000 tokens a response can hold.
@@ -261,10 +308,11 @@ export function contextOf(message: BetaMessage): number {
  * So the estimate is at most 11 steps of 1M tokens read and 128,000 written, 232.32 dollars, for a request with server
  * tools that may compact (204.16 at the desk's default max_tokens of 64,000); 42.24 dollars without server tools
  * (37.12), and 21.12 for a request that neither runs server tools nor compacts. Outside the bound: a request the API
- * ran past its documented loop limit, context window or output limit, and one with more tokens than bytes.
+ * ran past the desk's steps (whose response stops its run, `loopedPast`), its context window or output limit, and one
+ * with more tokens than `promptBytes` counts.
  */
 export function worstUsage(message: BetaMessage, requested: string, params: MessageCreateParamsBase, compactAt = 0): TurnUsage {
-  const { steps, read, written, searches, fetches } = reach(params, Math.max(Buffer.byteLength(JSON.stringify(params)), compactAt));
+  const { steps, read, written, searches, fetches } = reach(params, Math.max(promptBytes(params), compactAt));
   const inputPrice = Math.max(HIGHEST.input, HIGHEST.write5m, HIGHEST.write1h);
   return {
     model: message.model || requested,

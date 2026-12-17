@@ -67,7 +67,8 @@ export interface RunState {
   context?: number;
   /**
    * Under a model budget, what the next request reads is sized from the last metered one: the tokens it read and its
-   * reply wrote, and the index of that reply, from which on messages are counted at a token a byte.
+   * reply wrote (and the reply again at the prompt count when the runtime changed it), and the index after the reply,
+   * from which on messages are counted at the prompt count (\`promptBytes\`, src/prices.ts).
    */
   sized?: { tokens: number; messages: number };
   /** Runtime notices already given, so a resumed run does not repeat them. */
@@ -312,8 +313,8 @@ const dollars = (nanos: number) => (nanos / 1e9).toFixed(6);
 
 /**
  * Token usage per turn, for metering: `usageFor` a task, `usageForAgent` since a unix time, `usageBetween` two. A turn
- * charged at an estimate, because the model's usage could not be read, counts in every total but a seat's bill:
- * `usageBetween`, which bills a seat's holder, leaves it out.
+ * marked estimated, because the model's usage could not be read or went past what its request was held at, counts in
+ * every total but a seat's bill: `usageBetween`, which bills a seat's holder, leaves it out.
  */
 export function openUsage(db: DatabaseSync) {
   db.exec(SCHEMA);

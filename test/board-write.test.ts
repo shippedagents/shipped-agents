@@ -86,6 +86,8 @@ test("unsafe text, unsupported jobs and excessive encoded input never reach the 
   await assert.rejects(writeReport({ ...request, source: "青 ".repeat(3_001), api }), /plain report/);
   await assert.rejects(writeReport({ ...request, source: '"'.repeat(12_000), api }), /reserved input/);
   assert.throws(() => validateReportInput(request.brief, '"'.repeat(12_000)), /reserved input/);
+  // 6,000 bytes as sent, 66,000 once the tokenizer normalizes them: counted at the larger.
+  assert.throws(() => validateReportInput(request.brief, "\ufdfa".repeat(2_000)), /reserved input/);
   assert.equal(calls.length, 0);
 });
 

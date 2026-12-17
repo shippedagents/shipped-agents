@@ -14,7 +14,7 @@ import { chainOf, DEEDS, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
-import { inputBound, invoke, loopDriver, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { inputBound, invoke, loopDriver, toolsFor, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
 import { openStore, type Store, type TaskRow } from "../src/store.ts";
@@ -25,19 +25,21 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { EDITOR } from "../src/reportedit.ts";
-import { CONCEDING, conceded, createWorker, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, runPrompt, runReportPrompt, SENT, sent, STEP_ONE_NOTE, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
+import { CONCEDING, conceded, createWorker, DESK_TOOLS, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, quotedInput, runPrompt, runReportPrompt, SENT, sent, STEP_ONE_NOTE, tooLarge, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
 import { DELIVERY_V2 } from "../src/delivery.ts";
 import { SESSION_STOPPED } from "../src/seats.ts";
 import { deliveryHash, openRuns, openUsage, runBegun, type RunState } from "../src/runs.ts";
 import { READING_OUTPUT, readingBound, type Reading } from "../src/reportread.ts";
 import { formatTime } from "../src/client/checks.ts";
 import { checkRun, type RunPart } from "../src/runreport.ts";
-import { heldCard, publicDns, shownOn } from "./tool-world.ts";
+import { context, dataSkill, heldCard, publicDns, shownOn } from "./tool-world.ts";
 import type { CardSecret } from "../src/buy.ts";
 import { envelopeOf } from "../src/envelope.ts";
 import { openRevisions } from "../src/revisions.ts";
 import { REPORT_LIMITS } from "../src/runcheck.ts";
-import { FRAMING, requestBound, START_INPUT } from "../src/prices.ts";
+import { FRAMING, leastBudget, promptBytes, requestBound, START_INPUT } from "../src/prices.ts";
+import { shellTool } from "../src/workroom/tool.ts";
+import type { Terms } from "../src/quote.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
 const client: Address = "0x00000000000000000000000000000000000000c1";
@@ -2642,10 +2644,10 @@ test("a job whose pinned catalog skill did not load does no work: the agent give
   assert.deepEqual(conceded, [`21: ${task.error!.slice(0, 200)}`]);
 });
 
-test("a job's first request, with the built-in skills, the desk's tools and a full brief, reads within the start a model budget is sized by", async () => {
+test("a job's first request, with the built-in skills, the desk's tools and a full brief, reads within the start a model budget is sized by, and within what its quote counted", async () => {
   const w = await world();
   agentIn(w, "1", { get: async () => ({ state: "in_progress" }) });
-  taskIn(w, "1", { product: "job", jobId: "12", deadline: Math.floor(Date.now() / 1000) + 86_400, brief: "Find the five largest sellers and list each with a source. ".repeat(26).slice(0, 1_500) });
+  const id = taskIn(w, "1", { product: "job", jobId: "12", deadline: Math.floor(Date.now() / 1000) + 86_400, brief: "Find the five largest sellers and list each with a source. ".repeat(26).slice(0, 1_500) });
   const loaded = loadSkills({ dataDir: w.dir });
   assert.ok(loaded.active.length >= 7, "every built-in skill loads");
   const { requests, driver } = stub([deliverReply]);
@@ -2653,7 +2655,65 @@ test("a job's first request, with the built-in skills, the desk's tools and a fu
   const first = requests[0]!;
   assert.match(JSON.stringify(first), /This task uses the desk's local tools only/, "sent under a model budget");
   const read = inputBound({ version: 1, messages: first.messages, started: [], results: {}, turns: 0, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: 0 }, first);
-  assert.ok(read <= START_INPUT, `${read} tokens at most, within ${START_INPUT}`);
+  assert.ok(promptBytes(first.tools) <= DESK_TOOLS, `the desk's tools, ${promptBytes(first.tools)} bytes, within ${DESK_TOOLS}`);
+  // The quote counts the same request with the desk's tools at their most, so a job it quotes starts.
+  const terms = JSON.parse(w.store.quotes.get(w.store.tasks.get(id)!.quote_id)!.terms) as Terms;
+  const quoted = quotedInput(terms, loaded.prompt, { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 });
+  assert.ok(read <= quoted, `${read} tokens read, within the ${quoted} the quote counts`);
+  assert.ok(quoted <= START_INPUT, `${quoted} tokens at most, within ${START_INPUT}: a job at the least budget the desk boots with is quoted`);
+});
+
+test("the desk's tools, with every one a hire may add, fit what a quote counts for them", async () => {
+  // Each tool at the largest definition any hire is built with: a job's with the skill library, a run's, a findings
+  // run's, and every tool a desk may add (cards, signing, a transfer on a second chain, interim evidence, the shell).
+  const largest = new Map<string, number>();
+  const take = (tools: readonly unknown[]) => {
+    for (const t of tools) largest.set((t as { name: string }).name, Math.max(largest.get((t as { name: string }).name) ?? 0, promptBytes(t)));
+  };
+  const loaded = loadSkills({ dataDir: (await world()).dir });
+  for (const [product, findings] of [["job", false], ["run", false], ["run", true]] as const) {
+    const w = await world();
+    agentIn(w, "1", { get: async () => ({ state: "in_progress" }) });
+    taskIn(w, "1", product === "job" ? { product, jobId: "12", deadline: Math.floor(Date.now() / 1000) + 86_400 } : {});
+    const reply = findings ? { summary: "Done.", result: { reached: "yes", requests: [] }, findings: [] } : { summary: "Done.", body: "# Result", stuck: [] };
+    const { requests, driver } = stub([use("toolu_deliver", "deliver", reply)]);
+    // Findings go with reading every report, which a model budget allows only in development for now.
+    await workerIn(w, driver, { env: { SA_TASK_MODEL_CAP: "12", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0", ...(findings ? { SA_RUN_REPORT: "1", SA_DEV: "1" } : {}) }, checkReports: findings, skills: () => ({ prompt: loaded.prompt, active: loaded.active, library: loaded.library }) }).worker.tick();
+    const tools = requests[0]!.tools!;
+    assert.equal(JSON.stringify(tools).includes('"findings"'), findings);
+    take(tools);
+  }
+  const domain = { name: "Sample Forecast Record", version: "1", salt: `0x${"5a".repeat(32)}` as const };
+  const signDomains = JSON.stringify([{ ...domain, types: { Forecast: "Forecast(address forecaster,uint32 outcome)" } }]);
+  const seller = { id: "laso", name: "Laso Finance", where: "Its cards work in the United States only.", leftover: "What a card does not spend stays on it until it expires.", validFor: 0 };
+  const cards = { seller, limits: { perCard: 100_000_000n, job: 0n, day: 0n }, scrubber: () => (v: unknown) => v, held: () => [], open: () => null, used: () => {} };
+  const all = context({ config: loadConfig({ ...DEV_PRICES, SA_SIGN_DOMAINS: signDomains }), cards: cards as never, skills: [dataSkill, { name: "sample-record", builtIn: false, hosts: ["mcp.record.test"], payees: [], spend: [], sign: [domain] }], jobId: "12" }, { chains: [{ id: 8453 }] });
+  const names = all.tools.map((t) => t.name);
+  for (const name of ["buy_card", "card_status", "sign_typed_data", "job_evidence", "pay_transfer"]) assert.ok(names.includes(name), name);
+  take(toolsFor([...all.tools, shellTool({ task: "t" } as never)], false));
+  const bound = [...largest.values()].reduce((a, b) => a + b + 1, 2);
+  assert.ok(bound <= DESK_TOOLS, `${bound} bytes for ${largest.size} tools, within ${DESK_TOOLS}`);
+});
+
+test("a job whose first request needs more than its model budget holds does no work: the agent gives it up", async () => {
+  const w = await world();
+  const conceded_: string[] = [];
+  agentIn(w, "1", { get: async () => holding(Math.floor(Date.now() / 1000)), concede: async (jobId: string, reason: string) => (conceded_.push(`${jobId}: ${reason}`), deeds.set(jobId, concededAt(0n))) });
+  // 1,500 characters that each normalize to 33 bytes: about 50,000 tokens the model may read, past what the least
+  // budget the desk boots with holds beside the rest of the first request.
+  const id = taskIn(w, "1", { product: "job", jobId: "22", bond: 1_000_000n, brief: "\ufdfa".repeat(1_500) });
+  let ran = 0;
+  const { worker } = workerIn(w, { run: async () => (ran++, { text: "", stop: "end_turn", refusal: null }) }, { env: { SA_TASK_MODEL_CAP: (Math.ceil(leastBudget("claude-opus-5-5", 64_000) / 1e7) / 100).toFixed(2), SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
+  await worker.tick();
+  due_(w, id);
+  await worker.tick();
+  await worker.stop();
+  deeds.delete("22");
+  assert.equal(ran, 0, "the model never ran");
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.outcome, task.error], ["failed", "conceded", tooLarge({ product: "job" })]);
+  assert.equal(task.error, "The job's brief and the skills it names are more than its price covers, so the agent did no work and gave the job up.");
+  assert.deepEqual(conceded_, [`22: ${task.error!.slice(0, 200)}`]);
 });
 
 test("a run's model budget tells the loop its size, so the run is warned and winds down; a seat's room is shared and does not", async () => {
@@ -2693,7 +2753,7 @@ test("a session message takes the seat grant and settles its bounded turn exactl
   await workerIn(probe, ample.driver, { env, seatGate: () => ({ model: () => 8_000_000n, left: () => 0n, stop: () => null, release: () => {} }) }).worker.tick();
   const sent = ample.requests[0]!;
   assert.equal(sent.max_tokens, 64_000);
-  const least = requestBound("claude-opus-5-5", { ...sent, max_tokens: 4_096 }, Buffer.byteLength(JSON.stringify(sent)) + FRAMING).holdNanos;
+  const least = requestBound("claude-opus-5-5", { ...sent, max_tokens: 4_096 }, promptBytes(sent) + FRAMING).holdNanos;
   const id = send("Draft a reply.", "session:token:1");
   const { requests, driver } = stub([deliverReply]);
   let room = BigInt(Math.ceil(least / 1000));
@@ -2768,11 +2828,11 @@ test("a seat message's run is begun in the step its gate lets it start, never wh
 });
 
 
-test("a revision starts only with room for two requests of its first one's real size; with less it lapses for budget and the delivery stands", async () => {
+test("a revision starts only with room to work on the note and deliver after it, at its real size; with less it lapses for budget and the delivery stands", async () => {
   const at = Math.floor(Date.now() / 1000);
   // The delivered conversation: the brief, the call to deliver and its result. Its last request read 20,000 tokens and
-  // its reply wrote 4,000, so the round's first request, with the note, reads about 33,000: held at about 1.45 USD with
-  // 64,000 tokens of output at Opus 5.5's prices, and the round needs two of those, about 2.9 USD.
+  // its reply wrote 4,000, so the round's first request, with the note, reads about 33,500. At Opus 5.5's prices, one
+  // request of work at the least output and two of 64,000 to deliver after it come to about 4.18 USD.
   const saved: RunState = {
     version: 1,
     messages: [
@@ -2783,7 +2843,7 @@ test("a revision starts only with room for two requests of its first one's real 
     started: [], results: {}, turns: 3, input: 50_000, output: 6_000, notices: [], finalTurns: 0, startedAt: at - 600,
     request: { system: "RULES", tools: [], mcp: [] }, sized: { tokens: 24_000, messages: 1 },
   };
-  for (const [spent, starts] of [[9_500_000_000, false], [9_000_000_000, true]] as const) {
+  for (const [spent, starts] of [[8_000_000_000, false], [7_600_000_000, true]] as const) {
     const w = await world();
     agentIn(w, "1", { get: async () => ({ state: "in_progress" }) });
     const id = taskIn(w, "1", { product: "job", format: "shipped-agents/terms/v2", state: "delivered", jobId: "77", deadline: at + 86_400 });
@@ -2793,11 +2853,11 @@ test("a revision starts only with room for two requests of its first one's real 
     const revisions = openRevisions(w.store.db);
     revisions.ask({ task_id: id, n: 1, wallet: client, role: "client", note: "Check the sources.", signed_at: 1, signature: "0x01" });
     const runs: Run[] = [];
-    // A 12 USDG model budget: 2.50 USD left is under two requests, 3.00 is over.
+    // A 12 USDG model budget: 4.00 USD left is under that, 4.40 is over.
     await workerIn(w, { run: async (run) => (runs.push(run), { text: "", stop: "end_turn", refusal: null }) }, { env: { SA_TASK_MODEL_CAP: "12", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } }).worker.tick();
     const rev = revisions.get(id, 1)!;
     assert.equal(rev.state, "lapsed");
-    assert.equal(runs.length, starts ? 1 : 0, starts ? "3.00 USD left: the round runs" : "2.50 USD left: no request is sent");
+    assert.equal(runs.length, starts ? 1 : 0, starts ? "4.40 USD left: the round runs" : "4.00 USD left: no request is sent");
     if (starts) assert.doesNotMatch(rev.why!, /used its model budget/);
     else assert.equal(rev.why, "The agent had used its model budget for this job, so it could not work on the note. The delivery before it stands, and the reviewer can still accept it.");
     assert.equal(w.store.tasks.get(id)!.delivery, "first step", "the delivery in force stands");
