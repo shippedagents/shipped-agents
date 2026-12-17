@@ -1,0 +1,128 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { getAddress, keccak256, numberToHex, toHex, zeroHash, type Address, type PrivateKeyAccount } from "viem";
+import { agentPool, byLoad } from "../src/agents.ts";
+import { DEEDS, IDENTITY_REGISTRY, USDG, type Chains } from "../src/chain.ts";
+import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import type { Enclave } from "../src/enclave.ts";
+import { evidenceHashOf } from "../src/evidence.ts";
+import type { Keystore } from "../src/keystore.ts";
+import { bindingOf } from "../src/registry.ts";
+import { openStore, type Store } from "../src/store.ts";
+import { deskWorld } from "./desk-world.ts";
+
+const address = (n: number) => getAddress(numberToHex(n, { size: 20 }));
+
+function setup(t: TestContext, env: Record<string, string>) {
+  const dir = mkdtempSync(join(tmpdir(), "pool-agents-"));
+  const store = openStore(dir);
+  t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  const desk = { type: "local", address: address(0xdd) } as PrivateKeyAccount;
+  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: dir, SA_ENGAGEMENT_REGISTRY: address(0xee), SA_IDLE_SEATS: "0", ...env });
+  const evidence = JSON.stringify({ composeHash: zeroHash, createdAt: Math.floor(Date.now() / 1000) });
+  const enclave = { mode: "tdx", composeHash: zeroHash, evidence: async () => evidence } as unknown as Enclave;
+  const accounts = new Map<string, Address>();
+  let made = 0x100;
+  const keys = {
+    create: (key: string) => {
+      accounts.set(key, address(made++));
+      return { address: accounts.get(key) };
+    },
+    load: (key: string) => ({ type: "local", address: accounts.get(key) }),
+  } as unknown as Keystore;
+  const reads = {
+    getBalance: async () => 0n,
+    readContract: async ({ functionName, args }: { functionName: string; args: [bigint] }) => {
+      if (functionName === "bindingOf") return bindingOf(config.chainId, IDENTITY_REGISTRY, args[0], accounts.get(`agent-${args[0]}`)!);
+      assert.equal(functionName, "runtimeOf");
+      return ["tdx", zeroHash, evidenceHashOf(evidence), zeroHash, 1n];
+    },
+  };
+  const chains = { reads, writer: () => ({}), urls: ["http://localhost"] } as unknown as Chains;
+  const add = (id: string) => {
+    accounts.set(`agent-${id}`, address(Number(id)));
+    store.agents.add({ agent_id: id, wallet: address(Number(id)), key_name: `agent-${id}`, kind: "pool", status: "idle" });
+    store.agents.setEvidence(id, evidence);
+  };
+  return { store, add, pool: agentPool({ config, chains, keys, enclave, store, desk }) };
+}
+
+const quoted = (store: Store, agentId: string) => {
+  const id = randomUUID();
+  store.quotes.add({ id, product: "run", agent_id: agentId, client: address(0xcc), caller: "test", terms: "{}", terms_hash: keccak256(toHex(id)), message: "{}", price: "0", expires_at: Math.floor(Date.now() / 1000) + 600 });
+  return id;
+};
+
+const working = (store: Store, agentId: string) => {
+  const quoteId = quoted(store, agentId);
+  store.quotes.accept(quoteId);
+  store.tasks.add({ id: randomUUID(), product: "run", quote_id: quoteId, engagement_id: null, agent_id: agentId, client: address(0xcc), job_id: null, payment_key: null, signature: "0x", parent: null, brief: null, state: "working" });
+};
+
+test("the desk keeps SA_POOL_AGENTS pool agents, with a wallet waiting for gas for each one missing and no more", async (t) => {
+  const { store, add, pool } = setup(t, { SA_POOL_AGENTS: "5" });
+  add("7");
+  add("8");
+  await pool.keep();
+  const waiting = pool.waiting();
+  assert.equal(waiting.length, 3);
+  assert.ok(waiting.every((w) => w.kind === "pool"));
+  assert.equal(new Set(waiting.map((w) => w.wallet)).size, 3);
+  await pool.keep();
+  assert.deepEqual(pool.waiting(), waiting, "a pass reuses the waiting wallets");
+  store.agents.setStatus("8", "retired");
+  await pool.keep();
+  assert.equal(pool.waiting().length, 4, "a retired agent is replaced");
+});
+
+test("one pool agent stays the default", async (t) => {
+  const empty = setup(t, {});
+  await empty.pool.keep();
+  assert.deepEqual(empty.pool.waiting().map((w) => w.kind), ["pool"]);
+  const one = setup(t, {});
+  one.add("7");
+  await one.pool.keep();
+  assert.deepEqual(one.pool.waiting(), []);
+  assert.throws(() => setup(t, { SA_POOL_AGENTS: "0" }), /SA_POOL_AGENTS is a whole number from 1 to 25\./);
+  assert.throws(() => setup(t, { SA_POOL_AGENTS: "26" }), /SA_POOL_AGENTS is a whole number from 1 to 25\./);
+});
+
+test("a run goes to the least busy pool agent, then to the one with the fewest open quotes, then the first listed", async (t) => {
+  const { store, add, pool } = setup(t, { SA_POOL_AGENTS: "3" });
+  for (const id of ["7", "8", "9"]) add(id);
+  await pool.keep();
+  assert.equal(pool.pick("pool")?.row.agent_id, "7");
+  working(store, "7");
+  assert.equal(pool.pick("pool")?.row.agent_id, "8");
+  quoted(store, "8");
+  assert.equal(pool.pick("pool")?.row.agent_id, "9");
+  assert.deepEqual(byLoad(store, store.agents.list()).map((r) => r.agent_id), ["9", "8", "7"]);
+});
+
+test("five pool agents each take a 5 USDG job on the same day, and a sixth waits for a day's room", async (t) => {
+  const d = await deskWorld({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "5", SA_BOND_DAY: "0.5", SA_POOL_AGENTS: "5" } });
+  t.after(() => d.stop());
+  const agents: string[] = [];
+  for (let i = 0; i < 5; i++) agents.push(await d.addAgent("pool"));
+  for (const id of agents) await d.mint(d.store.agents.get(id)!.wallet as Address, 500_000n);
+  await d.desk.refreshJobFunds();
+  const reviewer = (await d.client()).address;
+  const named: string[] = [];
+  for (let i = 0; i < 5; i++) {
+    const client = await d.client(5_000_000n);
+    const request = { product: "job", client: client.address, reviewer, amount: "5", title: "Market scan", brief: "List the five largest sellers on Base with sources.", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400 };
+    named.push(String((await d.quote(request)).typedData.message.agentId));
+  }
+  assert.deepEqual([...named].sort(), [...agents].sort(), "five quotes at once name five different agents");
+  for (const id of agents) {
+    d.books(id).authorize(d.policy, d.store.agents.get(id)!.wallet as Address, { kind: "bond", agentId: id, scope: "task:day", client: null, mark: null, product: null, skill: null, purpose: "Worker bond on the job", chainId: d.config.chainId, asset: USDG, amount: 500_000n, to: DEEDS });
+  }
+  const client = await d.client(5_000_000n);
+  const sixth = await d.post("/v1/quotes", { product: "job", client: client.address, reviewer, amount: "5", title: "Market scan", brief: "List the five largest sellers on Base with sources.", deadline: Math.floor(Date.now() / 1000) + 2 * 86_400 });
+  assert.equal(sixth.status, 503);
+  assert.equal(((await sixth.json()) as { error: string }).error, "agent_unavailable");
+});

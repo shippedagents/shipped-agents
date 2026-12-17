@@ -66,6 +66,8 @@ export interface Config {
   /** Where a wallet that is not invited is sent to ask for access, in the refusal and /v1/config. */
   requestAccessUrl: string;
   idleSeats: number;
+  /** Pool agents the desk keeps registered for jobs and runs, besides any dedicated board agent. */
+  poolAgents: number;
   /** Total non-retired seat agents, or null when the desk has no provisioning ceiling. */
   maxSeats: number | null;
   taskCostNanos: number | null;
@@ -182,6 +184,7 @@ const DAY = 86_400;
 /** A seat's month, as SEAT_DAYS in src/quote.ts: no seat setting runs longer. */
 const SEAT_MONTH = 30 * DAY;
 const MAX_IDLE_SEATS = 25;
+const MAX_POOL_AGENTS = 25;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
@@ -474,8 +477,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     blockedWallets: blockedWallets === undefined ? null : list(blockedWallets),
     inviteOnly: inviteOnly === undefined ? null : inviteOnly === "1",
     requestAccessUrl,
-    // Each idle seat agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
+    // Each kept agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
+    poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_POOL_AGENTS),
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },

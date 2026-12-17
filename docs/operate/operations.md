@@ -292,10 +292,10 @@ What each wallet needs:
 | --- | --- |
 | The desk | At least 0.0001 ETH and the current cost of 5,000,000 gas, or more when recording new agents and opening one bundle needs it. The estimate allows 200,000 gas per new agent's evidence, 375,000 per seat opening and 200,000 for the bundle payment. It counts up to one bundle of pending and available seats and one new pool agent. |
 | A new agent's wallet | The current cost of 400,000 gas for registration, the URI and the provider, with a floor of 0.00005 ETH. Until registration it waits under `waiting` in `ops agents` |
-| Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. The pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it with the longest brief the registry holds, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
-| The pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as it may bond in a day (`SA_BOND_DAY`; unset, its USDG day cap or one such bond, whichever is more), and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
+| Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. A pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it with the longest brief the registry holds, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
+| Each pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as it may bond in a day (`SA_BOND_DAY`; unset, its USDG day cap or one such bond, whichever is more), and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
-| The pool agent and a held seat agent, on each other chain agents pay on | One payment at the per-payment cap of each dollar stablecoin `SA_CAPS` allows there (5 USDC on Base with the defaults); a seat agent never more than it may still spend this month |
+| Each pool agent and a held seat agent, on each other chain agents pay on | One payment at the per-payment cap of each dollar stablecoin `SA_CAPS` allows there (5 USDC on Base with the defaults); a seat agent never more than it may still spend this month |
 
 A seat agent is listed for USDG only once a client holds its seat; while it waits idle, it needs gas alone. When a seat
 starts, and when a top-up settles and raises a seat's spending allowance, the agent's need grows at once, and the desk
@@ -605,9 +605,9 @@ npm run cli -- ops agents
 }
 ```
 
-`kind` is `pool` for the agent that takes jobs and runs, and `seat` for an agent kept for monthly seats. `waiting`
-lists new wallets that have no gas yet. The desk keeps one pool agent and `SA_IDLE_SEATS` free seat agents (one by
-default), and starts a new wallet whenever one is missing. A funded wallet registers on the pool's next pass; when a
+`kind` is `pool` for an agent that takes jobs and runs, and `seat` for an agent kept for monthly seats. `waiting`
+lists new wallets that have no gas yet. The desk keeps `SA_POOL_AGENTS` pool agents (one by default) and
+`SA_IDLE_SEATS` free seat agents (one by default), and starts a new wallet whenever one is missing. A funded wallet registers on the pool's next pass; when a
 step of that fails, the desk logs `pool: agent not provisioned` and carries on from there on the pass after.
 
 ### Renew an agent's evidence
