@@ -17794,9 +17794,24 @@
                                     "type": "string"
                                   },
                                   "oid": {
-                                    "type": "integer",
-                                    "minimum": -9007199254740991,
-                                    "maximum": 9007199254740991
+                                    "anyOf": [
+                                      {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Null while the venue's answer to the order is unknown: the desk finds it on the account by its client order id."
+                                  },
+                                  "cloid": {
+                                    "description": "The client order id the order was placed with; every order the agent places has one.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
                                   },
                                   "reduceOnly": {
                                     "type": "boolean"
@@ -17805,11 +17820,12 @@
                                 "required": [
                                   "market",
                                   "oid",
+                                  "cloid",
                                   "reduceOnly"
                                 ],
                                 "additionalProperties": false
                               },
-                              "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                              "description": "The agent's orders that may still rest on the venue, including any whose answer was lost. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
                             },
                             "links": {
                               "anyOf": [
@@ -17901,6 +17917,13 @@
                                             "minimum": -9007199254740991,
                                             "maximum": 9007199254740991
                                           },
+                                          "cloid": {
+                                            "description": "The client order id the order was placed with; every order the agent places has one.",
+                                            "type": [
+                                              "string",
+                                              "null"
+                                            ]
+                                          },
                                           "buy": {
                                             "type": "boolean"
                                           },
@@ -17922,6 +17945,7 @@
                                         "required": [
                                           "market",
                                           "oid",
+                                          "cloid",
                                           "buy",
                                           "size",
                                           "price",
@@ -19798,9 +19822,24 @@
                             "type": "string"
                           },
                           "oid": {
-                            "type": "integer",
-                            "minimum": -9007199254740991,
-                            "maximum": 9007199254740991
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Null while the venue's answer to the order is unknown: the desk finds it on the account by its client order id."
+                          },
+                          "cloid": {
+                            "description": "The client order id the order was placed with; every order the agent places has one.",
+                            "type": [
+                              "string",
+                              "null"
+                            ]
                           },
                           "reduceOnly": {
                             "type": "boolean"
@@ -19809,11 +19848,12 @@
                         "required": [
                           "market",
                           "oid",
+                          "cloid",
                           "reduceOnly"
                         ],
                         "additionalProperties": false
                       },
-                      "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                      "description": "The agent's orders that may still rest on the venue, including any whose answer was lost. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
                     },
                     "links": {
                       "anyOf": [
@@ -19905,6 +19945,13 @@
                                     "minimum": -9007199254740991,
                                     "maximum": 9007199254740991
                                   },
+                                  "cloid": {
+                                    "description": "The client order id the order was placed with; every order the agent places has one.",
+                                    "type": [
+                                      "string",
+                                      "null"
+                                    ]
+                                  },
                                   "buy": {
                                     "type": "boolean"
                                   },
@@ -19926,6 +19973,7 @@
                                 "required": [
                                   "market",
                                   "oid",
+                                  "cloid",
                                   "buy",
                                   "size",
                                   "price",
@@ -20864,9 +20912,24 @@
                                 "type": "string"
                               },
                               "oid": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Null while the venue's answer to the order is unknown: the desk finds it on the account by its client order id."
+                              },
+                              "cloid": {
+                                "description": "The client order id the order was placed with; every order the agent places has one.",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               },
                               "reduceOnly": {
                                 "type": "boolean"
@@ -20875,11 +20938,12 @@
                             "required": [
                               "market",
                               "oid",
+                              "cloid",
                               "reduceOnly"
                             ],
                             "additionalProperties": false
                           },
-                          "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                          "description": "The agent's orders that may still rest on the venue, including any whose answer was lost. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
                         },
                         "links": {
                           "anyOf": [
@@ -20971,6 +21035,13 @@
                                         "minimum": -9007199254740991,
                                         "maximum": 9007199254740991
                                       },
+                                      "cloid": {
+                                        "description": "The client order id the order was placed with; every order the agent places has one.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
                                       "buy": {
                                         "type": "boolean"
                                       },
@@ -20992,6 +21063,7 @@
                                     "required": [
                                       "market",
                                       "oid",
+                                      "cloid",
                                       "buy",
                                       "size",
                                       "price",
@@ -21822,9 +21894,24 @@
                                 "type": "string"
                               },
                               "oid": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
+                                "anyOf": [
+                                  {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  {
+                                    "type": "null"
+                                  }
+                                ],
+                                "description": "Null while the venue's answer to the order is unknown: the desk finds it on the account by its client order id."
+                              },
+                              "cloid": {
+                                "description": "The client order id the order was placed with; every order the agent places has one.",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
                               },
                               "reduceOnly": {
                                 "type": "boolean"
@@ -21833,11 +21920,12 @@
                             "required": [
                               "market",
                               "oid",
+                              "cloid",
                               "reduceOnly"
                             ],
                             "additionalProperties": false
                           },
-                          "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                          "description": "The agent's orders that may still rest on the venue, including any whose answer was lost. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
                         },
                         "links": {
                           "anyOf": [
@@ -21929,6 +22017,13 @@
                                         "minimum": -9007199254740991,
                                         "maximum": 9007199254740991
                                       },
+                                      "cloid": {
+                                        "description": "The client order id the order was placed with; every order the agent places has one.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
                                       "buy": {
                                         "type": "boolean"
                                       },
@@ -21950,6 +22045,7 @@
                                     "required": [
                                       "market",
                                       "oid",
+                                      "cloid",
                                       "buy",
                                       "size",
                                       "price",
@@ -36408,9 +36504,24 @@
                           "type": "string"
                         },
                         "oid": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Null while the venue's answer to the order is unknown: the desk finds it on the account by its client order id."
+                        },
+                        "cloid": {
+                          "description": "The client order id the order was placed with; every order the agent places has one.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
                         },
                         "reduceOnly": {
                           "type": "boolean"
@@ -36419,11 +36530,12 @@
                       "required": [
                         "market",
                         "oid",
+                        "cloid",
                         "reduceOnly"
                       ],
                       "additionalProperties": false
                     },
-                    "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                    "description": "The agent's orders that may still rest on the venue, including any whose answer was lost. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
                   },
                   "links": {
                     "anyOf": [
@@ -36515,6 +36627,13 @@
                                   "minimum": -9007199254740991,
                                   "maximum": 9007199254740991
                                 },
+                                "cloid": {
+                                  "description": "The client order id the order was placed with; every order the agent places has one.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
                                 "buy": {
                                   "type": "boolean"
                                 },
@@ -36536,6 +36655,7 @@
                               "required": [
                                 "market",
                                 "oid",
+                                "cloid",
                                 "buy",
                                 "size",
                                 "price",

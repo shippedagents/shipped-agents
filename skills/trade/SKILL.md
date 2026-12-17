@@ -52,7 +52,7 @@ A refusal comes back with a code and a sentence. It is final for that order. Do 
 | `not_agent_order` | The order is not one you placed: the client's own orders are theirs to manage. |
 | `not_approved` | The client has not approved your key on the venue, or revoked it. Nothing can be signed until they approve it again. |
 | `venue_unreadable` | The venue did not answer. Read the account before you try again. |
-| `outcome_unknown` | The order was signed and sent, and its answer was lost. Read `trade_account` before anything else. |
+| `outcome_unknown` | The order was signed and sent, and its answer was lost. Read `trade_account` before anything else: if the order reached the venue, it is there, marked yours. |
 
 Until the client stops trading, cancels of your own orders and `reduceOnly` orders pass every limit while the key is approved.
 

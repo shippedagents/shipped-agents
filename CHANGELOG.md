@@ -19,10 +19,11 @@ All notable changes to this project are recorded here. The format follows
   mandate's markets, reading the account again until nothing worth $10 or more is open, up to three rounds, and the stop
   holds until `seat resume-trading` or `seat_resume_trading`; `seat trading` reads the record. Within a minute of a
   mandate no longer allowing an order of the agent's, the desk cancels it, and a seat is released only once none may
-  still rest. The desk keeps every seat's requests inside Hyperliquid's limit for one address, with room set aside for
-  Stop trading. Off unless a desk sets `SA_TRADING=1`; mainnet takes `SA_TRADING_MAINNET=1` as well, which no release
-  file may set. `npm run trading:testnet` checks an approved key against Hyperliquid's testnet ([Trading on a
-  seat](docs/hire/trading.md)).
+  still rest. Each order carries a client order id the desk records before sending it, so an order whose answer is lost
+  is still found and cancelled. The desk keeps every seat's requests inside Hyperliquid's limit for one address, with
+  room set aside for Stop trading. Off unless a desk sets `SA_TRADING=1`; mainnet takes `SA_TRADING_MAINNET=1` as well,
+  which no release file may set. `npm run trading:testnet` checks an approved key against Hyperliquid's testnet
+  ([Trading on a seat](docs/hire/trading.md)).
 - The CLI, the client library and both MCP servers build as npm packages: `@shippedagents/cli`,
   `@shippedagents/client`, `@shippedagents/mcp` and `@shippedagents/jobs-mcp`. `node ops/packages.ts --check` bundles
   and packs each one, refuses any file outside `dist/`, any secret or private path and any declaration that imports a

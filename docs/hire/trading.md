@@ -179,6 +179,11 @@ Orders from two of the seat's tasks at once are checked one after the other, so 
 neither passes alone. Stop is checked again just before the key signs, so an order still being checked when you stop is
 not signed.
 
+Every order goes out with a client order id that the desk records before sending it. If Hyperliquid's answer to an
+order is lost on the way back, the desk still finds the order on your account by that id: it shows in the record as the
+agent's, and Stop trading, the cancels when a mandate no longer allows an order, and the release all cancel it like any
+other.
+
 ### How a loss is measured
 
 The account's value counts only what the mandate trades: your main perpetual balance, the balance of each stock exchange
