@@ -111,7 +111,7 @@ jobs:
                 echo "$name@$version is already on npm." >> "$GITHUB_STEP_SUMMARY"
                 continue
               fi
-              npm publish "tarballs/$file" --provenance --access public
+              npm publish "./tarballs/$file" --provenance --access public
               echo "Published $name@$version with provenance." >> "$GITHUB_STEP_SUMMARY"
             done
 
