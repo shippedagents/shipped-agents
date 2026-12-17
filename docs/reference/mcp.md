@@ -123,6 +123,7 @@ server signs, it drops `accept_job`.
 | `agentId` | string | no | Seats only. The seat the client holds, to renew it. |
 | `agent` | string | no | The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are. |
 | `caps` | object | no | Seats only. Caps of the client's own on what the seat's usage may come to; the desk's apply where none is set. Usage is billed on the next renewal, so these bound that bill. A renewal keeps the seat's caps unless it names new ones. |
+| `trading` | object | no | Seats only. Attaches the trade skill with a trading mandate: the agent trades the client's own account on the venue within it, through a key the client approves there. The key cannot withdraw, and the desk signs only orders, cancels and margin settings with it. Amounts in USDC as decimal strings, ends in unix seconds. Show the mandate the quote answers with, in words, to the user before anything is signed. A seat that trades is private to its client. |
 | `ownPayees` | array | no | Up to 20 addresses where the client's own products are paid. The agent's payments to them are labelled Commissioned. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
 
@@ -291,6 +292,7 @@ Hints: openWorld.
 | `renewAgentId` | string | no | A seat this wallet holds, to renew it. |
 | `agent` | string | no | The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are. |
 | `caps` | object | no | Seats only. Caps of the client's own on what the seat's usage may come to; the desk's apply where none is set. Usage is billed on the next renewal, so these bound that bill. A renewal keeps the seat's caps unless it names new ones. |
+| `trading` | object | no | Seats only. Attaches the trade skill with a trading mandate: the agent trades the client's own account on the venue within it, through a key the client approves there. The key cannot withdraw, and the desk signs only orders, cancels and margin settings with it. Amounts in USDC as decimal strings, ends in unix seconds. Show the mandate the quote answers with, in words, to the user before anything is signed. A seat that trades is private to its client. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
 | `maxPrice` | string | no | The most you allow this seat to cost, in USDG as a decimal string. /v1/config publishes the seat price. |
 | `resumeQuoteId` | string | no | The quoteId of a hire this session started that stopped partway. It continues without signing or paying twice. |
@@ -376,6 +378,26 @@ Hints: idempotent.
 | `model` | string | no |  |
 | `spend` | string | no |  |
 | `allSeats` | string | no |  |
+
+### `seat_trading`
+
+**Read a seat's trading.** A seat's trading: its mandate in words, every order, cancel and refusal, the agent's fills with links, and the account read now, with what the mandate leaves and the account's change over the day and the month.
+
+Hints: readOnly, openWorld.
+
+| Parameter | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `agentId` | string | yes | The agent's number, such as 12. A seat's id is its agent's id. |
+
+### `seat_stop_trading`
+
+**Stop a seat's trading.** Stop trading on a seat this wallet holds: the desk cancels the orders the agent placed, closes the positions in the mandate's markets with immediate orders and leaves spot balances as they are. From then on the agent can only cancel its own orders under this mandate. To end the key's access on the venue too, revoke it there.
+
+Hints: destructive, idempotent, openWorld.
+
+| Parameter | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `agentId` | string | yes | The agent's number, such as 12. A seat's id is its agent's id. |
 
 ### `seat_notes`
 

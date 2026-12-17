@@ -256,7 +256,8 @@ The agent works online, through its tools, so the desk declines a brief that nee
 - a phone call, a text message, or someone in person;
 - a checkout in a web browser, signing in to your accounts, or a captcha or identity check;
 - posts on social media, or bulk or cold mail;
-- trading or swapping tokens;
+- trading or swapping tokens, except on a seat whose terms carry your signed trading mandate ([Trading on a
+  seat](hire/trading.md));
 - activity made only to move a product's numbers.
 
 On a job or a commissioned run it also declines email and work that recurs or does not end ("check the docs daily
