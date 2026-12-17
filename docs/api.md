@@ -3050,10 +3050,63 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
-- `409` The desk has a dedicated board worker.
+- `409` The desk has a dedicated board worker (board_hold), or no Anthropic API key of the desk has credit (model_keys_out).
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` The desk is restarting. Try again in a few seconds.
+
+### `GET /v1/ops/model-key`
+
+Which of the desk's own Anthropic API keys its model calls go out on (primary, or the backup in SA_ANTHROPIC_API_KEY_BACKUP), whether it has a backup, and which key Anthropic refused for credit or billing, when and why. Never a key.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Answers:
+
+- `200` The keys' state.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk has no model key.
+
+### `POST /v1/ops/model-key`
+
+Say a key has credit again: the desk's model calls go out on it from now on, and work held for a key starts again. A desk that paused itself for want of keys stays paused until ops resume.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `use` | "primary" \| "backup" | yes |  |
+
+Answers:
+
+- `200` The keys' state.
+- `400` use is not primary or backup.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No operator is set on this desk.
+- `409` The desk has no backup key (no_backup_key).
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` The desk has no model key.
 
 ### `GET /v1/ops/invites`
 
@@ -3190,7 +3243,7 @@ Answers:
 
 ### `GET /v1/ops/alerts`
 
-What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, and scheduled backups that stopped.
+What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, scheduled backups that stopped, and the desk's model on its backup key or out of keys with credit.
 
 Use **operator**.
 

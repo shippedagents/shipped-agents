@@ -33072,7 +33072,7 @@
             }
           },
           "409": {
-            "description": "The desk has a dedicated board worker.",
+            "description": "The desk has a dedicated board worker (board_hold), or no Anthropic API key of the desk has credit (model_keys_out).",
             "content": {
               "application/json": {
                 "schema": {
@@ -33103,6 +33103,285 @@
           },
           "503": {
             "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/ops/model-key": {
+      "get": {
+        "summary": "Which of the desk's own Anthropic API keys its model calls go out on (primary, or the backup in SA_ANTHROPIC_API_KEY_BACKUP), whether it has a backup, and which key Anthropic refused for credit or billing, when and why. Never a key.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The keys' state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {},
+                  "description": "Operator view. Shapes may grow; fields are not removed."
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No operator is set on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk has no model key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "Say a key has credit again: the desk's model calls go out on it from now on, and work held for a key starts again. A desk that paused itself for want of keys stays paused until ops resume.",
+        "tags": [
+          "operator"
+        ],
+        "security": [
+          {
+            "operator": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-Nonce",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "use": {
+                    "type": "string",
+                    "enum": [
+                      "primary",
+                      "backup"
+                    ]
+                  }
+                },
+                "required": [
+                  "use"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The keys' state.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {},
+                  "additionalProperties": {},
+                  "description": "Operator view. Shapes may grow; fields are not removed."
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "use is not primary or backup.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed by an operator, or the signature is stale or used.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not an operator.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No operator is set on this desk.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The desk has no backup key (no_backup_key).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is over the size this route reads.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk has no model key.",
             "content": {
               "application/json": {
                 "schema": {
@@ -33808,7 +34087,7 @@
     },
     "/v1/ops/alerts": {
       "get": {
-        "summary": "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, and scheduled backups that stopped.",
+        "summary": "What needs a person, as the alerts pass last found it: stuck seat releases, loops that keep failing, till movements that have not reached the chain, paused seat mail, funding floors not met, indexer lag, attestations and checkpoints that keep failing, scheduled backups that stopped, and the desk's model on its backup key or out of keys with credit.",
         "tags": [
           "operator"
         ],

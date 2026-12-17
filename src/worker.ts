@@ -9,6 +9,7 @@ import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, 
 import { spending, type GasPurpose } from "./gas.ts";
 import { MIN_JOB_LEAD, signingInput, taskModelNanos, type Config } from "./config.ts";
 import type { SignDomain } from "./typed-data.ts";
+import { keysOut, type DeskKeys } from "./deskkey.ts";
 import type { Enclave } from "./enclave.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Authorized, Books, Ledger } from "./ledger.ts";
@@ -421,8 +422,10 @@ export const tooLarge = (terms: Pick<Terms, "product">) =>
 export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; model?: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
 export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, modelKeys = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; modelKeys?: Pick<DeskKeys, "out"> | null; clock?: () => number }) {
   const now = clock;
+  /** The desk's model keys are all out of credit: no model run starts until an operator restores one. */
+  const held = () => modelKeys?.out() === true;
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
   const model = modelSettings(config.env);
@@ -2094,6 +2097,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       } catch (error) {
         const message = (error as Error).message.slice(0, 300);
         log(`task ${task.id}: ${message}`, "warn");
+        // No model key with credit: the work waits for one and loses no try, as nothing it did failed.
+        if (keysOut(error)) return backoff(task, 1);
         if (kind === "revise") return revisionMissed(task, message);
         if (kind !== "work") return backoff(task, 1);
         const tries = runs.attempt(task.id);
@@ -2185,7 +2190,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       revising.add(task.agent_id);
       // Posting a delivery made, or ending a revision whose job moved on, takes no model.
       const model = rev.state !== "posting" && task.state === "delivered";
-      if (inflight.has(task.id) || !due(task) || (model && (running.size >= settings.workers || running.has(task.agent_id) || atWork.has(task.agent_id)))) continue;
+      if (inflight.has(task.id) || !due(task) || (model && (held() || running.size >= settings.workers || running.has(task.agent_id) || atWork.has(task.agent_id)))) continue;
       const step = launch(task, model ? "revise" : "after", revise);
       if (step) started.push(step);
     }
@@ -2211,7 +2216,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const working = store.tasks.inState("working").sort((a, b) => Number(b.product === "job") - Number(a.product === "job"));
     const bonded = new Set([...working.filter((t) => t.product === "job").map((t) => t.agent_id), ...revising]);
     for (const task of working) {
-      if (running.size >= settings.workers) break;
+      if (running.size >= settings.workers || held()) break;
       if (task.product !== "job" && (bonded.has(task.agent_id) || bonding.has(task.agent_id))) continue;
       if (task.product === "seat" && task.parent === null) continue;
       if (running.has(task.agent_id) || inflight.has(task.id) || !due(task)) continue;

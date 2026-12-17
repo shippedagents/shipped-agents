@@ -72,6 +72,7 @@ These values are secret, so they reach the CVM as encrypted variables, outside t
 | Variable | What it is |
 | --- | --- |
 | `SA_ANTHROPIC_API_KEY` | the model key the agents and the brief review use |
+| `SA_ANTHROPIC_API_KEY_BACKUP` | a second model key, used once Anthropic refuses the first for credit or billing ([The desk's model keys](operate/operations.md#the-desks-model-keys)); empty for none |
 | `SA_RPC_URL` | Robinhood Chain RPC endpoints, which can carry an API key |
 | `SA_RPC_URL_<chainId>` | RPC endpoints for each other chain agents pay on, such as `SA_RPC_URL_8453` for Base |
 | `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` | the mail provider's key and webhook secret; empty when the desk has no mail |
@@ -124,9 +125,9 @@ key service.
 
    ```json
    [
-     "SA_ANTHROPIC_API_KEY", "SA_RPC_URL", "SA_EMAIL_API_KEY", "SA_EMAIL_WEBHOOK_SECRET",
-     "SA_ALERT_WEBHOOK_SECRET", "SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS", "SA_RPC_URL_8453",
-     "CLOUDFLARE_API_TOKEN"
+     "SA_ANTHROPIC_API_KEY", "SA_ANTHROPIC_API_KEY_BACKUP", "SA_RPC_URL", "SA_EMAIL_API_KEY",
+     "SA_EMAIL_WEBHOOK_SECRET", "SA_ALERT_WEBHOOK_SECRET", "SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS",
+     "SA_RPC_URL_8453", "CLOUDFLARE_API_TOKEN"
    ]
    ```
 
@@ -326,7 +327,8 @@ Use this procedure for an existing CVM. For the first instance, follow [One-time
 
 ```sh
 phala deploy --cvm-id <id> -c deploy/releases/<release>/docker-compose.yml \
-  -e SA_ANTHROPIC_API_KEY=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
+  -e SA_ANTHROPIC_API_KEY=... -e SA_ANTHROPIC_API_KEY_BACKUP=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... \
+  -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
   -e SA_ALERT_WEBHOOK_SECRET= -e SA_BLOCKED_PAYEES=... -e SA_BLOCKED_WALLETS="${blocked:?}" \
   -e CLOUDFLARE_API_TOKEN=... --prepare-only
 ```

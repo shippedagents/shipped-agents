@@ -17,6 +17,7 @@ import { cardDesk, cardSettings, type CardDesk } from "./buy.ts";
 import { connect, DEEDS, meterSends, USDG, USDG_DOMAIN, verifyDomains, type Chains } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { createDesk, type Desk, type Screening } from "./desk.ts";
+import { deskKeys, KEYS_OUT, modelReady } from "./deskkey.ts";
 import { createMail, emailSettings, providerFrom, withMail } from "./email.ts";
 import { openEnclave, type Enclave } from "./enclave.ts";
 import { openFeatured, readerCheck } from "./featured.ts";
@@ -117,6 +118,8 @@ export interface BootOptions {
   dstackSocket?: string;
   /** The trading venue for a network, in place of Hyperliquid's API. Tests hand in a stand-in. */
   venue?: (network: Network) => Venue;
+  /** What the desk's own Anthropic clients send their requests with. Tests only: nothing then leaves the machine. */
+  modelFetch?: typeof fetch;
 }
 
 export type Probe = () => Promise<{ ok: boolean; detail: string }>;
@@ -229,8 +232,23 @@ export async function boot(config: Config, options: BootOptions) {
     pause.pause("SA_PAUSED=1 at start");
     log.warn("desk: paused at start by SA_PAUSED: no new quote, accept or paid hire is taken until ops resume");
   } else if (pause.state()) log.warn("desk: paused since before this start: no new quote, accept or paid hire is taken until ops resume", { since: pause.state()!.since, reason: pause.state()!.reason });
+  // The desk's own model keys. A call refused for credit goes once more on the backup; with no key left, the desk
+  // pauses itself so it takes no new work, and the worker holds model work until an operator restores a key.
+  const modelKeys = config.model.apiKey
+    ? deskKeys({
+        primary: config.model.apiKey,
+        backup: config.model.backupKey,
+        ...(options.modelFetch ? { fetch: options.modelFetch } : {}),
+        log: (message, level) => log[level](message),
+        onOut: () => {
+          if (pause.state()) return;
+          pause.pause(KEYS_OUT);
+          log.error("desk: paused itself: no Anthropic API key has credit, so no new quote, accept or paid hire is taken until ops resume");
+        },
+      })
+    : null;
   // Pool agents taking outside board jobs by themselves, only with SA_BOARD_AUTO and after ops board-auto start.
-  const boardAuto = openBoardAuto({ config, enclave, pool, store, pause, log }, chains);
+  const boardAuto = openBoardAuto({ config, enclave, pool, store, pause, log, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   const invites = openInvites(store.db);
   const invited = inviteGate({ on: config.inviteOnly === true, invites, requestAccessUrl: config.requestAccessUrl });
   if (config.inviteOnly) log.info("desk: invite only: new work is taken from invited wallets alone", { invited: invites.count() });
@@ -238,7 +256,7 @@ export async function boot(config: Config, options: BootOptions) {
   const running = workerSettings(env);
   const { margin, maxSeconds } = running;
   // A scripted desk's script stands in for the model: its brief review is the rules alone, before signing and at it.
-  const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(config.model.apiKey), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
+  const screening = createScreen({ db: store.db, api: work === "scripted" ? null : screenApi(modelKeys?.client(1) ?? null), policy, settings: screenSettings(env), margin, maxSeconds, scripted: work === "scripted", log: (message, level = "info") => log[level](message) });
   const screen = options.screen?.(early) ?? screening.screen;
   // The alerts are built further down; by the time a seat starts they exist.
   // Workroom hires' files live outside the data folder (SA_SHELL_DIR): the clients' inputs and the delivered archives.
@@ -281,7 +299,7 @@ export async function boot(config: Config, options: BootOptions) {
   /** A seat message's run as it starts, through its one gate (src/seats.ts). */
   const seatGate: SeatGate = (task, started) => forWorker(seats ? seats.gate(task, started) : { spend: () => 0n, stop: () => null, release: () => {} });
   const rooms = shell.on ? workrooms(options.launcher!, { log: (message, level = "info") => log[level](message) }) : null;
-  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config), skills: withTrading(withMail(options.skills?.(parts) ?? seatSkills.source(), mail), trading), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config)) });
+  const worker = createWorker({ workrooms: rooms, shell, files, config, chains, store, pool, books, policy, enclave, driver: options.driver ?? claudeDriver(config, modelKeys?.client(4)), skills: withTrading(withMail(options.skills?.(parts) ?? seatSkills.source(), mail), trading), skillsGone: (terms) => seatSkills.gone(terms), products: options.products ?? (() => catalog.products()), hooks, log: (message, level = "info") => log[level](message), vault, cards, seatGate, gas, settings: running, net: options.net ?? (() => guard({ env })), ...(options.payer ? { payer: options.payer } : {}), checkReports: work !== "scripted", reader: work === "scripted" ? null : (options.reader ?? claudeMessages(config, modelKeys?.client(2))), modelKeys });
   const seatNotes = (agentId: string) => notebook(config.dataDir, `seat-${agentId}`, enclave.sealer);
   seats = createSeats({ config, store, reads: chains.reads, holdings, usage, mail, notebook: seatNotes, trading: config.trading.on ? trading : null, log });
   const memory = openMemory(store.db, enclave.sealer, { settings: memorySettings(env) });
@@ -307,7 +325,7 @@ export async function boot(config: Config, options: BootOptions) {
   /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet. */
   const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : [])];
   const backups = backupSchedule({ dataDir: config.dataDir, dir: config.backups.dir, every: config.backups.every, sealer: enclave.sealer, log });
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], paused: () => pause.state(), log });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {
@@ -323,7 +341,7 @@ export async function boot(config: Config, options: BootOptions) {
           : store.agents.list().find((a) => a.kind === "pool" && a.status !== "retired" && a.evidence);
         return agent ? { ok: true, detail: `pool agent ${agent.agent_id}` } : { ok: false, detail: "No pool agent is registered and attested yet." };
       }),
-      run("model", async () => (work === "scripted" ? { ok: true, detail: SCRIPTED } : config.model.apiKey ? { ok: true, detail: config.model.name } : { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set: the desk cannot review briefs or run agents, so it takes no work." })),
+      run("model", async () => (work === "scripted" ? { ok: true, detail: SCRIPTED } : modelKeys ? modelReady(modelKeys.view(), config.model.name) : { ok: false, detail: "SA_ANTHROPIC_API_KEY is not set: the desk cannot review briefs or run agents, so it takes no work." })),
       run("payments", async () => (facilitator ? { ok: true, detail: `x402 into the till ${tillAccount.address}` } : { ok: true, detail: "x402 is off: no revenue wallet is set." })),
       // A paused desk still serves the work it took, so the pause is said here without failing readiness.
       run("work", async () => ({ ok: true, detail: pause.state() ? "Paused: no new quote, accept or paid hire is taken; work already accepted goes on." : "Taking new work." })),
@@ -360,10 +378,10 @@ export async function boot(config: Config, options: BootOptions) {
     if (pause.state() || (config.inviteOnly && !invites.count())) return;
     await desk.refreshJobFunds();
   };
-  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto };
+  const booted = { ...parts, worker, seats, trading, lifecycle, probes, alerts, backups, work, chainState, takesFiles: files !== null, refreshJobFunds, boardAuto, modelKeys };
   const views = options.views(booted);
   // The report the home page shows is checked as a reader checks it, through this desk's own API in process.
-  const board = openBoard({ config, enclave, pool, store, pause }, chains);
+  const board = openBoard({ config, enclave, pool, store, pause, ...(modelKeys ? { messages: claudeMessages(config, modelKeys.client(2)) } : {}) }, chains);
   // A quote from the previous release must not become payable again after a validated assignment ends.
   if (dedicated) store.quotes.expireFor(dedicated.agentId);
   const featured = openFeatured({ db: store.db, store, terms: (task) => desk.termsOf(task), publicUrl: config.publicUrl, registry: chains.registry, log, check: readerCheck({ fetch: (input, init) => Promise.resolve(app.fetch(new Request(input, init))), publicUrl: config.publicUrl, chainId: config.chainId, rpc: chains.urls, registry: config.engagementRegistry, pccsUrl: config.pccsUrl, baseRpc: (config.env ?? process.env).SHIPPED_AGENTS_BASE_RPC }) });
@@ -389,7 +407,7 @@ export async function boot(config: Config, options: BootOptions) {
     advise: screening.advise,
     limits,
     auth,
-    ops: { board, boardAuto, pool, books, funding, wallets, gas, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites },
+    ops: { board, boardAuto, pool, books, funding, wallets, gas, verifyBackup, backup: () => archive({ dataDir: config.dataDir, sealer: enclave.sealer, log, exclude: config.backups.dir }), mail, alerts, pause, invites, modelKeys },
     ready,
     evidence: (taskId, n) => worker.evidenceDocument(taskId, n),
     gauges,

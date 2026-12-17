@@ -190,7 +190,7 @@ function unsettled(db: Store["db"]) {
  * Pool agents taking report jobs on an outside board by themselves, under `SA_BOARD_AUTO`. Unset, nothing here runs.
  * Taking starts only after `ops board-auto start`, and stops at `ops board-auto stop` or while the desk is paused.
  */
-export function openBoardAuto({ config, enclave, pool, store, pause, log }: { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; log: Logger }, chains: Chains) {
+export function openBoardAuto({ config, enclave, pool, store, pause, log, messages }: { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; log: Logger; messages?: MessagesApi }, chains: Chains) {
   const env = config.env ?? process.env;
   const raw = env.SA_BOARD_AUTO;
   if (raw === undefined) {
@@ -214,7 +214,7 @@ export function openBoardAuto({ config, enclave, pool, store, pause, log }: { co
     identity: (agent, seat) => boardIdentity(chains, pool, seat, enclave.composeHash).identity(agent),
     wallet: (address) => boardWallet(chains, address, floor),
     journals: poolJournals({ config, enclave, pool }, s, stepChain, Object.fromEntries(s.agents.map((a) => [String(a.agentId), a.name]))),
-    api: claudeMessages(config),
+    api: messages ?? claudeMessages(config),
     own: () => [...store.agents.list().map((a) => getAddress(a.wallet)), ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null)],
   });
 }

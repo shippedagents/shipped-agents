@@ -14,6 +14,7 @@ import { chainOf, DEEDS, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
+import { ModelKeysOut } from "../src/deskkey.ts";
 import { inputBound, invoke, loopDriver, toolsFor, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
@@ -192,7 +193,7 @@ function taskIn(w: World, agentId: string, { product = "run", format = "shipped-
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi; modelKeys?: { out: () => boolean } } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -218,6 +219,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     ...(extra.reportReadings === undefined ? {} : { reportReadings: extra.reportReadings }),
     ...(extra.clock ? { clock: extra.clock } : {}),
     ...(extra.reader ? { reader: extra.reader } : {}),
+    ...(extra.modelKeys ? { modelKeys: extra.modelKeys } : {}),
   });
   return { worker, logs };
 }
@@ -1825,6 +1827,32 @@ test("a run that keeps failing is resumed with backoff and given up after its at
   for (let i = 0; i < 2; i++) await workerIn(w, broken).worker.tick();
   assert.equal(w.store.tasks.get(id)!.state, "failed");
   assert.match(w.store.tasks.get(id)!.error!, /failed 3 times/);
+});
+
+test("a run waits while the desk's model keys are out of credit, loses no try to it, and goes on once a key is back", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1");
+  let out = false;
+  const keys = { out: () => out };
+  let tried = 0;
+  const dry: Driver = {
+    run: async () => {
+      tried++;
+      out = true;
+      throw new ModelKeysOut();
+    },
+  };
+  for (let i = 0; i < 4; i++) await workerIn(w, dry, { modelKeys: keys }).worker.tick();
+  assert.equal(tried, 1, "no run starts while no key has credit");
+  assert.equal(w.store.tasks.get(id)!.state, "working");
+  // Two ordinary failures after it: had the wait counted, the second would have been the run's third and last try.
+  out = false;
+  const broken: Driver = { run: async () => Promise.reject(new Error("API down")) };
+  for (let i = 0; i < 2; i++) await workerIn(w, broken, { modelKeys: keys }).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "working", "the wait lost no try");
+  await workerIn(w, keeping().driver, { modelKeys: keys }).worker.tick();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
 });
 
 test("a transcript whose last line a crash cut short is cut back to its last whole line, and the run resumes", async () => {

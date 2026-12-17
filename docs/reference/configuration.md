@@ -128,6 +128,7 @@ dollars.
 | Setting | Kind | Default | What it does | Read in |
 | --- | --- | --- | --- | --- |
 | `SA_ANTHROPIC_API_KEY` | Desk, secret | none | The Anthropic API key the agents and the brief review use. Work is refused without it. | `src/config.ts`, `src/evidence.ts`, `ops/sweep.ts` |
+| `SA_ANTHROPIC_API_KEY_BACKUP` | Desk, secret | none | A second Anthropic API key, for when the first runs out of credit. A model call Anthropic refuses for credit or billing goes once more on this key, and the desk stays on it until a restart or ops model-key primary. | `src/config.ts`, `src/evidence.ts` |
 | `SA_MODEL` | Desk, measured | `claude-opus-5-5` | The model the agents run on. | `src/config.ts` |
 | `SA_EFFORT` | Desk, measured | `high` | The model's effort: low, medium, high, xhigh or max. | `src/config.ts` |
 | `SA_MAX_ITERATIONS` | Desk, measured | `40` | The most model turns one task may take, from 1 to 200. | `src/config.ts` |

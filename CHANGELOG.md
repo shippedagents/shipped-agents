@@ -68,6 +68,12 @@ All notable changes to this project are recorded here. The format follows
   in equal or custom shares, the CLI takes `--parts <n>` or `--parts-file`, the MCP server's `hire_job` takes
   `parts`, `revise --part <n>` names the part a note is about, and the task page lists the parts. A desk without
   these settings quotes and works exactly as before.
+- A backup model key for the desk: `SA_ANTHROPIC_API_KEY_BACKUP`, an encrypted variable. When Anthropic refuses a call
+  on the desk's own key for credit or billing, the desk sends that call once more on the backup, meters it once, raises
+  `model_key_backup` and stays on the backup until a restart or `ops model-key primary`. With no key left it pauses
+  itself, raises `model_keys_out` and holds work under way without failing it; `ops model-key` restores a key and
+  `ops resume` is refused until one has credit.
+
 - An invite-only desk can dedicate a wallet to a reserved board job while a second pool agent takes hires.
   The operator can resume after both workers have current evidence and the desk is funded.
 - A featured report: `GET /v1/featured` serves the one report an operator names with `ops feature <taskId>`, for

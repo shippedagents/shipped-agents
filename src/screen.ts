@@ -690,5 +690,5 @@ function adviceOf(verdict: Verdict): Advice {
 
 export type Screen = ReturnType<typeof createScreen>;
 
-/** The API the screen calls, from the desk's model key. */
-export const screenApi = (apiKey: string | null): ScreenApi | null => (apiKey ? (new Anthropic({ apiKey, maxRetries: 1 }).beta.messages as unknown as ScreenApi) : null);
+/** The API the screen calls, from the desk's own Anthropic client (src/deskkey.ts). */
+export const screenApi = (client: Anthropic | null): ScreenApi | null => (client ? (client.beta.messages as unknown as ScreenApi) : null);

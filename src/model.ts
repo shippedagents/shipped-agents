@@ -3,6 +3,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlock, BetaMessage, BetaMessageParam, BetaToolResultBlockParam, BetaToolUnion, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import type { Config } from "./config.ts";
+import { keysOut } from "./deskkey.ts";
 import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
 import type { Note } from "./log.ts";
@@ -569,6 +570,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         message = sent;
         parseFailures = 0;
       } catch (error) {
+        heldForKeys(error, settle);
         if (run.signal?.aborted) return { text: "", stop: "aborted", refusal: null };
         if (limits && now() >= limits.cutoff) return { text: "", stop: "deadline", refusal: null };
         if (budget && settle?.release && busyWait(error, 0) !== null) {
@@ -875,6 +877,16 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       if (dropped.length > 0) run.transcript.add({ type: "server_tool", name: "thinking_dropped", input: null, output: dropped.map((t) => ({ path: t.path, reason: t.reason })) });
     }
   }
+}
+
+/**
+ * The desk's model keys are out of credit (src/deskkey.ts): the request was never answered or charged, so its hold is
+ * freed and the run stops here, to wait for a key rather than end as failed.
+ */
+function heldForKeys(error: unknown, settle: ReturnType<ModelBudget["reserve"]>) {
+  if (!keysOut(error)) return;
+  settle?.release?.();
+  throw error;
 }
 
 /** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */
