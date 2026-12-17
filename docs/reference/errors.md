@@ -234,11 +234,13 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `inputs_missing` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `insufficient_usdg` | This wallet holds …. Funding this job takes …. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `job_ended` | Job … has been ruled on or has ended, so there is nothing to revise. | `POST /v1/tasks/{taskId}/revisions` |
+| `model_keys_out` | No Anthropic API key of this desk can be used. Restore one, run ops model-key with its position, then resume. | `/v1/ops` |
 | `movement_under_way` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `name_taken` | This seat uses the catalog skill …. Remove it first, or give your skill another name. (and 2 more) | `/v1/seats/{agentId}/skills` |
 | `needs_gas` | Varies. | `/v1/ops` |
 | `no_mandate` | This seat has carried no trading mandate, so there is nothing to stop. (and 1 more) | `/v1/seats` |
 | `no_renewal` | This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote. | `/v1/seats`, renewal quotes, `/v1/ops` |
+| `no_such_key` | This desk has …. Name one by its position, from 1. | `/v1/ops` |
 | `no_treasury` | No Safe is set: SA_TREASURY names the Safe that receives the surplus. (and 1 more) | `/v1/ops` |
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_delivered` | Step one is not on the job yet. Send a note once it is: the agent revises work it has delivered. | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery`, `POST /v1/tasks/{taskId}/revisions` |
@@ -349,7 +351,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | The restore check needs 48 MiB free in /tmp on tmpfs. (and 10 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
+| `unavailable` | The restore check needs 48 MiB free in /tmp on tmpfs. (and 11 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
 
 ### 507
 
