@@ -306,6 +306,137 @@
         }
       }
     },
+    "/v1/capacity": {
+      "get": {
+        "summary": "How many agents can take a job hire of a given price now, with the agent's bond on it. Read it before splitting a hire: a hire goes to one agent, which works every part.",
+        "tags": [
+          "hire"
+        ],
+        "parameters": [
+          {
+            "name": "amount",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "description": "The hire's price in USDG. The desk's minimum for a hire, or its job minimum, when left out.",
+              "type": "string",
+              "pattern": "^\\d{1,12}(\\.\\d{1,6})?$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The agents that can take it now, and the desk's hire settings.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "amount": {
+                      "type": "string",
+                      "pattern": "^\\d+$",
+                      "description": "The hire's price this answer is for."
+                    },
+                    "bond": {
+                      "type": "string",
+                      "pattern": "^\\d+$",
+                      "description": "The agent's bond on a hire of that price: workerBondBps of it, up to bondCap where the desk sets one."
+                    },
+                    "agents": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "How many agents can take a hire of that price now: free for a job, with room for its bond in their rolling day of bonds, and holding the bond and the gas. A quote goes to one of them."
+                    },
+                    "of": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991,
+                      "description": "How many agents take jobs on this desk, whatever they hold now."
+                    },
+                    "min": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The least a job hire comes to, or null where the desk sets no minimum."
+                    },
+                    "partsPerAgent": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The most parts a hire has, since one agent works every part, or null where the desk does not split hires into parts."
+                    }
+                  },
+                  "required": [
+                    "amount",
+                    "bond",
+                    "agents",
+                    "of",
+                    "min",
+                    "partsPerAgent"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "amount is not a USDG amount.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The desk is restarting. Try again in a few seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/config": {
       "get": {
         "summary": "Prices, caps and addresses the desk works with, and the till x402 payments go to.",
@@ -389,6 +520,33 @@
                       "type": "integer",
                       "minimum": -9007199254740991,
                       "maximum": 9007199254740991
+                    },
+                    "bondCap": {
+                      "description": "The most an agent's bond on one job hire comes to. The bond is workerBondBps of the price, up to this. Absent when the desk sets no cap.",
+                      "type": "string",
+                      "pattern": "^\\d+$"
+                    },
+                    "hire": {
+                      "description": "Job hires in parts: one job on Shipped's job registry, one engagement for the client to sign and one payment, split into parts. Absent when the desk sets no minimum for a hire, and then a job takes no parts.",
+                      "type": "object",
+                      "properties": {
+                        "min": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "The least a job hire comes to. A single job is a hire of one part, so it pays at least this too."
+                        },
+                        "partsPerAgent": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991,
+                          "description": "The most parts a hire has. One agent works every part, each from its own brief and for its share of the price."
+                        }
+                      },
+                      "required": [
+                        "min",
+                        "partsPerAgent"
+                      ],
+                      "additionalProperties": false
                     },
                     "minWorkSeconds": {
                       "description": "A job has to be funded this long before its deadline for its agent to take it.",
@@ -816,6 +974,37 @@
                           "required": [
                             "command",
                             "timeoutSeconds"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "parts": {
+                        "description": "Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.",
+                        "minItems": 2,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "string",
+                              "pattern": "^\\d+(\\.\\d{1,6})?$",
+                              "description": "The part's share of the price, in USDG. The parts' shares add up to amount."
+                            },
+                            "title": {
+                              "description": "The part's own title. Left out, the part takes the hire's.",
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 96
+                            },
+                            "brief": {
+                              "description": "What this part delivers. Left out, the part works from the hire's brief.",
+                              "type": "string",
+                              "minLength": 20,
+                              "maxLength": 1500
+                            }
+                          },
+                          "required": [
+                            "amount"
                           ],
                           "additionalProperties": false
                         }
@@ -1953,6 +2142,53 @@
                               "type": "string",
                               "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
                             },
+                            "parts": {
+                              "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
+                              "minItems": 2,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "amount": {
+                                    "type": "string",
+                                    "pattern": "^\\d+$",
+                                    "description": "The part's share of the price."
+                                  },
+                                  "title": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 3,
+                                        "maxLength": 96
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "The part's own title, or null for the hire's."
+                                  },
+                                  "brief": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "minLength": 20,
+                                        "maxLength": 1500
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "The part's own brief, or null for the hire's."
+                                  }
+                                },
+                                "required": [
+                                  "amount",
+                                  "title",
+                                  "brief"
+                                ],
+                                "additionalProperties": false
+                              }
+                            },
                             "caps": {
                               "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
                               "type": "object",
@@ -1998,7 +2234,7 @@
                             "uploads"
                           ],
                           "additionalProperties": false,
-                          "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
+                          "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
                         },
                         {
                           "type": "null"
@@ -2231,6 +2467,37 @@
                         "description": "The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase.",
                         "type": "string",
                         "pattern": "^\\d+(\\.\\d{1,6})?$"
+                      },
+                      "parts": {
+                        "description": "A hire's parts, as the quote request will list them: each part's brief is read with the hire's, as the agent will read them.",
+                        "minItems": 2,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "string",
+                              "pattern": "^\\d+(\\.\\d{1,6})?$",
+                              "description": "The part's share of the price, in USDG. The parts' shares add up to amount."
+                            },
+                            "title": {
+                              "description": "The part's own title. Left out, the part takes the hire's.",
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 96
+                            },
+                            "brief": {
+                              "description": "What this part delivers. Left out, the part works from the hire's brief.",
+                              "type": "string",
+                              "minLength": 20,
+                              "maxLength": 1500
+                            }
+                          },
+                          "required": [
+                            "amount"
+                          ],
+                          "additionalProperties": false
+                        }
                       },
                       "client": {
                         "description": "The wallet that will sign, when it is known. Its own limit applies on top of the address's.",
@@ -3924,6 +4191,53 @@
                                   "type": "string",
                                   "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
                                 },
+                                "parts": {
+                                  "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
+                                  "minItems": 2,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "amount": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "The part's share of the price."
+                                      },
+                                      "title": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "minLength": 3,
+                                            "maxLength": 96
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "The part's own title, or null for the hire's."
+                                      },
+                                      "brief": {
+                                        "anyOf": [
+                                          {
+                                            "type": "string",
+                                            "minLength": 20,
+                                            "maxLength": 1500
+                                          },
+                                          {
+                                            "type": "null"
+                                          }
+                                        ],
+                                        "description": "The part's own brief, or null for the hire's."
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "title",
+                                      "brief"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
                                 "caps": {
                                   "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
                                   "type": "object",
@@ -3969,7 +4283,7 @@
                                 "uploads"
                               ],
                               "additionalProperties": false,
-                              "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
+                              "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
                             },
                             {
                               "type": "null"
@@ -4412,6 +4726,12 @@
                                     "working": {
                                       "type": "boolean",
                                       "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                    },
+                                    "parts": {
+                                      "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                      "type": "integer",
+                                      "minimum": 2,
+                                      "maximum": 9007199254740991
                                     }
                                   },
                                   "required": [
@@ -5507,6 +5827,53 @@
                       "type": "string",
                       "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
                     },
+                    "parts": {
+                      "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
+                      "minItems": 2,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "amount": {
+                            "type": "string",
+                            "pattern": "^\\d+$",
+                            "description": "The part's share of the price."
+                          },
+                          "title": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 3,
+                                "maxLength": 96
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "The part's own title, or null for the hire's."
+                          },
+                          "brief": {
+                            "anyOf": [
+                              {
+                                "type": "string",
+                                "minLength": 20,
+                                "maxLength": 1500
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "The part's own brief, or null for the hire's."
+                          }
+                        },
+                        "required": [
+                          "amount",
+                          "title",
+                          "brief"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
                     "caps": {
                       "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
                       "type": "object",
@@ -5552,7 +5919,7 @@
                     "uploads"
                   ],
                   "additionalProperties": false,
-                  "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
+                  "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
                 }
               }
             }
@@ -5995,6 +6362,12 @@
                                 "working": {
                                   "type": "boolean",
                                   "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                },
+                                "parts": {
+                                  "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                  "type": "integer",
+                                  "minimum": 2,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -6458,6 +6831,12 @@
                                 "working": {
                                   "type": "boolean",
                                   "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                },
+                                "parts": {
+                                  "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                  "type": "integer",
+                                  "minimum": 2,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -7105,6 +7484,12 @@
                                 "working": {
                                   "type": "boolean",
                                   "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                },
+                                "parts": {
+                                  "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                  "type": "integer",
+                                  "minimum": 2,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -7483,6 +7868,12 @@
                                 "working": {
                                   "type": "boolean",
                                   "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                },
+                                "parts": {
+                                  "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                  "type": "integer",
+                                  "minimum": 2,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -8678,6 +9069,53 @@
                                     "type": "string",
                                     "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
                                   },
+                                  "parts": {
+                                    "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
+                                    "minItems": 2,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "properties": {
+                                        "amount": {
+                                          "type": "string",
+                                          "pattern": "^\\d+$",
+                                          "description": "The part's share of the price."
+                                        },
+                                        "title": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "minLength": 3,
+                                              "maxLength": 96
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ],
+                                          "description": "The part's own title, or null for the hire's."
+                                        },
+                                        "brief": {
+                                          "anyOf": [
+                                            {
+                                              "type": "string",
+                                              "minLength": 20,
+                                              "maxLength": 1500
+                                            },
+                                            {
+                                              "type": "null"
+                                            }
+                                          ],
+                                          "description": "The part's own brief, or null for the hire's."
+                                        }
+                                      },
+                                      "required": [
+                                        "amount",
+                                        "title",
+                                        "brief"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
                                   "caps": {
                                     "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
                                     "type": "object",
@@ -8723,7 +9161,7 @@
                                   "uploads"
                                 ],
                                 "additionalProperties": false,
-                                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
+                                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
                               },
                               {
                                 "type": "null"
@@ -9297,6 +9735,12 @@
                                           "working": {
                                             "type": "boolean",
                                             "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                          },
+                                          "parts": {
+                                            "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                            "type": "integer",
+                                            "minimum": 2,
+                                            "maximum": 9007199254740991
                                           }
                                         },
                                         "required": [
@@ -9788,6 +10232,12 @@
                                   "working": {
                                     "type": "boolean",
                                     "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                  },
+                                  "parts": {
+                                    "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                    "type": "integer",
+                                    "minimum": 2,
+                                    "maximum": 9007199254740991
                                   }
                                 },
                                 "required": [
@@ -10169,6 +10619,12 @@
                                   "working": {
                                     "type": "boolean",
                                     "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                  },
+                                  "parts": {
+                                    "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                    "type": "integer",
+                                    "minimum": 2,
+                                    "maximum": 9007199254740991
                                   }
                                 },
                                 "required": [
@@ -10673,6 +11129,12 @@
                             "working": {
                               "type": "boolean",
                               "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                            },
+                            "parts": {
+                              "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                              "type": "integer",
+                              "minimum": 2,
+                              "maximum": 9007199254740991
                             }
                           },
                           "required": [
@@ -22869,6 +23331,12 @@
                                   "working": {
                                     "type": "boolean",
                                     "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                  },
+                                  "parts": {
+                                    "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                    "type": "integer",
+                                    "minimum": 2,
+                                    "maximum": 9007199254740991
                                   }
                                 },
                                 "required": [
@@ -28473,6 +28941,12 @@
                   "working": {
                     "type": "boolean",
                     "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                  },
+                  "parts": {
+                    "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 9007199254740991
                   }
                 },
                 "required": [
@@ -29375,6 +29849,53 @@
                     "type": "string",
                     "const": "The acceptance checks are evidence for the reviewer. The reviewer's ruling decides the payment."
                   },
+                  "parts": {
+                    "description": "A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part.",
+                    "minItems": 2,
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "The part's share of the price."
+                        },
+                        "title": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 96
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The part's own title, or null for the hire's."
+                        },
+                        "brief": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "minLength": 20,
+                              "maxLength": 1500
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "The part's own brief, or null for the hire's."
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "title",
+                        "brief"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
                   "caps": {
                     "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
                     "type": "object",
@@ -29420,7 +29941,7 @@
                   "uploads"
                 ],
                 "additionalProperties": false,
-                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private."
+                "description": "What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private."
               },
               {
                 "type": "null"
@@ -29683,6 +30204,37 @@
                   "required": [
                     "command",
                     "timeoutSeconds"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "parts": {
+                "description": "Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.",
+                "minItems": 2,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "amount": {
+                      "type": "string",
+                      "pattern": "^\\d+(\\.\\d{1,6})?$",
+                      "description": "The part's share of the price, in USDG. The parts' shares add up to amount."
+                    },
+                    "title": {
+                      "description": "The part's own title. Left out, the part takes the hire's.",
+                      "type": "string",
+                      "minLength": 3,
+                      "maxLength": 96
+                    },
+                    "brief": {
+                      "description": "What this part delivers. Left out, the part works from the hire's brief.",
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 1500
+                    }
+                  },
+                  "required": [
+                    "amount"
                   ],
                   "additionalProperties": false
                 }

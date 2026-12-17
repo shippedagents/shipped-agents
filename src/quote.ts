@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { keccak256, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
-import { PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
+import { bondOf, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
 import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
 import { caip10, USDG } from "./chain.ts";
 import { DELIVERY_V2 } from "./delivery.ts";
@@ -92,6 +92,8 @@ export interface Terms {
   inputs?: InputFile[];
   /** A workroom job's acceptance checks, from the private part. Absent when it names none. */
   checks?: Check[];
+  /** A job hire's parts, from the private part. Absent from a hire of one part. */
+  parts?: HirePart[];
   issuedAt: number;
   validUntil: number;
 }
@@ -141,7 +143,7 @@ export interface Check {
 }
 
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
@@ -162,6 +164,15 @@ export interface PrivateTerms {
   evidence?: typeof EVIDENCE;
   /** A seat's caps on its month's usage. Absent from every other hire, and from seats quoted before them. */
   caps?: SeatCaps;
+  /** A job hire's parts. Absent from a hire of one part, so a single job hashes as it did. */
+  parts?: HirePart[];
+}
+
+/** A part of a job hire: its share of the price in USDG units, and its own title and brief, or null for the hire's. */
+export interface HirePart {
+  amount: string;
+  title: string | null;
+  brief: string | null;
 }
 
 /** The hash v2 terms carry of their private part. */
@@ -178,7 +189,7 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
   if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}) };
 }
 
 /**
@@ -274,15 +285,88 @@ function registryRefusal(error: CallsError, { fee, bps }: { fee: bigint; bps: nu
  */
 export const visibilityOf = (request: QuoteRequest): Visibility => request.visibility ?? "parties";
 
-export const jobBond = (price: bigint, config: Config) => (price * BigInt(config.workerBondBps)) / 10_000n;
+/** The agent's bond on a job of `price`: the desk's share of the price, at most SA_HIRE_BOND_CAP when it sets one. */
+export const jobBond = (price: bigint, config: Pick<Config, "workerBondBps"> & Partial<Pick<Config, "bondCap">>) => bondOf(price, config.workerBondBps, config.bondCap ?? null);
 
 export function priceOf(request: QuoteRequest, config: Config): bigint {
   if (request.product === "run") return config.prices.run;
   if (request.product === "seat") return config.prices.seat;
   const amount = usdgToUnits(request.amount, "amount");
+  if (config.hire && amount < config.hire.min) throw new QuoteError("below_hire_minimum", `A job hire on this desk is at least ${usdgText(config.hire.min)} USDG, whether one agent works it or it is split into parts. Ask for ${usdgText(config.hire.min)} USDG or more. Nothing was quoted.`);
   if (amount < config.prices.jobMin) throw new QuoteError("below_minimum", `A job pays at least ${usdgText(config.prices.jobMin)} USDG.`);
   if (amount > config.prices.jobMax) throw new QuoteError("above_maximum", `A job pays at most ${usdgText(config.prices.jobMax)} USDG.`);
   return amount;
+}
+
+/** Why a job hire under the desk's minimum is refused: the minimum, and that splitting the hire does not lower it. */
+
+/**
+ * A job request's parts as the private terms hold them, checked against the price: each at least the desk's job
+ * minimum, together exactly the price, and no more than one agent works in a hire. Null for a hire of one part.
+ */
+export function partsOf(request: QuoteRequest, price: bigint, config: Pick<Config, "hire" | "prices">): HirePart[] | null {
+  if (request.product !== "job" || request.parts === undefined) return null;
+  if (!config.hire) throw new QuoteError("parts_unavailable", "This desk does not split a hire into parts. Leave parts out and hire one job.");
+  if (request.workroom === true) throw new QuoteError("bad_parts", "A hire with a workroom is one part. Leave parts out, or ask without a workroom.");
+  const most = config.hire.partsPerAgent;
+  if (request.parts.length > most) throw new QuoteError("too_many_parts", `One agent works every part of a hire on this desk, so a hire has at most ${most} parts, and this one has ${request.parts.length}. Ask for ${most} parts or fewer. Nothing was quoted.`);
+  const shares = request.parts.map((p, n) => {
+    const share = usdgToUnits(p.amount, `parts.${n}.amount`);
+    if (share < config.prices.jobMin) throw new QuoteError("bad_parts", `Part ${n + 1} is ${usdgText(share)} USDG, and each part is at least ${usdgText(config.prices.jobMin)} USDG. Nothing was quoted.`);
+    return share;
+  });
+  const sum = shares.reduce((total, share) => total + share, 0n);
+  if (sum !== price) throw new QuoteError("bad_parts", `The parts come to ${usdgText(sum)} USDG and the hire's amount is ${usdgText(price)} USDG. Make the parts add up to the amount. Nothing was quoted.`);
+  return request.parts.map((p, n) => ({ amount: shares[n]!.toString(), title: p.title ?? null, brief: p.brief ?? null }));
+}
+
+/**
+ * The brief the agent works from: the hire's own, or for a hire in parts, the hire's brief followed by each part in
+ * order, with its share and its own title and brief, and how the report is laid out.
+ */
+export function workBrief(terms: Pick<Terms, "title" | "brief" | "parts" | "price">, from = 0, to = terms.parts?.length ?? 0): string {
+  const parts = terms.parts;
+  if (!parts?.length) return terms.brief;
+  const total = BigInt(terms.price.amount);
+  const lines = [
+    terms.brief,
+    "",
+    `This hire has ${parts.length} parts. Work each part from its own brief, in order, and give each part about its share of your time and budget. Deliver one report with one top-level section for each part, in this order, each headed "Part n: " and the part's title.`,
+  ];
+  for (let n = from; n < to; n++) {
+    const part = parts[n]!;
+    const share = BigInt(part.amount);
+    lines.push("", `Part ${n + 1}: ${part.title ?? terms.title} (${usdgText(share)} of ${usdgText(total)} USDG, ${Number((share * 1000n) / total) / 10}% of the hire)`, part.brief ?? "Work from the hire's brief above.");
+  }
+  return lines.join("\n");
+}
+
+/** The most of a brief the desk's screen reads at once, as src/screen.ts declines a longer one. */
+const SCREEN_READS = 10_000;
+
+/**
+ * What the screen reviews of a hire: its terms as they are, or for a hire in parts, the brief the agent reads cut into
+ * pieces the screen reads whole, each the hire's brief and as many whole parts as fit beside it.
+ */
+export function screenPieces(terms: Terms): Terms[] {
+  if (!terms.parts?.length) return [terms];
+  const { parts: _, ...whole } = terms;
+  return briefPieces(terms).map((brief) => ({ ...whole, brief }));
+}
+
+/** The brief the agent reads of a hire in parts, cut into pieces the screen reads whole, the parts numbered throughout. */
+export function briefPieces(terms: Pick<Terms, "title" | "brief" | "parts" | "price">): string[] {
+  const parts = terms.parts;
+  if (!parts?.length) return [terms.brief];
+  const pieces: string[] = [];
+  let from = 0;
+  while (from < parts.length) {
+    let to = from + 1;
+    while (to < parts.length && workBrief(terms, from, to + 1).length <= SCREEN_READS) to++;
+    pieces.push(workBrief(terms, from, to));
+    from = to;
+  }
+  return pieces;
 }
 
 /** The pins for `skills`, in their order. The desk pins every skill it resolved before it builds the quote. */
@@ -337,6 +421,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
 
   const quoteId = randomUUID();
   const bond = jobBond(price, config);
+  const split = partsOf(request, price, config);
   const uploads = request.product === "seat" ? request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) : [];
   const part: PrivateTerms = {
     format: "shipped-agents/terms-private/v1",
@@ -348,6 +433,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(files ? { inputs: files.map((f) => ({ name: f.name, size: f.size, sha256: f.sha256 })) } : {}),
     ...(tests ? { checks: tests.map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })), evidence: EVIDENCE } : {}),
     ...(request.product === "seat" ? { caps: seatCaps(request.caps, config.seats, ctx.caps ?? null) } : {}),
+    ...(split ? { parts: split } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,

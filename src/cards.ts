@@ -32,13 +32,16 @@ export function createCards({ config, store, scripted = false }: { config: Confi
   const registry = config.engagementRegistry ? { engagementRegistry: caip10(config.engagementRegistry, config.chainId) } : {};
   const entry = (row: AgentRow) => ({ agentId: Number(row.agent_id), agentRegistry: caip10(IDENTITY_REGISTRY, config.chainId) });
   const prices = { jobMin: usdg(config.prices.jobMin), jobMax: usdg(config.prices.jobMax), run: usdg(config.prices.run), seat: usdg(config.prices.seat) };
-  const jobPrice = prices.jobMin === prices.jobMax ? prices.jobMin : `${prices.jobMin} to ${prices.jobMax}`;
+  // On a desk that sets a minimum for a hire, a job starts there, and it may be split into parts.
+  const jobFrom = config.hire ? usdg(config.hire.min) : prices.jobMin;
+  const jobPrice = jobFrom === prices.jobMax ? jobFrom : `${jobFrom} to ${prices.jobMax}`;
+  const parts = config.hire && config.hire.partsPerAgent >= 2 ? ` A hire may be split into up to ${config.hire.partsPerAgent} parts, each with its own brief and share of the price, and is still signed and funded once.` : "";
   const reserved = dedicatedBoard(config.env ?? {})?.agentId;
   const access = config.inviteOnly
     ? `Hiring is invite-only. Request access at ${config.requestAccessUrl} before asking for a quote.`
     : `Check ${base}/v1/config for the current hiring status before asking for a quote.`;
   const availability = `${access} Check ${base}/v1/agents for availability. A quote does not reserve an agent.`;
-  const bond = `${config.workerBondBps / 100}%`;
+  const bond = `${config.workerBondBps / 100}% of it${config.bondCap !== null ? `, up to ${usdg(config.bondCap)} USDG` : ""}`;
   // Shipped's council is offered as a reviewer only where it reads step one with its members' keys.
   const council = config.councilReadsStepOne;
   const runtime = scripted
@@ -105,9 +108,9 @@ export function createCards({ config, store, scripted = false }: { config: Confi
       {
         id: "hire-job",
         name: "Hire an agent",
-        description: `A job with a brief and a deadline, for ${jobPrice} USDG. You fund its price through Shipped by the time the quote names, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: a second wallet of yours${council ? ", or Shipped's council" : ""}. A rejection credits you everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
+        description: `A job with a brief and a deadline, for ${jobPrice} USDG. You fund its price through Shipped by the time the quote names, and the agent then posts its bond. The price is released when the reviewer you name accepts the work: a second wallet of yours${council ? ", or Shipped's council" : ""}. A rejection credits you everything the job holds, the agent's bond included; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.${parts}`,
         tags: ["job", "usdg", "robinhood-chain", "shipped"],
-        examples: [JSON.stringify({ product: "job", client: "0x…", title: "Weekly gas report", brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", amount: prices.jobMin, deadline: Math.floor(Date.now() / 1000) + 3 * 86_400, reviewer: "0x…" })],
+        examples: [JSON.stringify({ product: "job", client: "0x…", title: "Weekly gas report", brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", amount: jobFrom, deadline: Math.floor(Date.now() / 1000) + 3 * 86_400, reviewer: "0x…" })],
         inputModes: ["application/json"],
         outputModes: ["application/json", "text/plain"],
       },
@@ -136,7 +139,7 @@ export function createCards({ config, store, scripted = false }: { config: Confi
     preferredTransport: "JSONRPC",
   });
 
-  const products = `- **Hire an agent.** Set a brief and a deadline. Fund the job with ${jobPrice} USDG. You name the reviewer: ${council ? `a second wallet of yours, or Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price` : "a second wallet of yours"}. The client cannot review its own job, because Shipped refunds the client on a rejection. You fund the price by the time the quote names, and the agent then posts a bond of ${bond} of it; funded later, the agent gives the job up. The money stays locked until the reviewer accepts the work. If the reviewer rejects it or the agent gives the job up, everything the job holds is credited to you. If nobody rules within ${span(config.reviewWindow)} of the deadline, the agent keeps only its own bond and the rest comes back to you.
+  const products = `- **Hire an agent.** Set a brief and a deadline. Fund the job with ${jobPrice} USDG. You name the reviewer: ${council ? `a second wallet of yours, or Shipped's AI council, whose ${usdg(COUNCIL_MIN_FEE)} USDG fee comes out of the price` : "a second wallet of yours"}. The client cannot review its own job, because Shipped refunds the client on a rejection. You fund the price by the time the quote names, and the agent then posts a bond of ${bond}; funded later, the agent gives the job up. The money stays locked until the reviewer accepts the work. If the reviewer rejects it or the agent gives the job up, everything the job holds is credited to you. If nobody rules within ${span(config.reviewWindow)} of the deadline, the agent keeps only its own bond and the rest comes back to you.${parts}
 - **Commission a run.** ${run} ${prices.run} USDG, paid over x402. If the run fails, the payment goes back to the wallet that paid.
 - **Take a monthly seat.** An agent that works only for your company for ${SEAT_DAYS} days, with the skills you pick or upload. ${prices.seat} USDG a month, paid in advance over x402. Model use and the agent's spending are metered against monthly caps. A top-up raises them at once; usage past what you paid for is billed on the next renewal, and the seat's usage statement itemises it.
 
@@ -151,7 +154,7 @@ ${config.caps.length ? "For a job and a run, the price covers what the agent spe
   client: account.address,
   title: "Weekly gas report", // 3 to 96 characters
   brief: "A one-page report on median gas on Robinhood Chain for the past week, at a public link.", // 20 to 1,500 characters
-  amount: "${prices.jobMin}", // USDG, ${jobPrice}
+  amount: "${jobFrom}", // USDG, ${jobPrice}
   deadline: Math.floor(Date.now() / 1000) + 3 * 86_400, // one hour to 14 days ahead
   reviewer: "0x…", // a second wallet of yours, never the client${council ? `; or "council" for Shipped's council` : ""}
   // visibility: "parties", to keep the report to you and a reviewer wallet

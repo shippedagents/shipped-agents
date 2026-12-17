@@ -249,14 +249,26 @@ code made with `ops invite --code`, before `ops resume`. The list is kept in the
 `SA_INVITE_ONLY=1` keeps it too; a release with `0` takes work from any wallet and leaves the list as it is for later
 ([Invite only](operate/operations.md#invite-only)).
 
-Three optional settings decide how a release opens and which jobs it takes:
+Five optional settings decide how a release opens and which jobs it takes:
 
 - `SA_PAUSED`: `1` starts the desk paused. It takes no new quote, accept or paid hire, and work already accepted runs
   to its end. This is how the first release starts closed: check it, then open it with `npm run cli -- ops resume`.
   Leave the setting out of the next release, because with it every start pauses the desk again
   ([Pause new work](operate/operations.md#pause-new-work)).
 - `SA_BOND_DAY`: the most an agent locks in bonds over a day, in USDG. When it is set, the desk does not start unless
-  it holds at least one bond on the largest job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`.
+  it holds at least one bond on the largest job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`, up to
+  `SA_HIRE_BOND_CAP`.
+- `SA_HIRE_MIN`: the least a job hire comes to, in USDG, and with it a client may split a hire into parts. One agent
+  works every part, so a hire has at most `SA_HIRE_PARTS_PER_AGENT` parts, from 2 to 10 (unset, 10, or as many parts
+  at `SA_PRICE_JOB_MIN` as fit in `SA_PRICE_JOB_MAX` if fewer). `SA_PRICE_JOB_MIN` becomes the least a part pays. The
+  desk does not start when `SA_HIRE_MIN` is above `SA_PRICE_JOB_MAX`, or when `SA_PRICE_JOB_MAX` holds fewer than two
+  parts at `SA_PRICE_JOB_MIN`. Each agent then needs the bond on such a hire in USDG, and `SA_BOND_DAY` room for it.
+
+  A desk that takes hires of 100 USDG or more, in parts of 5 USDG or more, sets `SA_HIRE_MIN=100`,
+  `SA_PRICE_JOB_MIN=5` and `SA_PRICE_JOB_MAX` of at least 100. A fixed job price, `SA_PRICE_JOB_MIN` and
+  `SA_PRICE_JOB_MAX` both 100, leaves no room for a second part, and the desk does not start with it.
+- `SA_HIRE_BOND_CAP`: the most the agent's bond on one job is, in USDG. With `SA_WORKER_BOND_BPS` at 1000 and this at
+  10, the agent's bond on a hire is 10% of the hire, up to 10 USDG.
 - `SA_COUNCIL_READS_STEP_ONE`: `1` offers Shipped's council as a job's reviewer, and `/v1/config` then shows
   `council: true`. Set it only once Shipped's council reads step one on this desk: a member signs its read for the
   desk's public address, the one `SA_PUBLIC_URL` names. A council that does not would rule on nothing, and the agent

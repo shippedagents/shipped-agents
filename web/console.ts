@@ -121,7 +121,11 @@ export interface BriefCheck {
 
 export function draftOf(build: Build): Draft | null {
   // A job's price goes with its brief, so money the brief names at the price is read as the price, not a purchase.
-  if (build.product === "job") return { product: "job", title: build.job.title.trim(), brief: build.brief.trim(), ...(unitsOf(build.job.amount) !== null ? { amount: build.job.amount.trim() } : {}) };
+  if (build.product === "job") {
+    // The parts' own briefs are read with the hire's, as the desk reads them at signing.
+    const parts = build.job.parts.length > 1 && build.job.parts.every((p) => unitsOf(p.amount) !== null) ? build.job.parts.map((p) => ({ amount: p.amount.trim(), ...(p.title.trim() ? { title: p.title.trim() } : {}), ...(p.brief.trim() ? { brief: p.brief.trim() } : {}) })) : undefined;
+    return { product: "job", title: build.job.title.trim(), brief: build.brief.trim(), ...(unitsOf(build.job.amount) !== null ? { amount: build.job.amount.trim() } : {}), ...(parts ? { parts } : {}) };
+  }
   if (build.product === "run") return { product: "run", docsUrl: build.run.docsUrl.trim(), brief: build.brief.trim() };
   if (build.product === "seat") return { product: "seat", brief: build.brief.trim() };
   return null;
@@ -182,6 +186,18 @@ export const saneDue = (v: unknown, now: number) => (typeof v === "number" && Nu
 /** The most a job's price can be and still be a price: a billion USDG. Larger figures are dropped. */
 const MAX_AMOUNT = 10n ** 15n;
 
+/** The most parts a saved build keeps; a desk publishes how many one agent works, and the form checks against that. */
+const MAX_PARTS = 1_000;
+
+/** A saved build's parts, each cut to what the page can show; a build without them is a hire of one part. */
+function restoreParts(raw: unknown): JobForm["parts"] {
+  if (!Array.isArray(raw) || !raw.length) return [{ amount: "", title: "", brief: "" }];
+  return raw.slice(0, MAX_PARTS).map((p) => {
+    const part = p && typeof p === "object" ? (p as Record<string, unknown>) : {};
+    return { amount: text(part.amount, 40), title: text(part.title, 400), brief: text(part.brief, 20_000) };
+  });
+}
+
 /**
  * A saved build from an older draft, another tab or a stranger, filled out to the current shape. Every value is held to
  * what the page can show: a field of the wrong type, out of range or too long is dropped or cut, never shown as is.
@@ -204,6 +220,8 @@ export function restoreBuild(raw: unknown, now = Math.floor(Date.now() / 1000)):
       reviewerWallet: text(job.reviewerWallet, 64),
       visibility: job.visibility === "public" ? "public" : "parties",
       checks: restoreChecks(job.checks),
+      parts: restoreParts(job.parts),
+      split: job.split === "custom" ? "custom" : "equal",
     },
     run: { docsUrl: text(run.docsUrl, 2_048), payees: text(run.payees, 2_000), visibility: run.visibility === "public" ? "public" : "parties" },
     skills: Array.isArray(r.skills) ? [...new Set(r.skills.filter((s): s is string => typeof s === "string" && s.length <= 64 && SKILL_ID.test(s)))].slice(0, 100) : [],
@@ -253,7 +271,7 @@ const FIELDS: Record<StepKey, string[]> = {
   engagement: ["product"],
   brief: ["title", "brief", "docsUrl", "workroom", "inputs", "checks"],
   skills: ["skills"],
-  terms: ["amount", "deadline", "reviewerWallet", "payees"],
+  terms: ["amount", "deadline", "reviewerWallet", "payees", "parts"],
   wallet: ["capModel", "capSpend", "capAllSeats"],
   review: [],
 };
@@ -296,7 +314,7 @@ export function problemsOf(build: Build, { config, client, now, listed = null, u
     engagement,
     brief: { ...(advice?.decision === "declined" ? { brief: declineText(advice) } : own), ...roomProblems(build, config) },
     skills,
-    terms: pick(all, FIELDS.terms),
+    terms: { ...pick(all, FIELDS.terms), ...Object.fromEntries(Object.entries(all).filter(([k, v]) => v && /^part/.test(k))) },
     wallet: capProblems(build, config),
     review: {},
   };
@@ -492,6 +510,16 @@ export function requestOf(build: Build, client: Address): QuoteInput {
 /** True when a saved quote was asked for exactly this build, by this wallet. The agent's figure is not a term. */
 export const sameRequest = (a: QuoteInput, b: QuoteInput) => JSON.stringify({ ...a, figure: undefined }) === JSON.stringify({ ...b, figure: undefined });
 
+/** A request's parts as the form holds them: equal shares stay an equal split, any other split is the client's own. */
+function partsOfRequest(raw: unknown): Pick<JobForm, "parts" | "split"> {
+  if (!Array.isArray(raw) || raw.length < 2) return { parts: [{ amount: "", title: "", brief: "" }], split: "equal" };
+  const parts = restoreParts(raw);
+  const amounts = parts.map((p) => unitsOf(p.amount) ?? 0n);
+  const top = amounts.reduce((a, b) => (b > a ? b : a), 0n);
+  const low = amounts.reduce((a, b) => (b < a ? b : a), top);
+  return { parts, split: top - low <= 1n ? "equal" : "custom" };
+}
+
 /** The build a request came from, so "Ask again" and "Change the details" reopen the console filled in. */
 export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build {
   const r = request as Record<string, unknown>;
@@ -502,7 +530,7 @@ export function buildOf(request: QuoteInput, base: Build = emptyBuild()): Build 
   if (request.product === "job") {
     const council = r.reviewer === "council";
     const checks = ((r.checks as { command: string; timeoutSeconds: number }[] | undefined) ?? []).map((c) => ({ command: c.command, seconds: String(c.timeoutSeconds) }));
-    return { ...base, ...room, product: "job", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" ? "public" : "parties", checks }, quoteId: null };
+    return { ...base, ...room, product: "job", brief: text(r.brief), skills: ((r.skills as string[] | undefined) ?? []).slice(), job: { ...base.job, title: text(r.title), amount: text(r.amount), deadline: typeof r.deadline === "number" ? r.deadline : null, reviewer: council ? "council" : "wallet", reviewerWallet: council ? "" : text(r.reviewer), visibility: r.visibility === "public" ? "public" : "parties", checks, ...partsOfRequest(r.parts) }, quoteId: null };
   }
   if (request.product === "run") {
     return { ...base, ...room, product: "run", brief: text(r.brief), run: { ...base.run, docsUrl: text(r.docsUrl), visibility: r.visibility === "public" ? "public" : "parties", payees: ((r.ownPayees as string[] | undefined) ?? []).join("\n") }, quoteId: null };

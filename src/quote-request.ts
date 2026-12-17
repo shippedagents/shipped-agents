@@ -62,6 +62,23 @@ const checks = checksSchema
 /** The caps a seat client asks for, as sent. */
 export type AskedCaps = z.infer<typeof caps>;
 
+/**
+ * A job hire in parts: each part a share of the price with its own brief, or the hire's. Offered only where the desk
+ * sets a minimum for a hire (SA_HIRE_MIN). The hire stays one job on Shipped's job registry, with one engagement, one
+ * payment, one reviewer and one bond; the agent works each part and delivers one report with a section for each.
+ */
+const parts = z
+  .array(
+    z.strictObject({
+      amount: z.string().regex(/^\d+(\.\d{1,6})?$/, 'Give each part\'s share in USDG as a decimal string, such as "20" or "12.5".').describe("The part's share of the price, in USDG. The parts' shares add up to amount."),
+      title: z.string().min(3, "Write a part's title in 3 to 96 characters.").max(96, "Write a part's title in 3 to 96 characters.").optional().describe("The part's own title. Left out, the part takes the hire's."),
+      brief: z.string().min(20, "Write a part's brief in 20 to 1,500 characters.").max(1500, "Write a part's brief in 20 to 1,500 characters.").optional().describe("What this part delivers. Left out, the part works from the hire's brief."),
+    }),
+  )
+  .min(2, "A hire in parts has 2 parts or more. For one part, leave parts out.")
+  .optional()
+  .describe("Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.");
+
 export const seatQuoteRequest = z.strictObject({
   product: z.literal("seat"),
   client: address,
@@ -101,6 +118,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     workroom,
     inputs,
     checks,
+    parts,
   }),
   z.strictObject({
     product: z.literal("run"),
@@ -129,7 +147,7 @@ const client = address.optional().describe("The wallet that will sign, when it i
 export const draftRequest = z.discriminatedUnion(
   "product",
   [
-    z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, amount: job.shape.amount.optional().describe("The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase."), client }),
+    z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, amount: job.shape.amount.optional().describe("The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase."), parts: job.shape.parts.describe("A hire's parts, as the quote request will list them: each part's brief is read with the hire's, as the agent will read them."), client }),
     z.strictObject({ product: z.literal("run"), docsUrl: run.shape.docsUrl, brief: run.shape.brief, ownPayees: run.shape.ownPayees, client }),
     z.strictObject({ product: z.literal("seat"), brief: seat.shape.brief, client }),
   ],

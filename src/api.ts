@@ -3,8 +3,8 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { routePath } from "hono/route";
-import { getAddress, isAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
-import { COUNCIL } from "@shippedcalls/sdk";
+import { formatUnits, getAddress, isAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
+import { COUNCIL, usdgToUnits } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
 import { paymentMiddleware } from "@x402/hono";
@@ -23,8 +23,8 @@ import type { Featured } from "./featured.ts";
 import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
-import { acceptedView, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
-import { messageFromJson, privateHire, publicTermsOf, type PrivateTerms } from "./quote.ts";
+import { acceptedView, capacitySchema, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
+import { jobBond, messageFromJson, privateHire, publicTermsOf, type PrivateTerms } from "./quote.ts";
 import { DELIVERY_V2 } from "./delivery.ts";
 import { sealedWhy } from "./release.ts";
 import { engagementTypedData } from "./registry.ts";
@@ -96,7 +96,7 @@ const COUNCIL_ABI = parseAbi(["function isMember(address account) view returns (
 /** Headers for an answer that holds what only a hire's parties read. */
 const PRIVATE_HEADERS = { "cache-control": "private, no-store", vary: "x-wallet, x-wallet-at, x-wallet-signature" };
 
-const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/bundles", "/v1/bundles/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/seats", "/v1/seats/*", "/v1/sessions", "/v1/sessions/*", "/v1/agents", "/v1/agents/*", "/v1/featured", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
+const PUBLIC = ["/v1/quotes", "/v1/quotes/*", "/v1/bundles", "/v1/bundles/*", "/v1/briefs/check", "/v1/invites/*", "/v1/hires", "/v1/tasks/*", "/v1/terms/*", "/v1/config", "/v1/capacity", "/v1/seats", "/v1/seats/*", "/v1/sessions", "/v1/sessions/*", "/v1/agents", "/v1/agents/*", "/v1/featured", "/v1/catalog", "/v1/catalog/*", "/agents", "/agents/*", "/catalog", "/catalog/*", "/seats/*", "/.well-known/*", "/llms.txt", "/skill.md", "/openapi.json", "/mcp", "/a2a"];
 
 const peerOf = (c: Context) => {
   const env = c.env as { incoming?: { socket?: { remoteAddress?: string } }; server?: { incoming?: { socket?: { remoteAddress?: string } } } } | undefined;
@@ -750,6 +750,15 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   // The agents a client can choose when quoting, with what each takes, whether it is free, its skills and its record.
   app.get("/v1/agents", (c) => c.json({ agents: roster({ store, ready: desk.agentReady, skills: (agentId) => seatSkills.record(agentId) }) }, 200, { "cache-control": "no-cache" }));
   app.route("/v1/sessions", seats.sessionRoutes());
+  // How many agents can take a job hire of a given price now: what a client reads before it splits a hire.
+  app.get("/v1/capacity", (c) => {
+    const least = config.hire && config.hire.min > config.prices.jobMin ? config.hire.min : config.prices.jobMin;
+    const raw = c.req.query("amount") ?? formatUnits(least, 6);
+    if (!/^\d{1,12}(\.\d{1,6})?$/.test(raw)) throw new DeskError(400, "bad_request", 'Give amount in USDG as a decimal string, such as "100" or "12.5".');
+    const amount = usdgToUnits(raw, "amount");
+    const { agents, of } = desk.capacity(amount);
+    return c.json(capacitySchema.parse({ amount: amount.toString(), bond: jobBond(amount, config).toString(), agents, of, min: config.hire ? config.hire.min.toString() : null, partsPerAgent: config.hire?.partsPerAgent ?? null }), 200, { "cache-control": "no-cache" });
+  });
   // The report Shipped Agents' home page shows, while it stands as an example; nothing otherwise, and never a stand-in.
   app.get("/v1/featured", (c) => {
     const view = featured?.current() ?? null;

@@ -9,7 +9,7 @@ import { DELIVERY_V1, DELIVERY_V2, type DeliveryDocument, type DeliveryFormat } 
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
 import { plural } from "./plural.ts";
-import type { AcceptedView, Advice, QuoteView, RevisionsView, RosterEntry, SkillState, TaskView } from "./shapes.ts";
+import type { AcceptedView, Advice, Capacity, QuoteView, RevisionsView, RosterEntry, SkillState, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
@@ -449,6 +449,10 @@ export function createClient(options: ClientOptions = {}) {
       if (usage) lines.push(`Of that, ${usdgText(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
       if (words.caps) lines.push(capLine(words.caps, f));
     }
+    if (words.parts?.length) {
+      lines.push(`The hire is one job in ${words.parts.length} parts: you sign once and fund once. The agent is asked for one report with a section for each part, and your reviewer checks that each is there and rules on the hire as a whole.`);
+      for (const [n, part] of words.parts.entries()) lines.push(`Part ${n + 1}: ${part.title ?? words.title}, ${usdgText(BigInt(part.amount))} USDG${part.brief ? "" : ", from the hire's brief"}.`);
+    }
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
     const readers = t.product === "job" ? "you and your reviewer" : "you";
@@ -468,7 +472,7 @@ export function createClient(options: ClientOptions = {}) {
    */
   async function screened(request: QuoteInput, signal?: AbortSignal) {
     const { brief, client } = request;
-    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, amount: request.amount, client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
+    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, amount: request.amount, ...(request.parts ? { parts: request.parts } : {}), client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
     // A local key signs for a full review without asking anyone; a wallet that would prompt is never asked here.
     const advice = await checkBrief(draft, { signal, sign: options.wallet !== undefined && !isProvider(options.wallet) }).catch((error: unknown) => {
       if (error instanceof DeskRefusal && error.status === 404) return null;
@@ -1199,9 +1203,11 @@ export function createClient(options: ClientOptions = {}) {
    * confirm step. The agent works on it before the deadline and delivers again; step one stays as it is until the new
    * one is on the job, and the reviewer can accept it meanwhile. Returns the job's notes, the new one last.
    */
-  async function revise(taskId: string, note: string): Promise<RevisionsView> {
+  async function revise(taskId: string, note: string, { part }: { part?: number } = {}): Promise<RevisionsView> {
     const s = await wallet();
-    const text = note.trim();
+    if (part !== undefined && (!Number.isInteger(part) || part < 1)) throw new ShippedError("bad_note", "Name the part by its number, 1 for the first.");
+    // A note on one part of a hire in parts says so first, so the agent revises that part's section.
+    const text = part !== undefined ? `Part ${part}: ${note.trim()}` : note.trim();
     if (!text || noteLength(text) > NOTE_MAX) throw new ShippedError("bad_note", `Write the note in 1 to ${NOTE_MAX.toLocaleString("en")} characters.`);
     const task = await getTask(taskId);
     const r = task.revisions;
@@ -1210,6 +1216,8 @@ export function createClient(options: ClientOptions = {}) {
     if (r.left === 0) throw new ShippedError("revisions_used", `Job ${task.jobId} has had its ${MAX_REVISIONS} revisions. Rule on step one as it stands.`);
     if (r.working) throw new ShippedError("revision_under_way", `The agent is working on revision ${r.asked}. Send another note once it delivers again or that revision ends.`);
     if (now() > r.until) throw new ShippedError("too_late", `The desk took notes on job ${task.jobId} until ${formatTime(r.until)}, so the agent had time to work before the deadline. Rule on step one as it stands.`);
+    if (part !== undefined && !r.parts) throw new ShippedError("bad_note", `Task ${taskId}'s hire is not split into parts, so a note names no part. Send it without one.`);
+    if (part !== undefined && part > r.parts!) throw new ShippedError("bad_note", `Task ${taskId}'s hire has ${r.parts} parts, so there is no part ${part}.`);
     const n = r.asked + 1;
     const f = await facts();
     await confirmed({
@@ -1689,6 +1697,8 @@ export function createClient(options: ClientOptions = {}) {
   const agentRecord = (agentId: string) => api.get<Record<string, unknown>>(`/agents/${agent(agentId)}/data.json`);
   /** The agents a client can choose from when quoting: what each takes, whether it is free now, its skills and record. */
   const roster = () => api.get<{ agents: RosterEntry[] }>("/v1/agents");
+  /** How many agents can take a job hire of `amount` USDG now, and the agent's bond on it. The desk's minimum without it. */
+  const capacity = (amount?: string) => api.get<Capacity>(`/v1/capacity${amount ? `?amount=${encodeURIComponent(amount)}` : ""}`);
 
   async function verifyAgent(agentId: string, { allowUnattested = false } = {}): Promise<AgentCheck> {
     if (!options.verifyAgent) throw new ShippedError("needs_node", "Verifying an agent needs Node: run npm run cli -- verify in a checkout of the repository, or create the client with verifyAgent from src/client/node.ts.");
@@ -1738,6 +1748,7 @@ export function createClient(options: ClientOptions = {}) {
     catalog,
     agents,
     roster,
+    capacity,
     agent: agentRecord,
     verifyAgent,
   };

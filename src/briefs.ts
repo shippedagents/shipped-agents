@@ -7,6 +7,8 @@ import type { Bucket, Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Limiter } from "./limits.ts";
 import { draftRequest, type DraftRequest } from "./quote-request.ts";
+import { briefPieces, type Terms } from "./quote.ts";
+import { bondOf } from "./terms-shape.ts";
 import type { Advice, Draft, DraftAccess, Unreviewed } from "./screen.ts";
 import { BRIEF_WINDOW, briefsMessage } from "./signing.ts";
 
@@ -29,19 +31,31 @@ export const adviceSchema = z.strictObject({
 });
 
 /** What the desk prices a hire at, as `/v1/config` publishes it. */
-export type Pricing = Pick<Config, "prices" | "workerBondBps">;
+export type Pricing = Pick<Config, "prices" | "workerBondBps"> & Partial<Pick<Config, "bondCap">>;
 
 /**
  * The title each product's terms carry, so the review reads a draft as it would read the quote, and the hire's own
  * amounts: a job's price and bond when the draft names its price, the desk's price for a run or a seat.
  */
-export function draftOf(request: DraftRequest, { prices, workerBondBps }: Pricing): Draft {
+export function draftOf(request: DraftRequest, pricing: Pricing): Draft {
+  return draftsOf(request, pricing)[0]!;
+}
+
+/**
+ * The drafts the desk reviews: one, or for a hire in parts the brief the agent will read, in the pieces the screen
+ * reads at signing, so a part's own brief is reviewed before anything is signed.
+ */
+export function draftsOf(request: DraftRequest, { prices, workerBondBps, bondCap = null }: Pricing): Draft[] {
   if (request.product === "job") {
     const price = request.amount === undefined ? null : usdgToUnits(request.amount, "amount");
-    return { product: "job", title: request.title, brief: request.brief, docsUrl: null, own: price === null ? [] : [price, (price * BigInt(workerBondBps)) / 10_000n] };
+    const own = price === null ? [] : [price, bondOf(price, workerBondBps, bondCap)];
+    const parts = request.parts?.map((p, n) => ({ amount: usdgToUnits(p.amount, `parts.${n}.amount`).toString(), title: p.title ?? null, brief: p.brief ?? null }));
+    const total = price ?? (parts ?? []).reduce((sum, p) => sum + BigInt(p.amount), 0n);
+    const briefs = parts && total > 0n ? briefPieces({ title: request.title, brief: request.brief, parts, price: { amount: total.toString() } as Terms["price"] }) : [request.brief];
+    return briefs.map((brief) => ({ product: "job", title: request.title, brief, docsUrl: null, own }));
   }
-  if (request.product === "run") return { product: "run", title: `Commissioned run of ${new URL(request.docsUrl).host}`, brief: request.brief, docsUrl: request.docsUrl, own: [prices.run] };
-  return { product: "seat", title: "Monthly seat", brief: request.brief, docsUrl: null, own: [prices.seat] };
+  if (request.product === "run") return [{ product: "run", title: `Commissioned run of ${new URL(request.docsUrl).host}`, brief: request.brief, docsUrl: request.docsUrl, own: [prices.run] }];
+  return [{ product: "seat", title: "Monthly seat", brief: request.brief, docsUrl: null, own: [prices.seat] }];
 }
 
 export interface BriefAccess {
@@ -96,8 +110,18 @@ export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf, pric
     const request = parsed.data;
     if (request.product === "run" && request.client && request.ownPayees.includes(request.client)) throw new DeskError(400, "bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
     const signer = await reviewer(access, c.req.raw.headers, request.client?.toLowerCase());
-    const draft = draftOf(request, pricing);
-    if ("code" in signer) return c.json(await advise(draft, signer));
+    const drafts = draftsOf(request, pricing);
+    // A hire in parts is read in pieces: the first decline answers, or else the answer on the first piece.
+    const answer = async (access: DraftAccess) => {
+      let first: Advice | null = null;
+      for (const draft of drafts) {
+        const advice = await advise(draft, access);
+        if (advice.decision === "declined") return advice;
+        first ??= advice;
+      }
+      return first!;
+    };
+    if ("code" in signer) return c.json(await answer(signer));
     const admit = (): Unreviewed | null => {
       const checks: [string, Bucket, string | null][] = [
         [`brief-ip:${callerOf(c)}`, buckets.briefIp, "This address"],
@@ -112,6 +136,6 @@ export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf, pric
       }
       return null;
     };
-    return c.json(await advise(draft, { wallet: signer.wallet, admit }));
+    return c.json(await answer({ wallet: signer.wallet, admit }));
   });
 }

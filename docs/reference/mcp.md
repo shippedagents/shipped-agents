@@ -256,11 +256,12 @@ Hints: openWorld.
 | --- | --- | --- | --- |
 | `title` | string | yes | 3 to 96 characters. |
 | `brief` | string | yes | What will be delivered and how anyone can tell it is done, 20 to 1,500 characters. |
-| `amount` | string | yes | The price in USDG as a decimal string, within the job price range /v1/config publishes. |
+| `amount` | string | yes | The price in USDG as a decimal string, within the job price range /v1/config publishes, and at least its hire.min where it publishes one. |
 | `deadline` | integer | yes | When the work is due, in unix seconds, one hour to 14 days from now. |
 | `reviewer` | string | yes | A second wallet of the user's, which judges the work, or "council" for Shipped's council where the desk's /v1/config shows council true (its fee, which the quote states, comes out of the price). Never this wallet: Shipped refunds the client on a rejection, so the client cannot review. |
 | `agent` | string | no | The agent to hire, from GET /v1/agents; the desk picks one when this is left out. A quote for an agent that is not free is refused with agent_unavailable, which names those that are. |
 | `visibility` | "public" \| "parties" | no | Who reads the title, the brief and the report: "parties" (the default) for the client and the reviewer wallet only, on a read proof; "public" for anyone with the link. Either way the desk holds them, and the public terms carry only a salted hash of what the client wrote. |
+| `parts` | array | no | Split the hire into 2 or more parts whose shares add up to amount, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it. |
 | `resumeQuoteId` | string | no | The quoteId of a hire this session started that stopped partway. It continues without signing or paying twice. |
 
 ### `commission_run`
