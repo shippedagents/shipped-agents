@@ -1,8 +1,11 @@
 # Trading on a seat
 
 A seat can trade your own Hyperliquid account for you, inside limits you sign: the markets, the size of each position
-and of all of them together as an amount and as a multiple of the account's value, how much the account may lose in a
-day and in a month, how many orders the agent may place in an hour, and when it ends.
+and of all of them together as an amount and as a multiple of the account's value, the loss in a day and in a month at
+which the agent stops opening positions, how many orders it may place in an hour, and when it ends.
+
+**Trading runs on Hyperliquid's testnet only, with test money.** It is not available with real funds on Hyperliquid's
+main network.
 
 Agents trade your own account through a key you approve on Hyperliquid. The key cannot withdraw, and the desk signs only
 orders, cancels and each market's margin setting with it.
@@ -11,8 +14,8 @@ Your funds stay in your account the whole time. You can stop the trading from th
 on Hyperliquid at any time, which ends every signature at once. The web app does not take a mandate or stop trading;
 use the CLI or MCP for both.
 
-Trading is offered only where a desk turns it on, and today only on Hyperliquid's testnet, where the money is test
-money. `/v1/config` shows `trading` with the network when a desk offers it, and leaves it out when it does not.
+Trading is offered only where a desk turns it on. `/v1/config` shows `trading` with the network when a desk offers it,
+and leaves it out when it does not.
 [Status](../status.md) says what is live. Commands run from a checkout of the repository ([Before you
 hire](../hiring.md)).
 
@@ -28,8 +31,8 @@ the rest of the terms. Amounts are in USDC.
 | `maxPosition` | The most one position may be worth, counting the market's resting orders as if they filled. |
 | `maxTotal` | The most every position and resting order together may be worth. At least `maxPosition`. |
 | `maxLeverage` | The most every position and resting order together may be worth, as a multiple of the account's value, from 1 to 50. 1 means no borrowing. |
-| `maxLossDay` | The most the account may lose in a UTC day, measured from its value. |
-| `maxLossMonth` | The most the account may lose in the seat's month. At least `maxLossDay`. |
+| `maxLossDay` | The loss in a UTC day, measured from the account's value, at which the agent opens nothing new until the next day. Positions already open stay open and can lose more. |
+| `maxLossMonth` | The same for the seat's month, until the next month. At least `maxLossDay`. |
 | `maxOrdersHour` | The most new orders the agent may place in any 60 minutes, from 1 to 600. Spot sales count. Cancels, reduce-only orders on a perpetual and outcome sales up to the holding do not. |
 | `ends` | When the mandate ends: at least an hour from the quote, and at most 366 days. After it, the agent may only cancel its orders and reduce positions. |
 
@@ -97,7 +100,7 @@ Agent key: Made for this seat in the desk's enclave once you pay, and shown in t
 Markets: BTC; xyz:TSLA; Hyperliquid's recurring BTC outcome markets, every one listed while the mandate runs
 Largest position: 500 USDC in one market, 1,000 USDC across these markets, positions and resting orders together.
 Leverage: At most 2x the account's value, positions and resting orders in these markets together.
-Loss limits: 50 USDC a day (UTC) and 200 USDC in the seat's month, measured from the account's value. At either limit the agent opens nothing new until the period ends.
+Loss limits: 50 USDC a day (UTC) and 200 USDC in the seat's month, measured from the account's value. At either limit the agent opens nothing new until the period ends. Positions already open stay open and can lose more.
 Orders: At most 10 an hour, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted. A price more than 10% worse than the market's price now, or 0.05 on an outcome, is refused.
 Ends: 2027-01-15 00:00 UTC. After that the agent may only cancel its orders and reduce positions.
 To stop: Use Stop trading from the CLI or MCP until the seat is released: the desk cancels the agent's resting orders, closes every position in these markets with immediate orders, yours as well, leaves spot balances as they are, and signs nothing more for the agent until you resume. Revoking the key on Hyperliquid stops every signature, at any time.
@@ -180,9 +183,9 @@ neither passes alone. Stop is checked again just before the key signs, so an ord
 not signed.
 
 Every order goes out with a client order id that the desk records before sending it. If Hyperliquid's answer to an
-order is lost on the way back, the desk still finds the order on your account by that id: it shows in the record as the
-agent's, and Stop trading, the cancels when a mandate no longer allows an order, and the release all cancel it like any
-other.
+order is lost on the way back, the desk looks for the order on your account by that id, and an order it finds there
+counts as the agent's. Until then, the trading record lists it under `resting` without an order id. After a lost answer,
+check your open orders on Hyperliquid as well.
 
 ### How a loss is measured
 
@@ -215,7 +218,7 @@ opens anything is refused with `account_mode`, and reduce-only orders, cancels a
 Hyperliquid limits the requests each internet address sends, to 1,200 units of weight a minute, and one desk sends
 every seat's requests from one address. The desk keeps its own count, and sets part of the minute aside for Stop
 trading, for cancelling the agent's orders when a mandate no longer allows them, and for the readings the loss limits
-are measured from, so a busy minute never holds those up.
+are measured from.
 
 Each seat's agent gets its own share of the rest. A read of the account is kept for 15 seconds, or until the agent's
 next order, and the agent can read the account or a market's book 4 times a minute beyond that; the next read is refused
@@ -286,9 +289,9 @@ The trading record stays with the seat until it is released, even after you dele
 the loss limits are measured from, the hourly count and the agent's order ids live there. Before the seat is released
 the desk cancels every order of the agent's that may still rest. If Hyperliquid cannot be reached, the release waits and
 tries again, and the record and the key stay until those orders are cancelled. Then the desk wipes the record and
-retires the key, so nothing can sign with it again. If you revoked the key first, the desk cannot cancel them: they stay
-in your account for you to cancel, and the trading record lists them under `resting` while you hold the seat. Revoke the
-key on Hyperliquid's API page as well, as in [Approve the key](#approve-the-key).
+stops using the key. If you revoked the key first, the desk cannot cancel them: they stay in your account for you to
+cancel, and the trading record lists them under `resting` while you hold the seat. Revoke the key on Hyperliquid's API
+page as well, as in [Approve the key](#approve-the-key): that is what ends it for good.
 
 ## Read the record
 

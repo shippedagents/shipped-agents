@@ -1347,12 +1347,12 @@
                           "maxLossDay": {
                             "type": "string",
                             "pattern": "^\\d{1,12}(\\.\\d{1,6})?$",
-                            "description": "The most the account may lose in a UTC day, in USDC, measured from its value; at the limit no new position opens until the next day."
+                            "description": "The loss in a UTC day, in USDC, measured from the account's value, at which no new position opens until the next day. Positions already open stay open and can lose more."
                           },
                           "maxLossMonth": {
                             "type": "string",
                             "pattern": "^\\d{1,12}(\\.\\d{1,6})?$",
-                            "description": "The most the account may lose in the seat's month, in USDC, measured from its value; at the limit no new position opens until the next month."
+                            "description": "The loss in the seat's month, in USDC, measured from the account's value, at which no new position opens until the next month. Positions already open stay open and can lose more."
                           },
                           "maxOrdersHour": {
                             "type": "integer",
@@ -8651,12 +8651,12 @@
                           "maxLossDay": {
                             "type": "string",
                             "pattern": "^\\d{1,12}(\\.\\d{1,6})?$",
-                            "description": "The most the account may lose in a UTC day, in USDC, measured from its value; at the limit no new position opens until the next day."
+                            "description": "The loss in a UTC day, in USDC, measured from the account's value, at which no new position opens until the next day. Positions already open stay open and can lose more."
                           },
                           "maxLossMonth": {
                             "type": "string",
                             "pattern": "^\\d{1,12}(\\.\\d{1,6})?$",
-                            "description": "The most the account may lose in the seat's month, in USDC, measured from its value; at the limit no new position opens until the next month."
+                            "description": "The loss in the seat's month, in USDC, measured from the account's value, at which no new position opens until the next month. Positions already open stay open and can lose more."
                           },
                           "maxOrdersHour": {
                             "type": "integer",
@@ -35127,12 +35127,12 @@
                   "maxLossDay": {
                     "type": "string",
                     "pattern": "^\\d{1,12}(\\.\\d{1,6})?$",
-                    "description": "The most the account may lose in a UTC day, in USDC, measured from its value; at the limit no new position opens until the next day."
+                    "description": "The loss in a UTC day, in USDC, measured from the account's value, at which no new position opens until the next day. Positions already open stay open and can lose more."
                   },
                   "maxLossMonth": {
                     "type": "string",
                     "pattern": "^\\d{1,12}(\\.\\d{1,6})?$",
-                    "description": "The most the account may lose in the seat's month, in USDC, measured from its value; at the limit no new position opens until the next month."
+                    "description": "The loss in the seat's month, in USDC, measured from the account's value, at which no new position opens until the next month. Positions already open stay open and can lose more."
                   },
                   "maxOrdersHour": {
                     "type": "integer",
