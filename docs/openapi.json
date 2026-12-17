@@ -12548,6 +12548,125 @@
         }
       }
     },
+    "/v1/tasks/{id}/parts/transcripts": {
+      "get": {
+        "summary": "Every delivered part's work log in one answer, for a hire worked by subagents: an object from each part's number to its lines, as /v1/tasks/{id}/parts/{part}/transcript serves them. A client that checks the report recounts the parts' requests and paid calls from it. Same reading rule as the report.",
+        "tags": [
+          "tasks"
+        ],
+        "security": [
+          {
+            "wallet": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The parts' lines, by part.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "400": {
+            "description": "The read proof is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign the read request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the client and the reviewer read them (not_a_party), or the report they come with is sealed until the chain shows the work accepted (sealed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No report yet, or a hire no subagent worked (no_part).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/tasks/{id}/parts/{part}/transcript": {
       "get": {
         "summary": "One part's own work log, for a hire worked by subagents: every line of that subagent's work in order, as a JSON array. Its lines chain to the transcript head the report's manifest names for the part, which its subagent signed. Same reading rule as the report.",

@@ -381,8 +381,10 @@ export function partTerms(terms: Terms, n: number): Terms {
   return { ...whole, title: part.title ?? terms.title, brief, price: { ...terms.price, amount: part.amount } };
 }
 
-/** The most of a brief the desk's screen reads at once, as src/screen.ts declines a longer one. */
-const SCREEN_READS = 10_000;
+/** The most of a brief the desk's screen reads at once: it declines a longer one. */
+export const SCREEN_READS = 10_000;
+/** The same for a hire worked by subagents, so a hundred parts with briefs of their own take a handful of reviews. */
+export const SCREEN_READS_PARTS = 40_000;
 
 /**
  * What the screen reviews of a hire: its terms as they are, or for a hire in parts, the brief the agent reads cut into
@@ -395,14 +397,14 @@ export function screenPieces(terms: Terms): Terms[] {
 }
 
 /** The brief the agent reads of a hire in parts, cut into pieces the screen reads whole, the parts numbered throughout. */
-export function briefPieces(terms: Pick<Terms, "title" | "brief" | "parts" | "price">): string[] {
+export function briefPieces(terms: Pick<Terms, "title" | "brief" | "parts" | "price" | "subagents">): string[] {
   const parts = terms.parts;
   if (!parts?.length) return [terms.brief];
   const pieces: string[] = [];
   let from = 0;
   while (from < parts.length) {
     let to = from + 1;
-    while (to < parts.length && workBrief(terms, from, to + 1).length <= SCREEN_READS) to++;
+    while (to < parts.length && workBrief(terms, from, to + 1).length <= (terms.subagents ? SCREEN_READS_PARTS : SCREEN_READS)) to++;
     pieces.push(workBrief(terms, from, to));
     from = to;
   }

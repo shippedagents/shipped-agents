@@ -98,6 +98,8 @@ export interface ToolContext {
   account: PrivateKeyAccount;
   agentId: string;
   scope: string;
+  /** The part this run works, on a hire worked by subagents: it sees and spends its own payments and cards alone. */
+  part?: string;
   hirer: Hirer;
   policy: Policy;
   book: Ledger;
@@ -353,7 +355,7 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
   const taskId = ctx.scope.replace(/^task:/, "");
   const home = config.chainId;
   const registry = (ctx.chains ?? chainsOf(ctx.reads))?.registry ?? chainRegistry();
-  const who = { agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client };
+  const who = { agentId: ctx.agentId, scope: ctx.scope, client: ctx.hirer.client, part: ctx.part };
   // Every card the agent holds for this client, whichever call opened it, is scrubbed from what any call brings back.
   const cardScrub = ctx.scrub ?? ctx.cards?.scrubber(who) ?? ((value: unknown) => value);
 
@@ -804,13 +806,15 @@ export function buildTools(ctx: ToolContext): ToolSpec[] {
             return { chain: nameOf(limit.chainId), asset: rule ? symbolOf(rule) : limit.asset, perCall: show(limit.perCall), leftThisTask: show(limit.perJob - used.job), leftToday: limit.perDay === undefined || limit.perDay === null ? null : show(limit.perDay - used.day) };
           }),
         }));
-        const open = book.payments((e) => e.scope === ctx.scope && e.kind === "payment").filter((p) => p.status === "pending" || p.status === "sent");
+        // A part of a hire sees its own payments alone: the others are another subagent's, with its words on them.
+        const mine = policy.allowance?.counts ?? (() => !ctx.part);
+        const open = book.payments((e) => e.scope === ctx.scope && e.kind === "payment" && mine(e)).filter((p) => p.status === "pending" || p.status === "sent");
         const seatLeft = book.allowanceLeft(policy, ctx.agentId);
         return {
           wallet: self,
           chains,
           stablecoins,
-          ...(seatLeft === null ? {} : { seat: { leftThisMonth: usd(seatLeft), note: "What this seat may still pay this month, in any stablecoin and in cards together." } }),
+          ...(seatLeft === null ? {} : policy.allowance!.part ? { part: { left: usd(seatLeft), note: "What you may still pay for this part, in any stablecoin and in cards together." } } : { seat: { leftThisMonth: usd(seatLeft), note: "What this seat may still pay this month, in any stablecoin and in cards together." } }),
           ...(cards ? { cards } : {}),
           skills,
           waiting: open.map((p) => ({ amount: amountOf(p), chain: nameOf(p.chainId), to: p.to, purpose: p.purpose, status: p.status, tx: p.tx })),

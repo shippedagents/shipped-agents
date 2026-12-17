@@ -573,6 +573,29 @@ Answers:
 - `500` Something went wrong on the desk's side. Try again in a minute.
 - `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
 
+### `GET /v1/tasks/{id}/parts/transcripts`
+
+Every delivered part's work log in one answer, for a hire worked by subagents: an object from each part's number to its lines, as /v1/tasks/{id}/parts/{part}/transcript serves them. A client that checks the report recounts the parts' requests and paid calls from it. Same reading rule as the report.
+
+Use **wallet**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `id` | path | uuid | yes |
+| `X-Wallet` | header | string | no |
+| `X-Wallet-At` | header | string | no |
+
+Answers:
+
+- `200` The parts' lines, by part.
+- `400` The read proof is malformed.
+- `401` Sign the read request.
+- `403` Only the client and the reviewer read them (not_a_party), or the report they come with is sealed until the chain shows the work accepted (sealed).
+- `404` No report yet, or a hire no subagent worked (no_part).
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `503` A smart account's signature could not be checked against the chain now. Try again after Retry-After.
+
 ### `GET /v1/tasks/{id}/parts/{part}/transcript`
 
 One part's own work log, for a hire worked by subagents: every line of that subagent's work in order, as a JSON array. Its lines chain to the transcript head the report's manifest names for the part, which its subagent signed. Same reading rule as the report.

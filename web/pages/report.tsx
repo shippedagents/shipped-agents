@@ -7,6 +7,7 @@ import { deskCheckRows, editShown, restsOn } from "../../src/client/deskcheck.ts
 import { sectionSize } from "../../src/delivery.ts";
 import { shown } from "../../src/hostile.ts";
 import { LEGEND } from "../../src/marks.ts";
+import { outputsOf } from "../../src/subagents/manifest.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { problemOf } from "../errors.ts";
 import { chainName, date, dateTime, plural, short, usdg } from "../format.ts";
@@ -381,6 +382,40 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
   );
 }
 
+/**
+ * A hire's parts, each read from its own section and nothing else, under the number and the title the report gives it: no
+ * part's text can reach past its own section here, whatever it holds.
+ */
+function PartSections({ d }: { d: Parameters<typeof outputsOf>[0] }) {
+  const outputs = outputsOf(d);
+  if (!outputs) return <Markdown source={shown(d.body)} />;
+  return (
+    <>
+      {outputs.map((output, i) => {
+        const entry = d.subagents!.parts[i]!;
+        return (
+          <section key={i} class="section hire-part" aria-labelledby={`part-${i + 1}`}>
+            <h2 id={`part-${i + 1}`}>
+              Part {i + 1}: {shown(d.parts![i]!.title)}
+            </h2>
+            {output && entry.state === "delivered" ? (
+              <>
+                <p class="part-state">
+                  Delivered by subagent <span class="addr">{short(entry.subagent)}</span>, {plural(entry.record.requests, "request")}
+                </p>
+                <Markdown source={shown(output.summary)} />
+                <Markdown source={shown(output.body)} />
+              </>
+            ) : (
+              <p>This part was not delivered. {entry.state === "not_delivered" ? shown(entry.why) : ""}</p>
+            )}
+          </section>
+        );
+      })}
+    </>
+  );
+}
+
 export function ReportPage({ taskId }: { taskId: string }) {
   const { anon, session, connect, config } = useApp();
   const [task, setTask] = useState<TaskView | null>(null);
@@ -592,7 +627,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
                   <a href="#verdict-head">See the checks</a>
                 </p>
               </header>
-              <Markdown source={shown(d.body)} />
+              {d.subagents ? <PartSections d={d} /> : <Markdown source={shown(d.body)} />}
               <section class="section" aria-labelledby="stuck">
                 <h2 id="stuck">Where the agent got stuck</h2>
                 {d.stuck.length ? (

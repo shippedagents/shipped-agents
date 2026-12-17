@@ -37,7 +37,7 @@ export interface Policy {
    * dollar stablecoin; policies built by hand may leave it out.
    */
   dollars?: { caps: DollarCaps; assets: readonly string[] } | null;
-  /** Set for a seat's run only: what the seat may still pay this month. */
+  /** Set for a seat's run, what the seat may still pay this month, and for a hire's part, its share of the job's cap. */
   allowance?: Allowance | null;
   /** What a job's bond may be. Without it, no bond is posted. */
   bond?: BondRule | null;
@@ -95,6 +95,8 @@ export interface Allowance {
   from: number;
   /** Which of the agent's payments since then count: every one when absent, or only one part's of a hire worked by subagents. */
   counts?: (payment: { scope: string; call?: string | null }) => boolean;
+  /** Set for one part of a hire worked by subagents: the allowance is the part's, and no seat's. */
+  part?: true;
   /** What the agent is told when the allowance stops a payment, where it has words of its own; otherwise null. */
   why?: () => string | null;
 }

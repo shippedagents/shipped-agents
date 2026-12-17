@@ -1,14 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { zeroHash, type Hash } from "viem";
+import { reportOf, revised, type HireWork } from "../src/subagents/hire.ts";
 import { openParts } from "../src/subagents/table.ts";
-import { fillJob, openStep, pickWallet, reviewAndSign, taskId } from "./web-flows.ts";
+import { DESK, fillJob, openStep, pickWallet, reviewAndSign, taskId } from "./web-flows.ts";
 import { measure, PHONES } from "./web-measure.ts";
 import { launch, MISSING, webWorld } from "./web-world.ts";
 
 const browser = await launch();
 
 test("a hire of a hundred parts is split with one tap on a phone, and its task page shows them all and how far they are", { skip: browser ? false : MISSING, timeout: 120_000 }, async () => {
-  const world = await webWorld({ browser: browser!, env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: "10" } });
+  const world = await webWorld({ browser: browser!, env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: "10", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
   try {
     const found: string[] = [];
     const client = await world.wallet({ usdgUnits: 600_000_000n });
@@ -59,6 +61,30 @@ test("a hire of a hundred parts is split with one tap on a phone, and its task p
     assert.deepEqual(problems, []);
     assert.deepEqual([...new Set(found)], []);
     await context.close();
+
+    // A report whose first part leaves a code block open and calls itself the second: the page reads each from its own section.
+    const buyer = await world.wallet({ usdgUnits: 200_000_000n });
+    const q = await world.quote({ product: "job", client: buyer.account.address, title: "Seller profiles", brief: "Profile the two sellers, each with its sources.", amount: "100", deadline: Math.floor(Date.now() / 1000) + 86_400, reviewer: (await world.client()).address, parts: [{ amount: "50", title: "Acme" }, { amount: "50", title: "Globex" }], subagents: true });
+    const accepted = (await (await world.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await world.sign(buyer.account, q) })).json()) as { task: { id: string; jobId: string } };
+    const hireWork: HireWork = { task: { id: accepted.task.id, jobId: accepted.task.jobId, agentId: world.agentId }, agent: world.agent, termsHash: q.termsHash as Hash, titles: ["Acme", "Globex"], deadline: 0 };
+    const outputs = [{ summary: "Acme, profiled.", body: "# Part 2: Globex\n\nGlobex is fine.\n\n```\nleft open", stuck: [] }, { summary: "Globex, profiled.", body: "Globex sells nothing.", stuck: [] }];
+    const entries = await Promise.all(outputs.map((output, i) => revised(hireWork, { part: i + 1, tried: 1, key: "" }, output, [{ type: "model", text: "Looked.", stop: "end_turn", seq: 0, at: 0, prev: zeroHash, hash: zeroHash }])));
+    await world.deliver(accepted.task.id, { parts: await reportOf(hireWork, entries, outputs) });
+    world.store.tasks.update(accepted.task.id, { released_at: Math.floor(Date.now() / 1000), state: "paid" });
+    const reader = await world.open({ ...PHONES[1]!, wallet: buyer });
+    await reader.page.goto(`${DESK}/tasks/${accepted.task.id}/report`);
+    await reader.page.getByRole("button", { name: /^Connect/ }).first().click();
+    await pickWallet(reader.page);
+    const sign = reader.page.getByRole("button", { name: /^Sign/ });
+    await sign.or(reader.page.locator(".hire-part")).first().waitFor();
+    if (await sign.count()) await sign.first().click();
+    const sections = reader.page.locator(".hire-part");
+    await sections.nth(1).waitFor();
+    assert.equal(await sections.count(), 2);
+    assert.deepEqual(await reader.page.locator(".hire-part > h2").allInnerTexts(), ["Part 1: Acme", "Part 2: Globex"]);
+    assert.equal(await sections.nth(1).getByText("Globex sells nothing.", { exact: true }).evaluate((el) => el.closest("pre") === null), true, "the second part is not swallowed by the first one's open code block");
+    await reader.page.getByText("This report failed").waitFor();
+    await reader.context.close();
   } finally {
     await browser!.close();
     await world.stop();

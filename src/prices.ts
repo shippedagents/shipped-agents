@@ -141,6 +141,13 @@ function reach(params: MessageCreateParamsBase, read: number) {
 export type RequestBound = TurnUsage & { steps: number; holdNanos: number };
 
 /**
+ * Whether anything in a request is cached for an hour, which a write costs more for. It looks at the request's blocks and
+ * never at their text: a bound is worked out dozens of times a turn, and a conversation is hundreds of kilobytes.
+ */
+export const cachedForAnHour = (value: unknown): boolean =>
+  typeof value === "object" && value !== null && ((value as { ttl?: unknown }).ttl === "1h" || Object.values(value).some(cachedForAnHour));
+
+/**
  * The most one request on a priced model can cost, from the request itself. `input` bounds the tokens it reads; each
  * is priced at the model's highest input-side price, the cache write the request asks for included, and max_tokens of
  * output at the output price. With server tools it may take 10 steps (`SERVER_LOOP`), each reading the
@@ -154,7 +161,7 @@ export function requestBound(model: string, params: MessageCreateParamsBase, inp
   if (!Number.isSafeInteger(input) || input < 0) throw new Error("A request's input bound is a whole number of tokens.");
   if (!Number.isSafeInteger(params.max_tokens) || params.max_tokens < 1 || params.max_tokens > MAX_OUTPUT) throw new Error("A bounded request needs from 1 to 128000 output tokens.");
   const r = reach(params, input);
-  const write = JSON.stringify(params).includes('"ttl":"1h"') ? price.write1h : price.write5m;
+  const write = cachedForAnHour(params) ? price.write1h : price.write5m;
   const costNanos = Math.ceil(r.steps * (r.read * Math.max(price.input, write) + r.written * price.output) * 1000);
   return { model, input: r.steps * r.read, output: r.steps * r.written, cacheRead: 0, write5m: 0, write1h: 0, webSearches: r.searches, webFetches: r.fetches, costNanos, estimated: true, steps: r.steps, holdNanos: costNanos + r.searches * SEARCH_NANOS };
 }

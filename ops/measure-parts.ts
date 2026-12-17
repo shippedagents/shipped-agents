@@ -23,6 +23,8 @@ import { until } from "../test/desk-world.ts";
 const flag = (name: string) => (process.argv.includes(name) ? Number(process.argv[process.argv.indexOf(name) + 1]) : null);
 const kb = flag("--kb") ?? 600;
 const NOTE_KB = 60;
+/** What a part pays here: enough that its budget never cuts its conversation short. */
+const SHARE = 1_000;
 const READS = Math.max(1, Math.round(kb / NOTE_KB) - 1);
 const mb = (bytes: number) => Math.round(bytes / 1024 / 1024);
 
@@ -42,7 +44,9 @@ function serveModel(parts: number) {
     const use = turn === 0 ? { name: "notes_write", input: { name: "found", text: "A seller, its price and its source. ".repeat((NOTE_KB * 1024) / 36) } } : last ? { name: "deliver", input: { summary: "Profiled the seller.", body: `${"The seller, what it charges and where that is stated.\n\n".repeat(120)}`, stuck: [] } } : { name: "notes_read", input: { name: "found" } };
     res.writeHead(200, { "content-type": "text/event-stream" });
     const send = (event: { type: string }) => void res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    const usage = { input_tokens: 2_000, output_tokens: 1, cache_creation_input_tokens: 14_000, cache_read_input_tokens: turn * 15_000 };
+    // About five bytes of the request to a token, most of them read from the cache after the first.
+    const read = Math.round(Buffer.concat(chunks).length / 5);
+    const usage = { input_tokens: 100, output_tokens: 1, cache_creation_input_tokens: turn ? Math.round(read / 8) : read, cache_read_input_tokens: turn ? Math.round((read * 7) / 8) : 0 };
     send({ type: "message_start", message: { id: `msg_${turn}`, type: "message", role: "assistant", model: "claude-opus-5-5", content: [], stop_reason: null, stop_sequence: null, usage } } as never);
     const block = async (index: number, start: object, kind: string, key: string, text: string) => {
       send({ type: "content_block_start", index, content_block: start } as never);
@@ -53,22 +57,25 @@ function serveModel(parts: number) {
       }
       send({ type: "content_block_stop", index } as never);
     };
-    await block(0, { type: "thinking", thinking: "", signature: "" }, "thinking_delta", "thinking", "Weighing what the sources say about this seller. ".repeat(60));
+    const thought = "Weighing what the sources say about this seller. ".repeat(60);
+    await block(0, { type: "thinking", thinking: "", signature: "" }, "thinking_delta", "thinking", thought);
     await block(1, { type: "tool_use", id: `toolu_${turn}_${Math.random().toString(36).slice(2)}`, name: use.name, input: {} }, "input_json_delta", "partial_json", JSON.stringify(use.input));
-    send({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: 1_200 } } as never);
+    send({ type: "message_delta", delta: { stop_reason: "tool_use", stop_sequence: null }, usage: { output_tokens: Math.round((thought.length + JSON.stringify(use.input).length) / 5) + 200 } } as never);
     send({ type: "message_stop" });
     res.end();
   });
   process.on("message", (m) => m === "deliver" && open());
+  // It ends with the run that started it, however that ends.
+  process.on("disconnect", () => process.exit());
   server.listen(0, "127.0.0.1", () => process.send!((server.address() as { port: number }).port));
 }
 
 async function measure(parts: number) {
   const model = fork(import.meta.filename, ["--model", String(parts), "--kb", String(kb)], { execArgv: ["--disable-warning=ExperimentalWarning"] });
   const [port] = (await once(model, "message")) as [number];
-  const h = await hireWorld({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: String(parts), SA_MODEL_RPM: "1000000", SA_MODEL_ITPM: "1000000000", SA_MODEL_OTPM: "1000000000" } });
-  const client = await h.client(1_000_000_000n);
-  const q = await h.quote({ product: "job", client: client.address, title: "Seller scan", brief: "Profile the sellers, each with its price and its source.", amount: String(parts * 5), deadline: Math.floor(Date.now() / 1000) + 6 * 3600, reviewer: (await h.client()).address, parts: Array.from({ length: parts }, () => ({ amount: "5" })), subagents: true });
+  const h = await hireWorld({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000000", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: String(parts), SA_TASK_MODEL_CAP: "1000", SA_TASK_MODEL_SHARE_BPS: "10000", SA_HIRE_MODEL_CAP: "1000000", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0", SA_MODEL_RPM: "1000000", SA_MODEL_ITPM: "1000000000", SA_MODEL_OTPM: "1000000000" } });
+  const client = await h.client(1_000_000_000_000n);
+  const q = await h.quote({ product: "job", client: client.address, title: "Seller scan", brief: "Profile the sellers, each with its price and its source.", amount: String(parts * SHARE), deadline: Math.floor(Date.now() / 1000) + 6 * 3600, reviewer: (await h.client()).address, parts: Array.from({ length: parts }, () => ({ amount: String(SHARE) })), subagents: true });
   const { task } = (await (await h.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await h.sign(client, q) })).json()) as { task: { id: string } };
   await until(() => h.store.tasks.get(task.id)!.state === "awaiting_funds", "the job to open");
   Object.assign(h.jobs.get(h.agentId)!, { get: async (id: string) => ({ id, state: "in_progress", funded: true, escrow: "0" }), owed: async () => "0", evidence: async (id: string) => ({ id, tx: { hash: `0x${"0".repeat(64)}` } }) });
@@ -107,7 +114,10 @@ async function measure(parts: number) {
 }
 
 if (flag("--model") !== null) serveModel(flag("--model")!);
-else if (flag("--run") !== null) await measure(flag("--run")!);
+else if (flag("--run") !== null) {
+  process.on("disconnect", () => process.exit(1));
+  await measure(flag("--run")!);
+}
 else {
   const counts = process.argv.slice(2).filter((a, i, all) => /^\d+$/.test(a) && all[i - 1] !== "--kb").map(Number);
   console.log(`Each part's conversation grows to about ${kb} KB.`);

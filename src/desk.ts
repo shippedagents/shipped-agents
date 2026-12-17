@@ -5,7 +5,7 @@ import { signedEngagement } from "./access.ts";
 import { byLoad, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import { partModelBudgets, taskModelNanos, type Config } from "./config.ts";
+import { taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
@@ -26,6 +26,7 @@ import { bundlePartId, exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, t
 import { bundleLimit, bundleRequest, bundleSeat, openBundles } from "./bundles.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type AgentRow, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { hasDelivery } from "./runs.ts";
+import { sizeHire, type Sized } from "./subagents/sized.ts";
 import { firstStart } from "./subagents/table.ts";
 import { PUBLIC_TITLES } from "./terms-shape.ts";
 import { quotedInput, sent, workerSettings } from "./worker.ts";
@@ -50,8 +51,6 @@ export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "des
  */
 const PAY_MARGIN = PAY_WINDOW + 180;
 const MAX_ATTEMPTS = 8;
-/** Pieces of a long hire's brief read at once. */
-const SCREENED_TOGETHER = 16;
 /**
  * Tries for opening a job whose call fails with no reason given, about three minutes with the backoff: an RPC that
  * answers with an error passes, and a refusal the SDK cannot name (from USDG, a library check, running out of gas)
@@ -96,9 +95,10 @@ const paymentKeyOf = (payload: unknown) => {
 
 /**
  * Brief screening, awaited before a job is accepted and before a run or seat is paid for, so nothing goes on chain and
- * nothing is charged for a brief the desk does not take.
+ * nothing is charged for a brief the desk does not take. A hire worked by subagents comes with all its `pieces`, which
+ * are read as one hire.
  */
-export type Screening = (terms: Terms, options?: { further?: boolean }) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
+export type Screening = (terms: Terms, pieces?: readonly Terms[]) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
 
 export interface DeskDeps {
   config: Config;
@@ -195,17 +195,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /**
    * Screens what the agent will work from. A hire in parts is screened as the brief the agent reads, in pieces no longer
    * than the screen reads at once: the hire's brief with as many whole parts as fit, then the rest, so every part's own
-   * brief is reviewed before anything is recorded or charged. The first piece is read alone, since most briefs the desk
-   * does not take show it there; a long hire's others are read together, and the first refusal in their order answers.
+   * brief is reviewed before anything is recorded or charged. One worked by subagents is screened once, whole.
    */
   async function screened(terms: Terms) {
     if (!screen) return;
-    const [first, ...rest] = screenPieces(terms);
-    const verdicts = [await screen(first!)];
-    for (let at = 0; at < rest.length && verdicts.every((v) => v.decision === "take"); at += SCREENED_TOGETHER) {
-      verdicts.push(...(await Promise.all(rest.slice(at, at + SCREENED_TOGETHER).map((piece) => screen(piece, { further: true })))));
-    }
-    for (const verdict of verdicts) {
+    const pieces = screenPieces(terms);
+    for (const piece of terms.subagents ? pieces.slice(0, 1) : pieces) {
+      const verdict = await (terms.subagents ? screen(piece, pieces) : screen(piece));
       if (verdict.decision === "take") continue;
       const next = verdict.decision === "retry" ? verdict.next : changeFor(verdict.code);
       const detail = `${verdict.reason} Nothing was charged.${next ? ` ${next}` : ""}`;
@@ -329,10 +325,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
       const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, trading: mandate, ...(own ? { figure: own } : {}) });
-      if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }));
+      const sized = q.private.subagents ? sizeHire(config, q.private.parts!) : null;
+      if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }), sized);
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
-      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
+      store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), sized: sized && JSON.stringify(sized), expires_at: q.terms.validUntil });
       if (seat && !holder) return { ...q, notices: [RENEWAL_CAPS] };
       const hire = request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id, request.subagents ? request.parts!.length : 0) : [];
       if (hire.length) return { ...q, notices: hire };
@@ -347,15 +344,15 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * A job or a run whose first request, with its brief and the skills it loads, needs more than its model budget holds
    * to work one request and deliver after it is not quoted. The client is told what to change, never the budget.
    */
-  function refuseOversized(terms: Terms) {
+  function refuseOversized(terms: Terms, sized: Sized | null) {
     const budget = taskModelNanos(config, terms);
     if (budget === null || !skillsPrompt || !modelPrice(config.model.name)) return;
     const model = modelSettings(config.env);
-    if (terms.subagents) {
+    if (sized) {
       // Each part is a run of its own, held to its own share of the price.
-      const output = Math.min(128_000, config.hire!.subagents!.outputTokens, model.taskOutputTokens);
+      const output = Math.min(128_000, sized.outputTokens, sized.taskOutputTokens);
       const prompt = skillsPrompt(terms);
-      for (const [i, room] of partModelBudgets(config, terms.parts!)!.entries()) {
+      for (const [i, room] of sized.budgets.entries()) {
         const input = quotedInput(partTerms(terms, i + 1), prompt, { model: config.model.name, effort: config.model.effort, maxTokens: output, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
         if (room < leastBudget(config.model.name, output, input)) throw new DeskError(400, "brief_over_price", `Part ${i + 1}'s brief and the skills it names are more than its share of the price covers. Raise its share, split the hire into fewer parts, or shorten the brief. Nothing was quoted.`);
       }
@@ -516,7 +513,6 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    */
   function workAhead(agentId: string, at: number) {
     const firstTurn = store.db.prepare("select min(at) as at from run_usage where task_id = ?");
-    const atOnce = config.hire?.subagents?.atOnce ?? 1;
     let total = 0;
     for (const t of store.tasks.forAgent(agentId)) {
       if (!holds(t)) continue;
@@ -524,7 +520,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const started = (terms.subagents ? firstStart(store.db, t.id) : (firstTurn.get(t.id) as { at: number | null }).at) ?? at;
       const deadline = terms.deadline;
       // A hire worked by subagents takes as many rounds of runs as its parts need of the desk's turns.
-      const rounds = terms.subagents ? Math.ceil(terms.parts!.length / atOnce) : 1;
+      const rounds = terms.subagents ? Math.ceil(terms.parts!.length / (JSON.parse(store.quotes.get(t.quote_id)!.sized!) as Sized).atOnce) : 1;
       const end = Math.min(started + run.maxSeconds * rounds, deadline ? deadline - run.margin : Infinity);
       total += Math.max(0, end - at);
     }

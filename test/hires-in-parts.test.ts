@@ -185,7 +185,7 @@ test("all or none: a hire in parts is signed once and funded in one payment of t
 });
 
 test("a hire worked by subagents is still signed once and funded once, and the client signs no quote that differs on them", async () => {
-  const env = { ...HIRES, SA_SUBAGENTS: "10" };
+  const env = { ...HIRES, SA_SUBAGENTS: "10", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250" };
   const signer = recording(privateKeyToAccount(generatePrivateKey()));
   const jobs = fakeJobs();
   const lines: string[] = [];

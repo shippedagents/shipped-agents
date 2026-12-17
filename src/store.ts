@@ -110,6 +110,8 @@ export interface QuoteRow {
   bill: string | null;
   /** For v2 terms, what the client wrote (`PrivateTerms`, canonical JSON), which the terms commit to by hash; null for v1. */
   private: string | null;
+  /** For a hire worked by subagents, what it was sized with, as JSON (`Sized`): the desk's own, and never served. */
+  sized: string | null;
   expires_at: number;
   status: "open" | "accepted" | "expired";
   created_at: number;
@@ -284,6 +286,7 @@ const ADDED: Record<string, Record<string, string>> = {
     caller: "text",
     bill: "text",
     private: "text",
+    sized: "text",
   },
   tasks: {
     envelope: "text",
@@ -400,8 +403,8 @@ export function openStore(dataDir: string) {
       remove: (keyName: string) => run("delete from pending where key_name = ?", keyName),
     },
     quotes: {
-      add: (row: Omit<QuoteRow, "created_at" | "status" | "bill" | "private"> & { bill?: string | null; private?: string | null }) =>
-        run("insert into quotes (id, product, agent_id, client, caller, terms, terms_hash, message, price, bill, private, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.caller, row.terms, row.terms_hash, row.message, row.price, row.bill ?? null, row.private ?? null, row.expires_at, now()),
+      add: (row: Omit<QuoteRow, "created_at" | "status" | "bill" | "private" | "sized"> & { bill?: string | null; private?: string | null; sized?: string | null }) =>
+        run("insert into quotes (id, product, agent_id, client, caller, terms, terms_hash, message, price, bill, private, sized, expires_at, status, created_at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)", row.id, row.product, row.agent_id, row.client, row.caller, row.terms, row.terms_hash, row.message, row.price, row.bill ?? null, row.private ?? null, row.sized ?? null, row.expires_at, now()),
       get: (id: string) => one<QuoteRow>("select * from quotes where id = ?", id),
       byTermsHash: (hash: string) => one<QuoteRow>("select * from quotes where terms_hash = ?", hash.toLowerCase()),
       /** Marks the quote accepted once; a second caller gets false. A quote is used once, whatever happens next. */

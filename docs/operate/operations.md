@@ -949,18 +949,27 @@ A retired agent is not attested again. (retired)
 
 `SA_SUBAGENTS` is how many parts the desk works at once, over every hire. The next free place goes to the hire with the
 fewest parts at work, then to the one due first. A hire counts as one of `SA_WORKERS` and takes one pool agent, however
-many parts it has. Three things bound the setting:
+many parts it has. A part that has not started by five minutes before the hire's cutoff is marked as not delivered, and
+the parts that did deliver go out in the report.
 
-**The provider's limits.** Every request a run sends to the model waits until the minute has room for it under nine
-tenths of `SA_MODEL_RPM`, `SA_MODEL_ITPM` and `SA_MODEL_OTPM`; tokens read from the cache count toward none of them. When
-the provider refuses a request and names a wait, every request waits that long. Parts past what the limits carry are
+Each hire keeps what it was quoted with until it ends: the model, the output limit, each part's budget and how many
+parts are worked at once. A change of these settings, turning `SA_SUBAGENTS` off included, reaches new quotes only.
+
+Three things bound the setting:
+
+**The provider's limits.** With `SA_SUBAGENTS` set, every request a run sends to the model waits until the minute has
+room for it under nine tenths of `SA_MODEL_RPM`, `SA_MODEL_ITPM` and `SA_MODEL_OTPM`; tokens read from the cache count
+toward none of them. Hires and seats take turns, one request each, and a request that delivers goes first. When the
+provider refuses a request and names a wait, every request waits that long. Parts past what the limits carry are
 slower, and none is refused. Set the three from the Console's rate limits page, and raise `SA_SUBAGENTS` once
 `ops accounts` shows what real parts use: the desk records each part's tokens and cost on its own.
 
-**Model cost.** Under `SA_TASK_MODEL_CAP` a part has its share of its own price, so `SA_PRICE_JOB_MIN` times
+**Model cost.** The desk does not start with `SA_SUBAGENTS` unless `SA_TASK_MODEL_CAP`, `SA_TASK_MODEL_SHARE_BPS` and
+`SA_HIRE_MODEL_CAP` are set. A part has its share of its own price, so `SA_PRICE_JOB_MIN` times
 `SA_TASK_MODEL_SHARE_BPS` has to hold one request of work and two to deliver after it. At the default 16,000 output
 tokens that is 2.29872 USDG on Claude Opus 5.5 and 1.14936 on Claude Sonnet 5.5. `SA_HIRE_MODEL_CAP` bounds a whole
-hire's. The provider's monthly spend limit holds over all of it.
+hire's, and has to hold that much for each of `SA_SUBAGENT_PARTS`. The provider's monthly spend limit holds over all of
+it.
 
 **Memory.** `ops/measure-parts.ts` runs a hire's parts against a stand-in for the model that streams its replies over
 HTTP. With every part's conversation at 600 KB, about where the desk compacts one, and all of them waiting on the model
@@ -968,15 +977,16 @@ at the same moment, the process held:
 
 | Parts at once | Memory at most | Event loop late, 99th percentile | At worst |
 | ---: | ---: | ---: | ---: |
-| none | 218 MB | | |
-| 10 | 332 MB | 46 ms | 65 ms |
-| 25 | 456 MB | 50 ms | 114 ms |
-| 50 | 608 MB | 60 ms | 110 ms |
-| 100 | 794 MB | 84 ms | 174 ms |
+| none | 243 MB | | |
+| 10 | 341 MB | 39 ms | 70 ms |
+| 25 | 463 MB | 132 ms | 609 ms |
+| 50 | 585 MB | 224 ms | 547 ms |
+| 100 | 707 MB | 322 ms | 1,341 ms |
 
-Each part took 0.3 to 0.4 s of processor time. These are from an Apple silicon laptop with Node's heap held to 2 GB, as
-on a machine with 4 GB, and not from the enclave, whose processor is slower. Watch
-`shipped_agents_resident_memory_bytes`, `shipped_agents_parts` and the request times as the setting goes up.
+Each figure is the higher of two runs, with the model caps on and the wait for the provider's limits off, so the parts
+came as fast as they could. Each part took 0.3 to 0.4 s of processor time. These are from an Apple silicon laptop doing
+other work, with Node's heap held to 2 GB as on a machine with 4 GB, and not from the enclave, whose processor is slower.
+Watch `shipped_agents_resident_memory_bytes`, `shipped_agents_parts` and the request times as the setting goes up.
 
 ## Tasks
 
@@ -1942,6 +1952,8 @@ development mode only.
 | `SA_HIRE_PARTS_PER_AGENT is …, and … parts at the … job minimum come to more than SA_PRICE_JOB_MAX …` | That many parts at the job minimum would not fit in the largest job | Lower it to the number the message names, or leave it unset |
 | `SA_HIRE_PARTS_PER_AGENT goes with SA_HIRE_MIN …` | Parts are set without a minimum for a hire | Set `SA_HIRE_MIN`, or leave both unset |
 | `… go with SA_SUBAGENTS, the parts the desk works at once.` | A subagent setting is set on a desk that works parts in turn | Set `SA_SUBAGENTS`, or leave the settings the message names unset |
+| `SA_SUBAGENTS needs …: what one part and one hire may use in model has to follow what the hire pays.` | Subagents are on, and a setting that bounds their model use is not set | Set the settings the message names |
+| `SA_HIRE_MODEL_CAP of … holds fewer than two parts …`, `SA_SUBAGENT_PARTS is …, and SA_HIRE_MODEL_CAP of … holds at most …` | A hire at the most parts could not give each the model use it needs to work and deliver | Raise `SA_HIRE_MODEL_CAP`, or lower the number the message names |
 | `SA_SUBAGENT_PARTS is …, and that many parts at SA_PRICE_JOB_MIN come to more than SA_PRICE_JOB_MAX. …` | The largest hire the settings allow could not be paid for | Lower it to the number the message names, or raise `SA_PRICE_JOB_MAX` |
 | `SA_PRICE_JOB_MIN of … leaves a part worked by a subagent … of model use, and it needs …` | The least a part pays could not hold one model request of work and the two that deliver after it | Raise the setting the message names, or lower `SA_SUBAGENT_OUTPUT_TOKENS` |
 | `SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN, …` | A subagent would be asked for longer replies than the desk allows any run | Lower it, or raise `SA_MAX_TOKENS_PER_TURN` |

@@ -622,6 +622,29 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     return forParties(c, task, task.report);
   });
 
+  // Every delivered part's work log, by its number, one part at a time: a check of the whole report reads them all.
+  app.get("/v1/tasks/:id/parts/transcripts", async (c) => {
+    const task = taskOf(c);
+    if (!task.report) throw new DeskError(404, "not_delivered", "The parts' work logs come with the report, which is not ready yet. Follow the task until it is delivered.");
+    const listed = (JSON.parse(task.deliverable ?? "{}") as Partial<Deliverable>).subagents?.parts.flatMap((e) => (e.state === "delivered" ? [e] : []));
+    if (!listed) throw new DeskError(404, "no_part", "This task's hire was not worked by subagents, so it has no parts' work logs.");
+    unsealed(task);
+    const head = await forParties(c, task, "", "the work logs of this task's parts");
+    const encoder = new TextEncoder();
+    let next = 0;
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        const entry = listed[next];
+        if (!entry) {
+          controller.enqueue(encoder.encode(listed.length ? "}" : "{}"));
+          return controller.close();
+        }
+        controller.enqueue(encoder.encode(`${next++ ? "," : "{"}"${entry.part}":${transcriptText(config.dataDir, partKey(task.id, entry.part, entry.tries), entry.record.lines) ?? "[]"}`));
+      },
+    });
+    return c.body(body, 200, Object.fromEntries(head.headers));
+  });
+
   // One part's own work log, for a hire worked by subagents: the report's manifest names each one by its head.
   app.get("/v1/tasks/:id/parts/:part/transcript", async (c) => {
     const task = taskOf(c);

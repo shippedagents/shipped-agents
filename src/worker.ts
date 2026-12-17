@@ -7,7 +7,7 @@ import type { CardDesk } from "./buy.ts";
 import type { GasBook } from "./accounts.ts";
 import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import { MIN_JOB_LEAD, partModelBudgets, signingInput, taskModelNanos, type Config } from "./config.ts";
+import { MIN_JOB_LEAD, signingInput, taskModelNanos, type Config } from "./config.ts";
 import type { SignDomain } from "./typed-data.ts";
 import type { Enclave } from "./enclave.ts";
 import type { TaskHooks } from "./hooks.ts";
@@ -42,13 +42,15 @@ import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
 import { outcomeOf, type Outcome, type Store, type TaskRow } from "./store.ts";
 import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
-import { transcript as openTranscript, type Transcript } from "./transcript.ts";
+import { transcript as openTranscript, transcriptText, type Transcript } from "./transcript.ts";
 import type { Deliverable, WorkroomPart } from "./envelope.ts";
 import type { CheckRecord, Line, Step } from "./lines.ts";
 import { checksKey, shellSettings, type ShellSettings, type Workrooms } from "./workroom/launcher.ts";
 import type { WorkroomFiles } from "./workroom/files.ts";
-import { entryOf, note, reportOf, revised, tryOf, workParts, type HireWork, type PartWork } from "./subagents/hire.ts";
-import { demote, outputsOf } from "./subagents/manifest.ts";
+import { entryOf, note, PART_WHY, reportOf, revised, tryOf, workParts, type HireWork, type PartWork } from "./subagents/hire.ts";
+import { containPart } from "./subagents/contain.ts";
+import { outputsOf } from "./subagents/manifest.ts";
+import type { Sized } from "./subagents/sized.ts";
 import { openParts, partKey } from "./subagents/table.ts";
 import { turns as openTurns } from "./subagents/turns.ts";
 import { WorkroomLost, WorkroomRefused, type Workroom } from "./workroom/protocol.ts";
@@ -415,8 +417,8 @@ export function quotedInput(terms: Terms, skills: string, settings: ModelSetting
   return DESK_TOOLS + signingInput(signDomains) + Math.max(input(false), terms.product === "run" ? input(true) : 0);
 }
 
-/** Why a part is not worked any further, as its client reads it. */
-const PART_SPENT = "It needed more work than its share of the price covers.";
+/** Why a part's run ended without a delivery, in its client's words; any other stop is the subagent's own. */
+const PART_STOPS: Partial<Record<string, string>> = { deadline: PART_WHY.deadline, budget: PART_WHY.spent, allowance: PART_WHY.spent, unmetered: PART_WHY.unmeasured, overrun: PART_WHY.unmeasured, unreadable: PART_WHY.unmeasured };
 
 /** Why a job or a run did no work: its first request needs more than its model budget holds to work and deliver. */
 export const tooLarge = (terms: Pick<Terms, "product">) =>
@@ -437,13 +439,19 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
   const model = modelSettings(config.env);
-  const subagents = config.hire?.subagents ?? null;
   const parts = openParts(store.db, enclave.sealer);
-  // A hire taken before the operator turned subagents off is still worked to its end, one part at a time.
-  const partTurns = openTurns(subagents?.atOnce ?? 1);
+  const partTurns = openTurns(config.hire?.subagents?.atOnce ?? 0);
   const memory = openMemory(store.db, enclave.sealer, { summarize: config.taskCostNanos === null ? driver.summarize : undefined, settings: memorySettings(config.env) });
   const baseOf = (task: TaskRow) => (task.parent ? store.tasks.get(task.parent)! : task);
   const termsOf = (task: TaskRow): Terms => termsOfRow(store.quotes.get(baseOf(task).quote_id)!);
+  /** What a hire worked by subagents was sized with as it was quoted, whatever the desk's settings are now. */
+  const sizedOf = (task: TaskRow) => JSON.parse(store.quotes.get(baseOf(task).quote_id)!.sized!) as Sized;
+  /** The model a run asks and how much: the desk's settings, or for a hire's part, what the hire was sized with. */
+  const asksOf = (task: TaskRow, part?: PartWork) => {
+    if (!part) return { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt };
+    const { model: name, effort, outputTokens, compactAt } = sizedOf(task);
+    return { model: name, effort, maxTokens: outputTokens, compactAt };
+  };
   const holdingOf = (task: TaskRow): Holding => ({ agentId: task.agent_id, client: task.client });
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
   // Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now.
@@ -856,7 +864,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const checked = reportChecked(task, terms);
     const reserve = checked ? checksReserve(reportChecks) : 0;
     // A job's budget follows its parts; a run's or a seat's is the cap.
-    const ceiling = part ? (partModelBudgets(config, termsOf(task).parts!)?.[part.part - 1] ?? null) : taskModelNanos(config, terms);
+    const ceiling = part ? sizedOf(task).budgets[part.part - 1]! : taskModelNanos(config, terms);
     const remaining = () => {
       const taskRoom = Math.max(0, ceiling! - (part ? partUsed(task.id, part.part, part.tried) : usage.consumedFor(task.id)));
       if (terms.product !== "seat") return taskRoom;
@@ -874,7 +882,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         return Object.assign((turn: number, used: TurnUsage) => store.tx(() => settle(turn, used)), { release: () => store.tx(() => settle.release()) });
       },
     };
-    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline, ...(budget ? { budget } : {}), ...(checked ? { finalAt: deliverBy(cutoff, reportChecks) } : {}) };
+    return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: part ? sizedOf(task).taskOutputTokens : model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline, ...(budget ? { budget } : {}), ...(checked ? { finalAt: deliverBy(cutoff, reportChecks) } : {}) };
   }
 
   async function work(task: TaskRow, agent: Agent) {
@@ -890,9 +898,6 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     await acceptance(task);
     await finish(store.tasks.get(task.id)!, agent);
   }
-
-  /** The most output one model request asks for: a subagent's part is budgeted for shorter replies than a whole job's. */
-  const replyTokens = (part?: PartWork) => (part && subagents ? Math.min(model.maxTokens, subagents.outputTokens) : model.maxTokens);
 
   /**
    * What one part may pay: its share of the job's dollar cap, counted over the part's own calls. The cap on the whole job
@@ -911,6 +916,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         if (seen.lines !== tx.lines().length) seen = { lines: tx.lines().length, calls: calls() };
         return e.scope === `task:${task.id}` && seen.calls.has(e.call ?? "");
       },
+      part: true,
       why: () => "This part has used its share of what the hire may spend. Pay less, or report the purchase under stuck.",
     };
   }
@@ -919,7 +925,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   function partCalls(task: TaskRow): Map<string, number> {
     const calls = new Map<string, number>();
     for (const row of parts.rows(task.id)) for (let tried = 1; tried <= row.try; tried++) {
-      for (const l of transcriptOf(task, undefined, { part: row.part, tried, key: partKey(task.id, row.part, tried) }).lines()) if (l.type === "tool_call") calls.set(l.id, row.part);
+      const lines = JSON.parse(transcriptText(config.dataDir, partKey(task.id, row.part, tried)) ?? "[]") as Line[];
+      for (const l of lines) if (l.type === "tool_call") calls.set(l.id, row.part);
     }
     return calls;
   }
@@ -941,15 +948,17 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const halt = new AbortController();
     const watch = setInterval(() => store.tasks.get(task.id)?.state !== "working" && halt.abort(), 1_000);
     const hire = hireOf(task, agent);
+    const leave = partTurns.room(sizedOf(task).atOnce);
     try {
       const done = await workParts(hire, {
         parts,
         runs,
         turns: partTurns,
-        run: (part) => run(task, agent, undefined, part),
+        run: (part, signal) => run(task, agent, undefined, part, signal),
         transcript: (part) => transcriptOf(task, undefined, part),
         spent: (part) => partSpent(task, agent, part),
-        late: () => (cutoff - now() < MIN_RUN ? "The job's deadline left it no time to start." : null),
+        cutoff,
+        least: MIN_RUN,
         record: tx,
         signal: AbortSignal.any([shutdown.signal, halt.signal]),
         attempts: settings.attempts,
@@ -959,6 +968,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (!done) return "aborted";
     } finally {
       clearInterval(watch);
+      leave();
     }
     const rows = parts.rows(task.id);
     if (!rows.some((r) => r.state === "delivered")) return `No part of the hire could be delivered. ${rows[0]!.why ?? ""}`.trim();
@@ -972,10 +982,16 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * further work. Null when another subagent can take it over.
    */
   function partSpent(task: TaskRow, agent: Agent, part: PartWork): string | null {
-    const calls = new Set(transcriptOf(task, undefined, part).lines().flatMap((l) => (l.type === "tool_call" ? [l.id] : [])));
-    if (books(agent.id).payments((e) => e.scope === `task:${task.id}` && e.kind === "payment" && BigInt(e.amount) > 0n && calls.has(e.call ?? "")).length) return "It had paid for something.";
-    const budget = limitsOf(task, partTerms(termsOf(task), part.part), null, part).budget;
-    return budget && budget.remaining() < leastBudget(config.model.name, Math.min(128_000, replyTokens(part), model.taskOutputTokens)) ? PART_SPENT : null;
+    if (hasPaid(task, agent, transcriptOf(task, undefined, part))) return PART_WHY.paid;
+    const { budget, outputTokens } = limitsOf(task, partTerms(termsOf(task), part.part), null, part);
+    const asks = asksOf(task, part);
+    return budget && budget.remaining() < leastBudget(asks.model, Math.min(128_000, asks.maxTokens, outputTokens)) ? PART_WHY.spent : null;
+  }
+
+  /** Whether the task has paid for anything, or with a part's transcript, whether that part has. */
+  function hasPaid(task: TaskRow, agent: Agent, part?: Transcript): boolean {
+    const calls = part && new Set(part.lines().flatMap((l) => (l.type === "tool_call" ? [l.id] : [])));
+    return books(agent.id).payments((e) => e.scope === `task:${task.id}` && e.kind === "payment" && BigInt(e.amount) > 0n && (!calls || calls.has(e.call ?? ""))).length > 0;
   }
 
   /** Closes the task's workroom once its work has ended, and records how, once. */
@@ -1167,7 +1183,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery. A revision
    * round passes its own slot for the delivery, what keeps it going, and the note for a run that has no checkpoint.
    */
-  async function run(task: TaskRow, agent: Agent, round?: Round, part?: PartWork): Promise<string> {
+  async function run(task: TaskRow, agent: Agent, round?: Round, part?: PartWork, stop?: AbortSignal): Promise<string> {
     const terms = part ? partTerms(termsOf(task), part.part) : termsOf(task);
     // What the run is kept under: the task, or one try at one part of it.
     const id = part?.key ?? task.id;
@@ -1178,13 +1194,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const redact = scrubOf(task, secrets);
     const tx = transcriptOf(task, secrets, part);
     const saved = runs.load(id);
-    if (!saved && !part && book.payments((e) => e.scope === scope && e.kind === "payment" && BigInt(e.amount) > 0n).length > 0) {
+    if (!saved && hasPaid(task, agent, part && tx)) {
       // Payments with no checkpoint to resume from: rerunning from the brief could pay twice. A call at no charge
       // spent nothing, and taking it again costs nothing.
-      return "The run stopped after it had spent, and there is no saved conversation to resume it from.";
+      return part ? PART_WHY.paid : "The run stopped after it had spent, and there is no saved conversation to resume it from.";
     }
     const limits = limitsOf(task, terms, saved, part);
-    if (now() >= limits.cutoff) return "The task's time ran out before the work could start.";
+    const asks = asksOf(task, part);
+    if (now() >= limits.cutoff) return part ? (saved ? PART_WHY.deadline : PART_WHY.late) : "The task's time ran out before the work could start.";
     // A checked run that would start with less than the least work and its checks gets neither: the checks are not
     // squeezed into the work.
     const least = shortestRun(reportChecks);
@@ -1213,7 +1230,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A job works only with every catalog skill its terms name, at the version they pin, so a skill that did not load
     // ends it here, as any job its agent cannot do: the agent concedes and the registry credits the client.
     const unloaded = task.product === "job" ? (terms.catalog ?? []).filter((pin) => !set.active.some((s) => !s.builtIn && s.name === pin.id)) : [];
-    if (unloaded.length) return `The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
+    if (unloaded.length) return part ? PART_WHY.skill : `The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
     // A skill's tool takes the place of a runtime tool of its name. On a workroom hire, one in the place of shell, deliver
     // or another tool that stays open once sealed would keep the run from sealing or from delivering.
     const shadowing = roomy ? [...new Set((set.tools ?? []).map((t) => t.name).filter((name) => OPEN_WHEN_SEALED.includes(name)))] : [];
@@ -1361,11 +1378,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         history: tx.lines(),
         jobId: task.job_id,
         interim: runs.interim(id),
+        ...(part ? { part: `${task.id}.${part.part}` } : {}),
         // Interim evidence would bury step one on the job, and a round that ends without a delivery leaves it in force.
         ...(round ? { evidenceClosed: "While you work on a revision note, step one stays the job's evidence until you deliver again, so nothing else is posted on the job. Put progress in the delivery." } : part ? { evidenceClosed: "You work one part of this job, and its evidence is for the whole of it. Put progress in your delivery." } : {}),
         budget,
         delivered: () => slot.get() !== null,
-        deliver: (delivery: Delivery) => slot.put(redact(part ? { ...delivery, body: demote(delivery.body) } : delivery) as Delivery),
+        deliver: (delivery: Delivery) => slot.put(part ? containPart(redact(delivery) as Delivery) : (redact(delivery) as Delivery)),
         notice: (text: string) => void store.tasks.update(task.id, { notice: text }),
         chains,
         vault,
@@ -1455,9 +1473,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const research = terms.product !== "run" && !roomy;
     const mcp = set.mcp?.length && !roomy ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined;
     const system = `${RULES}\n\n${set.prompt}`;
-    if (!saved && limits.budget?.total !== undefined && priceOf(config.model.name)) {
-      const input = startInput({ system, prompt, tools: guarded, research, mcp, limits }, { model: config.model.name, effort: config.model.effort, maxTokens: replyTokens(part), compactAt: model.compactAt, meter: model.meter });
-      if (limits.budget.remaining() < leastBudget(config.model.name, Math.min(128_000, replyTokens(part), limits.outputTokens), input)) return part ? PART_SPENT : tooLarge(terms);
+    if (!saved && limits.budget?.total !== undefined && priceOf(asks.model)) {
+      const input = startInput({ system, prompt, tools: guarded, research, mcp, limits }, { ...asks, meter: model.meter });
+      if (limits.budget.remaining() < leastBudget(asks.model, Math.min(128_000, asks.maxTokens, limits.outputTokens), input)) return part ? PART_WHY.spent : tooLarge(terms);
     }
     if (tx.lines().length === 0) tx.add({ type: "brief", text: prompt });
 
@@ -1473,10 +1491,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       research,
       mcp,
       redact,
-      ...(part ? { maxTokens: replyTokens(part) } : {}),
+      lane: task.product === "seat" ? `seat:${task.agent_id}` : task.id,
+      ...(part ? { model: asks } : {}),
       checkpoint: { load: () => runs.load(id), save: (next) => runs.save(id, round ? { ...next, revision: round.n } : next) },
       limits: gate && "stop" in gate ? { ...limits, stop: gate.stop } : limits,
-      signal: AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : [])]),
+      signal: AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : []), ...(stop ? [stop] : [])]),
       onTurn: limits.budget ? undefined : (turn, _message, used) => usage.record(id, agent.row.agent_id, turn, used, now()),
       log: (line, level) => log(`task ${task.id}: ${part ? `part ${part.part}: ` : ""}${line}`, level),
       onState: (next) => {
@@ -1488,6 +1507,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     });
     if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
+    if (part) return outcome.refusal ? PART_WHY.declined : (PART_STOPS[outcome.stop] ?? PART_WHY.stopped);
     if (outcome.refusal) return `The model declined the brief (${outcome.refusal}).`;
     const reasons: Record<string, string> = {
       deadline: "The run reached its cutoff before a delivery.",
@@ -1549,7 +1569,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   function buildDeliverable(task: TaskRow, agent: Agent, book: Ledger, tx: Transcript, done = runs.delivery(task.id)!): Deliverable {
     const terms = termsOf(task);
     const entries = book.payments((e) => e.scope === `task:${task.id}` && e.kind === "payment");
-    const partOf = done.delivery.subagents ? partCalls(task) : null;
+    const partOf = done.delivery.subagents && entries.length ? partCalls(task) : null;
     const payments = entries.map((p) => ({ ...(partOf ? { part: partOf.get(p.call ?? "") ?? null } : {}), mark: p.mark, product: p.product, chainId: p.chainId, amount: p.amount, asset: p.asset, to: p.to, via: p.via ?? null, purpose: p.purpose, tx: p.tx, status: p.status }));
     const report = done.delivery.run ? runReport(task, done.delivery as Delivery & { run: RunDelivery }, entries, book, tx, done.at) : null;
     return {
@@ -1693,13 +1713,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (job.state !== "in_progress") return lapse(task, rev, job.state === "in_review" || job.state === "refundable" ? PAST_DEADLINE : RULED_FIRST);
       const saved = runs.load(id);
       const limits = limitsOf(task, terms, saved, part);
+      const asks = asksOf(task, part);
       const cutoff = Math.min(now() + settings.maxSeconds, terms.deadline! - settings.margin);
       const noted = saved && saved.revision !== rev.n ? takeNote(saved, rev.n, noteFor(rev, cutoff)) : saved;
       if (saved && (past(saved.turns, limits.turns, true) || past(saved.input, limits.inputTokens, true) || past(saved.output, limits.outputTokens, true))) return lapse(task, rev, NO_BUDGET);
       // A round with a model budget starts only with room to work on the note, one request at the least output, and to
       // deliver after it in two. With less it would rewrite the delivery in force blind, so it never starts.
       const budget = limits.budget?.total === undefined ? null : limits.budget;
-      const need = !budget ? 0 : noted ? workNanos(noted, { model: config.model.name, effort: config.model.effort, maxTokens: replyTokens(part), compactAt: model.compactAt }, limits.outputTokens) : leastBudget(config.model.name, Math.min(128_000, replyTokens(part), limits.outputTokens));
+      const need = !budget ? 0 : noted ? workNanos(noted, asks, limits.outputTokens) : leastBudget(asks.model, Math.min(128_000, asks.maxTokens, limits.outputTokens));
       if (budget && budget.remaining() < need) return lapse(task, rev, NO_BUDGET);
       if (rev.state === "asked") {
         const tx = transcriptOf(task);
@@ -1725,7 +1746,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     const book = books(agent.id);
     const tx = transcriptOf(task);
-    const done = part && !rev.deliverable ? await withPart(task, agent, part, slot.get()!, tx) : slot.get()!;
+    const done = part && !rev.deliverable ? await withPart(task, agent, rev, part, slot.get()!, tx) : slot.get()!;
     let deliverable = rev.deliverable ? (JSON.parse(rev.deliverable) as Deliverable) : null;
     if (!deliverable) {
       await settleOpen(task, agent, book, `task:${task.id}`);
@@ -1747,11 +1768,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
 
   /** The hire's delivery in force with one part worked again: the others stand as they are, and the agent signs a new manifest of them all. */
-  async function withPart(task: TaskRow, agent: Agent, part: PartWork, taken: NonNullable<ReturnType<DeliverySlot["get"]>>, tx: Transcript) {
+  async function withPart(task: TaskRow, agent: Agent, rev: RevisionRow, part: PartWork, taken: NonNullable<ReturnType<DeliverySlot["get"]>>, tx: Transcript) {
     const hire = hireOf(task, agent);
     const before = JSON.parse(store.tasks.get(task.id)!.deliverable!) as Deliverable;
     const at = part.part - 1;
-    const entry = await revised(hire, part, taken.delivery, transcriptOf(task, undefined, part).lines());
+    // Kept before the hire's work log names its key, so a restart in between lists the same subagent in both.
+    const entry = parts.revision(task.id, rev.n) ?? (await revised(hire, part, taken.delivery, transcriptOf(task, undefined, part).lines()));
+    parts.keepRevision(task.id, rev.n, entry);
     note(entry, { record: tx });
     return { at: taken.at, delivery: await reportOf(hire, before.subagents!.parts.with(at, entry), outputsOf(before)!.with(at, taken.delivery)) };
   }

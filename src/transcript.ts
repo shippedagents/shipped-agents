@@ -98,10 +98,10 @@ export function transcript(path: string, { now = () => Math.floor(Date.now() / 1
   };
 }
 
-/** A stored transcript's first `count` lines as a JSON array, as they were written, or null when there is none. */
-export function transcriptText(dataDir: string, key: string, count: number): string | null {
+/** A stored transcript's lines, or its first `count`, as a JSON array as they were written, or null when there is none. */
+export function transcriptText(dataDir: string, key: string, count?: number): string | null {
   try {
-    return `[${readFileSync(join(dataDir, "transcripts", `${key}.jsonl`), "utf8").split("\n", count).join(",")}]`;
+    return `[${readFileSync(join(dataDir, "transcripts", `${key}.jsonl`), "utf8").trimEnd().split("\n", count).join(",")}]`;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;

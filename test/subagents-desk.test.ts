@@ -1,17 +1,22 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import { concat, encodeAbiParameters, numberToHex, pad, type Hash, type PrivateKeyAccount } from "viem";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import type { Agent } from "../src/agents.ts";
 import { equalParts } from "../src/bin/cli.ts";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { DEEDS } from "@shippedcalls/sdk";
+import { USDG } from "../src/chain.ts";
 import { createClient, describeState } from "../src/client.ts";
+import { loadConfig } from "../src/config.ts";
 import { checkDelivery, DELIVERY_V3, type DeliveryDocument } from "../src/delivery.ts";
 import type { Deliverable } from "../src/envelope.ts";
 import { loopDriver, type MessagesApi } from "../src/model.ts";
 import { revisionMessage } from "../src/signing.ts";
-import { checkManifest } from "../src/subagents/manifest.ts";
+import { checkManifest } from "../src/subagents/check.ts";
 import { partsNow, progressOf } from "../src/subagents/table.ts";
+import { transcript } from "../src/transcript.ts";
 import { createWorker } from "../src/worker.ts";
 import { leaks, routePaths } from "../ops/marker-scan.ts";
 import { until } from "./desk-world.ts";
@@ -20,7 +25,7 @@ import { hireWorld, type HireWorld } from "./hire-world.ts";
 const AT_ONCE = 4;
 let h: HireWorld;
 before(async () => {
-  h = await hireWorld({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "50", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: String(AT_ONCE), SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0", SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 } }) } });
+  h = await hireWorld({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "50", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: String(AT_ONCE), SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "100", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0", SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 } }) } });
 });
 after(() => h.stop());
 
@@ -33,8 +38,8 @@ const partOf = (params: MessageCreateParamsBase) => Number(/This is part (\d+) o
  * The model, as each part's turns: the nth request of a part's conversation gets its nth turn, and a second subagent on
  * the part the turns of the second list. `hold` keeps an answer back until it resolves.
  */
-function model(turns: (part: number, tried: number) => Turn[], hold: (part: number, turn: number, signal?: AbortSignal) => Promise<void> = async () => {}) {
-  const asked: { part: number; turn: number }[] = [];
+function model(turns: (part: number, tried: number) => Turn[], hold: (part: number, turn: number, signal?: AbortSignal) => Promise<void> = async () => {}, desk = "claude-opus-5-5") {
+  const asked: { part: number; turn: number; model: string; output: number }[] = [];
   const tries = new Map<number, number>();
   let live = 0;
   const peak = { at: 0 };
@@ -44,7 +49,7 @@ function model(turns: (part: number, tried: number) => Turn[], hold: (part: numb
       const turn = params.messages.filter((m) => m.role === "assistant").length;
       if (turn === 0) tries.set(part, (tries.get(part) ?? 0) + 1);
       const step = turns(part, tries.get(part)!)[turn] ?? "Done.";
-      asked.push({ part, turn });
+      asked.push({ part, turn, model: params.model, output: params.max_tokens });
       const content = typeof step === "string" ? [{ type: "text", text: step, citations: null }] : [{ type: "tool_use", id: `toolu_${part}_${turn}`, name: step.tool, input: step.input }];
       const message = { id: `msg_${part}_${turn}`, type: "message", role: "assistant", model: "claude-opus-5-5", content, stop_reason: typeof step === "string" ? "end_turn" : "tool_use", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 1_000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
       return {
@@ -60,7 +65,7 @@ function model(turns: (part: number, tried: number) => Turn[], hold: (part: numb
       };
     },
   };
-  return { driver: loopDriver(api, { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 }), asked, peak };
+  return { driver: loopDriver(api, { model: desk, effort: "high", maxTokens: 64_000, compactAt: 150_000 }), asked, peak };
 }
 
 /** A hire of `parts` quoted with subagents, accepted and set to work, on the registry as this anvil plays it. */
@@ -87,9 +92,9 @@ async function hired(parts: number, { titles }: { titles?: string[] } = {}) {
   return { buyer, reviewer, taskId, quote: q };
 }
 
-const agent = () => ({ id: BigInt(h.agentId), row: h.store.agents.get(h.agentId)!, account: h.agent, shipped: { jobs: h.jobs.get(h.agentId) } }) as unknown as Agent;
-const workerWith = (driver: ReturnType<typeof model>["driver"]) =>
-  createWorker({ config: h.config, chains: h.chains, store: h.store, pool: { get: () => agent(), all: () => [agent()] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
+const agentWith = (account = h.agent) => ({ id: BigInt(h.agentId), row: h.store.agents.get(h.agentId)!, account, shipped: { jobs: h.jobs.get(h.agentId) } }) as unknown as Agent;
+const workerWith = (driver: ReturnType<typeof model>["driver"], { config = h.config, account = h.agent }: { config?: typeof h.config; account?: typeof h.agent } = {}) =>
+  createWorker({ config, chains: h.chains, store: h.store, pool: { get: () => agentWith(account), all: () => [agentWith(account)] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
 const clientFor = (wallet: PrivateKeyAccount) => createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet, fetch: h.fetcher(), maxWait: 1 });
 const deliverableOf = (taskId: string) => JSON.parse(h.store.tasks.get(taskId)!.deliverable!) as Deliverable;
 
@@ -132,6 +137,8 @@ test("a hire's parts are worked at the same time up to the desk's limit, and com
   assert.deepEqual(checkDelivery(task.delivery!, task.report!, DELIVERY_V3), []);
   const seen = await clientFor(reviewer).delivery(taskId, { allowUnattested: true });
   assert.deepEqual(seen.verdict.failures, [], JSON.stringify(seen.verdict.checks));
+  assert.ok(seen.verdict.checks.some((c) => c.name === "parts" && c.ok), "its parts are the ones the client signed");
+  assert.equal((await h.request(`/v1/tasks/${taskId}/parts/transcripts`)).status, 403);
   assert.equal((await h.request(`/v1/tasks/${taskId}/parts/5/transcript`)).status, 403, "a part's work log is sealed with the report");
 
   // Nobody without a read proof meets a part's title, a word of the report or a step of the work, before the release or after.
@@ -148,7 +155,8 @@ test("a hire's parts are worked at the same time up to the desk's limit, and com
   const client = clientFor(buyer);
   const read = await client.report(taskId, { allowUnattested: true });
   assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
-  assert.match(read.verdict.checks.find((c) => c.name === "subagents")!.detail, /Each of the 12 parts is signed by a subagent the agent certified/);
+  assert.match(read.verdict.checks.find((c) => c.name === "subagents")!.detail, /Each of the 12 parts is signed by a subagent the agent certified.*as the client signed them\.$/);
+  assert.match(read.verdict.checks.find((c) => c.name === "part_logs")!.detail, /holds the requests and paid calls the report counts/);
   const lines = await client.partLog(taskId, 5, d.subagents!);
   assert.ok(JSON.stringify(lines).includes("Part 5 begun."));
   assert.equal((await h.request(`/v1/tasks/${taskId}/parts/5/transcript`)).status, 401, "and only its parties read it");
@@ -171,7 +179,7 @@ test("a part that stops is taken over once by another subagent; one that stops t
   assert.deepEqual(await checkManifest(d), []);
   assert.deepEqual(d.subagents!.parts.map((p) => [p.part, p.state, p.tries]), [[1, "delivered", 1], [2, "delivered", 2], [3, "not_delivered", 2]]);
   assert.equal(d.summary, "2 of 3 parts delivered. Not delivered: part 3.");
-  assert.match(d.body, /# Part 3: Seller 3\n\nThis part was not delivered\./);
+  assert.match(d.body, /# Part 3: Seller 3\n\nThis part was not delivered\. The subagent stopped before it was finished\.$/);
   assert.equal(asked.filter((a) => a.part === 1).length, 1, "the parts that delivered are never run again");
   assert.deepEqual((JSON.parse(task.delivery!) as DeliveryDocument).parts!.map((p) => p.state), ["delivered", "delivered", "not_delivered"]);
   assert.deepEqual((await clientFor(buyer).task(taskId)).parts!.parts, ["delivered", "delivered", "not_delivered"]);
@@ -253,4 +261,67 @@ test("a desk that stops in the middle of a hire goes on with the parts that had 
   assert.deepEqual(await checkManifest(d), []);
   assert.ok(d.subagents!.parts.every((p) => p.tries === 1), "a restart is not a second try");
   await restarted.stop();
+});
+
+test("a hire open when the desk turns subagents off, or changes its model, is worked as it was sized", async () => {
+  const { taskId } = await hired(6);
+  const { SA_SUBAGENTS: _, SA_HIRE_MODEL_CAP: __, ...off } = h.config.env!;
+  const config = loadConfig({ ...off, SA_MODEL: "claude-sonnet-5-5" });
+  assert.equal(config.hire!.subagents, null);
+  const { driver, asked, peak } = model((part) => [begin(part), deliver(`Seller ${part}, with its source.`)], () => new Promise((r) => setTimeout(r, 400)), "claude-sonnet-5-5");
+  const worker = workerWith(driver, { config });
+  await worker.tick();
+  const task = h.store.tasks.get(taskId)!;
+  assert.equal(task.state, "delivered", task.error ?? "");
+  assert.equal(deliverableOf(taskId).summary, "6 of 6 parts delivered.");
+  assert.equal(peak.at, AT_ONCE, "with as many parts at once as its deadline counted on");
+  assert.ok(asked.every((a) => a.output <= 16_000), "in replies as short as its parts are budgeted for");
+  assert.deepEqual([...new Set(asked.map((a) => a.model))], ["claude-opus-5-5"], "by the model it was priced on");
+  await worker.stop();
+});
+
+test("a part that had paid and has no saved work is not started over", async () => {
+  const { taskId, buyer } = await hired(2);
+  // What a desk that lost the part's checkpoint after its payment holds: the call in its work log, and the payment.
+  const log = transcript(join(h.config.dataDir, "transcripts", `${taskId}.1.1.jsonl`));
+  log.add({ type: "tool_call", id: "toolu_paid", name: "pay_transfer", input: {} });
+  const book = h.books(h.agentId);
+  const entry = book.authorize(h.policy, h.agent.address, { kind: "payment", agentId: h.agentId, scope: `task:${taskId}`, client: buyer.address, mark: "earned", product: null, skill: null, purpose: "Data for the part", chainId: 31337, asset: USDG, amount: 50_000n, to: privateKeyToAccount(generatePrivateKey()).address, call: "toolu_paid" });
+  book.settle(entry.seq, `0x${"aa".repeat(32)}`);
+  const { driver, asked } = model((part) => [deliver(`Seller ${part}.`)]);
+  const worker = workerWith(driver);
+  await worker.tick();
+  assert.deepEqual([...new Set(asked.map((a) => a.part))], [2], "the model is not asked to work it again");
+  assert.deepEqual(deliverableOf(taskId).payments.map((p) => [p.amount, p.part]), [["50000", 1]], "and the report says which part paid");
+  assert.match(deliverableOf(taskId).body, /# Part 1: Seller 1\n\nThis part was not delivered\. It stopped after it had paid for something, and starting it again could pay twice\./);
+  await worker.stop();
+});
+
+test("a desk that stops in the middle of a revision lists the same subagent in the report and in the work log", async () => {
+  const { reviewer, buyer, taskId } = await hired(2);
+  const { driver } = model((part) => [deliver(`Seller ${part}.`), deliver(`Seller ${part}, worked again.`)]);
+  const first = workerWith(driver);
+  await first.tick();
+  await first.stop();
+  await clientFor(reviewer).revise(taskId, "Give its source.", { part: 2 });
+  // The desk stops between the hire's work log naming the part's new key and the new report being kept.
+  let stops = 1;
+  const account = { ...h.agent, signTypedData: (async (data: { primaryType: string }) => {
+    if (data.primaryType === "Manifest" && stops-- > 0) throw new Error("the desk stopped here");
+    return h.agent.signTypedData(data as never);
+  }) as typeof h.agent.signTypedData };
+  const second = workerWith(driver, { account });
+  await second.tick();
+  await second.stop();
+  assert.equal(stops, 0);
+  const third = workerWith(driver);
+  await third.tick();
+  await third.stop();
+  const d = deliverableOf(taskId);
+  assert.match(d.body, /worked again/);
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const read = await clientFor(buyer).report(taskId, { allowUnattested: true });
+  assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
+  const logged = read.report!.transcript.filter((l) => l.type === "part" && l.part === 2).at(-1) as { subagent: string };
+  assert.equal(logged.subagent, (d.subagents!.parts[1] as { subagent: string }).subagent);
 });

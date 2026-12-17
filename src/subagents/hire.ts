@@ -33,13 +33,15 @@ export interface HireDeps {
   runs: Runs;
   turns: Turns;
   /** Runs one try at a part until it delivers or stops, and returns why it stopped; "aborted" when it can go on later. */
-  run: (work: PartWork) => Promise<string>;
+  run: (work: PartWork, signal: AbortSignal) => Promise<string>;
   /** A part's own transcript. */
   transcript: (work: PartWork) => { lines: () => readonly Line[] };
   /** Why a part that stopped cannot be tried again, such as a budget it has used; null when it can. */
   spent: (work: PartWork) => string | null;
-  /** Why a part cannot start now, such as too little time before the deadline; null when it can. */
-  late: () => string | null;
+  /** When the hire's work ends, in unix seconds: no part waits or works past it. */
+  cutoff: number;
+  /** The least time a part takes to work and deliver, in seconds: one not begun is not started with less. */
+  least: number;
   /** The hire's own record: a line as each part ends. */
   record: { lines: () => readonly Line[]; add: (step: Step) => unknown };
   /** Aborts when the desk stops or the task is no longer at work. */
@@ -50,6 +52,19 @@ export interface HireDeps {
   now: () => number;
   wait?: (ms: number, signal: AbortSignal) => Promise<void>;
 }
+
+/** Why a part is not delivered, in its client's words: each completes "This part was not delivered." */
+export const PART_WHY = {
+  late: "There was too little time left to start it.",
+  deadline: "Time ran out before it was finished.",
+  spent: "It needed more work than its share of the price covers.",
+  paid: "It stopped after it had paid for something, and starting it again could pay twice.",
+  failed: "It stopped on an error each time it was tried.",
+  stopped: "The subagent stopped before it was finished.",
+  declined: "The model declined its brief.",
+  unmeasured: "The desk could not measure the work on it, so it was stopped.",
+  skill: "A catalog skill it needs did not load.",
+} as const;
 
 const pause = (ms: number, signal: AbortSignal) => new Promise<void>((resolve) => {
   if (signal.aborted) return resolve();
@@ -67,67 +82,77 @@ export const tryOf = (taskId: string, row: Pick<PartRow, "part" | "try">): PartW
 
 /**
  * Works every part of a hire at the same time, as far as the desk's turns go, and returns once each has delivered or
- * ended without a delivery, or the signal aborts. Everything is recorded as it happens: a part that delivered is never
- * run again, and one cut short by a restart goes on from its own checkpoint. False when the signal cut it short.
+ * ended without a delivery, or the signal aborts. No part waits or works past the cutoff, so what was delivered by then
+ * is never lost to what was not. Everything is recorded as it happens: a part that delivered is never run again, and one
+ * cut short by a restart goes on from its own checkpoint. When one part's record cannot be kept, the others are stopped
+ * and waited for before that is thrown, so no part is ever worked twice at once. False when the signal cut it short.
  */
 export async function workParts(hire: HireWork, deps: HireDeps): Promise<boolean> {
-  const { parts, signal } = deps;
+  const { parts } = deps;
   const { id } = hire.task;
   parts.open(id, hire.titles.length);
-  await Promise.all(parts.rows(id).map((row) => workPart(hire, row.part, deps)));
+  const halt = new AbortController();
+  const signal = AbortSignal.any([deps.signal, halt.signal]);
+  const ended = await Promise.allSettled(parts.rows(id).map((row) => workPart(hire, row.part, { ...deps, signal }).catch((error: unknown) => {
+    halt.abort();
+    throw error;
+  })));
+  const broken = ended.find((e) => e.status === "rejected");
+  if (broken) throw broken.reason;
   for (const row of parts.rows(id)) if (row.state === "working") parts.waiting(id, row.part);
-  return !signal.aborted;
+  return !deps.signal.aborted;
 }
 
 async function workPart(hire: HireWork, part: number, deps: HireDeps): Promise<void> {
-  const { parts, runs, turns, signal, log, now, wait = pause } = deps;
+  const { parts, runs, turns, signal, log, now, cutoff, wait = pause } = deps;
   const { id } = hire.task;
+  const late = () => cutoff - now() < deps.least;
   let errors = 0;
   while (!signal.aborted) {
     const row = parts.row(id, part);
     if (row.state === "delivered" || row.state === "not_delivered") return note(entryOf(row, 0), deps);
     const work = tryOf(id, row);
-    const release = await turns.take(id, hire.deadline, signal);
-    if (!release) return;
-    let why: string | null = null;
-    let failed: string | null = null;
+    if (runs.delivery(work.key)) {
+      await sign(hire, work, deps);
+      continue;
+    }
+    const begun = runs.load(work.key) !== null;
+    const over = AbortSignal.timeout(Math.max(0, cutoff - (begun ? 0 : deps.least) - now()) * 1_000);
+    const release = await turns.take(id, hire.deadline, AbortSignal.any([signal, over]));
+    if (!release) {
+      if (!signal.aborted) parts.notDelivered(id, part, begun ? PART_WHY.deadline : PART_WHY.late, now());
+      continue;
+    }
+    let why: string;
     try {
-      if (!runs.delivery(work.key)) {
-        why = runs.load(work.key) ? null : deps.late();
-        if (why) {
-          parts.notDelivered(id, part, why, now());
-          continue;
-        }
-        await parts.subagent(id, part, (subagent) => certify(hire, part, subagent));
-        parts.working(id, part, now());
-        why = await deps.run(work);
-        if (why === "aborted") return;
-      }
-      if (runs.delivery(work.key)) {
-        await sign(hire, work, deps);
+      if (!begun && late()) {
+        parts.notDelivered(id, part, PART_WHY.late, now());
         continue;
       }
+      await parts.subagent(id, part, (subagent) => certify(hire, part, subagent));
+      parts.working(id, part, now());
+      why = await deps.run(work, signal);
+      if (why === "aborted") return;
+      if (runs.delivery(work.key)) continue;
+      errors = 0;
     } catch (error) {
-      failed = (error as Error).message.slice(0, 300);
-      log(`task ${id}: part ${part}: ${failed}`, "warn");
+      log(`task ${id}: part ${part}: ${(error as Error).message.slice(0, 300)}`, "warn");
+      why = PART_WHY.failed;
+      errors++;
     } finally {
       release();
     }
-    if (failed !== null) {
-      if (++errors < deps.attempts) {
-        await wait(RETRY_BASE * 2 ** (errors - 1), signal);
-        continue;
-      }
-      why = `The run failed ${errors} times.`;
+    if (errors > 0 && errors < deps.attempts) {
+      await wait(RETRY_BASE * 2 ** (errors - 1), signal);
+      continue;
     }
     errors = 0;
-    const spent = deps.spent(work);
-    if (work.tried < PART_TRIES && spent === null && deps.late() === null) {
+    if (work.tried < PART_TRIES && !late() && deps.spent(work) === null) {
       log(`task ${id}: part ${part} stopped, and another subagent takes it over: ${why}`, "warn");
       parts.again(id, part);
     } else {
       log(`task ${id}: part ${part} was not delivered: ${why}`, "warn");
-      parts.notDelivered(id, part, why!, now());
+      parts.notDelivered(id, part, why, now());
     }
   }
 }

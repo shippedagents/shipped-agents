@@ -423,6 +423,31 @@ test("model reviews are limited per client wallet; cached verdicts and rule decl
   assert.equal(run.requests.length, 3);
 });
 
+test("a hire worked by subagents is screened whole: its client pays a review for each piece, and one with no room for it reads none", async () => {
+  const pieces = (hire: string, n = 3) => Array.from({ length: n }, (_, i) => terms({ brief: `${BRIEF} Piece ${i + 1} of ${hire}.`, subagents: true }));
+  const run = setup(Array.from({ length: 8 }, () => answer()), { perClientHour: 5, perHour: 6 });
+  const first = pieces("the first hire");
+  assert.equal((await run.screen.screen(first[0]!, first)).decision, "take");
+  assert.equal(run.requests.length, 3, "every piece is read");
+  assert.equal((await run.screen.screen(first[0]!, first)).by, "cache", "and asked again, none is");
+  const second = pieces("the second hire");
+  const refused = await run.screen.screen(second[0]!, second);
+  assert.deepEqual([refused.decision, refused.code, run.requests.length], ["retry", "screen_limit", 3], "three more are over the five a client has in an hour");
+  // What one wallet spends is its own: the desk still has room for another client.
+  const other = pieces("another client's hire").map((t) => ({ ...t, client: "0x00000000000000000000000000000000000000c2" as const }));
+  assert.equal((await run.screen.screen(other[0]!, other)).decision, "take");
+  assert.equal(run.requests.length, 6);
+
+  const long = pieces("a hire over the hour", 6);
+  assert.equal((await run.screen.screen(long[0]!, long)).code, "too_long", "one that could never fit is told so, and not to wait");
+
+  const bad = setup([answer(), answer({ decision: "decline", category: "too_broad", reason: "Part 12 is too broad for one run." }), answer()]);
+  const verdict = await bad.screen.screen(first[0]!, first);
+  assert.deepEqual([verdict.decision, verdict.reason], ["decline", "Part 12 is too broad for one run."], "one part refused refuses the hire");
+  const ruled = setup([]);
+  assert.equal((await ruled.screen.screen(first[0]!, [...first, terms({ brief: "Call the bank about my card.", subagents: true })])).code, "no_phone", "and what the rules refuse costs no review");
+});
+
 test("two screens of one brief at once make one review", async () => {
   let release: () => void = () => {};
   const run = setup([() => new Promise<BetaMessage>((resolve) => (release = () => resolve(message(answer()))))]);

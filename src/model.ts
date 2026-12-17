@@ -119,8 +119,10 @@ export interface Run {
   wait?: (seconds: number, signal?: AbortSignal) => Promise<void>;
   /** What the runtime asks for when it asks the model to deliver, in the hire's own terms. */
   asks?: { nudge: string; final: string };
-  /** The most output one of this run's requests asks for, where it is less than the desk's own. */
-  maxTokens?: number;
+  /** The model this run asks and how much, in place of the desk's settings: a hire's part keeps what it was sized with. */
+  model?: Pick<ModelSettings, "model" | "effort" | "maxTokens" | "compactAt">;
+  /** Whose requests these are where the desk's runs wait for the model together: one hire's parts, or one seat's runs. */
+  lane?: string;
 }
 
 /**
@@ -146,7 +148,8 @@ export interface Driver {
 
 /** The part of the SDK the loop uses, so tests and the scripted driver can stand in for the API. */
 export interface MessagesApi {
-  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal; maxRetries?: number }) => { finalMessage: () => Promise<BetaMessage> };
+  /** `wait` says whose request it is and whether it delivers, for a desk whose runs wait for the model together. */
+  stream: (params: MessageCreateParamsBase, options?: { signal?: AbortSignal; maxRetries?: number }, wait?: { lane?: string; delivers?: boolean }) => { finalMessage: () => Promise<BetaMessage> };
 }
 
 export interface ModelSettings {
@@ -397,7 +400,7 @@ const textOf = (content: string | readonly { text: string }[]) => (typeof conten
 export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
   return {
     async run(run) {
-      if (run.maxTokens !== undefined && run.maxTokens < settings.maxTokens) return loopDriver(api, { ...settings, maxTokens: run.maxTokens }).run({ ...run, maxTokens: undefined });
+      if (run.model) return loopDriver(api, { ...settings, ...run.model }).run({ ...run, model: undefined });
       try {
         const outcome = await loop(run);
         run.transcript.add({ type: "end", stop: outcome.stop, detail: outcome.refusal ? `${ENDINGS.refusal} Category: ${outcome.refusal}.` : ENDINGS[outcome.stop] });
@@ -552,7 +555,7 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
       const send = async (): Promise<BetaMessage | "allowance"> => {
         for (let tries = 0; ; tries++) {
           try {
-            return await api.stream(params, { signal, ...(budget ? { maxRetries: 0 } : {}) }).finalMessage();
+            return await api.stream(params, { signal, ...(budget ? { maxRetries: 0 } : {}) }, { lane: run.lane, delivers: final() }).finalMessage();
           } catch (error) {
             const wait = budget && settle?.release ? busyWait(error, tries) : null;
             if (wait === null || run.signal?.aborted || (limits && now() + wait >= limits.cutoff)) throw error;
@@ -883,20 +886,31 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
   }
 }
 
-/** One gate for every request a desk's runs and readings send on its key. */
+/**
+ * The gate every request of a desk that works a hire's parts at once waits at, one for the desk's key; null for any
+ * other desk, whose few runs go straight to the model.
+ */
 const gates = new WeakMap<Config, ModelGate>();
-export function gateOf(config: Config): ModelGate {
+export function gateOf(config: Config): ModelGate | null {
+  if (!config.hire?.subagents) return null;
   const gate = gates.get(config) ?? modelGate(rateLimits(config.env));
   gates.set(config, gate);
   return gate;
 }
 
-/** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */
-export const claudeMessages = (config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 2, fetch: watched(gateOf(config)) })) => gated(client.beta.messages as unknown as MessagesApi, gateOf(config));
+function messagesOf(config: Config, maxRetries: number, given?: Anthropic): MessagesApi {
+  const gate = gateOf(config);
+  const client = given ?? new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries, ...(gate ? { fetch: watched(gate) } : {}) });
+  const api = client.beta.messages as unknown as MessagesApi;
+  return gate ? gated(api, gate) : api;
+}
 
-export function claudeDriver(config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 4, fetch: watched(gateOf(config)) })): Driver {
+/** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */
+export const claudeMessages = (config: Config, client?: Anthropic) => messagesOf(config, 2, client);
+
+export function claudeDriver(config: Config, client?: Anthropic): Driver {
   const { maxTokens, compactAt, meter } = modelSettings(config.env);
-  return loopDriver(gated(client.beta.messages as unknown as MessagesApi, gateOf(config)), { model: config.model.name, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });
+  return loopDriver(messagesOf(config, 4, client), { model: config.model.name, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });
 }
 
 /** As much of what the model read as `http_request` returns of a body. Past it the record keeps the length and hash. */

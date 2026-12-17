@@ -222,6 +222,15 @@ export const ROUTES: Route[] = [
   },
   {
     method: "get",
+    path: "/v1/tasks/:id/parts/transcripts",
+    summary: "Every delivered part's work log in one answer, for a hire worked by subagents: an object from each part's number to its lines, as /v1/tasks/{id}/parts/{part}/transcript serves them. A client that checks the report recounts the parts' requests and paid calls from it. Same reading rule as the report.",
+    tag: "tasks",
+    auth: "wallet",
+    params: { id: uuid },
+    responses: { 200: { description: "The parts' lines, by part.", media: "json" }, 400: problem("The read proof is malformed."), 401: problem("Sign the read request."), 403: problem("Only the client and the reviewer read them (not_a_party), or the report they come with is sealed until the chain shows the work accepted (sealed)."), 404: problem("No report yet, or a hire no subagent worked (no_part)."), ...unchecked },
+  },
+  {
+    method: "get",
     path: "/v1/tasks/:id/parts/:part/transcript",
     summary: "One part's own work log, for a hire worked by subagents: every line of that subagent's work in order, as a JSON array. Its lines chain to the transcript head the report's manifest names for the part, which its subagent signed. Same reading rule as the report.",
     tag: "tasks",

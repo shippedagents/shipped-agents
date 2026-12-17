@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { Address, Hash, Hex, PrivateKeyAccount } from "viem";
 import type { Sealer } from "../seal.ts";
-import type { PartRecord } from "./manifest.ts";
+import type { PartEntry, PartRecord } from "./manifest.ts";
 
 /** A part between its hire starting and its work being done, as its client can follow it. */
 export type PartState = "queued" | "working" | "delivered" | "not_delivered";
@@ -49,6 +49,7 @@ const schema = (db: DatabaseSync) =>
       key blob, certificate text, output text, signature text, record text, why text, started_at integer, ended_at integer,
       primary key (task_id, part)
     );
+    create table if not exists subagent_revisions (task_id text not null, n integer not null, entry text not null, primary key (task_id, n));
   `);
 
 /** A hire's parts as their client follows them, read without a sealer; null for a hire no subagent has begun. */
@@ -109,6 +110,12 @@ export function openParts(db: DatabaseSync, sealer: Sealer) {
     /** What the part delivered is signed, and its key is gone. */
     delivered: (taskId: string, part: number, done: { output: Hash; signature: Hex; record: PartRecord }, now: number) =>
       void db.prepare("update subagents set state = 'delivered', output = ?, signature = ?, record = ?, why = null, key = null, ended_at = ? where task_id = ? and part = ?").run(done.output, done.signature, JSON.stringify(done.record), now, ...at(taskId, part)),
+    /** The part a revision brought, as the manifest lists it: signed once, whatever restarts come before it is posted. */
+    revision(taskId: string, n: number): PartEntry | null {
+      const kept = db.prepare("select entry from subagent_revisions where task_id = ? and n = ?").get(taskId, n) as { entry: string } | undefined;
+      return kept ? (JSON.parse(kept.entry) as PartEntry) : null;
+    },
+    keepRevision: (taskId: string, n: number, entry: PartEntry) => void db.prepare("insert into subagent_revisions (task_id, n, entry) values (?, ?, ?) on conflict do nothing").run(taskId, n, JSON.stringify(entry)),
     /** A revision brought the part a delivery in force: one nobody had delivered counts as delivered from then on. */
     revised: (taskId: string, part: number) => void db.prepare("update subagents set state = 'delivered', why = null where task_id = ? and part = ?").run(...at(taskId, part)),
     notDelivered: (taskId: string, part: number, why: string, now: number) => void db.prepare("update subagents set state = 'not_delivered', why = ?, key = null, ended_at = ? where task_id = ? and part = ?").run(why, now, ...at(taskId, part)),

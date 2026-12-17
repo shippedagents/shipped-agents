@@ -269,8 +269,10 @@ Six optional settings decide how a release opens and which jobs it takes:
   not start with it.
 - `SA_SUBAGENTS`: how many parts of hires the desk works at once, each by a subagent of its hire's agent, from 1 to 100.
   Unset, one agent works a hire's parts in turn. With it, `SA_SUBAGENT_PARTS` is the most parts one hire has, up to 100,
-  and `SA_PRICE_JOB_MIN` is what a part pays at least. Under `SA_TASK_MODEL_CAP` the desk does not start unless that
-  part's share of the price holds one model request of work and two to deliver after it at `SA_SUBAGENT_OUTPUT_TOKENS`.
+  and `SA_PRICE_JOB_MIN` is what a part pays at least. The desk does not start without `SA_TASK_MODEL_CAP`,
+  `SA_TASK_MODEL_SHARE_BPS` and `SA_HIRE_MODEL_CAP`, the most one hire may use in model, or unless the smallest part's
+  share of the price holds one model request of work and two to deliver after it at `SA_SUBAGENT_OUTPUT_TOKENS`. Open
+  hires keep what they were quoted with, so these settings can change with such hires open.
   A task's agent counts as one of `SA_WORKERS` however many subagents work for it. Set `SA_MODEL_RPM`, `SA_MODEL_ITPM`
   and `SA_MODEL_OTPM` to what the provider's Console shows for the desk's model: every model request waits until the
   minute has room for it. [Work a hire's parts at the same time](operate/operations.md#work-a-hires-parts-at-the-same-time)

@@ -42,22 +42,41 @@ export class NotSent extends Error {
   }
 }
 
+/** Whose request waits, and whether it is the one that delivers. */
+export interface Waiting {
+  lane?: string;
+  delivers?: boolean;
+  signal?: AbortSignal;
+}
+
 /**
  * The desk's one gate to its model: each request waits until the minute's requests, input and output have room for it,
- * first come first served, so many runs at once queue here instead of being refused there. What a request is taken to
- * use is put right once its response says. A refusal that names a wait holds every request back for that long, since the
- * limit is the organisation's and not one run's.
+ * so many runs at once queue here instead of being refused there. The requests that deliver go first, since a run about
+ * to be cut off has no later chance; after them the lanes take turns, one request each, so a hire of a hundred parts and
+ * a seat with one message wait alike. Within a lane, first come first served. What a request is taken to use is put right
+ * once its response says. A refusal that names a wait holds every request back for that long, since the limit is the
+ * organisation's and not one run's.
  */
 export function modelGate(limits: RateLimits, { now = Date.now }: { now?: () => number } = {}) {
   const rate = { requests: (limits.requests * SHARE) / 60_000, input: (limits.input * SHARE) / 60_000, output: (limits.output * SHARE) / 60_000 };
   const kinds = ["requests", "input", "output"] as const;
+  type Need = Record<(typeof kinds)[number], number>;
   const room = (kind: (typeof kinds)[number]) => Math.max(1, rate[kind] * BURST * 1_000);
   const level = { requests: room("requests"), input: room("input"), output: room("output") };
   let at = now();
   let heldUntil = 0;
   let wrote = FIRST_OUTPUT;
   let timer: NodeJS.Timeout | null = null;
-  const queue: { need: Record<(typeof kinds)[number], number>; go: () => void }[] = [];
+  interface Entry {
+    lane: string;
+    delivers: boolean;
+    need: Need;
+    go: () => void;
+  }
+  const queue: Entry[] = [];
+  /** When each lane with a request waiting last sent one: the longest ago goes next. */
+  const served = new Map<string, number>();
+  let turn = 0;
 
   function refill() {
     const t = now();
@@ -65,12 +84,18 @@ export function modelGate(limits: RateLimits, { now = Date.now }: { now?: () => 
     at = t;
   }
 
+  function first(): Entry {
+    const delivering = queue.some((e) => e.delivers);
+    return queue.filter((e) => e.delivers === delivering).reduce((best, e) => ((served.get(e.lane) ?? 0) < (served.get(best.lane) ?? 0) ? e : best));
+  }
+
   function next() {
     if (timer) clearTimeout(timer);
     timer = null;
     refill();
     while (queue.length) {
-      const { need, go } = queue[0]!;
+      const entry = first();
+      const { need } = entry;
       // One larger than a burst goes once the bucket is full, and the ones after it wait for what it took.
       const wait = Math.max(heldUntil - now(), ...kinds.map((kind) => (Math.min(need[kind], room(kind)) - level[kind]) / rate[kind]));
       if (wait > 0) {
@@ -78,18 +103,22 @@ export function modelGate(limits: RateLimits, { now = Date.now }: { now?: () => 
         return;
       }
       for (const kind of kinds) level[kind] -= need[kind];
-      queue.shift();
-      go();
+      queue.splice(queue.indexOf(entry), 1);
+      served.set(entry.lane, ++turn);
+      entry.go();
     }
+    served.clear();
   }
 
   return {
     /** Waits for room for a request that reads about `input` uncached tokens. Returns what puts its use right. */
-    enter(input: number, signal?: AbortSignal): Promise<(used: Use | null) => void> {
+    enter(input: number, { lane = "", delivers = false, signal }: Waiting = {}): Promise<(used: Use | null) => void> {
       return new Promise((resolve, reject) => {
         if (signal?.aborted) return reject(new NotSent());
         const need = { requests: 1, input, output: wrote };
-        const entry = {
+        const entry: Entry = {
+          lane,
+          delivers,
           need,
           go: () => {
             signal?.removeEventListener("abort", leave);
@@ -109,7 +138,7 @@ export function modelGate(limits: RateLimits, { now = Date.now }: { now?: () => 
         };
         signal?.addEventListener("abort", leave, { once: true });
         queue.push(entry);
-        if (queue.length === 1) next();
+        next();
       });
     },
     /** Holds every request back: the provider named a wait. */
@@ -147,9 +176,9 @@ export function gated(api: MessagesApi, gate: ModelGate): MessagesApi {
     return known === undefined ? tokensIn([params.system, params.tools, params.messages]) : tokensIn(params.messages.slice(known));
   };
   return {
-    stream: (params, options) => ({
+    stream: (params, options, wait) => ({
       async finalMessage(): Promise<BetaMessage> {
-        const used = await gate.enter(uncached(params), options?.signal);
+        const used = await gate.enter(uncached(params), { ...wait, signal: options?.signal });
         try {
           const message = await api.stream(params, options).finalMessage();
           const u = message.usage;

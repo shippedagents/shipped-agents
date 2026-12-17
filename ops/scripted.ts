@@ -89,8 +89,8 @@ export function cannedSteps(prompt: string, shop: Address): Step[] {
 export function rulesOnly(policy: Policy, env: NodeJS.ProcessEnv | undefined): Screening {
   const { margin, maxSeconds } = workerSettings(env);
   const { minWorkMinutes } = screenSettings(env);
-  return async (terms) => {
-    const declined = rules(terms, { policy, margin, maxSeconds, minWorkMinutes, now: Math.floor(Date.now() / 1000) });
+  return async (terms, pieces = [terms]) => {
+    const declined = pieces.map((piece) => rules(piece, { policy, margin, maxSeconds, minWorkMinutes, now: Math.floor(Date.now() / 1000) })).find((found) => found !== null);
     return declined ?? { decision: "take", code: "taken", reason: "The rules passed the brief; a scripted desk has no model to review it.", retryAfter: null };
   };
 }

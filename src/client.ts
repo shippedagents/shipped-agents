@@ -17,7 +17,8 @@ import { engagementTypedData, readRegistry } from "./registry.ts";
 import { checkAuthorization, checkQuote, checkRequirement, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 import { verifyLines, type Line } from "./lines.ts";
-import { checkManifest, type Manifest } from "./subagents/manifest.ts";
+import { checkLogs, checkManifest, checkTitles } from "./subagents/check.ts";
+import type { Manifest } from "./subagents/manifest.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
 import { contentHash } from "./client/messages.ts";
@@ -914,7 +915,7 @@ export function createClient(options: ClientOptions = {}) {
         return null;
       }
     };
-    return { task, raw, envelopeRaw, deliveryRaw, report: parse(raw), envelope: parse(envelopeRaw) };
+    return { task, raw, envelopeRaw, deliveryRaw, report: parse(raw), envelope: parse(envelopeRaw), proof };
   }
 
   /**
@@ -941,7 +942,7 @@ export function createClient(options: ClientOptions = {}) {
    * and `verdict.ok` false; it is never passed silently.
    */
   async function report(taskId: string, { allowUnattested = false, termsHash, headers }: { allowUnattested?: boolean; termsHash?: string; headers?: Record<string, string> } = {}): Promise<ReportResult> {
-    const { task, raw, envelopeRaw, deliveryRaw, report: served } = await readRaw(taskId, headers);
+    const { task, raw, envelopeRaw, deliveryRaw, report: served, proof } = await readRaw(taskId, headers);
     const f = await facts();
     const run = Boolean((served as { deliverable?: { run?: unknown } } | null)?.deliverable?.run);
     // The run check is loaded for a run's report alone. When it cannot be, the report is still read and every other
@@ -967,14 +968,48 @@ export function createClient(options: ClientOptions = {}) {
     }
     const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
     const asked = await subagentsAsked(offline.report);
-    const [onChain, enclave, manifest] = await Promise.all([
+    const [onChain, enclave, parts] = await Promise.all([
       ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw }) : { checks: [], notChecked: [], warnings: [] },
       runtimeContext(task.agentId, f, offline.report.deliverable.deliveredAt).then((context) => enclaveChecks(offline.report!, { ...context, verifyQuote: options.verifyQuote, allowUnattested })),
-      asked ? checkManifest(offline.report.deliverable) : null,
+      asked ? partChecks(offline.report, proof) : { checks: [], notChecked: [] },
     ]);
-    if (manifest) offline.checks.push({ name: "subagents", ok: manifest.length === 0, detail: manifest.length ? manifest.join(" ") : `Each of the ${plural(offline.report.deliverable.subagents!.parts.length, "part")} is signed by a subagent the agent certified, the agent signed the list of them, and the report holds exactly those parts.` });
-    const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
+    const verdict = verdictOf([...offline.checks, ...parts.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...parts.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
     return { verdict, report: offline.report, raw, envelope: offline.envelope, envelopeRaw, deliveryRaw, task };
+  }
+
+  /** What a report of subagents is held to: the manifest, the parts the client signed, and the parts' own work logs. */
+  async function partChecks({ deliverable, transcript }: Report, proof?: Record<string, string>): Promise<Pick<Verdict, "checks" | "notChecked">> {
+    const signed = await signedParts(deliverable.termsHash, proof);
+    const titles = "titles" in signed ? signed.titles : undefined;
+    const problems = [...("failed" in signed ? [signed.failed] : []), ...(await checkManifest(deliverable, { titles, log: transcript }))];
+    const count = deliverable.subagents?.parts.length ?? 0;
+    const checks = [{ name: "subagents", ok: problems.length === 0, detail: problems.length ? problems.join(" ") : `Each of the ${plural(count, "part")} is signed by a subagent the agent certified, the agent signed the list of them, and the report holds exactly those parts${titles ? ", as the client signed them" : ""}.` }];
+    const notChecked = "unread" in signed ? [{ name: "parts", detail: `The parts were not compared with the ones the client signed: ${signed.unread}` }] : [];
+    if (!deliverable.subagents) return { checks, notChecked };
+    try {
+      const logs = JSON.parse((await api.send("GET", `/v1/tasks/${deliverable.taskId}/parts/transcripts`, { headers: proof, timeout: 300_000 })).text) as Record<string, Line[]>;
+      const wrong = await checkLogs(deliverable.subagents, logs);
+      checks.push({ name: "part_logs", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : "Every part's work log is the one its subagent signed, and holds the requests and paid calls the report counts." });
+    } catch (error) {
+      if (!(error instanceof ShippedError)) throw error;
+      notChecked.push({ name: "part_logs", detail: `The parts' work logs were not read, so their requests and paid calls were not recounted: ${error.message}` });
+    }
+    return { checks, notChecked };
+  }
+
+  /** The titles of a hire's parts in the terms the client signed: the private part of them, held to the hash they carry. */
+  async function signedParts(termsHash: string, proof?: Record<string, string>): Promise<{ titles: string[] } | { failed: string } | { unread: string }> {
+    try {
+      const terms = await termsOf(termsHash);
+      const part = await api.get<{ title: string; parts?: { title: string | null }[]; subagents?: boolean }>(`/v1/terms/${termsHash}/private`, { headers: proof });
+      if (keccak256(stringToBytes(canonical(part))) !== terms.private) return { failed: "What the desk serves as the hire's private terms is not what the client signed." };
+      if (!part.parts || !part.subagents) return { failed: "The terms the client signed have no parts worked by subagents." };
+      return { titles: part.parts.map((p) => p.title ?? part.title) };
+    } catch (error) {
+      if (error instanceof CheckFailed) return { failed: error.message };
+      if (error instanceof ShippedError) return { unread: error.message };
+      throw error;
+    }
   }
 
   /** Whether a report has to carry a manifest of subagents: it does, or the terms it was hired under say v3 of step one. */
@@ -1044,6 +1079,15 @@ export function createClient(options: ClientOptions = {}) {
     const named = DELIVERY_FORMATS.includes(doc.format) ? await stepOneFormat(doc.termsHash) : { failed: `Step one is in a format this client does not know (${String(doc.format)}).` };
     const format = typeof named === "string" ? [{ name: "format", ok: doc.format === named, detail: doc.format === named ? `Step one is in ${named}, the format the job's terms name.` : `Step one is in ${doc.format}, and the job's terms name ${named}.` }] : "failed" in named ? [{ name: "format", ok: false, detail: named.failed }] : [];
     const unread = typeof named === "object" && "unread" in named ? [{ name: "format", detail: `Step one's format was not checked against the job's terms: ${named.unread}` }] : [];
+    const listed = [];
+    if (doc.format === DELIVERY_V3) {
+      const signed = await signedParts(doc.termsHash, proof);
+      if ("unread" in signed) unread.push({ name: "parts", detail: `The parts step one lists were not compared with the ones the client signed: ${signed.unread}` });
+      else {
+        const wrong = "failed" in signed ? [signed.failed] : checkTitles(doc.parts ?? [], signed.titles);
+        listed.push({ name: "parts", ok: wrong.length === 0, detail: wrong.length ? wrong.join(" ") : `Step one lists the ${plural(doc.parts!.length, "part")} the client signed, in their order.` });
+      }
+    }
     const f = await facts();
     let onChain: Awaited<ReturnType<typeof chainChecks>> = { checks: [], notChecked: [{ name: "chain", detail: `No RPC for chain ${chainId}, so the job's evidence and the payments were not read from the chain. Pass rpc.` }], warnings: [] };
     try {
@@ -1058,7 +1102,7 @@ export function createClient(options: ClientOptions = {}) {
     const covers = doc.report.attestation.reportData === attestedData(doc.report.deliverableHash, doc.report.transcriptHead);
     const attestation = { name: "attestation", ok: covers, detail: covers ? "The attestation step one carries covers the deliverable and the work log it names." : "The attestation step one carries covers another deliverable or work log." };
     const enclave = await runtimeContext(task.agentId, f, doc.delivered.at).then((context) => enclaveChecks({ attestation: doc.report.attestation } as Report, { ...context, verifyQuote: options.verifyQuote, allowUnattested }));
-    return { verdict: verdictOf([own, ...format, attestation, ...onChain.checks, ...enclave.checks], [...unread, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
+    return { verdict: verdictOf([own, ...format, ...listed, attestation, ...onChain.checks, ...enclave.checks], [...unread, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused), delivery: doc, raw, task };
   }
 
   /**

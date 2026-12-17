@@ -6,7 +6,7 @@ import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { modelSettings } from "./model-settings.ts";
-import { boundedUsage, leastBudget, MIN_OUTPUT, promptBytes, START_INPUT } from "./prices.ts";
+import { boundedUsage, leastBudget, MIN_OUTPUT, priceOf, promptBytes, START_INPUT } from "./prices.ts";
 import { bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
 import { describeDomain, sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
@@ -157,8 +157,10 @@ export interface SubagentSettings {
   parts: number;
   /** The most output one of a subagent's model requests asks for, in tokens: a part's budget holds a whole delivery at it. */
   outputTokens: number;
-  /** The most one hire's parts may use in model together, in nanos (SA_HIRE_MODEL_CAP); null for the sum of their own. */
-  hireCostNanos: number | null;
+  /** The most one hire's parts may use in model together, in nanos (SA_HIRE_MODEL_CAP). */
+  hireCostNanos: number;
+  /** What a part needs in model use for one request of work and two to deliver after it, in nanos. */
+  leastNanos: number;
 }
 
 /** A token bucket: `burst` requests at once, refilled at `perMinute`. */
@@ -259,6 +261,7 @@ function bondDay(env: NodeJS.ProcessEnv, { jobMax }: Config["prices"], bps: numb
  * reviewer's outline of step one shows the first twelve headings, so more parts wait for subagents to work them.
  */
 export const PARTS_PER_AGENT = 10;
+const DEFAULT_MODEL = "claude-opus-5-5";
 /** The most parts a hire has when each is worked by a subagent of its own, and the most subagents at once on one desk. */
 export const MAX_SUBAGENTS = 100;
 
@@ -288,8 +291,11 @@ function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Con
  * SA_SUBAGENTS (0): how many parts the desk works at once, each by a subagent of its hire's agent. 0 works every part in
  * turn. Read only with it: SA_SUBAGENT_PARTS, the most parts one hire has; SA_SUBAGENT_OUTPUT_TOKENS, the most output
  * one of a subagent's model requests asks for; SA_HIRE_MODEL_CAP, the most one hire's parts may use in model together.
+ * The desk does not work parts at once without that cap and SA_TASK_MODEL_SHARE_BPS: a hundred parts would each have the
+ * whole of SA_TASK_MODEL_CAP, whatever the hire pays.
  */
 function subagents(env: NodeJS.ProcessEnv, jobMin: bigint, jobMax: bigint): SubagentSettings | null {
+  const say = (units: bigint) => `${Number(units) / 1e6} USDG`;
   const atOnce = int(env, "SA_SUBAGENTS", 0, 0, MAX_SUBAGENTS);
   const given = ["SA_SUBAGENT_PARTS", "SA_SUBAGENT_OUTPUT_TOKENS", "SA_HIRE_MODEL_CAP"].filter((key) => env[key]);
   if (atOnce === 0) {
@@ -298,12 +304,21 @@ function subagents(env: NodeJS.ProcessEnv, jobMin: bigint, jobMax: bigint): Suba
   }
   const fit = Number(jobMax / (jobMin > 0n ? jobMin : 1n));
   if (fit < 2) throw new Error("SA_SUBAGENTS works a hire's parts at once, and SA_PRICE_JOB_MAX holds fewer than two parts at SA_PRICE_JOB_MIN.");
-  const parts = int(env, "SA_SUBAGENT_PARTS", Math.min(MAX_SUBAGENTS, fit), 2, MAX_SUBAGENTS);
+  const missing = ["SA_TASK_MODEL_CAP", "SA_TASK_MODEL_SHARE_BPS", "SA_HIRE_MODEL_CAP"].filter((key) => !env[key]);
+  if (missing.length) throw new Error(`SA_SUBAGENTS needs ${missing.join(" and ")}: what one part and one hire may use in model has to follow what the hire pays.`);
+  const cap = usdgToUnits(env.SA_HIRE_MODEL_CAP!, "SA_HIRE_MODEL_CAP");
+  if (cap <= 0n || !Number.isSafeInteger(Number(cap * 1000n))) throw new Error("SA_HIRE_MODEL_CAP is more than 0 USDG and fits the meter's range.");
+  const hireCostNanos = Number(cap * 1000n);
+  const outputTokens = int(env, "SA_SUBAGENT_OUTPUT_TOKENS", 16_000, MIN_OUTPUT, 128_000);
+  const name = env.SA_MODEL ?? DEFAULT_MODEL;
+  if (!priceOf(name)) throw new Error(`No price is configured for ${name}, so what a subagent's part needs in model use cannot be worked out.`);
+  const leastNanos = leastBudget(name, outputTokens, START_INPUT + signingInput(signDomainsOf(env.SA_SIGN_DOMAINS)));
+  const held = Math.floor(hireCostNanos / leastNanos);
+  if (held < 2) throw new Error(`SA_HIRE_MODEL_CAP of ${env.SA_HIRE_MODEL_CAP} USDG holds fewer than two parts: each needs ${say((BigInt(leastNanos) + 999n) / 1000n)} for one model request of work and two to deliver after it.`);
+  const parts = int(env, "SA_SUBAGENT_PARTS", Math.min(MAX_SUBAGENTS, fit, held), 2, MAX_SUBAGENTS);
+  if (parts > held) throw new Error(`SA_SUBAGENT_PARTS is ${parts}, and SA_HIRE_MODEL_CAP of ${env.SA_HIRE_MODEL_CAP} USDG holds at most ${held} at the ${say((BigInt(leastNanos) + 999n) / 1000n)} of model use each needs. Lower it, or raise SA_HIRE_MODEL_CAP.`);
   if (parts > fit) throw new Error(`SA_SUBAGENT_PARTS is ${parts}, and that many parts at SA_PRICE_JOB_MIN come to more than SA_PRICE_JOB_MAX. Lower it to at most ${fit}, or raise SA_PRICE_JOB_MAX.`);
-  const cap = env.SA_HIRE_MODEL_CAP ? usdgToUnits(env.SA_HIRE_MODEL_CAP, "SA_HIRE_MODEL_CAP") : null;
-  if (cap !== null && cap <= 0n) throw new Error("SA_HIRE_MODEL_CAP is more than 0 USDG.");
-  if (cap !== null && env.SA_TASK_MODEL_CAP === undefined) throw new Error("SA_HIRE_MODEL_CAP goes with SA_TASK_MODEL_CAP, the most one task or one part may use in model.");
-  return { atOnce, parts, outputTokens: int(env, "SA_SUBAGENT_OUTPUT_TOKENS", 16_000, MIN_OUTPUT, 128_000), hireCostNanos: cap === null ? null : Number(cap * 1000n) };
+  return { atOnce, parts, outputTokens, hireCostNanos, leastNanos };
 }
 
 /**
@@ -327,15 +342,18 @@ export function jobModelBudget(config: Pick<Config, "taskCostNanos" | "taskModel
 
 /**
  * The model budget of each part of a hire worked by subagents, in nanos, in order: its own share of its own price, as a
- * job of one part has, up to SA_TASK_MODEL_CAP. When they come to more than SA_HIRE_MODEL_CAP, each is cut by its share
- * of the price. Null where the desk sets no cap on model use.
+ * job of one part has, up to SA_TASK_MODEL_CAP. When they come to more than SA_HIRE_MODEL_CAP, every part keeps what it
+ * needs to work and deliver, and what each has beyond that is cut alike.
  */
-export function partModelBudgets(config: Pick<Config, "taskCostNanos" | "taskModelShareBps" | "hire">, parts: readonly { amount: string }[]): number[] | null {
-  const own = parts.map((p) => jobModelBudget(config, BigInt(p.amount)));
-  if (own.some((n) => n === null)) return null;
-  const sum = own.reduce<number>((total, n) => total + n!, 0);
-  const cap = config.hire?.subagents?.hireCostNanos ?? null;
-  return cap === null || sum <= cap ? (own as number[]) : own.map((n) => Math.floor((n! * cap) / sum));
+export function partModelBudgets(config: Pick<Config, "taskCostNanos" | "taskModelShareBps" | "hire">, parts: readonly { amount: string }[]): number[] {
+  const { hireCostNanos, leastNanos } = config.hire!.subagents!;
+  const own = parts.map((p) => jobModelBudget(config, BigInt(p.amount))!);
+  const sum = own.reduce((total, n) => total + n, 0);
+  if (sum <= hireCostNanos) return own;
+  const least = own.map((n) => Math.min(n, leastNanos));
+  const kept = least.reduce((total, n) => total + n, 0);
+  const beyond = BigInt(Math.max(0, hireCostNanos - kept));
+  return own.map((n, i) => least[i]! + (sum > kept ? Number((BigInt(n - least[i]!) * beyond) / BigInt(sum - kept)) : 0));
 }
 
 /** A task's model budget in nanos: a job's from its parts, a run's or a seat's the cap. Null where the desk sets none. */
@@ -613,7 +631,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
     poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_POOL_AGENTS),
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
-    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
+    model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? DEFAULT_MODEL, effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
     buy: env.SA_CARD_SELLER !== undefined,
     pccsUrl: env.SA_PCCS_URL || undefined,
@@ -659,7 +677,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     if (subagents) {
       // A subagent's requests ask for less output, so its part needs less: it is held to its own least, and a job one
       // agent works pays at least SA_HIRE_MIN.
-      const part = leastBudget(config.model.name, subagents.outputTokens, START_INPUT + signingInput(config.signDomains));
+      const part = subagents.leastNanos;
       const room = jobModelBudget(config, config.prices.jobMin)!;
       if (room < part) throw new Error(`SA_PRICE_JOB_MIN of ${say(config.prices.jobMin)} leaves a part worked by a subagent ${say(BigInt(room) / 1000n)} of model use, and it needs ${say((BigInt(part) + 999n) / 1000n)} for one model request of work and two to deliver after it. Raise SA_PRICE_JOB_MIN, SA_TASK_MODEL_SHARE_BPS or SA_TASK_MODEL_CAP, or lower SA_SUBAGENT_OUTPUT_TOKENS.`);
     }

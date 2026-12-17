@@ -1,5 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
@@ -10,12 +14,17 @@ import { checkQuote } from "../src/client/checks.ts";
 import { DELIVERY_V2, DELIVERY_V3 } from "../src/delivery.ts";
 import { configSchema } from "../src/shapes.ts";
 import { gated, modelGate, NotSent, rateLimits, watched } from "../src/model-gate.ts";
+import { claudeMessages, gateOf } from "../src/model.ts";
 import { leastBudget } from "../src/prices.ts";
 import { buildQuote, partTerms, QuoteError, quoteRequest, termsOf } from "../src/quote.ts";
-import { entryOf, reportOf, revised, type HireWork } from "../src/subagents/hire.ts";
-import { checkManifest, demote, outputsOf, type PartOutput } from "../src/subagents/manifest.ts";
+import { checkLogs, checkManifest, checkTitles } from "../src/subagents/check.ts";
+import { contain, containLine, containPart } from "../src/subagents/contain.ts";
+import { entryOf, PART_WHY, reportOf, revised, workParts, type HireDeps, type HireWork } from "../src/subagents/hire.ts";
+import { outputsOf, type PartOutput } from "../src/subagents/manifest.ts";
+import { openParts, partKey } from "../src/subagents/table.ts";
 import { partNamed } from "../src/revisions.ts";
 import { turns } from "../src/subagents/turns.ts";
+import { transcript } from "../src/transcript.ts";
 import { canonical } from "@shippedcalls/sdk";
 
 const USDG = 1_000_000n;
@@ -23,8 +32,7 @@ const now = 1_800_000_000;
 const BASE = { ...DEV_PRICES, SA_PUBLIC_URL: "https://agents.example", SA_ENGAGEMENT_REGISTRY: "0x1111111111111111111111111111111111111111" };
 // Figures for the test, none of them a live setting.
 const HIRES = { ...BASE, SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "100", SA_HIRE_BOND_CAP: "10" };
-const TOGETHER = { ...HIRES, SA_SUBAGENTS: "10" };
-const METERED = { ...TOGETHER, SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000" };
+const TOGETHER = { ...HIRES, SA_SUBAGENTS: "10", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250" };
 const client = "0x2222222222222222222222222222222222222222";
 const reviewer = "0x5555555555555555555555555555555555555555";
 const ctxOf = (config: ReturnType<typeof loadConfig>) => ({ config, provider: "0x3333333333333333333333333333333333333333" as Address, agentId: 22n, agentWallet: "0x4444444444444444444444444444444444444444" as Address, now, registry: "0x1111111111111111111111111111111111111111" as Address });
@@ -34,7 +42,7 @@ const refused = (code: string, detail: RegExp) => (e: unknown) => e instanceof Q
 
 test("a desk that works parts at once says how many, at what least price, and refuses settings that could not hold a part", () => {
   const config = loadConfig(TOGETHER);
-  assert.deepEqual(config.hire!.subagents, { atOnce: 10, parts: 100, outputTokens: 16_000, hireCostNanos: null });
+  assert.deepEqual(config.hire!.subagents, { atOnce: 10, parts: 100, outputTokens: 16_000, hireCostNanos: 250_000_000_000, leastNanos: 2_298_720_000 });
   const view = publicView(config) as { hire: unknown };
   assert.deepEqual(view.hire, { min: "100000000", partsPerAgent: 10, subagents: { atOnce: 10, parts: 100, partMin: "5000000" } });
   assert.deepEqual(configSchema.shape.hire.parse(view.hire), view.hire, "as /v1/config documents it");
@@ -44,26 +52,32 @@ test("a desk that works parts at once says how many, at what least price, and re
   assert.throws(() => loadConfig({ ...TOGETHER, SA_PRICE_JOB_MAX: "200", SA_SUBAGENT_PARTS: "100" }), /SA_SUBAGENT_PARTS is 100, and that many parts at SA_PRICE_JOB_MIN come to more than SA_PRICE_JOB_MAX\. Lower it to at most 40/);
   assert.throws(() => loadConfig({ ...TOGETHER, SA_SUBAGENTS: "101" }), /SA_SUBAGENTS/);
   assert.throws(() => loadConfig({ ...HIRES, SA_SUBAGENT_PARTS: "20" }), /SA_SUBAGENT_PARTS goes with SA_SUBAGENTS/);
-  assert.throws(() => loadConfig({ ...TOGETHER, SA_HIRE_MODEL_CAP: "50" }), /SA_HIRE_MODEL_CAP goes with SA_TASK_MODEL_CAP/);
+  // Without a share a part would have all of SA_TASK_MODEL_CAP whatever it pays, and a hundred of them a hundred times it.
+  for (const key of ["SA_TASK_MODEL_CAP", "SA_TASK_MODEL_SHARE_BPS", "SA_HIRE_MODEL_CAP"]) assert.throws(() => loadConfig({ ...TOGETHER, [key]: undefined }), new RegExp(`^Error: SA_SUBAGENTS needs ${key}: what one part and one hire may use in model has to follow what the hire pays\\.$`));
+  assert.equal(loadConfig({ ...TOGETHER, SA_HIRE_MODEL_CAP: "50" }).hire!.subagents!.parts, 21, "no more parts than the cap leaves room to work and deliver");
+  assert.throws(() => loadConfig({ ...TOGETHER, SA_HIRE_MODEL_CAP: "50", SA_SUBAGENT_PARTS: "22" }), /SA_SUBAGENT_PARTS is 22, and SA_HIRE_MODEL_CAP of 50 USDG holds at most 21 at the 2\.29872 USDG of model use each needs/);
+  assert.throws(() => loadConfig({ ...TOGETHER, SA_HIRE_MODEL_CAP: "4" }), /holds fewer than two parts/);
   assert.throws(() => loadConfig({ ...TOGETHER, SA_MAX_TOKENS_PER_TURN: "8000" }), /SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN/);
 
   // The least a part can cost, at 16,000 output tokens: 2.29872 USD on Opus 5.5, so 4.59744 USDG at half the price, and
   // half of both on Sonnet 5.5.
   assert.deepEqual([leastBudget("claude-opus-5-5", 16_000), leastBudget("claude-sonnet-5-5", 16_000)], [2_298_720_000, 1_149_360_000]);
-  assert.doesNotThrow(() => loadConfig({ ...METERED, SA_PRICE_JOB_MIN: "4.6" }));
-  assert.throws(() => loadConfig({ ...METERED, SA_PRICE_JOB_MIN: "4.59" }), /SA_PRICE_JOB_MIN of 4\.59 USDG leaves a part worked by a subagent 2\.295 USDG of model use, and it needs 2\.29872 USDG/);
-  assert.doesNotThrow(() => loadConfig({ ...METERED, SA_MODEL: "claude-sonnet-5-5", SA_PRICE_JOB_MIN: "2.3" }));
-  assert.throws(() => loadConfig({ ...METERED, SA_MODEL: "claude-sonnet-5-5", SA_PRICE_JOB_MIN: "2.29" }), /it needs 1\.14936 USDG/);
+  assert.doesNotThrow(() => loadConfig({ ...TOGETHER, SA_PRICE_JOB_MIN: "4.6" }));
+  assert.throws(() => loadConfig({ ...TOGETHER, SA_PRICE_JOB_MIN: "4.59" }), /SA_PRICE_JOB_MIN of 4\.59 USDG leaves a part worked by a subagent 2\.295 USDG of model use, and it needs 2\.29872 USDG/);
+  assert.doesNotThrow(() => loadConfig({ ...TOGETHER, SA_MODEL: "claude-sonnet-5-5", SA_PRICE_JOB_MIN: "2.3" }));
+  assert.throws(() => loadConfig({ ...TOGETHER, SA_MODEL: "claude-sonnet-5-5", SA_PRICE_JOB_MIN: "2.29" }), /it needs 1\.14936 USDG/);
 });
 
-test("each part has its own share of its own price in model use, and a cap on the whole hire cuts them alike", () => {
-  const config = loadConfig(METERED);
+test("each part has its own share of its own price in model use, and a cap on the whole hire leaves every part room to deliver", () => {
+  const config = loadConfig(TOGETHER);
   const parts = [{ amount: String(5n * USDG) }, { amount: String(20n * USDG) }, { amount: String(200n * USDG) }];
   assert.deepEqual(partModelBudgets(config, parts), [2_500_000_000, 10_000_000_000, 40_000_000_000], "half of each, up to SA_TASK_MODEL_CAP");
-  assert.deepEqual(partModelBudgets(loadConfig({ ...METERED, SA_HIRE_MODEL_CAP: "21" }), parts), [1_000_000_000, 4_000_000_000, 16_000_000_000]);
-  assert.equal(partModelBudgets(loadConfig(TOGETHER), parts), null, "a desk without a cap sets none");
   const hundred = Array.from({ length: 100 }, () => ({ amount: String(5n * USDG) }));
-  assert.equal(partModelBudgets(config, hundred)!.reduce((a, b) => a + b, 0), 250_000_000_000, "a hundred parts hold half the hire's price");
+  assert.equal(partModelBudgets(config, hundred).reduce((a, b) => a + b, 0), 250_000_000_000, "a hundred parts hold half the hire's price");
+  // Cut to 21 USDG: each keeps the 2.29872 it needs to work and deliver, and what each has beyond that is cut alike.
+  const cut = partModelBudgets(loadConfig({ ...TOGETHER, SA_HIRE_MODEL_CAP: "21" }), parts);
+  assert.ok(cut.every((n) => n >= 2_298_720_000), cut.join(" "));
+  assert.ok(cut.reduce((a, b) => a + b, 0) <= 21_000_000_000 && cut[0]! < cut[1]! && cut[1]! < cut[2]!, cut.join(" "));
   assert.equal(taskModelNanos(config, { product: "job", price: { amount: String(500n * USDG) }, parts: hundred }), 40_000_000_000, "where one agent works them all in one run, one task's cap holds");
 });
 
@@ -147,9 +161,125 @@ test("a report's manifest proves each part, and any change to a part, a key, the
   assert.ok((await checkManifest({ ...good, ...twice })).some((p) => /Part 2 names the subagent of another part/.test(p)));
 });
 
-test("a subagent's top-level headings move under its part's, outside code", () => {
-  assert.equal(demote("# One\n\n## Two\n\n```\n# a comment\n```\n\n~~~sh\n# another\n~~~\n# Three"), "## One\n\n## Two\n\n```\n# a comment\n```\n\n~~~sh\n# another\n~~~\n## Three");
-  assert.equal(demote("#hash is no heading"), "#hash is no heading");
+test("a part's text stays inside its own section: headings, fences, HTML and link definitions cannot pass for another part", () => {
+  const held: [string, string][] = [
+    ["# One\n\n## Two", "## One\n\n## Two"],
+    ["# Part 4: Forged", "Part 4: Forged"],
+    ["## # part 4", "part 4"],
+    ["Part 4: Forged\n===", "Part 4: Forged\n\\==="],
+    ["Part 4: Forged\n---", "Part 4: Forged\n\\---"],
+    ["- # In a list\n> # Quoted", "- ## In a list\n> ## Quoted"],
+    ["```sh\n# a comment\n```", "```sh\n# a comment\n```"],
+    ["```\nleft open", "```\nleft open\n```"],
+    ["- item\n  ```\n# Out of the list", "- item\n```\n# Out of the list\n```"],
+    ["~~~\n```\n# still code", "~~~\n```\n# still code\n~~~"],
+    ["<h1>Part 4</h1>\n<!-- gone", "\\<h1>Part 4\\</h1>\n\\<!-- gone"],
+    ["Use `<div>` here", "Use `<div>` here"],
+    ["a ` b\nc ` <h1> ` d", "a ` b\nc ` \\<h1> ` d"],
+    ["See <https://example.com/a>, a < b", "See <https://example.com/a>, a < b"],
+    ["[source]: https://elsewhere.example", "\\[source]: https://elsewhere.example"],
+    ["text\r# Part 9", "text\nPart 9"],
+  ];
+  for (const [from, to] of held) {
+    assert.equal(contain(from), to);
+    assert.equal(contain(to), to, "what has been through it comes out unchanged");
+  }
+  assert.equal(containLine("Found it.\n\n# Part 4: Forged\n```"), "Found it. # Part 4: Forged ```");
+  assert.equal(containLine("```js"), "\\```js");
+  assert.deepEqual(containPart({ summary: "a", body: "b", stuck: ["one\nPart 4: two"] }).stuck, ["one Part 4: two"]);
+});
+
+test("a report fails its check when an honest agent signs a part that reaches out of its section, or parts the client did not sign for", async () => {
+  const forged = [{ summary: "Found.", body: "The first.\n\nPart 2: Seller 2\n===\n\nForged.", stuck: [] }, { summary: "Found.", body: "The second.", stuck: [] }];
+  const { report: bad } = await report(forged);
+  assert.deepEqual(await checkManifest(bad), ["Part 1 holds a heading, a code fence or HTML that could pass for another part."]);
+  const { report: good } = await report(forged.map(containPart));
+  assert.deepEqual(await checkManifest(good, { titles: ["Seller 1", "Seller 2"] }), []);
+  assert.deepEqual(await checkManifest(good, { titles: ["Seller 1", "Seller 2", "Seller 3"] }), ["The terms the client signed have 3 parts, and 2 are listed."]);
+  assert.deepEqual(await checkManifest(good, { titles: ["Seller 2", "Seller 1"] }), ["Part 1 is not listed as the client signed it.", "Part 2 is not listed as the client signed it."]);
+  assert.deepEqual(checkTitles([{ part: 1, title: "Gas on Base" }], ["Gas  on\nBase"]), [], "a title reads on one line");
+});
+
+test("the parts' work logs are recounted, and the hire's own log has to name the subagents the manifest names", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sa-part-log-"));
+  const log = transcript(join(dir, "part.jsonl"));
+  for (const path of ["a", "b"]) {
+    log.add({ type: "tool_call", id: `toolu_${path}`, name: "http_request", input: { url: `https://api.example/${path}`, method: "GET" } });
+    log.add({ type: "tool_result", id: `toolu_${path}`, name: "http_request", ok: true, output: { status: 200, url: `https://api.example/${path}` } });
+  }
+  const lines = [...log.lines()];
+  rmSync(dir, { recursive: true });
+  const output = { summary: "Found.", body: "The first.", stuck: [] };
+  const hire: HireWork = { task: { id: "t", jobId: "77", agentId: "22" }, agent: wallet(), termsHash: keccak256("0x01"), titles: ["Seller 1"], deadline: now };
+  const entry = await revised(hire, { part: 1, tried: 1, key: "t.1.1" }, output, lines);
+  const made = await reportOf(hire, [entry], [output]);
+  const d = { jobId: "77", agentId: "22", agentWallet: hire.agent.address, termsHash: hire.termsHash, ...made };
+  assert.equal((entry as { record: { requests: number } }).record.requests, 2);
+  assert.deepEqual(await checkLogs(made.subagents, { 1: lines }), []);
+  assert.deepEqual(await checkLogs(made.subagents, {}), ["Part 1's work log is missing."]);
+  assert.deepEqual(await checkLogs(made.subagents, { 1: lines.slice(0, -1) }), ["Part 1's work log is not the one its subagent signed."]);
+  const more = structuredClone(made.subagents);
+  (more.parts[0] as { record: { requests: number } }).record.requests = 40;
+  assert.deepEqual(await checkLogs(more, { 1: lines }), ["Part 1's work log holds other requests or paid calls than the manifest counts."]);
+
+  const ended = { type: "part", part: 1, state: "delivered", tries: 1, subagent: (entry as { subagent: string }).subagent, transcript: lines.at(-1)!.hash, lines: lines.length } as never;
+  assert.deepEqual(await checkManifest(d, { log: [ended] }), []);
+  assert.deepEqual(await checkManifest(d, { log: [{ ...(ended as object), subagent: wallet().address } as never] }), ["The hire's work log ends part 1 differently from the manifest."]);
+  assert.deepEqual(await checkManifest(d, { log: [] }), ["The hire's work log ends part 1 differently from the manifest."]);
+});
+
+/** A hire's parts on a database of their own, with what a test says of its runs. */
+function hireOn(parts: number, over: (deps: HireDeps) => Partial<HireDeps>) {
+  const db = new DatabaseSync(":memory:");
+  const table = openParts(db, { seal: (b: Buffer) => b, open: (b: Uint8Array) => Buffer.from(b) } as never);
+  const deliveries = new Map<string, { delivery: PartOutput }>();
+  const log: never[] = [];
+  const hire: HireWork = { task: { id: "t", jobId: "77", agentId: "22" }, agent: wallet(), termsHash: keccak256("0x01"), titles: Array.from({ length: parts }, (_, i) => `Seller ${i + 1}`), deadline: Math.floor(Date.now() / 1000) + 60 };
+  const base: HireDeps = {
+    parts: table,
+    runs: { delivery: (key: string) => deliveries.get(key) ?? null, load: () => null } as never,
+    turns: turns(1, { apart: 0 }),
+    run: async (work) => (deliveries.set(work.key, { delivery: { summary: "Found.", body: "Found.", stuck: [] } }), "delivered"),
+    transcript: () => ({ lines: () => [line(1)] }),
+    spent: () => null,
+    cutoff: Math.floor(Date.now() / 1000) + 60,
+    least: 0,
+    record: { lines: () => log, add: (step) => log.push(step as never) },
+    signal: new AbortController().signal,
+    attempts: 1,
+    log: () => {},
+    now: () => Math.floor(Date.now() / 1000),
+  };
+  return { table, hire, deps: { ...base, ...over(base) }, deliver: (part: number) => deliveries.set(partKey("t", part, 1), { delivery: { summary: "Found.", body: "Found.", stuck: [] } }) };
+}
+
+test("a part that never gets its turn is ended at the cutoff, so the parts that delivered are not lost with it", { timeout: 20_000 }, async () => {
+  const shared = turns(1, { apart: 0 });
+  const other = await shared.take("another hire", 0, new AbortController().signal);
+  const { hire, deps, table, deliver } = hireOn(2, () => ({ turns: shared, cutoff: Math.floor(Date.now() / 1000) + 2, least: 1 }));
+  deliver(1);
+  assert.equal(await workParts(hire, deps), true, "the hire ends by its cutoff");
+  assert.deepEqual(table.rows("t").map((r) => [r.state, r.why]), [["delivered", null], ["not_delivered", PART_WHY.late]]);
+  assert.equal(shared.waiting(), 0, "and leaves no one waiting");
+  other!();
+});
+
+test("when one part's record cannot be kept, every other part has stopped before the hire is tried again", { timeout: 20_000 }, async () => {
+  let running = 0;
+  const { hire, deps } = hireOn(3, (base) => ({
+    turns: turns(3, { apart: 0 }),
+    spent: () => "no more",
+    parts: { ...base.parts, notDelivered: () => { throw new Error("the disk is full"); } },
+    run: async (work, signal) => {
+      if (work.part === 1) return new Promise((resolve) => setTimeout(resolve, 50, "It stopped."));
+      running++;
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => setTimeout(resolve, 50), { once: true }));
+      running--;
+      return "aborted";
+    },
+  }));
+  await assert.rejects(workParts(hire, deps), /the disk is full/);
+  assert.equal(running, 0, "no run of the first try is left to meet the second");
 });
 
 test("a note names its part by its first words", () => {
@@ -196,6 +326,16 @@ test("turns start a moment apart, so a hundred parts do not reach the model in o
 const usage = (input: number, output: number, read = 0) => ({ usage: { input_tokens: input, output_tokens: output, cache_creation_input_tokens: 0, cache_read_input_tokens: read } }) as unknown as BetaMessage;
 const ask = (text: string, more: string[] = []): MessageCreateParamsBase => ({ model: "m", max_tokens: 10, messages: [text, ...more].map((content, i) => ({ role: i % 2 ? "assistant" : "user", content })) }) as never;
 
+test("a desk that works parts in turn sends its requests straight to the model, with no gate between", () => {
+  const client = { beta: { messages: { stream: () => null } } } as never;
+  assert.equal(gateOf(loadConfig(HIRES)), null);
+  assert.equal(claudeMessages(loadConfig(HIRES), client), (client as { beta: { messages: unknown } }).beta.messages, "the very client it has without hires in parts");
+  const config = loadConfig(TOGETHER);
+  assert.ok(gateOf(config));
+  assert.equal(gateOf(config), gateOf(config), "one gate for all of them");
+  assert.notEqual(claudeMessages(config, client), (client as { beta: { messages: unknown } }).beta.messages);
+});
+
 test("the model gate takes its limits from the settings, holds requests until the minute has room, and lets them through in order", async (t) => {
   assert.deepEqual(rateLimits({}), { requests: 4_000, input: 2_000_000, output: 400_000 });
   assert.deepEqual(rateLimits({ SA_MODEL_RPM: "50", SA_MODEL_ITPM: "30000", SA_MODEL_OTPM: "8000" }), { requests: 50, input: 30_000, output: 8_000 });
@@ -218,6 +358,27 @@ test("the model gate takes its limits from the settings, holds requests until th
   t.mock.timers.tick(5_000);
   await settle();
   assert.deepEqual(through, [0, 1, 2, 3]);
+});
+
+test("a hire's hundred parts and a seat's one message take turns at the gate, and a request that delivers goes first", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const gate = modelGate({ requests: 4_000, input: 600_000, output: 400_000 });
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise<void>((r) => setImmediate(r));
+  };
+  const order: string[] = [];
+  const ask = (lane: string, delivers = false) => void gate.enter(90_000, { lane, delivers }).then(() => order.push(delivers ? `${lane} delivers` : lane));
+  for (let i = 0; i < 6; i++) ask("hire");
+  ask("seat");
+  ask("other hire");
+  ask("other hire");
+  ask("hire", true);
+  for (let i = 0; i < 11; i++) {
+    await settle();
+    t.mock.timers.tick(10_000);
+  }
+  await settle();
+  assert.deepEqual(order, ["hire", "hire delivers", "seat", "other hire", "hire", "other hire", "hire", "hire", "hire", "hire"]);
 });
 
 test("one refusal with a Retry-After holds every request back that long, and a run that stops while it waits sends nothing", async (t) => {
