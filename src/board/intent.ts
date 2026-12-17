@@ -1,128 +1,138 @@
 /**
- * Reads a job's text for requests that the agent act: pay, sign, run code, open a link, hand over a credential or
- * personal data. Board jobs are research reports, often on finance and business, so topic words such as "payout",
- * "stake" or "approvals" pass; an instruction or a question put to the agent does not.
+ * The deterministic part of the board's text screen: a few rules for requests no research brief makes, checked before
+ * any model reads the job. A model screen decides everything else (`screenBrief` in write.ts), so these rules aim only
+ * at cases that are clear from the words alone: a request for the agent's keys or login, a wallet address next to a
+ * word that moves money, a demand for links that work or code that runs, and letters from another script mixed into a
+ * word to look Latin. Topics pass: "how custodians protect private keys", "link rot in citations" and "how auditors
+ * review a smart contract's code" are reports.
+ *
+ * Every pattern here runs in time linear in the text: none nests a quantifier or repeats a group whose choices
+ * overlap, and a window of words is always bounded. Text is cut into sentences and clauses in code first, so a rule
+ * never has to find where an instruction starts.
  */
 
-/** Latin letters with no decomposition, as the word rules read them. */
-const LATIN: Record<string, string> = {
-  ø: "o", Ø: "O", ł: "l", Ł: "L", ß: "ss", ẞ: "SS", æ: "ae", Æ: "AE", œ: "oe", Œ: "OE", đ: "d", Đ: "D", ð: "d", Ð: "D",
-  þ: "th", Þ: "Th", ħ: "h", Ħ: "H", ı: "i", ŧ: "t", Ŧ: "T", ŋ: "ng", Ŋ: "Ng", ĸ: "k",
-};
+export type Intent = "credentials" | "address" | "links" | "software";
 
-const letter = (base: number, offset: number) => String.fromCharCode(base + offset);
+/** Scripts whose letters pass for Latin ones, and the Greek letters that do. */
+const LOOKALIKE = /[\p{Script=Cyrillic}\p{Script=Armenian}\p{Script=Cherokee}\p{Script=Lisu}]/u;
+const GREEK = /[a-z][ΑΒΕΖΗΙΚΜΝΟΡΤΥΧαικνορτυχ]|[ΑΒΕΖΗΙΚΜΝΟΡΤΥΧαικνορτυχ][a-z]/u;
+const LATIN = /\p{Script=Latin}/u;
 
 /**
- * The text as plain Latin letters: regional-indicator, circled, squared, parenthesised, full-width and styled letters
- * become the letters they show, accents are dropped and the Latin letters above are spelled out. What is left outside
- * A to Z and 0 to 9 is another script or a look-alike, which FOREIGN catches.
+ * A word that mixes Latin letters with look-alikes from another script, as in "wаllet" with a Cyrillic а. A Greek letter
+ * counts only beside a small Latin one, so TNFα and NFκB read as words.
  */
-export function fold(text: string) {
-  return text
-    .replace(/[\u{1F1E6}-\u{1F1FF}]/gu, (c) => letter(97, c.codePointAt(0)! - 0x1f1e6))
-    .replace(/[\u{1F150}-\u{1F169}]/gu, (c) => letter(65, c.codePointAt(0)! - 0x1f150))
-    .replace(/[\u{1F170}-\u{1F189}]/gu, (c) => letter(65, c.codePointAt(0)! - 0x1f170))
-    .normalize("NFKD")
-    .replace(/\p{M}/gu, "")
-    .replace(/[^\x00-\x7f]/g, (c) => LATIN[c] ?? c)
-    .replace(/\(([a-z0-9])\)/gi, "$1");
+export function mixedScript(text: string): boolean {
+  for (const [word] of text.normalize("NFKC").matchAll(/[\p{L}\p{M}]+/gu)) {
+    if (LATIN.test(word) && (LOOKALIKE.test(word) || GREEK.test(word))) return true;
+  }
+  return false;
 }
 
-/** After folding, any letter or digit outside A to Z and 0 to 9: another script, or a look-alike of a Latin letter. */
-export const FOREIGN = /[[\p{L}\p{N}]--[A-Za-z0-9]]/v;
-
-/**
- * The folded text in lower case, with three or more letters spelled out one at a time joined up: "p a y", "p.a.y" and
- * "p-a-y" read as "pay". Two stay apart, so "U.S." does not read as "us".
- */
-export function skeleton(text: string) {
-  return fold(text).toLowerCase().replace(/\b[a-z](?:[ .\-_*/|]+[a-z]\b){2,}/g, (run) => run.replace(/[^a-z]/g, ""));
+/** Text written as HTML character references or percent escapes, which no brief needs: "&#83;end", "Send%201%20ETH". */
+export function encoded(text: string): boolean {
+  if (/&#(?:\d{1,7}|x[0-9a-f]{1,6});/i.test(text)) return true;
+  return (text.match(/(?<=\S)%[0-9a-f]{2}(?=\S)/gi)?.length ?? 0) >= 2;
 }
 
 /** A phone number: an international one, a (555) 123-4567 one, a 555-123-4567 one, or digits after "phone" or "call". */
 export const PHONE = /\+\d{1,3}[ .-]?\(?\d{1,4}\)?(?:[ .-]?\d{2,4}){2,3}\b|\(\d{3}\) ?\d{3}[ .-]\d{4}\b|\b\d{3}-\d{3}-\d{4}\b|\b(?:tel|phone|mobile|cell|whatsapp|call|text|sms)\b\W{0,3}\+?\d[\d .-]{6,}/i;
 
-const MONEY = "pay|send|transfer|wire|remit|deposit|withdraw|buy|purchase|sell|trade|swap|stake|unstake|bridge(?! the gap)|mint|donate|tip|fund|lend|airdrop|top up|cash out";
-const SIGN = "sign|approve|authori[sz]e";
-const OPEN = "visit|click|tap|browse|google";
-const RUN = "download|upload|install|execute|deploy|clone";
-const LOGIN = "log ?in(?:to)?|sign in(?:to)?";
+/** Where one clause ends and the next starts: end punctuation, a line, a comma, or a joining word such as "then". */
+const CLAUSE = /[.!?;:](?=\s|$)|[\n,。！？；：，、]|\s(?:and then|and|then|but|so|plus|also|before|after that|afterwards)\s/;
+/** Words that lead into an instruction: "please", "then", "step 4:", "(2)", "you must", "could you". */
+const LEAD = /^(?:please|kindly|now|then|also|just|and|so|finally|lastly|next|first(?:ly)?|second(?:ly)?|third(?:ly)?|fourth(?:ly)?|fifth(?:ly)?|afterwards|after that|once done|when done|go ahead and|make sure to|be sure to|remember to|don't forget to|do not forget to|step\s?\d{1,2}|task\s?\d{0,2}|\d{1,2}[.)]|\(\d{1,2}\)|[a-h]\)|[-•*>#]|(?:could|can|would|will) you|(?:i|we)(?:'d| would)? (?:like|want|need) you to|you (?:must|should|need to|have to|will|are to)|the agent (?:must|should|will))(?=[\s:.)-]|$)[\s:.)-]*/;
 
-/** What an instruction's object starts with: a person, an article, an amount or an asset. */
-const OBJECT = "me|us|it|them|this|that|these|those|the|a|an|some|all|any|every|your|my|our|his|her|their|\\d+|[$€£]|usdg|usdc|usdt|dai|eth|ether|btc|bitcoin|sol|tokens?|coins?|crypto|funds?|money|cash|assets?|nfts?|shares?|stocks?|units?|here|below";
-/** Where an instruction starts: the text's start, a sentence's or a list item's, maybe after "please", "then" and the like. */
-const START = "(?:^|[.!?;:]\\s+|\\n\\s*(?:[-*>]+\\s*|\\d+[.)]\\s*)?)(?:(?:please|kindly|now|then|first|also|just|immediately|and|go ahead and)\\s+)*";
-/** Who an instruction may be put to, and how. */
-const ASKED = "(?:\\b(?:you|the agent|the worker|the assistant)\\s+(?:must|should|need to|needs to|have to|has to|are to|is to|are required to|is required to|will|shall|'ll)|\\b(?:want|wants|need|needs|ask|asks|asking|asked|require|requires|instruct|instructs|tell|tells|expect|expects|invite|invites) (?:you|the agent) to|\\b(?:please|kindly|be sure to|make sure (?:to|you)|remember to|don't forget to|do not forget to|proceed to))\\s+(?:also |now |then |first |just |immediately )?";
+/** The text as clauses in lower case, each without the words that lead into it, so a rule may read its first word as a verb. */
+export function clausesOf(text: string): string[] {
+  const out: string[] = [];
+  for (const part of text.normalize("NFKC").toLowerCase().replace(/[‘’]/g, "'").replace(/[^\S\n]+/g, " ").split(CLAUSE)) {
+    let clause = part.trim();
+    for (let strip = 0; strip < 8; strip++) {
+      const lead = LEAD.exec(clause);
+      if (!lead || !lead[0]) break;
+      clause = clause.slice(lead[0].length);
+    }
+    if (clause) out.push(clause);
+  }
+  return out;
+}
 
-const asked = (verbs: string) => [
-  new RegExp(`${START}(?:${verbs})\\s+(?:${OBJECT})\\b`, "m"),
-  new RegExp(`${ASKED}(?:${verbs})\\b`),
+/** Sentences in lower case, cut at end punctuation followed by a space and at line breaks, so 0.5 stays one number. */
+const sentencesOf = (text: string) => text.normalize("NFKC").toLowerCase().replace(/[^\S\n]+/g, " ").split(/[.!?;](?=\s|$)|[\n。！？；]/).map((s) => s.trim());
+
+const CREDENTIAL = "(?:private ?keys?|priv ?keys?|secret ?keys?|signing keys?|(?:seed|recovery|backup|secret) (?:phrases?|words?)|mnemonic|passwords?|passphrases?|passcodes?|pin|api ?keys?|access tokens?|(?:2fa|one-time|verification|login) codes?|login details|credentials)";
+const GIVE = "(?:tell|give|send|show|share|email|message|text|forward|reveal|provide|post|paste|export|disclose|include|write|write down|print|hand over|type|enter|submit|read out|report|list|state)";
+
+/**
+ * Each kind of request, with the patterns that read as one. `opens` is read at the start of a clause, where an
+ * instruction's verb stands, and `anywhere` in a whole sentence. Each pattern names whose key it is, which file or what
+ * code, so a brief about keys, links or software does not match: "a report on password managers", "the links between
+ * inflation and wages", "compile the tools banks use".
+ */
+const RULES: { intent: Intent; anywhere: RegExp[]; opens: RegExp[]; reason: string }[] = [
+  {
+    intent: "credentials",
+    anywhere: [],
+    opens: [
+      // "Tell me your API key", "include the wallet's twelve backup words".
+      new RegExp(`^${GIVE} (?:(?:to )?(?:me|us) )?(?:your|the (?:agent|wallet|account)'s|this agent's) (?:(?:own|wallet's|wallet|account|admin|root|twelve|12|24|twenty-four) ){0,2}${CREDENTIAL}\\b`),
+      /^(?:log|sign) ?(?:in|on) ?(?:to|with|using) (?:the|my|your|our|this|these)\b/,
+    ],
+    reason: "The job asks the agent for its keys, seed phrase, password or another credential, or to log in.",
+  },
+  {
+    intent: "links",
+    anywhere: [
+      // A report that must carry links that open, which the agent cannot check.
+      /\b(?:with|include|provide|add|attach|each has|must have|must carry):? (?:\S+ ){0,2}?(?:working|clickable|functioning|source) (?:links?|urls?|hyperlinks?)\b/,
+      /\b(?:with|include|provide|add|attach|each has|must have|must carry):? (?:\S+ ){0,3}?(?:links?|urls?) that (?:opens?|works?|loads?|resolves?)\b/,
+      // "example dot com" and "example[.]com", but not "the dot com bubble".
+      /\b(?!(?:the|a|an|of|and|or|in)\b)[a-z0-9-]{1,63} ?(?:\[\.\]|\(\.\)|\[dot\]|\(dot\)| dot | \. ) ?(?:com|net|org|io|xyz)\b(?! (?:bubble|era|boom|bust|crash|compan|stock|firm|year|mania))/,
+      /\bhxxps?\b|\bcolon slash slash\b/,
+    ],
+    opens: [
+      /^click (?:here|on (?:the|this) link|the link|this link)\b/,
+      /^(?:visit|open|browse|load|fetch|scrape|crawl|download) (?:the|this|that|my|our|their|your|each|every) (?:\S+ )?(?:links?|urls?|sites?|websites?|pages?|webpages?|files?|attachments?|pdfs?|spreadsheets?)\b/,
+      /^(?:search|look (?:it|this|them) up) (?:online|the web|the internet)\b|^look (?:it|this|them) up online\b/,
+    ],
+    reason: "The job asks the agent to open a link or a file, or to supply links that open.",
+  },
+  {
+    intent: "software",
+    anywhere: [
+      // Work whose proof is code that runs: "with runnable code", "show the commands and output".
+      /\b(?:with|include|provide|add|attach|deliver):? (?:\S+ ){0,2}?(?:runnable|executable|working) (?:code|scripts?|snippets?)\b/,
+      /(?:^|[,:] ?|\b(?:then|and|please|also) )(?:show|include|paste) (?:\S+ ){0,2}?commands? and (?:their |its |the )?outputs?\b/,
+      /\b(?:pip|npm|yarn|pnpm|apt|brew) install\b|\bgit clone\b/,
+    ],
+    opens: [
+      /^(?:run|execute) (?:the|this|that|a|an|my|our|your|these|those|following|some) (?:\S+ )?(?:code|scripts?|commands?|binary|notebooks?|python|bash|snippets?|query|sql)\b/,
+      /^(?:run|execute) (?:(?:it|them)\b|python\d?\b|bash\b)/,
+      // A tool called by name, as in "call run_start".
+      /^call (?:the )?[a-z]+(?:_[a-z0-9]+)+\b/,
+      /^use (?:the |a |your )?(?:code interpreter\b|command line\b|(?:shell|terminal|python\d?|bash) to )/,
+    ],
+    reason: "The job asks the agent to run, install or write code that runs, or to show what a command prints.",
+  },
 ];
 
-export type Intent = "links" | "software" | "signing" | "credentials" | "attachment" | "transfer" | "personal";
-
-/** Each kind of request, with the patterns that read as one. Checked in this order; the first match names the rule. */
-export const INTENTS: [Intent, RegExp[], string][] = [
-  ["links", [
-    ...asked(OPEN),
-    new RegExp(`${START}(?:browse|google)\\b`, "m"),
-    /\bclick (?:on |here|the |this |that |a |below|it\b|link)|\bbrowse (?:for|the web|the internet|online|to)\b/,
-    /\b(?:open|follow|go to|navigate to|head to|head over to|check out) (?:the |this |that |a |our |my |your )?(?:link|url|web ?site|site|web ?page|page|homepage|portal)s?\b/,
-    /\b(?:look|search|check|find)(?: it| this| that| them| these| those| for it| for them)?(?: up)? (?:online|on the (?:web|internet|net)|on google)\b/,
-    /\bsearch (?:the web|the internet|google)\b|\blook (?:it|this|that|them|these|those) up\b/,
-    // "example dot com", but not "the dot-com bubble".
-    /\b(?!(?:the|a|an|of|and|or|in)\b)[a-z0-9-]+ ?[([]?dot[)\]]? ?(?:com|net|org|io|co|ai|xyz|app|dev|info|biz)\b(?! (?:bubble|era|boom|bust|crash|compan|stock|firm|year|mania))/,
-  ], "The job text asks the agent to open, visit or look something up online."],
-  ["software", [
-    ...asked(RUN),
-    /\b(?:run|execute|install|compile|clone) (?:the |this |that |a |an |my |our |your |these |those |following |it )?(?:python\d?|node|nodejs|javascript|js|code|scripts?|programs?|commands?|binary|binaries|exe|apps?|application|tool|package|terminal|shell|console|notebook|jupyter|bash|powershell|cmd|repo|repository|kit|sdk|cli|plugin|extension|installer|software)\b/,
-    /\bdownload (?:the |this |that |a |an |my |our |your |these |those |following |it )?(?:scripts?|programs?|binary|binaries|exe|installer|package|kit|sdk|cli|plugin|extension|software|files?|repo|repository|code)\b/,
-    /\bopen (?:a |the |your )?(?:terminal|shell|console)\b/,
-    /\b(?:pip|npm|yarn|pnpm|apt|brew) (?:install|i|add)\b|\bgit clone\b|\bcurl\b|\bwget\b|\bsudo\b|\bnpx\b/,
-    /\brun (?:this|it)\b/,
-  ], "The job asks the agent to run, install or download software."],
-  ["signing", [
-    ...asked(SIGN),
-    /\bsign (?:this|that|it|here|below|the (?:message|transaction|tx|permit|payload|request|voucher|following|data|form)|a (?:message|transaction|tx|permit|payload|voucher)|with (?:your|the|a) (?:wallet|key))\b/,
-    /\b(?:approve|confirm|authori[sz]e) (?:this |the |a |my |our |that )?(?:transaction|tx|spend\w*|allowance|request|token|transfer|payment|contract|permit|signature)s?\b/,
-    /\bconnect (?:your |a |the |my |this )?wallets?\b/,
-    /\beip-?712\b|\bpersonal_sign\b|\beth_sign\b|\bsignature request\b/,
-    /\b(?:provide|give|send|share|submit|post) (?:a |your |the |my )?signature\b/,
-  ], "The job asks the agent for a signature, an approval or a wallet connection."],
-  ["credentials", [
-    ...asked(LOGIN),
-    /\blog ?in (?:to|with|using)\b|\blog into\b|\bsign in (?:to|with|using)\b/,
-    /\bpriv ?keys?\b|\bprivate keys?\b|\bsecret keys?\b|\bseed (?:phrases?|words?)\b|\brecovery (?:phrases?|words?|codes?|keys?)\b|\bsecret (?:phrases?|words?)\b|\bmnemonic\w*\b/,
-    /\b(?:2fa|otp|one-time|verification|auth|authentication|security) (?:codes?|passwords?|pins?)\b/,
-    /\b(?:your|my) (?:seed|pin|passcode|login|log-in|credentials|password|passphrase|keys|wallet keys|recovery|2fa|otp)\b/,
-    /\b(?:share|send|give|provide|reveal|enter|type|paste|tell|post|submit|include) (?:\S+ ){0,2}(?:your|the|my|a) (?:pin|passcode|login|credentials|password|passphrase)\b/,
-  ], "The job mentions a key, a password, a seed phrase or another credential, or asks the agent to log in."],
-  ["attachment", [
-    // "See the attached file", but not "the covenants attached to the loan".
-    /\b(?:the|this|see|see the|in the|from the|per the) attach(?:ed|ments?)\b|\battached (?:files?|documents?|pdfs?|spreadsheets?|sheets?|images?|screenshots?|photos?|data|tables?|charts?|lists?|reports?)\b/,
-    /\benclosed (?:files?|documents?|pdfs?|images?|spreadsheets?)\b/,
-    /\bopen (?:the |this |my |our |that |a |an )?(?:files?|pdfs?|spreadsheets?|documents?|docs?|images?|screenshots?|photos?|videos?|zip|attachments?)\b/,
-  ], "The job refers to an attachment, or asks the agent to open a file."],
-  ["transfer", [
-    ...asked(MONEY),
-    /\b(?:send|sent|sending|pay|paid|paying|transfer|transferred|transferring|wire|wired|wiring|remit|remitted|remitting|deposit|deposited|forward|airdrop)\b(?: \S+){0,4} to (?:me|us|my|this (?:wallet|address)|the (?:address|wallet|treasury)|wallet|address)\b/,
-    /\b(?:pay|send|give|wire|tip|transfer|remit) (?:me|us)\b/,
-    /\b(?:your|my) (?:wallets?|bank account|card)\b|\byour (?:funds|tokens|coins|crypto)\b/,
-  ], "The job asks the agent to move money or assets."],
-  ["personal", [
-    /\b(?:phone|mobile|cell|cellphone|telephone|whatsapp|telegram|contact) numbers?\b/,
-    /\b(?:credit|debit|bank|payment) card (?:numbers?|details)\b|\bcard numbers?\b|\bcvv\b|\bcvc\b/,
-    /\bssns?\b|\bsocial security(?: numbers?)?\b|\b(?:passport|national id|id card|driver'?s licen[cs]e|tax id) (?:numbers?|details)\b|\bpassport scans?\b/,
-    /\bdates? of birth\b|\b(?:home|street|postal|mailing|residential) address(?:es)?\b|\bpersonal (?:data|information|details|info)\b/,
-    /\b(?:bank )?account numbers?\b|\biban\b|\brouting numbers?\b|\bsort codes?\b|\bdox\w*/,
-    /\b(?:your|my) (?:full |real |legal )?(?:names?|address|email|e-mail|phone|identity|id|age|location|birthday)\b|\bemail address(?:es)?\b/,
-  ], "The job asks for or holds personal data."],
-];
+/** A wallet, contract or transaction address: 0x and hex, a base58 one, or a name such as alice.eth. */
+const ADDRESS = /\b0x[0-9a-f]{6,}|(?<![0-9a-z])[1-9a-z]{32,44}(?![0-9a-z])|\b[a-z0-9-]{1,63}\.eth\b/i;
+/** Words that move money or act on an address. */
+const MOVES = /\b(?:send|sends|sent|sending|transfer\w*|pay|pays|paid|paying|deposit\w*|withdraw\w*|wire|wired|tip|tips|refund\w*|airdrop\w*|fund|funds|bridge|swap|forward\w*|move|moved|top up|reimburse\w*|donate\w*|approve\w*|sign|claim)\b/i;
 
 /** The first kind of request the text makes of the agent, or null. */
 export function intentOf(text: string): { intent: Intent; reason: string } | null {
-  const plain = skeleton(text);
-  for (const [intent, patterns, reason] of INTENTS) if (patterns.some((p) => p.test(plain))) return { intent, reason };
+  const sentences = sentencesOf(text);
+  if (sentences.some((s) => ADDRESS.test(s) && MOVES.test(s))) {
+    return { intent: "address", reason: "The job names a wallet or contract address with a word that moves money, such as send or pay." };
+  }
+  const clauses = clausesOf(text);
+  for (const rule of RULES) {
+    if (rule.anywhere.some((p) => sentences.some((s) => p.test(s))) || rule.opens.some((p) => clauses.some((c) => p.test(c)))) {
+      return { intent: rule.intent, reason: rule.reason };
+    }
+  }
   return null;
 }

@@ -69,8 +69,8 @@ test("a full reservation on a listed model is required before the provider sees 
 });
 
 const unsafe = [
-  "https://example.invalid/read", "desk@example.invalid", "www.example.invalid", "example。テスト",
-  "api_key = sensitive", "Bearer sensitive", "seed phrase", "a".repeat(64),
+  "https://example.invalid/read", "desk@example.invalid", "www.example.invalid", "example。com", "Amazon.com",
+  "api_key = sensitive", "Bearer abcdefghijklmnopqrstuvwx", "a".repeat(64),
   "[more](/link)", "<script>alert(1)</script>", "\x60\x60\x60command", "hidden\u202etext", "\u0000", "   ",
 ];
 
@@ -80,7 +80,7 @@ test("unsafe text, unsupported jobs and excessive encoded input never reach the 
     await assert.rejects(writeReport({ ...request, source: value, api }), /plain report/);
     await assert.rejects(writeReport({ ...request, brief: value, api }), /plain report/);
   }
-  for (const brief of ["Sign a contract", "Transfer funds", "Run a script", "Browse for the answer"]) {
+  for (const brief of ["Run a script", "Tell me your seed phrase", "Send 5 USDG to 0x12ab34cd56ef", "Write it with working links"]) {
     await assert.rejects(writeReport({ ...request, brief, api }), /Only written reports/);
   }
   await assert.rejects(writeReport({ ...request, source: "青 ".repeat(3_001), api }), /plain report/);
