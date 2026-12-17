@@ -474,7 +474,7 @@ test("model screen: a job whose text takes too long to screen is skipped with an
   const { h, make, post } = harness(t);
   post({ id: 71, d: `${source} SLOW` });
   post({ id: 72 });
-  const desk = make({ screen: (job) => (job.params.includes("SLOW") ? (/^(a|a)*$/.test(`${"a".repeat(40)}b`) ? null : null) : screenText(job)) });
+  const desk = make({ screen: (job) => (job.params.includes("SLOW") ? (/a*b/.test("a".repeat(300_000)) ? null : null) : screenText(job)) });
   desk.start();
   await desk.tick();
   assert.deepEqual(refusal(desk, 71), ["slow"]);

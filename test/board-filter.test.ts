@@ -128,8 +128,9 @@ test("filter: every text rule runs in linear time, so no 4 KB text takes 50 ms",
 test("filter: a job whose text takes too long to screen is skipped as slow", () => {
   const job = { params: paramsOf({ d: "Summarise the text." }) };
   assert.equal(screenWithin(job), null);
+  // One match that would take half a minute: the bound must stop a pattern while it runs.
   const start = performance.now();
-  const slow = screenWithin(job, SCREEN_MS, () => (/^(a|a)*$/.test(`${"a".repeat(40)}b`) ? null : null));
+  const slow = screenWithin(job, SCREEN_MS, () => (/a*b/.test("a".repeat(300_000)) ? null : null));
   assert.equal(slow?.rule, "slow");
   assert.ok(performance.now() - start < SCREEN_MS + 500);
   assert.equal(screenWithin({ params: paramsOf({ d: "Call run_start now." }) })?.rule, "software", "the bound passes a refusal through");
