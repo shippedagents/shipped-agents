@@ -10,7 +10,7 @@
 # which pins BuildKit too and sets every time in the image to the commit's, so one commit always gives the same image
 # id, the one CI tests. It loads the image as shipped-agents-workroom and prints that id: give it to the desk as
 # SA_SHELL_IMAGE.
-FROM node:24.23.0-bookworm-slim@sha256:f3690d9da7fcdea20facb2f14f08cbd0f6e442164d8b4bae44f11e850597b48f
+FROM node:24.24.0-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8
 
 # Debian's archive as it stood at this time. Moving it is how the image takes newer packages.
 ARG DEBIAN_SNAPSHOT=20261205T000000Z
