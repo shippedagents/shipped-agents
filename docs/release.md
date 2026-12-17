@@ -381,17 +381,12 @@ it raise the `attestation_failing` alert. `npm run cli -- ops attest <agentId>` 
 npm run -s cli -- verify agent <agentId> --pins pins.json     # Measurement shows the new compose hash
 ```
 
-### Publish the npm packages
+### What earlier packages can check
 
-The desk and the packages on npm can go out in either order. Packages published before a desk keep working with it,
-and it serves them the hires export in the version they read. What they cannot do is check a team hired with one
-signature, whose engagement they read as its first seat's alone: a team seat's report or renewal. The desk tells them to
-update when they renew one.
-A package can rely on what the desk of its release answers, such as the one signature a team of seats is hired with,
-and until that desk runs it stops before anything is signed, saying the desk does not offer it yet.
-
-Once every agent verifies, run the `Publish` workflow on `main` with `publish` on. It builds and checks the four
-packages, then waits for a reviewer before it publishes them.
+Packages published before a release keep working with its desk, and the desk serves them the hires export in the
+version they read. They take a team hired with one signature for its first seat's hire alone, so they cannot check a
+team seat's report or renewal, and `verify ledger` cannot match a team seat's skill loads to its hire. The desk tells
+them to update when they renew a team seat. This is why the packages go out first.
 
 ### Retire the old hash
 

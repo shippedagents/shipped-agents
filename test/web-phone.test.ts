@@ -148,6 +148,44 @@ it("a hundred seats are hired on a phone in two wallet prompts, and the dashboar
   await context.close();
 });
 
+it("a team whose payment is still settling is followed on the page, with paying held until it lands, and no API address shown", async () => {
+  for (let i = world.store.agents.idle("seat").length; i < 2; i++) await world.addAgent("seat");
+  const price = Number(world.config.prices.seat) / 1e6;
+  const wallet = await world.wallet({ usdgUnits: world.config.prices.seat * 2n });
+  const { page, context, problems } = await world.open({ ...PHONES[0]!, wallet });
+  await page.goto(`${DESK}/seats#take-seats`);
+  await page.locator("#fleet-open").getByRole("button", { name: "Connect wallet" }).click();
+  await pickWallet(page);
+  await page.getByText(`Choose 2 to 100 seats at ${price} USDG each for a month.`).waitFor();
+  const pay = page.getByRole("button", { name: "Sign and pay for 2 seats" });
+  await pay.waitFor({ timeout: 20_000 });
+  // The form is drawn again once the wallet's session is read, so the brief is written until it stays.
+  const brief = page.getByLabel("What every seat works on", { exact: true });
+  await until(async () => {
+    if ((await brief.inputValue()) === "") await brief.fill("Answer our partner inbox and keep notes on every thread.");
+    return !(await pay.isDisabled());
+  }, "the form to take the hire", 20_000);
+  world.settling.pending = true;
+  try {
+    await pay.click();
+    await page.getByText("Your payment is still settling. Do not pay again").first().waitFor({ timeout: 30_000 });
+  } finally {
+    world.settling.pending = false;
+  }
+  assert.equal(await pay.isDisabled(), true, "paying again is held while the payment settles");
+  const shown = await page.locator("main").innerText();
+  assert.doesNotMatch(shown, /\/v1\/|https?:\/\//, "no API address on the page");
+  assert.equal(await page.locator(".notice").filter({ hasText: "The desk said no" }).count(), 0);
+
+  // The chain shows the money: the desk's next pass takes the seats, and the page says so and lets the form go.
+  world.store.db.prepare("update till_payments set created_at = created_at - 600 where state = 'pending'").run();
+  await world.desk.tick();
+  await page.getByText("All 2 new seats are ready for messages.").waitFor({ timeout: 30_000 });
+  await until(async () => !(await pay.isDisabled()), "the form to take a hire again");
+  assert.deepEqual(problems, []);
+  await context.close();
+});
+
 it("on a phone the wallet prompt opens in reach, and the task page fits after signing", async () => {
   const found: string[] = [];
   for (const phone of PHONES) {

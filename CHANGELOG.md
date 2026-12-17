@@ -34,7 +34,8 @@ All notable changes to this project are recorded here. The format follows
   settle frees the agents it held at once; they used to wait for its authorization to lapse, about six minutes. One
   whose settlement reports a failure although the money reached the till is answered as paid. A payment still waiting
   for its receipt is answered with `settlement_pending` and where to follow it, and the client keeps it counted and says
-  not to pay again; it used to say the authorization was not used. Each seat of a bundle refunded at settlement says so,
+  not to pay again; it used to say the authorization was not used. The web app follows such a team itself and holds
+  paying again until the payment lands or lapses. Each seat of a bundle refunded at settlement says so,
   with its part, as a seat paid alone does.
 - The hires export lists each bundle's payment once, under `bundles`, where every seat used to repeat it:
   `shipped-agents/hires/v2`, at `/numbers/hires.json?format=v2`. Without the query the desk serves v1, one hire for each

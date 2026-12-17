@@ -6,7 +6,7 @@ import { A, Button, capProblems, conflictsOf, dateTime, described, Field, Fragme
  * Several new seats in one bundle: a seat quote for each, then one signature and one payment for all of them, so a
  * team of a hundred asks no more of the wallet than a team of two.
  */
-export function TakeSeats({ target, opening, onPaid }: { target: number; opening: boolean; onPaid: (id: string, count: number) => void }) {
+export function TakeSeats({ target, opening, onPaid }: { target: number; opening: boolean; onPaid: (id: string, count: number, settling?: boolean) => void }) {
   const { session, config, saved } = useApp();
   useEffect(() => {
     const id = location.hash.slice(1);
@@ -80,7 +80,10 @@ export function TakeSeats({ target, opening, onPaid }: { target: number; opening
       setTaken(tasks.map((t) => ({ id: t.id, agentId: t.agentId })));
       setBrief("");
     } catch (e) {
-      setProblem(e);
+      // The payment was sent and has no receipt yet: the page follows the bundle until it settles or lapses.
+      const pending = e as { code?: string; facts?: { bundleId?: string } };
+      if (pending.code === "settlement_pending" && pending.facts?.bundleId) onPaid(pending.facts.bundleId, n, true);
+      else setProblem(e);
     } finally {
       setBusy(false);
     }

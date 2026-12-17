@@ -349,13 +349,14 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   /**
    * What a client is told when its payment was taken and did not settle. While the transaction waits for its receipt the
    * money may still arrive, and the hire with it, so the client follows it and does not pay again. After any other
-   * failure the chain showed no payment, and what it would have bought is free again.
+   * failure the chain showed no payment and what it would have bought is free again; a transaction already sent can still
+   * land, and then the money goes back.
    */
   const unsettled = (follow: (path: string) => string, what: "quote" | "bundle" | "top-up") => async ({ path }: { path: string }, failure: { errorReason?: string }) => {
     const pending = pendingSettlement(failure.errorReason);
     const body = pending
       ? { error: "settlement_pending", detail: `The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow ${config.publicUrl}${follow(path)} until it shows the outcome. If it never settles, nothing is charged.` }
-      : { error: "payment_not_settled", detail: `The payment did not settle, so nothing was charged. ${what === "top-up" ? "Ask for a new top-up" : `Ask for a new ${what}`} and pay again.` };
+      : { error: "payment_not_settled", detail: `The payment did not settle. If it still lands, it goes back to the wallet that paid. Ask for a new ${what} to pay again.` };
     return { contentType: "application/json", body };
   };
 

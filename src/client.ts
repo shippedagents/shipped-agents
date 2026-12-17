@@ -749,7 +749,11 @@ export function createClient(options: ClientOptions = {}) {
     });
     const signature = await s.signTypedData(engagementTypedData(f.chainId, f.registry, engagement) as never);
     onProgress?.({ step: "signed", detail: `Signed for all ${count} seats.` });
-    const answer = await x402(`/v1/bundles/${bundle.bundleId}/pay`, { signature }, { amount: total, ceiling, what: "These seats", s, f, till, onPaying: (detail) => onProgress?.({ step: "paying", detail }), onPaid: (detail) => onProgress?.({ step: "paid", detail }) });
+    const answer = await x402(`/v1/bundles/${bundle.bundleId}/pay`, { signature }, { amount: total, ceiling, what: "These seats", s, f, till, onPaying: (detail) => onProgress?.({ step: "paying", detail }), onPaid: (detail) => onProgress?.({ step: "paid", detail }) }).catch((error: unknown) => {
+      // A payment still settling may yet open the seats: the caller follows the bundle by its id, never paying again.
+      if (error instanceof DeskRefusal && error.code === "settlement_pending") throw new DeskRefusal(error.status, error.code, error.message, null, { bundleId: bundle.bundleId, seats: count });
+      throw error;
+    });
     const { tasks } = api.parse<{ tasks: TaskView[] }>(answer, "pay");
     onProgress?.({ step: "accepted", detail: `${tasks.length} seats paid: ${tasks.map((t) => t.id).join(", ")}.` });
     return { bundleId: bundle.bundleId, quotes: bundle.quotes, tasks };
@@ -848,7 +852,7 @@ export function createClient(options: ClientOptions = {}) {
       })();
       if (failed.errorReason?.startsWith("settlement_pending")) throw new DeskRefusal(402, "settlement_pending", said.detail ?? "The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow the hire on the desk until it shows the outcome.");
       release();
-      throw new DeskRefusal(402, "payment_not_settled", said.detail ?? "The payment did not settle, so nothing was charged. Ask for a new quote and pay again.");
+      throw new DeskRefusal(402, "payment_not_settled", said.detail ?? "The payment did not settle. If it still lands, it goes back to the wallet that paid. Ask for a new quote to pay again.");
     }
     if (answer.status === 402) {
       release();

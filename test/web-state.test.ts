@@ -136,6 +136,9 @@ test("run and seat forms: an https docs address, payees that are addresses, and 
   assert.equal(fieldOf("run", "bad_request", "docsUrl: Give the docs as an https URL."), "docsUrl");
   assert.equal(fieldOf("job", "bad_request", "reviewer: Name council"), "reviewerWallet");
   assert.equal(fieldOf("job", "no_agent", "No agent is free"), null);
+  const settling = problemOf(new DeskRefusal(402, "settlement_pending", "The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow https://desk.example/v1/quotes/q until it shows the outcome."));
+  assert.deepEqual([settling.title, /\/v1\/|https?:/.test(settling.detail), /do not pay again/.test(settling.detail)], ["Your payment is still settling", false, true]);
+  assert.doesNotMatch(problemOf(new DeskRefusal(402, "payment_not_settled", "x")).detail, /nothing was charged/i, "a payment already sent may still land, and then goes back");
 });
 
 function memory(): Store {
