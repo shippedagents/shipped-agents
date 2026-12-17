@@ -85,6 +85,9 @@ test("shares, empty figures, a job's outcome and kept share, and amounts by chai
   const none = Object.fromEntries(figures({ hires: [], jobs: new Map(), payments: [], excluded: [] }).map((f) => [f.id, f.display]));
   assert.deepEqual(none, { paying_hirers: "0", repeat_rate: "None yet: no paying hirers", accepted_jobs: "None yet: no ended jobs", fees: "None yet", payments_by_label: "Earned: None yet. Commissioned: None yet." });
   assert.equal(keptOf(job("1", a(1)), facts(1, 10_000)), 10_000_000n, "an accepted job keeps its price");
+  const returned = (amount: string): Hire => ({ ...job("1", a(1)), job: { id: "j1", outcome: "accepted", refund: { amount, tx: tx(9) } } });
+  assert.equal(keptOf(returned("4000000"), facts(1, 10_000)), 6_000_000n, "what came back for failed parts was not kept");
+  assert.equal(keptOf(returned("10000000"), facts(1, 10_000)), 0n);
   assert.equal(keptOf(job("1", a(1)), facts(7, 5_000)), 4_500_000n, "a partial ruling keeps its share of what the job held, less the agent's own bond");
   assert.equal(keptOf(job("1", a(1)), facts(6, 909)), 0n, "silence that returns the bond keeps nothing");
   assert.equal(keptOf(job("1", a(1)), facts(6, 909, true, true, 10_000_000n)), 909_000n, "a share of a job the agent never bonded is the client's money");

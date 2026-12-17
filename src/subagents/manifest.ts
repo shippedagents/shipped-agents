@@ -101,6 +101,8 @@ export interface Section {
   output: PartOutput | null;
   subagent?: string;
   why?: string;
+  /** Its share of the price, where the hire's terms bring the shares of failed parts back. */
+  amount?: string;
 }
 
 /** The line a part's section starts with, which no part's text can write: every line of that text is quoted. */
@@ -138,7 +140,7 @@ export interface Delivered {
   summary: string;
   body: string;
   stuck: string[];
-  parts?: { title: string; summary: number; section: [number, number] }[];
+  parts?: { title: string; summary: number; section: [number, number]; amount?: string }[];
   subagents?: Manifest;
 }
 
@@ -149,7 +151,7 @@ export function layout(parts: readonly Section[]): NonNullable<Delivered["parts"
     const start = at + header(i + 1, p).length;
     const end = start + section(p).length;
     at = end + 2;
-    return { title: titleOf(p.title), summary: p.output?.summary.length ?? 0, section: [start, end] };
+    return { title: titleOf(p.title), summary: p.output?.summary.length ?? 0, section: [start, end], ...(p.amount !== undefined ? { amount: p.amount } : {}) };
   });
 }
 

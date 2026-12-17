@@ -557,7 +557,7 @@ A task's state, links and payment.
 
 Answers:
 
-- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `sealed`, `delivery`, `payment`, `fund`, `parts`, `fundedAt`, `outcome`, `revisions`, `updatedAt`.
+- `200` The task. Fields: `id`, `product`, `state`, `agentId`, `client`, `engagementId`, `jobId`, `error`, `notice`, `visibility`, `status`, `report`, `envelope`, `sealed`, `delivery`, `payment`, `fund`, `parts`, `refund`, `fundedAt`, `outcome`, `revisions`, `updatedAt`.
 - `404` No task has that id.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

@@ -6,6 +6,7 @@ import { keysOut } from "../deskkey.ts";
 import { PLAIN, PLAIN_NOW, type Plain } from "./contain.ts";
 import type { Line, Step } from "../lines.ts";
 import type { Note } from "../log.ts";
+import { refundOn, type Refund, type RefundJob } from "../refund.ts";
 import type { Runs } from "../runs.ts";
 import { assemble, certificateData, layout, outputHash, partData, signManifest, SUBAGENTS_FORMAT, type Manifest, type PartEntry, type PartOutput, type PartRecord, type Work } from "./manifest.ts";
 import { partKey, type PartRow, type Parts } from "./table.ts";
@@ -29,6 +30,8 @@ export interface HireWork {
   termsHash: Hash;
   titles: readonly string[];
   deadline: number;
+  /** Where the hire's terms bring back the shares of failed parts: what that is worked out from. */
+  refund?: RefundJob | null;
 }
 
 export interface HireDeps {
@@ -222,10 +225,13 @@ function plainOf(outputs: readonly (PartOutput | null)[], ways: Readonly<Record<
 
 /**
  * The hire's one report, from what each part delivered: the sections in order, where each stands, and the manifest the
- * agent signs over them.
+ * agent signs over them. Where its terms bring back the shares of failed parts, it also says what comes back on an
+ * acceptance of this delivery, with the agent's signed order for it.
  */
-export async function reportOf(hire: HireWork, entries: readonly PartEntry[], outputs: readonly (PartOutput | null)[], ways: Readonly<Record<string, Plain>> = PLAIN): Promise<{ summary: string; body: string; stuck: string[]; parts: ReturnType<typeof layout>; subagents: Manifest }> {
-  const list = entries.map((e, i) => ({ title: hire.titles[i]!, output: outputs[i] ?? null, ...(e.state === "delivered" ? { subagent: e.subagent } : { why: e.why }) }));
+export async function reportOf(hire: HireWork, entries: readonly PartEntry[], outputs: readonly (PartOutput | null)[], delivery = 1, ways: Readonly<Record<string, Plain>> = PLAIN): Promise<{ summary: string; body: string; stuck: string[]; parts: ReturnType<typeof layout>; subagents: Manifest; refund?: Refund | null }> {
+  const { refund } = hire;
+  const list = entries.map((e, i) => ({ title: hire.titles[i]!, output: outputs[i] ?? null, ...(refund ? { amount: refund.shares[i]! } : {}), ...(e.state === "delivered" ? { subagent: e.subagent } : { why: e.why }) }));
   const manifest = await signManifest(hire.agent, { format: SUBAGENTS_FORMAT, plain: plainOf(outputs, ways), jobId: hire.task.jobId, agentId: hire.task.agentId, agentWallet: hire.agent.address, termsHash: hire.termsHash, parts: [...entries] });
-  return { ...assemble(list), parts: layout(list), subagents: manifest };
+  const failed = entries.flatMap((e) => (e.state === "not_delivered" ? [e.part] : []));
+  return { ...assemble(list), parts: layout(list), subagents: manifest, ...(refund ? { refund: await refundOn(hire.agent, refund, failed, delivery) } : {}) };
 }

@@ -27,6 +27,7 @@ import type { Policy } from "./policy.ts";
 import { injectSecrets, type Vault } from "./secrets.ts";
 import { checkRequests, checkSkillSpend, type LimitedSkill } from "./skills/limits.ts";
 import type { Store } from "./store.ts";
+import type { Refund } from "./refund.ts";
 import type { Manifest } from "./subagents/manifest.ts";
 import type { Line } from "./transcript.ts";
 import { describeDomain, sameDomain, signTyped, TYPED_DATA, type DomainRef } from "./typed-data.ts";
@@ -57,8 +58,10 @@ export interface Delivery {
   /** A commissioned run's report as findings: the desk renders the body and the stuck list from the record. */
   run?: RunDelivery;
   /** A hire worked by subagents: where each part's section stands, and the manifest the agent signed over them. */
-  parts?: { title: string; summary: number; section: [number, number] }[];
+  parts?: { title: string; summary: number; section: [number, number]; amount?: string }[];
   subagents?: Manifest;
+  /** Where the hire's terms bring back the shares of failed parts: what comes back on an acceptance, or null for none. */
+  refund?: Refund | null;
 }
 
 /** The clock and the model budget of the run the tools work in, all times unix seconds. */

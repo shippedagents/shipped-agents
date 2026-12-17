@@ -5,6 +5,8 @@
  * these same sentences. No Node-only import, for readers in a browser.
  */
 
+import { usdgText } from "./checks.ts";
+
 /** The fields of a task these sentences read. */
 export interface Ending {
   product: string;
@@ -17,6 +19,8 @@ export interface Ending {
   visibility?: string;
   /** A job's revision notes, where it takes them: `working` while the agent works on one. */
   revisions?: { working: boolean } | null;
+  /** What comes back for parts of a hire that were not delivered, and how far that is. */
+  refund?: { amount: string; parts: readonly number[]; state: "offered" | "owed" | "paid" | "cancelled"; tx: string | null } | null;
 }
 
 export const STEP_ONE_WAITS = "Step one is delivered and waits for the reviewer's ruling. The report is sealed until the reviewer accepts the work on chain.";
@@ -42,8 +46,11 @@ export const twoStep = (task: Ending) => task.product === "job" && (Boolean(task
  */
 export function endingLine(task: Ending): string | null {
   if (!twoStep(task)) return null;
-  if (task.state === "delivered") return task.revisions?.working ? REVISING : STEP_ONE_WAITS;
-  if (task.state === "paid") return task.sealed ? RELEASING : task.visibility === "public" ? RELEASED_PUBLIC : RELEASED;
+  const back = task.refund ? ` ${refundLine(task.refund)}` : "";
+  // Accepted, with the money for its failed parts on the way back: the job is settled once that is final on chain.
+  if (task.state === "delivered" && task.refund?.state === "owed") return (task.sealed ? RELEASING : task.visibility === "public" ? RELEASED_PUBLIC : RELEASED) + back;
+  if (task.state === "delivered") return (task.revisions?.working ? REVISING : STEP_ONE_WAITS) + back;
+  if (task.state === "paid") return (task.sealed ? RELEASING : task.visibility === "public" ? RELEASED_PUBLIC : RELEASED) + back;
   if (task.state === "refunded") return ENDINGS[task.outcome ?? ""] ?? null;
   return null;
 }
@@ -52,4 +59,23 @@ export function endingLine(task: Ending): string | null {
 export function partsLine(p: { total: number; delivered: number; notDelivered: number; working: number; queued: number }): string {
   const rest = [p.working && `${p.working} at work`, p.queued && `${p.queued} waiting to start`, p.notDelivered && `${p.notDelivered} not delivered`].filter(Boolean);
   return `${p.delivered} of ${p.total} parts delivered${rest.length ? `: ${rest.join(", ")}` : ""}.`;
+}
+
+/** The parts a refund is for, in words: "part 3", "parts 3, 17 and 41", or how many when there are more than a few. */
+export function partsNamed(parts: readonly number[]): string {
+  if (parts.length === 1) return `part ${parts[0]}`;
+  return parts.length > 6 ? `${parts.length} parts` : `parts ${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
+}
+
+/** What a hire's signed terms say about parts that are not delivered, to a client about to sign them. */
+export const refundTerms = (feeFrom: "shipped" | "client", from: string) =>
+  `If you accept the hire with parts that were not delivered, their shares of the price come back to you${feeFrom === "client" ? ", less Shipped's fee on them" : ""}. Step one then carries a payment the agent's wallet has signed. The desk sends it within minutes of the acceptance, and from ${from} you can send it yourself.`;
+
+/** What comes back for failed parts, at the point it is at. */
+export function refundLine({ amount, parts, state, tx }: NonNullable<Ending["refund"]>): string {
+  const what = `${usdgText(BigInt(amount))} USDG for ${partsNamed(parts)}, which ${parts.length === 1 ? "was" : "were"} not delivered,`;
+  if (state === "offered") return `On an acceptance, ${what} comes back to the client.`;
+  if (state === "owed") return `${what} is on its way back to the client.`;
+  if (state === "paid") return `${what} came back to the client${tx ? ` in ${tx}` : ""}.`;
+  return "";
 }

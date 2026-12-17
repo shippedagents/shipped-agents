@@ -3,6 +3,7 @@ import { canonical } from "@shippedcalls/sdk";
 import type { CheckResult, Line } from "./lines.ts";
 import { parse, plainText, type Block, type Inline } from "./markdown.ts";
 import { plural } from "./plural.ts";
+import type { Refund } from "./refund.ts";
 import { manifestHash, sectionText, type Manifest, type PartEntry, type PartRecord } from "./subagents/manifest.ts";
 
 /**
@@ -39,8 +40,15 @@ export const DELIVERY_V2 = "shipped-agents/delivery/v2";
  * of the manifest the agent signed; and the stuck points as v2 shows them. The counts are the parts' own added up.
  */
 export const DELIVERY_V3 = "shipped-agents/delivery/v3";
-export type DeliveryFormat = typeof DELIVERY_V1 | typeof DELIVERY_V2 | typeof DELIVERY_V3;
-export const DELIVERY_FORMATS: readonly string[] = [DELIVERY_V1, DELIVERY_V2, DELIVERY_V3];
+/**
+ * v4, for a hire whose terms bring the shares of failed parts back on an acceptance (src/refund.ts): v3 with each part's
+ * share of the price, and what comes back with the order for it, null when every part was delivered.
+ */
+export const DELIVERY_V4 = "shipped-agents/delivery/v4";
+export type DeliveryFormat = typeof DELIVERY_V1 | typeof DELIVERY_V2 | typeof DELIVERY_V3 | typeof DELIVERY_V4;
+export const DELIVERY_FORMATS: readonly string[] = [DELIVERY_V1, DELIVERY_V2, DELIVERY_V3, DELIVERY_V4];
+/** Whether a step one lists a hire's parts, worked by subagents, in place of an outline. */
+export const listsParts = (format: string | undefined) => format === DELIVERY_V3 || format === DELIVERY_V4;
 
 /**
  * How step one cuts a piece of the agent's text: after `words` words or `chars` characters, whichever comes first. Text
@@ -80,8 +88,9 @@ interface ReportLike {
     ledgerHead: Hash;
     deliveredAt: number;
     workroom?: unknown;
-    parts?: { title: string; summary: number; section: [number, number] }[];
+    parts?: { title: string; summary: number; section: [number, number]; amount?: string }[];
     subagents?: Manifest;
+    refund?: Refund | null;
   };
   deliverableHash: Hash;
   transcript: Line[];
@@ -125,6 +134,8 @@ export interface DeliveryDocument {
   /** v3: each part in order, as `partsOf` reads them from the manifest and the body, and the manifest's hash. */
   parts?: PartStep[];
   subagents?: Hash;
+  /** v4: what comes back to the client on an acceptance, for the parts not delivered; null when all were. */
+  refund?: Refund | null;
   /** v2 and v3: the first places the agent got stuck, as `stuckOf` shows them, and how many more there are. */
   stuck?: StuckStep;
 }
@@ -138,6 +149,8 @@ export interface PartStep extends Pick<OutlineSection, "words" | "tables" | "lin
   title: string;
   state: PartEntry["state"];
   stuck: number;
+  /** v4: its share of the price, in USDG base units. */
+  amount?: string;
 }
 
 /** The stuck points step one shows, each cut and with its addresses left out, and how many it leaves out after them. */
@@ -309,10 +322,10 @@ export function partRecordOf(lines: readonly Line[]): PartRecord {
 /** The parts as step one shows them, read from the manifest and the sections it places in the body. */
 export function partsOf(d: ReportLike["deliverable"]): PartStep[] {
   return (d.subagents?.parts ?? []).map((e, i) => {
-    const { title, section } = d.parts![i]!;
+    const { title, section, amount } = d.parts![i]!;
     const size: OutlineSection = { heading: null, cut: false, words: 0, tables: 0, links: 0, code: 0 };
     if (e.state === "delivered") tally(parse(sectionText(d.body, section) ?? ""), size);
-    return { part: e.part, title, state: e.state, words: size.words, tables: size.tables, links: size.links, code: size.code, stuck: e.state === "delivered" ? e.stuck : 0 };
+    return { part: e.part, title, state: e.state, words: size.words, tables: size.tables, links: size.links, code: size.code, stuck: e.state === "delivered" ? e.stuck : 0, ...(amount !== undefined ? { amount } : {}) };
   });
 }
 
@@ -468,7 +481,8 @@ export function deliveryOf(served: string, deadline: number | null, format: Deli
     report: { hash: hashOf(served), deliverableHash: report.deliverableHash, transcriptHead: report.transcript.at(-1)!.hash, ledgerHead: d.ledgerHead, attestation: report.attestation },
     ...(d.workroom !== undefined ? { workroom: workroomStepOf(report) } : {}),
     ...(format === DELIVERY_V2 ? { outline: outlineOf(d.body ?? ""), stuck: stuckOf(d.stuck ?? []) } : {}),
-    ...(format === DELIVERY_V3 ? { parts: partsOf(d), ...(d.subagents ? { subagents: manifestHash(d.subagents) } : {}), stuck: stuckOf(d.stuck ?? []) } : {}),
+    ...(listsParts(format) ? { parts: partsOf(d), ...(d.subagents ? { subagents: manifestHash(d.subagents) } : {}), stuck: stuckOf(d.stuck ?? []) } : {}),
+    ...(format === DELIVERY_V4 ? { refund: d.refund ?? null } : {}),
   };
 }
 
@@ -507,6 +521,7 @@ export function checkDelivery(delivery: string, served: string, format: Delivery
   if (canonical(doc.outline ?? null) !== canonical(mine.outline ?? null)) problems.push("The report's body does not have the outline step one shows.");
   if (canonical(doc.parts ?? null) !== canonical(mine.parts ?? null)) problems.push("The report's parts are not the ones step one shows.");
   if ((doc.subagents ?? null) !== (mine.subagents ?? null)) problems.push("The report's manifest of its parts does not hash to the one step one holds.");
+  if (canonical(doc.refund ?? null) !== canonical(mine.refund ?? null)) problems.push("The report's refund for its missing parts is not the one step one shows.");
   if (canonical(doc.stuck ?? null) !== canonical(mine.stuck ?? null)) problems.push("The report's stuck points are not the ones step one shows.");
   return problems;
 }

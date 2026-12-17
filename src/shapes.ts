@@ -133,6 +133,13 @@ export const taskViewSchema = z.strictObject({
     queued: z.number().int().describe("Waiting to start: the desk works a set number of parts at once."),
     parts: z.array(z.enum(["queued", "working", "delivered", "not_delivered"])).describe("Each part's state, in the hire's order."),
   }).optional().describe("A hire worked by subagents, once its work has begun: how many parts stand where."),
+  refund: z.strictObject({
+    amount: units,
+    parts: z.array(z.number().int()).describe("The parts that were not delivered, by number."),
+    state: z.enum(["offered", "owed", "paid", "cancelled"]).describe("offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."),
+    tx: nullable(text).describe("The USDG transfer that paid it."),
+    from: z.number().int().describe("Unix seconds from which anyone can send its order, which step one holds."),
+  }).optional().describe("A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price."),
   fundedAt: nullable(z.number().int()).optional().describe("For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds."),
   outcome: nullable(z.enum(["accepted", "rejected", "silence", "conceded", "unfunded", "invalid", "overturned"])).optional().describe("For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed."),
   revisions: nullable(revisionsSummarySchema).optional(),

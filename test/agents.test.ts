@@ -15,6 +15,7 @@ import { fundingNeeds } from "../src/funding.ts";
 import { keystore } from "../src/keystore.ts";
 import { logger } from "../src/log.ts";
 import { readRegistry } from "../src/registry.ts";
+import { openRefunds } from "../src/refunds.ts";
 import { openStore, type Store } from "../src/store.ts";
 import { world, type World } from "./anvil.ts";
 import { identity8004Abi, identity8004Runtime } from "./fixtures/identity8004.ts";
@@ -149,6 +150,11 @@ test("a wallet rotation waits for the agent's work in flight, and says how much 
   await assert.rejects(pool.rotate(agent), { code: "busy", message: `Agent ${agent} has 1 task in flight or waiting for a reviewer. Rotate it once the task finishes.` });
   task("busy-2");
   await assert.rejects(pool.rotate(agent), { code: "busy", message: `Agent ${agent} has 2 tasks in flight or waiting for a reviewer. Rotate it once they finish.` });
+  for (const id of ["busy-1", "busy-2"]) store.tasks.update(id, { state: "delivered" });
+  // A refund order the agent's wallet signed draws on that wallet until it is paid or cancelled.
+  openRefunds(store.db).offer("busy-1", agent, { amount: "1", parts: [2], delivery: 1 } as never, 1);
+  await assert.rejects(pool.rotate(agent), { code: "busy", message: `Agent ${agent}'s wallet has a refund for a hire's failed parts out: it is paid or cancelled first. Rotate it once that is done.` });
+  openRefunds(store.db).end("busy-1", 1, "void", null, 2);
 });
 
 test("from its start a wallet rotation keeps the agent from new work and expires its open quotes, which name the old wallet", async () => {

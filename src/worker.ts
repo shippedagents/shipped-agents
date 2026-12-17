@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, stringToBytes, toEventSelector, toHex, TransactionReceiptNotFoundError, type Address, type Hash, type Hex } from "viem";
 import { CallsError, canonical, deedsAbi } from "@shippedcalls/sdk";
 import { CONCEDE_GAS, gasFee, JOB_GAS, type Agent, type AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
 import type { GasBook } from "./accounts.ts";
+import type { JobAlertKind } from "./alerts.ts";
 import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import { MIN_JOB_LEAD, signingInput, taskModelNanos, type Config } from "./config.ts";
@@ -12,7 +13,7 @@ import type { SignDomain } from "./typed-data.ts";
 import { KEYS_RETRY, keysOut, type DeskKeys } from "./deskkey.ts";
 import type { Enclave } from "./enclave.ts";
 import type { TaskHooks } from "./hooks.ts";
-import type { Authorized, Books, Ledger } from "./ledger.ts";
+import { MAX_AUTHORIZATION_SECONDS, type Authorized, type Books, type Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { modelSettings, startInput, workNanos, type Driver, type MessagesApi, type ModelSettings, type RunLimits } from "./model.ts";
@@ -23,10 +24,12 @@ import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } fr
 import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import { format, ruleFor, type Allowance, type Policy } from "./policy.ts";
-import { DELIVERY_V1, DELIVERY_V2, DELIVERY_V3, deliveryOf, HEADING_CUT, OUTLINE_SECTIONS, STUCK_CUT, STUCK_POINTS } from "./delivery.ts";
+import { DELIVERY_V1, DELIVERY_V2, deliveryOf, listsParts, HEADING_CUT, OUTLINE_SECTIONS, STUCK_CUT, STUCK_POINTS } from "./delivery.ts";
 import { partTerms, privateHash, termsOf as termsOfRow, twoStep, workBrief, type Check, type PrivateTerms, type Terms } from "./quote.ts";
 import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type DeliverySlot, type Exchange, type Holding, type RunState } from "./runs.ts";
-import { MAX_REVISIONS, openRevisions, partNamed, type RevisionRow } from "./revisions.ts";
+import { PART_REFUND_PURPOSE, PART_REFUND_TAKEN, payArgs, REFUND_ABI, usableNow, voidArgs, type Refund, type RefundJob, type RefundOrder } from "./refund.ts";
+import { openRefunds, type RefundRow } from "./refunds.ts";
+import { MAX_REVISIONS, OPEN_STATES, openRevisions, partNamed, type RevisionRow } from "./revisions.ts";
 import { sessionOf } from "./sessions.ts";
 import { assetOf, chainName, chainRegistry } from "./chains.ts";
 import { checksReserve, deliverBy, editLimit, MAX_READINGS, MIN_RUN, readingLimit, sendBackUntil, shortestRun, wrapUpAt } from "./checkclock.ts";
@@ -333,6 +336,15 @@ export function paybackOf(deed: Deed, price: bigint, posted: bigint) {
   const coreFee = bps(core, deed.feeBps);
   return { owe: (core > posted ? core - posted : 0n) + (share - core) - (fee - coreFee), share, fee, coreFee };
 }
+const CANCELLED = toEventSelector("AuthorizationCanceled(address,bytes32)");
+/** How long an order nobody is owed may stay uncancelled before the operator hears of it, in seconds. */
+const ORDER_OPEN_SHOWN = 3_600;
+/** How long a refund that is owed may take before the operator hears of it, in seconds. */
+const REFUND_LATE = 900;
+/** How many blocks back the transaction of an order its holder sent is looked for; without it the payment still counts. */
+const SEARCHED = 200_000n;
+/** What sending or cancelling a refund order takes, with room to spare: 102,495 and 67,255 gas on Robinhood Chain. */
+const REFUND_GAS = 200_000n;
 const funded = getAbiItem({ abi: deedsAbi, name: "Funded" });
 const transferEvent = getAbiItem({ abi: erc20Abi, name: "Transfer" });
 const identity = (value: unknown) => value;
@@ -413,7 +425,7 @@ export function hirePrompt(terms: Terms, { client, cutoff, brief, findings, room
     terms.product === "run" ? (findings ? runReportPrompt : runPrompt)(terms.docsUrl!) : null,
     terms.product === "job" ? `This is a job titled "${terms.title}", due ${new Date(terms.deadline! * 1000).toISOString()}. The client's reviewer judges it against the brief.` : null,
     terms.product === "job" && terms.stepOne === DELIVERY_V2 ? STEP_ONE_NOTE : null,
-    terms.product === "job" && terms.stepOne === DELIVERY_V3 ? PART_NOTE : null,
+    terms.product === "job" && listsParts(terms.stepOne) ? PART_NOTE : null,
     `This run is cut off at ${new Date(cutoff * 1000).toISOString()}; deliver before then.`,
     // Names and sizes only: the hashes and the checks reach the agent in its workroom, once the run is sealed.
     roomy && terms.inputs?.length ? `The client's files are in your workroom's /in, read-only: ${terms.inputs.map((f) => `${f.name} (${sizeText(f.size)})`).join(", ")}.` : null,
@@ -493,6 +505,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
+  const refunds = openRefunds(store.db);
   const model = modelSettings(config.env);
   const parts = openParts(store.db, enclave.sealer);
   const partTurns = openTurns(config.hire?.subagents?.atOnce ?? 0);
@@ -599,7 +612,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const polled = new Map<string, number>();
   const collecting = new Map<string, Promise<void>>();
   /** Clients an agent owes for a job that settled at its default split, while the agent holds too little to pay them. */
-  const owing = new Map<string, { amount: bigint; since: number }>();
+  const owing = new Map<string, { amount: bigint; since: number; parts?: true }>();
   /** Agents holding too little ETH for the next step of a job, by agent. */
   const starved = new Map<string, { address: Address; need: bigint; since: number; what: string }>();
   const bonding = new Map<string, Promise<unknown>>();
@@ -1048,10 +1061,24 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     return calls;
   }
 
-  const hireOf = (task: TaskRow, agent: Agent): HireWork => {
+  const hireOf = async (task: TaskRow, agent: Agent): Promise<HireWork> => {
     const terms = termsOf(task);
-    return { task: { id: task.id, jobId: task.job_id!, agentId: agent.row.agent_id }, agent: agent.account, termsHash: store.quotes.get(task.quote_id)!.terms_hash as Hash, titles: terms.parts!.map((p) => p.title ?? terms.title), deadline: terms.deadline! };
+    return {
+      task: { id: task.id, jobId: task.job_id!, agentId: agent.row.agent_id },
+      agent: agent.account,
+      termsHash: store.quotes.get(task.quote_id)!.terms_hash as Hash,
+      titles: terms.parts!.map((p) => p.title ?? terms.title),
+      deadline: terms.deadline!,
+      refund: await refundJobOf(task, terms, agent),
+    };
   };
+
+  /** What a hire's refund for failed parts is worked out from; null where its terms, signed before the rule, have none. */
+  async function refundJobOf(task: TaskRow, terms: Terms, agent: Agent): Promise<RefundJob | null> {
+    if (!terms.refund) return null;
+    const { feeBps } = await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id!)] });
+    return { chainId: config.chainId, jobId: task.job_id!, client: getAddress(task.client), agentWallet: agent.account.address, rule: terms.refund, price: BigInt(terms.price.amount), bond: BigInt(terms.review!.workerBond), feeBps, shares: terms.parts!.map((p) => p.amount) };
+  }
 
   /**
    * A hire whose parts are worked by subagents: each part runs on its own, as many at once as the desk's turns allow,
@@ -1062,9 +1089,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const tx = transcriptOf(task);
     const cutoff = terms.deadline! - settings.margin;
     if (tx.lines().length === 0) tx.add({ type: "brief", text: hirePrompt({ ...terms, stepOne: undefined }, { client: task.client, cutoff, brief: workBrief(terms), findings: false, roomy: false }) });
+    const hire = await hireOf(task, agent);
     const halt = new AbortController();
     const watch = setInterval(() => store.tasks.get(task.id)?.state !== "working" && halt.abort(), 1_000);
-    const hire = hireOf(task, agent);
     const leave = partTurns.room(sizedOf(task).atOnce);
     try {
       const done = await workParts(hire, {
@@ -1683,6 +1710,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       deliverable = buildDeliverable(task, agent, book, tx);
       store.tasks.update(task.id, { deliverable: canonical(deliverable) });
     }
+    if (deliverable.refund) refunds.offer(task.id, agent.row.agent_id, deliverable.refund, now());
     const report = await sealReport(task, deliverable, tx);
     if (!store.tasks.move(task.id, "working", "delivered", { report, ...(task.notice?.startsWith(FINISHING) ? { notice: null } : {}) })) return;
     runs.forgetReadings(task.id);
@@ -1739,6 +1767,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       deliveredAt: done.at,
       ...(report ? { run: report.run } : {}),
       ...(done.delivery.subagents ? { parts: done.delivery.parts!, subagents: done.delivery.subagents } : {}),
+      ...(done.delivery.refund !== undefined ? { refund: done.delivery.refund } : {}),
       ...(roomyOf(task, terms) ? { workroom: workroomPart(tx.lines(), terms) } : {}),
     };
   }
@@ -1815,6 +1844,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       await hooks.delivered?.(task);
       runs.markHooked(task.id);
     }
+    await voidRefunds(store.tasks.get(task.id)!, agent);
     if (task.job_id && task.state === "delivered") await settle(store.tasks.get(task.id)!, agent);
     // Thrown last, so the pass backs off before the evidence is tried again, with everything else done.
     if (unposted && store.tasks.get(task.id)!.state === "delivered") throw unposted;
@@ -1900,6 +1930,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       deliverable = buildDeliverable(task, agent, book, tx, done);
       revisions.set(task.id, rev.n, { deliverable: canonical(deliverable) });
     }
+    if (deliverable.refund) refunds.offer(task.id, agent.row.agent_id, deliverable.refund, now());
     const report = await sealReport(task, deliverable, tx);
     const stepOne = canonical(deliveryOf(report, terms.deadline ?? null, terms.stepOne ?? DELIVERY_V1));
     revisions.set(task.id, rev.n, { state: "posting", report, step_one: stepOne, delivered_at: done.at });
@@ -1916,14 +1947,14 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /** The hire's delivery in force with one part worked again: the others stand as they are, and the agent signs a new manifest of them all. */
   async function withPart(task: TaskRow, agent: Agent, rev: RevisionRow, part: PartWork, taken: NonNullable<ReturnType<DeliverySlot["get"]>>, tx: Transcript) {
-    const hire = hireOf(task, agent);
+    const hire = await hireOf(task, agent);
     const before = JSON.parse(store.tasks.get(task.id)!.deliverable!) as Deliverable;
     const at = part.part - 1;
     // Kept before the hire's work log names its key, so a restart in between lists the same subagent in both.
     const entry = parts.revision(task.id, rev.n) ?? (await revised(hire, part, taken.delivery, transcriptOf(task, undefined, part).lines()));
     parts.keepRevision(task.id, rev.n, entry);
     note(entry, { record: tx });
-    return { at: taken.at, delivery: await reportOf(hire, before.subagents!.parts.with(at, entry), outputsOf(before)!.with(at, taken.delivery)) };
+    return { at: taken.at, delivery: await reportOf(hire, before.subagents!.parts.with(at, entry), outputsOf(before)!.with(at, taken.delivery), rev.n + 1) };
   }
 
   /** The conversation a delivery ended, opened again on a note: a new round, with its own time and notices. */
@@ -2215,6 +2246,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       return;
     }
 
+    // What comes back for failed parts leaves first, out of the job's pay: only what is left after it is revenue.
+    const owed = (JSON.parse(task.deliverable ?? "{}") as Partial<Deliverable>).refund ?? null;
+    // Not before the acceptance is as deep as the report's release waits for: one a reorganisation takes back owes nothing.
+    if (owed && (store.tasks.get(task.id)!.released_at === null || !(await payRefund(task, agent, book, owed)))) return;
     const prior = book.payments((e) => e.scope === scope && e.kind === "sweep").at(-1);
     if (prior && prior.status !== "failed") {
       const outcome = prior.status === "settled" ? { status: "settled" } : await resolve(chains.reads, book, prior, agent.account.address);
@@ -2223,9 +2258,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
 
     const paid = payoutOf(deed, bond);
-    const revenue = paid.revenue;
-    gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...paid });
-    if (!config.revenueWallet || revenue === 0n) {
+    const partRefund = BigInt(owed?.amount ?? 0);
+    const revenue = paid.revenue - partRefund;
+    gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...paid, revenue, partRefund });
+    if (!config.revenueWallet || revenue <= 0n) {
       store.tasks.move(task.id, from, "paid", { outcome: "accepted" });
       return;
     }
@@ -2247,6 +2283,106 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     store.tasks.move(task.id, from, "paid", { outcome: "accepted" });
     log(`task ${task.id}: paid and swept`);
+  }
+
+  /**
+   * Pays the client back for an accepted hire's failed parts, under the number its order carries. The payment is in the
+   * ledger before it is signed, and the number's own state on USDG decides what became of it: paid by the desk, paid by
+   * the client sending the order itself, or not yet. USDG takes a spent number without an error and moves nothing, so a
+   * transaction that succeeded proves nothing here. True once a block no reorganisation will change shows it spent.
+   */
+  async function payRefund(task: TaskRow, agent: Agent, book: Ledger, { amount, order, parts: failed, delivery }: Refund): Promise<boolean> {
+    const scope = `task:${task.id}`;
+    const client = getAddress(order.to);
+    const what = `${usdg(BigInt(amount))} for ${failed.length === 1 ? `part ${failed[0]}` : `${failed.length} parts`} that ${failed.length === 1 ? "was" : "were"} not delivered`;
+    let entry = book.payments((e) => e.scope === scope && e.kind === "refund").filter((e) => e.status !== "failed").at(-1) ?? null;
+    if (entry) {
+      const outcome = await resolve(chains.reads, book, entry, agent.account.address);
+      if (outcome.status === "settled" || outcome.status === "used") {
+        refunds.end(task.id, delivery, "paid", outcome.tx, now());
+        owing.delete(task.id);
+        return true;
+      }
+      if (outcome.status === "failed") return false;
+    }
+    const owe = () => book.authorize(policy, agent.account.address, { kind: "refund", agentId: agent.row.agent_id, scope, client, mark: null, product: null, skill: null, purpose: PART_REFUND_PURPOSE, chainId: config.chainId, asset: USDG, amount: BigInt(amount), to: client });
+    if (await spentNumber(order)) {
+      store.tasks.update(task.id, { notice: `${what} came back to ${client}.` });
+      // Sent by its holder while the desk was away: it is booked as the payment it was, found from the order's date on.
+      if (!entry) {
+        const { at, seq } = owe();
+        const head = (await chains.reads.getBlock({ blockTag: "latest" })).number;
+        const dated = await blockAt(chains.reads, BigInt(order.validAfter), head);
+        const from = head > SEARCHED && dated < head - SEARCHED ? head - SEARCHED : dated;
+        book.sent(seq, { authorization: { nonce: order.nonce, validBefore: at }, from: Number(from) });
+      }
+      return false;
+    }
+    // Owed until the payment is final, so one that USDG refuses to send each time reaches the operator too.
+    owing.set(task.id, { amount: BigInt(amount), since: owing.get(task.id)?.since ?? now(), parts: true });
+    const held = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
+    if (held < BigInt(amount) || !(await hasGas(agent, REFUND_GAS, task, `pay client ${client} back for failed parts`))) {
+      store.tasks.update(task.id, { notice: `The agent pays you back ${what}, as soon as it can.` });
+      log(`task ${task.id}: owes the client ${what} and holds ${usdg(held)}`, "warn");
+      return false;
+    }
+    entry ??= { ...owe(), status: "pending", tx: null };
+    const sent = book.status(entry.seq).sent;
+    const validBefore = sent && "authorization" in sent ? sent.authorization.validBefore : entry.at + MAX_AUTHORIZATION_SECONDS;
+    // Too close to its end to land: it lapses unused, and the next pass signs the same number again.
+    if (validBefore - now() < 60) return false;
+    if (!sent) book.sent(entry.seq, { authorization: { nonce: order.nonce, validBefore } });
+    const data = encodeFunctionData({ abi: REFUND_ABI, functionName: "transferWithAuthorization", args: payArgs(await usableNow(agent.account, config.chainId, order, validBefore)) });
+    const { transactionHash: tx } = await sends("job", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data })));
+    book.sent(entry.seq, { authorization: { nonce: order.nonce, validBefore }, tx });
+    store.tasks.update(task.id, { notice: `The agent paid you back ${what}, in ${tx}.` });
+    log(`task ${task.id}: paid the client back ${what}, in ${tx}`);
+    return false;
+  }
+
+  /** Whether USDG shows an order's number spent: by a payment or by a cancellation. */
+  const spentNumber = (order: RefundOrder, blockNumber?: bigint) => chains.reads.readContract({ address: USDG, abi: REFUND_ABI, functionName: "authorizationState", args: [order.from, order.nonce], ...(blockNumber === undefined ? {} : { blockNumber }) });
+
+  /**
+   * Ends the orders no one is owed: of a delivery a revision replaced, and of a job that ended any other way than by an
+   * acceptance. Each is cancelled on USDG, well before the date from which it could be sent. One that was sent all the
+   * same is booked as the payment it was, and the operator is told.
+   */
+  async function voidRefunds(task: TaskRow, agent: Agent) {
+    for (const row of refunds.open()) if (row.task_id === task.id && notOwed(task, row)) await voidRefund(task, agent, row).catch((error: Error) => log(`task ${task.id}: the refund order of delivery ${row.delivery} is not cancelled yet: ${error.message.slice(0, 160)}`, "warn"));
+  }
+
+  async function voidRefund(task: TaskRow, agent: Agent, row: RefundRow) {
+    const { order, amount } = JSON.parse(row.refund) as Refund;
+    const latest = await chains.reads.getBlock({ blockTag: "latest" });
+    if (await spentNumber(order, (await safeBlock(chains.reads, latest)).number)) {
+      // Every version of every cancellation the desk signed: only one can be the one that landed.
+      for (const hash of row.void_txs?.split(",") ?? []) {
+        const receipt = await chains.reads.getTransactionReceipt({ hash: hash as Hash }).catch((error) => (error instanceof TransactionReceiptNotFoundError ? null : Promise.reject(error)));
+        if (receipt?.logs.some((l) => isAddressEqual(l.address, USDG) && l.topics[0] === CANCELLED && l.topics[2] === order.nonce)) return refunds.end(row.task_id, row.delivery, "void", receipt.transactionHash, now());
+      }
+      log(`task ${task.id}: the order for ${usdg(BigInt(amount))} of delivery ${row.delivery} was sent although the job does not owe it`, "error");
+      const book = books(agent.id);
+      const entry = book.authorize(policy, agent.account.address, { kind: "refund", agentId: agent.row.agent_id, scope: `task:${task.id}`, client: getAddress(order.to), mark: null, product: null, skill: null, purpose: PART_REFUND_TAKEN, chainId: config.chainId, asset: USDG, amount: BigInt(amount), to: getAddress(order.to) });
+      book.sent(entry.seq, { authorization: { nonce: order.nonce, validBefore: entry.at } });
+      await resolve(chains.reads, book, entry, agent.account.address);
+      return refunds.end(row.task_id, row.delivery, "taken", book.status(entry.seq).tx, now());
+    }
+    if (await spentNumber(order)) return;
+    if (!(await hasGas(agent, REFUND_GAS, task, "cancel a refund order nobody is owed"))) return;
+    const data = encodeFunctionData({ abi: REFUND_ABI, functionName: "cancelAuthorization", args: await voidArgs(agent.account, config.chainId, order) });
+    const onSigned = (tx: Hash) => refunds.voiding(row.task_id, row.delivery, tx);
+    await sends("job", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned), { onSigned }));
+    log(`task ${task.id}: cancelled the refund order of delivery ${row.delivery}, which nobody is owed`);
+  }
+
+  /** Whether an order can no longer be owed: its delivery is not the one in force, or the job ended without an acceptance. */
+  function notOwed(task: TaskRow, row: RefundRow): boolean {
+    const given = revisions.list(task.id);
+    const inForce = 1 + (given.findLast((r) => r.state === "delivered")?.n ?? 0);
+    if (row.delivery < inForce) return true;
+    if (row.delivery > inForce) return !OPEN_STATES.includes(given.find((r) => r.n === row.delivery - 1)?.state ?? "lapsed");
+    return task.state === "refunded" || task.state === "failed";
   }
 
   /**
@@ -2541,6 +2677,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const step = launch(task, "after", concede);
       if (step) started.push(step);
     }
+    // Refund orders nobody is owed: each is cancelled on USDG before the date it could be sent from.
+    for (const id of new Set(refunds.open().map((row) => row.task_id))) {
+      const task = store.tasks.get(id);
+      if (!task || !refunds.open().some((row) => row.task_id === id && notOwed(task, row)) || !pollDue(task, eager)) continue;
+      const step = launch(task, "after", voidRefunds);
+      if (step) started.push(step);
+    }
     // A job paid out before its acceptance was deep enough to release its report.
     for (const task of store.tasks.unreleased()) {
       if (!pollDue(task, eager)) continue;
@@ -2622,8 +2765,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
      * What the operator is told about jobs: agents short of the ETH for a job's next step, clients an agent still owes a
      * payback after a default split, and clients it paid back in the last day for a job settled before its bond.
      */
-    jobAlerts(at = now()): { kind: "job_made_good" | "funding" | "concede_failing" | "delivery_stuck"; key: string; detail: string; since: number }[] {
-      const shown: { kind: "job_made_good" | "funding" | "concede_failing" | "delivery_stuck"; key: string; detail: string; since: number }[] = [...starved].map(([agentId, s]) => ({ kind: "funding", key: `funding:job-gas:${s.address}`, detail: `Agent ${agentId} holds too little ETH to ${s.what}: send at least ${formatUnits(s.need, 18)} ETH to ${s.address}.`, since: s.since }));
+    jobAlerts(at = now()): { kind: JobAlertKind; key: string; detail: string; since: number }[] {
+      const shown: { kind: JobAlertKind; key: string; detail: string; since: number }[] = [...starved].map(([agentId, s]) => ({ kind: "funding", key: `funding:job-gas:${s.address}`, detail: `Agent ${agentId} holds too little ETH to ${s.what}: send at least ${formatUnits(s.need, 18)} ETH to ${s.address}.`, since: s.since }));
       // Marked by the notice its first miss after the delivery sets, so a try that failed before the agent delivered
       // raises nothing.
       for (const task of store.tasks.inState("working").filter((t) => t.job_id && t.notice?.startsWith(FINISHING))) {
@@ -2636,7 +2779,15 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         const why = held ? ` ${waitingDetail(held)}` : ` The desk keeps trying; the log says why each try missed ("task ${task.id}: job ${task.job_id} not given up yet").`;
         shown.push({ kind: "concede_failing", key: `concede:${task.id}`, detail: `Task ${task.id} failed and its job ${task.job_id} has not been given up after ${plural(task.attempts, "try", "tries")}, so its client's money is still in the job.${why}`, since });
       }
-      for (const [taskId, o] of owing) shown.push({ kind: "job_made_good", key: `made_good:${taskId}`, detail: `Task ${taskId}'s job settled at its default split, crediting its agent more than its own bond. The agent owes the client ${usdg(o.amount)} and cannot pay it yet.`, since: o.since });
+      for (const [taskId, o] of owing) if (!o.parts || at - o.since > REFUND_LATE) shown.push(o.parts ? { kind: "part_refund", key: `part_refund:${taskId}`, detail: `Task ${taskId}'s hire was accepted with parts that were not delivered. The agent owes the client ${usdg(o.amount)} for them and has not paid it yet: its wallet holds too little, or the payment does not go through. The log says which.`, since: o.since } : { kind: "job_made_good", key: `made_good:${taskId}`, detail: `Task ${taskId}'s job settled at its default split, crediting its agent more than its own bond. The agent owes the client ${usdg(o.amount)} and cannot pay it yet.`, since: o.since });
+      for (const row of refunds.open()) {
+        const task = store.tasks.get(row.task_id);
+        if (task && notOwed(task, row) && at - task.updated_at > ORDER_OPEN_SHOWN) shown.push({ kind: "part_refund", key: `part_refund:${row.task_id}:${row.delivery}`, detail: `Task ${row.task_id}'s job owes no refund, and the agent's order for ${usdg(BigInt((JSON.parse(row.refund) as Refund).amount))} on it is not cancelled yet. Its client can send it from ${formatTime((JSON.parse(row.refund) as Refund).order.validAfter)}.`, since: task.updated_at });
+      }
+      for (const row of refunds.taken(at - MADE_GOOD_SHOWN)) {
+        const { amount, order } = JSON.parse(row.refund) as Refund;
+        shown.push({ kind: "part_refund", key: `part_refund:${row.task_id}:${row.delivery}`, detail: `The refund order for ${usdg(BigInt(amount))} on task ${row.task_id} was sent to ${order.to}, which its job did not owe: it was not cancelled by ${formatTime(order.validAfter)}. Agent ${row.agent_id}'s wallet is short by that much.`, since: row.ended_at! });
+      }
       // From the agents' rows and ledgers alone: reading an agent's key is not needed here, and a ledger that cannot be
       // read raises its own alert when the agent's record fails to checkpoint.
       for (const row of store.agents.list()) {
@@ -2646,7 +2797,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         } catch {
           continue;
         }
-        for (const e of book.payments((p) => p.kind === "refund" && p.at >= at - MADE_GOOD_SHOWN)) {
+        for (const e of book.payments((p) => p.kind === "refund" && p.purpose !== PART_REFUND_PURPOSE && p.purpose !== PART_REFUND_TAKEN && p.at >= at - MADE_GOOD_SHOWN)) {
           const taskId = e.scope.replace(/^task:/, "");
           const task = store.tasks.get(taskId);
           if (e.status !== "settled" || !task || bondPosted(book, task) > 0n) continue;

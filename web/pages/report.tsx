@@ -3,6 +3,7 @@ import { useEffect, useState } from "preact/hooks";
 import { formatEther, isAddress, zeroAddress } from "viem";
 import { USDG } from "@shippedcalls/sdk";
 import { Sealed, type DeliveryResult, type ReportResult, type TaskView } from "../../src/client.ts";
+import { partsNamed } from "../../src/client/endings.ts";
 import { deskCheckRows, editShown, restsOn } from "../../src/client/deskcheck.ts";
 import { sectionSize } from "../../src/delivery.ts";
 import { shown } from "../../src/hostile.ts";
@@ -318,6 +319,11 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
               </li>
             ))}
           </ol>
+          {d.refund && (
+            <p>
+              On an acceptance, <strong>{usdg(d.refund.amount)}</strong> comes back to the client for {partsNamed(d.refund.parts)}: {d.refund.parts.length === 1 ? "its share" : "their shares"} of the price. The agent has already signed the payment, and this page holds it to the terms the client signed.
+            </p>
+          )}
           {d.stuck?.points.length ? (
             <>
               <h3>Where the subagents got stuck</h3>

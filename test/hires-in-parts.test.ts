@@ -217,6 +217,25 @@ test("a hire worked by subagents is still signed once and funded once, and the c
   }
 });
 
+test("the client signs no hire whose refund for missing parts could be sent before the review is over", async () => {
+  const env = { ...HIRES, SA_SUBAGENTS: "10", SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_HIRE_MODEL_CAP: "250" };
+  const desk = fakeDesk({ env });
+  desk.tamper.view = (v, q) => {
+    const terms = { ...v.terms, refund: { ...(v.terms as { refund: { from: number } }).refund, from: (v.terms as { refund: { from: number } }).refund.from - 86_400 } };
+    const document = canonical(terms);
+    const termsHash = keccak256(stringToBytes(document));
+    desk.tamper.document = () => document;
+    q.termsHash = termsHash;
+    return { ...v, terms, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, termsHash } } } as unknown as typeof v;
+  };
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const jobs = fakeJobs();
+  const shipped = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: jobs.jobs, limit: "1000", maxWait: 5 });
+  const error = await shipped.hireJob(hireOf(signer.address, { amount: "500", parts: equalParts("500", 10).map((amount) => ({ amount })), subagents: true })).then(() => null, (e: unknown) => e);
+  assert.ok(error instanceof CheckFailed && error.check === "review" && /could be sent is not three days after the review window/.test(error.message), String(error));
+  assert.deepEqual([signer.signed.length, jobs.calls.length], [0, 0]);
+});
+
 test("the client refuses a quote whose parts or bond are not what it asked for, before signing", async () => {
   const cases: [string, (v: import("../src/hiring.ts").QuoteView) => Record<string, unknown>, "terms" | "review" | "request"][] = [
     ["parts moved between shares", (v) => ({ private: { ...v.private!, parts: [{ ...v.private!.parts![0]!, amount: "30000000" }, { ...v.private!.parts![1]!, amount: "40000000" }, v.private!.parts![2]!] } }), "request"],

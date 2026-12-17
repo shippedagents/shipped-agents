@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { parseUnits, type Address } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { opsMain } from "../src/operator.ts";
+import { openRefunds } from "../src/refunds.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 
 let d: DeskWorld;
@@ -37,6 +38,12 @@ test("a pool agent's USDG above its floors moves to the Safe only while the desk
   const seen = (await (await post(sweep, {})).json()) as Sweep;
   assert.deepEqual([seen.from, seen.to, seen.amount, seen.tx], [wallet, safe, "19.5", null], "a dry run moves nothing");
   assert.equal(await d.balance(safe), 0n);
+
+  // A refund order the agent's wallet signed for a hire's failed parts keeps what the wallet holds until it is paid or cancelled.
+  openRefunds(d.store.db).offer("t-refund", poolId, { amount: "1", parts: [2], delivery: 1 } as never, 1);
+  const held = await post(sweep, { amount: "19.5" });
+  assert.deepEqual([held.status, ((await held.json()) as { error: string }).error], [409, "busy"]);
+  openRefunds(d.store.db).end("t-refund", 1, "paid", null, 2);
 
   const wrong = await post(sweep, { amount: "20" });
   assert.equal(wrong.status, 409);

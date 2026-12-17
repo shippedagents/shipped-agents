@@ -8,6 +8,7 @@ import type { Books } from "./ledger.ts";
 import { silent, type Logger } from "./log.ts";
 import { NATIVE } from "./policy.ts";
 import type { Product, Store, TaskRow } from "./store.ts";
+import { PART_REFUND_PURPOSE, PART_REFUND_TAKEN } from "./refund.ts";
 import { ofKey } from "./subagents/table.ts";
 
 /**
@@ -62,6 +63,7 @@ const now = () => Math.floor(Date.now() / 1000);
 
 export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?: Logger; clock?: () => number } = {}) {
   db.exec(GAS_SCHEMA);
+  if (!(db.prepare("pragma table_info(job_settlements)").all() as { name: string }[]).some((c) => c.name === "part_refund")) db.exec("alter table job_settlements add column part_refund text not null default '0'");
   const run = (sql: string, ...args: (string | number | null)[]) => db.prepare(sql).run(...args);
   const all = <T>(sql: string, ...args: (string | number | null)[]) => db.prepare(sql).all(...args) as T[];
 
@@ -148,10 +150,10 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
       return all<GasRow>("select * from gas where chain_id = ? and wallet = ? and nonce = ? order by at, rowid", chainId, wallet.toLowerCase(), nonce);
     },
     /** The registry's split of a settled job, as the agent sweeps it: what it paid, every fee it took, the bond back. */
-    settled(row: { taskId: string; jobId: string; price: bigint; bond: bigint; credit: bigint; revenue: bigint; bondBack: bigint; reviewerFee: bigint; registryFee: bigint; bondFee: bigint }) {
+    settled(row: { taskId: string; jobId: string; price: bigint; bond: bigint; credit: bigint; revenue: bigint; partRefund?: bigint; bondBack: bigint; reviewerFee: bigint; registryFee: bigint; bondFee: bigint }) {
       run(
-        "insert into job_settlements (task_id, job_id, price, bond, credit, revenue, bond_back, reviewer_fee, registry_fee, bond_fee, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id) do nothing",
-        row.taskId, row.jobId, row.price.toString(), row.bond.toString(), row.credit.toString(), row.revenue.toString(), row.bondBack.toString(), row.reviewerFee.toString(), row.registryFee.toString(), row.bondFee.toString(), clock(),
+        "insert into job_settlements (task_id, job_id, price, bond, credit, revenue, bond_back, reviewer_fee, registry_fee, bond_fee, part_refund, at) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) on conflict (task_id) do nothing",
+        row.taskId, row.jobId, row.price.toString(), row.bond.toString(), row.credit.toString(), row.revenue.toString(), row.bondBack.toString(), row.reviewerFee.toString(), row.registryFee.toString(), row.bondFee.toString(), (row.partRefund ?? 0n).toString(), clock(),
       );
     },
   };
@@ -163,17 +165,18 @@ export type GasBook = ReturnType<typeof gasBook>;
  * What the accounts book, each in its own asset and never converted:
  *
  * - taken: x402 payments that settled into the till. refunded: what the till sent back to payers, and, labelled
- *   made_good, what an agent paid a client back when the client's job settled at its default split: the share the
- *   registry credited the agent beyond the bond the agent posted (all of it when it posted none), Shipped's fee on it
- *   included.
+ *   part_refund, the shares of a hire's failed parts that came back on an acceptance, out of the job's pay (or that an
+ *   order not yet cancelled took on a job that owed none: that is in made_good too), or, labelled made_good, what an
+ *   agent paid a client back when the client's job settled at its default split: the share the registry credited the
+ *   agent beyond the bond the agent posted (all of it when it posted none), Shipped's fee on it included.
  * - made_good: the part of that payback the registry did not credit the agent over the bond it kept, Shipped's fee,
  *   which came out of the agent's float. With a bond posted, that fee is its lost bond instead.
  * - revenue: what reached the revenue wallet. That is the till's releases for runs and seats, and each job's sweep,
  *   which is what the registry paid for the job less the bond it returned, net of every fee the registry took.
  * - registry_fee: Shipped's fee on the job's share of the price. bond_fee: its fee on the returned bond. reviewer_fee:
- *   the worker's part of a reviewer's fee, such as the council's. On a paid job, revenue and these three fees add up to
- *   the job's share of the price. A job its reviewer left silent pays none of the price and returns the bond less
- *   bond_fee, so there bond_lost includes bond_fee.
+ *   the worker's part of a reviewer's fee, such as the council's. On a paid job, revenue, these three fees and a
+ *   part_refund add up to the job's share of the price. A job its reviewer left silent pays none of the price and returns
+ *   the bond less bond_fee, so there bond_lost includes bond_fee.
  * - spend (by label: earned, commissioned, unmarked) and spend_open: an agent's settled payments, and the payments the
  *   chain has not settled or failed yet.
  * - model: the model's cost, in US dollars. gas: by purpose, in the chain's ETH.
@@ -326,8 +329,10 @@ export function accountsOf({ config, store, books, registry = chainRegistry() }:
         }
         if (e.kind === "float") add({ ...base, item: "collected", label: "" });
         if (e.kind === "refund") {
-          add({ ...base, item: "refunded", label: "made_good" });
-          if (taskId) paidBack.set(taskId, (paidBack.get(taskId) ?? 0n) + base.units);
+          const parts = e.purpose === PART_REFUND_PURPOSE || e.purpose === PART_REFUND_TAKEN;
+          add({ ...base, item: "refunded", label: parts ? "part_refund" : "made_good" });
+          if (e.purpose === PART_REFUND_TAKEN) add({ ...base, item: "made_good", label: "" });
+          if (taskId && !parts) paidBack.set(taskId, (paidBack.get(taskId) ?? 0n) + base.units);
         }
         if (e.kind === "sweep") add({ ...base, item: "revenue", label: "", product: "job" });
       }

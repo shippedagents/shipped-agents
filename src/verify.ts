@@ -960,7 +960,7 @@ const hireSchema = z.object({
   price: z.object({ chainId: z.number(), asset: z.string(), amount: z.string() }),
   payment: z.object({ payer: z.string(), amount: z.string(), tx: z.string(), bundle: z.object({ id: z.string(), part: z.number().int(), amount: z.string().optional(), parts: z.array(z.string()).optional() }).optional() }).nullable(),
   moves: z.array(z.object({ kind: z.enum(["release", "refund"]), to: z.string(), amount: z.string(), tx: z.string() })),
-  job: z.object({ id: z.string(), outcome: z.string().nullable() }).nullable(),
+  job: z.object({ id: z.string(), outcome: z.string().nullable(), refund: z.object({ amount: z.string().regex(/^\d+$/), tx: z.string().nullable() }).optional() }).nullable(),
 });
 
 const hiresSchema = z.object({
@@ -1190,6 +1190,13 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
       if (!facts) throw new Error("no such job on Shipped");
       if (facts.client !== getAddress(hire.client)) throw new Error(`its client is ${facts.client}`);
       if (!(await wallets(hire)).has(facts.worker.toLowerCase())) throw new Error(`its creator is ${facts.worker}, which was never agent ${hire.agentId}'s wallet`);
+      const { refund } = hire.job;
+      if (refund?.tx) {
+        const { asset } = hire.price;
+        const sent = (await transfers(refund.tx)).find((l) => !used.has(logKey(l)) && getAddress(l.address) === getAddress(asset) && getAddress(`0x${l.topics[1]!.slice(26)}`) === facts.worker && getAddress(`0x${l.topics[2]!.slice(26)}`) === facts.client && BigInt(l.data) === BigInt(refund.amount));
+        if (!sent) throw new Error(`${refund.tx} does not move the ${refund.amount} it paid back for failed parts`);
+        used.add(logKey(sent));
+      } else if (refund) warnings.push(`Hire ${hire.engagementId} lists ${refund.amount} paid back for failed parts with no transaction. It is taken off the fees as listed.`);
       jobs.set(hire.job.id, facts);
     } catch (error) {
       jobProblems.push(`job ${hire.job.id} of hire ${hire.engagementId} (${reasonOf(error)})`);

@@ -11,11 +11,12 @@ import { keccak256, toHex, zeroHash, type Address } from "viem";
 import { DEV_PRICES, loadConfig, partModelBudgets, publicView, taskModelNanos } from "../src/config.ts";
 import { CheckFailed } from "../src/client.ts";
 import { checkQuote } from "../src/client/checks.ts";
-import { DELIVERY_V2, DELIVERY_V3 } from "../src/delivery.ts";
+import { DELIVERY_V2, DELIVERY_V4 } from "../src/delivery.ts";
 import { configSchema } from "../src/shapes.ts";
 import { gated, modelGate, NotSent, rateLimits, watched } from "../src/model-gate.ts";
 import { claudeMessages, gateOf } from "../src/model.ts";
 import { leastBudget } from "../src/prices.ts";
+import { PART_REFUND, REFUND_AFTER } from "../src/refund.ts";
 import { buildQuote, partTerms, QuoteError, quoteRequest, termsOf } from "../src/quote.ts";
 import { checkLogs, checkManifest, checkTitles } from "../src/subagents/check.ts";
 import { contain, containLine, containPart, PLAIN, PLAIN_V1, type Plain } from "../src/subagents/contain.ts";
@@ -86,11 +87,13 @@ test("a hire takes up to a hundred parts with subagents, signed over as one job 
   const q = buildQuote(job(), ctxOf(config));
   assert.equal(q.private.parts!.length, 100);
   assert.equal(q.private.subagents, true);
-  assert.equal(q.terms.stepOne, DELIVERY_V3);
+  assert.equal(q.terms.stepOne, DELIVERY_V4);
+  assert.deepEqual(q.terms.refund, { rule: PART_REFUND, from: now + 10 * 3_600 + config.reviewWindow + REFUND_AFTER, feeFrom: "shipped" }, "failed parts' shares come back, by an order nobody can use while the job can still be rejected");
   assert.equal(q.terms.review!.workerBond, String(10n * USDG), "one bond, up to the cap");
   assert.ok(!("subagents" in q.terms) && !("parts" in q.terms), "the public terms say nothing of the split");
   const turnsTaken = buildQuote(job({ amount: "100", parts: equal(10, "10"), subagents: undefined }), ctxOf(config));
   assert.equal(turnsTaken.terms.stepOne, DELIVERY_V2, "a hire one agent works in turn is as it was");
+  assert.ok(!("refund" in turnsTaken.terms));
   assert.ok(!("subagents" in turnsTaken.private));
   assert.throws(() => buildQuote(job({ amount: "505", parts: equal(101), deadline: now + 86_400 }), ctxOf(config)), refused("too_many_parts", /at most 100 parts, and this one has 101/));
   assert.throws(() => buildQuote(job({ subagents: undefined }), ctxOf(config)), refused("too_many_parts", /at most 10 parts, and this one has 100\. Ask for 10 parts or fewer, or ask with subagents: true/));
@@ -123,7 +126,7 @@ const line = (n: number) => ({ type: "model", text: `Work on ${n}.`, stop: "end_
 async function report(outputs: (PartOutput | null)[], agent = wallet(), ways: Readonly<Record<string, Plain>> = PLAIN) {
   const hire: HireWork = { task: { id: "t", jobId: "77", agentId: "22" }, agent, termsHash: keccak256("0x01"), titles: outputs.map((_, i) => `Seller ${i + 1}`), deadline: now + 7200 };
   const entries = await Promise.all(outputs.map((output, i) => (output ? revised(hire, { part: i + 1, tried: 1, key: `t.${i + 1}.1` }, output, [line(i)]) : entryOf({ part: i + 1, try: 2, state: "not_delivered", why: "The source was down." } as never, 0))));
-  const made = await reportOf(hire, entries, outputs, ways);
+  const made = await reportOf(hire, entries, outputs, 1, ways);
   return { hire, entries, report: { jobId: "77", agentId: "22", agentWallet: agent.address, termsHash: hire.termsHash, ...made } };
 }
 
@@ -214,7 +217,7 @@ test("a manifest names the way its parts were made plain, and a client holds the
   assert.deepEqual(await checkManifest(later.report, {}, ways), [], "checked by the way it names");
   assert.deepEqual(await checkManifest(today.report, {}, ways), [], "and a report made today still checks beside it");
   assert.deepEqual(await checkManifest(later.report), ["The manifest says its parts were made plain as shipped-agents/plain/test-2, which this client does not know. Update it to check this report."]);
-  const relabelled = await reportOf(later.hire, later.entries, outputs.map(upper), PLAIN);
+  const relabelled = await reportOf(later.hire, later.entries, outputs.map(upper), 1, PLAIN);
   assert.deepEqual(await checkManifest({ ...later.report, ...relabelled }), ["Part 1 holds a line break, a space, a code fence, HTML or a link definition that is not made plain."], "one named as made today's way is held to it");
 });
 

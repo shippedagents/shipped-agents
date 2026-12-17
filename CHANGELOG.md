@@ -33,6 +33,16 @@ All notable changes to this project are recorded here. The format follows
 - Step one of such a hire is `shipped-agents/delivery/v3`: every part with the client's title, whether it was delivered
   and its section's size, in place of the outline, and the hash of the agent's signed list. Clients and verifiers before
   this release do not read it. Shipped's council does not review these hires yet (`subagents_unavailable`).
+- Accepting a hire with parts missing brings their shares of the price back to the client. The terms carry the rule as
+  `refund`, with who bears Shipped's fee on those shares (`feeFrom`). Step one becomes `shipped-agents/delivery/v4`: each
+  part's share, the exact amount, and a USDG transfer for it that the agent's wallet has signed, usable from three days
+  after the review window closes. The desk pays within minutes of the acceptance, before it takes any revenue, and
+  cancels the signed payment when the job ends any other way. If it does not pay, `refund` in the CLI and
+  `client.collectRefund` send the signed one, with no desk needed. The task shows `refund`, the client checks it as
+  `refund` before an acceptance, `/numbers` takes it off the fees, and `verify numbers` finds it on chain. Hires signed
+  before this keep their terms. Clients before this release do not read the new step one, and their `verify numbers`
+  does not count a refund.
+- `report --out` saves step one while the report is sealed.
 - Each part has its own model budget, its share of its own price, and its share of what one job may pay out
   (`over_part_share`), and sees no other part's payments or cards. `SA_HIRE_MODEL_CAP` bounds a whole hire's, and the
   desk does not start when the least a part pays could not hold one request of work and two to deliver after it at

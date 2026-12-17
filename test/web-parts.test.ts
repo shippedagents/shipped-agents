@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { zeroHash, type Hash } from "viem";
 import { contain } from "../src/subagents/contain.ts";
+import type { RefundJob, RefundRule } from "../src/refund.ts";
+import { openRefunds } from "../src/refunds.ts";
 import { reportOf, revised, type HireWork } from "../src/subagents/hire.ts";
 import { openParts } from "../src/subagents/table.ts";
 import { DESK, fillJob, openStep, pickWallet, reviewAndSign, taskId } from "./web-flows.ts";
@@ -29,6 +31,7 @@ test("a hire of a hundred parts is split with one tap on a phone, and its task p
     await page.getByRole("button", { name: "Connect a wallet and get a quote" }).click();
     await pickWallet(page);
     await page.locator("#step-review-body .sign-steps").waitFor({ timeout: 20_000 });
+    await page.getByText("their shares of the price come back to you").waitFor();
     found.push(...(await measure(page, "the quote for a hundred parts")));
     await reviewAndSign(page);
     const id = await taskId(page);
@@ -96,6 +99,30 @@ test("a hire of a hundred parts is split with one tap on a phone, and its task p
     assert.equal(await sections.nth(1).getByText("Globex sells nothing <b>under</b> 1 USDG.", { exact: true }).evaluate((el) => el.closest("pre") === null), true, "the second part is not swallowed by the first one's open code block");
     await reader.page.getByText("This report failed").waitFor();
     await reader.context.close();
+
+    // Delivered with its second part missing: the reviewer reads what each ruling brings, to the exact amount.
+    const reviewer = await world.wallet();
+    const hire = await world.quote({ product: "job", client: buyer.account.address, title: "Seller profiles", brief: "Profile the two sellers, each with its sources.", amount: "100", deadline: Math.floor(Date.now() / 1000) + 86_400, reviewer: reviewer.account.address, parts: [{ amount: "60", title: "Acme" }, { amount: "40", title: "Globex" }], subagents: true });
+    const { task } = (await (await world.post(`/v1/quotes/${hire.quoteId}/accept`, { signature: await world.sign(buyer.account, hire) })).json()) as { task: { id: string; jobId: string } };
+    const refund: RefundJob = { chainId: world.chains.chain.id, jobId: task.jobId, client: buyer.account.address, agentWallet: world.agent.address, rule: (hire.terms as { refund: RefundRule }).refund, price: 100_000_000n, bond: 10_000_000n, feeBps: 100, shares: ["60000000", "40000000"] };
+    const missing: HireWork = { ...hireWork, task: { id: task.id, jobId: task.jobId, agentId: world.agentId }, termsHash: hire.termsHash as Hash, refund };
+    const first = await revised(missing, { part: 1, tried: 1, key: "" }, outputs[0]!, [{ type: "model", text: "Looked.", stop: "end_turn", seq: 0, at: 0, prev: zeroHash, hash: zeroHash }]);
+    const report = await reportOf(missing, [first, { part: 2, tries: 2, state: "not_delivered", why: "The source was down." }], [outputs[0]!, null]);
+    await world.deliver(task.id, { parts: report });
+    await world.postDelivered(task.id);
+    openRefunds(world.store.db).offer(task.id, world.agentId, report.refund!, Math.floor(Date.now() / 1000));
+    const ruling = await world.open({ ...PHONES[1]!, wallet: reviewer });
+    await ruling.page.goto(`${DESK}/tasks/${task.id}`);
+    await ruling.page.getByRole("button", { name: /^Connect/ }).first().click();
+    await pickWallet(ruling.page);
+    await ruling.page.getByRole("heading", { name: "Your ruling" }).waitFor();
+    await ruling.page.getByText("40 USDG for part 2, which was not delivered, comes back to the client. 60 USDG is released to the agent, less Shipped's fee. This is final.").waitFor();
+    assert.deepEqual(await measure(ruling.page, "a ruling with a part missing"), []);
+    await ruling.page.goto(`${DESK}/tasks/${task.id}/report`);
+    await ruling.page.getByRole("button", { name: "Read step one" }).click();
+    await ruling.page.getByText("On an acceptance, 40 USDG comes back to the client for part 2: its share of the price.").waitFor({ timeout: 10_000 }).catch(async (e) => { console.log(await ruling.page.locator("main").innerText()); throw e; });
+    assert.deepEqual(await measure(ruling.page, "step one with a part missing"), []);
+    await ruling.context.close();
   } finally {
     await browser!.close();
     await world.stop();

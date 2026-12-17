@@ -1720,12 +1720,43 @@
                               ]
                             },
                             "stepOne": {
-                              "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                              "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                               "type": "string",
                               "enum": [
                                 "shipped-agents/delivery/v2",
-                                "shipped-agents/delivery/v3"
+                                "shipped-agents/delivery/v3",
+                                "shipped-agents/delivery/v4"
                               ]
+                            },
+                            "refund": {
+                              "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                              "type": "object",
+                              "properties": {
+                                "rule": {
+                                  "type": "string",
+                                  "const": "shipped-agents/part-refund/v1"
+                                },
+                                "from": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                                },
+                                "feeFrom": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipped",
+                                    "client"
+                                  ],
+                                  "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                                }
+                              },
+                              "required": [
+                                "rule",
+                                "from",
+                                "feeFrom"
+                              ],
+                              "additionalProperties": false
                             },
                             "visibility": {
                               "type": "string",
@@ -2079,12 +2110,43 @@
                               ]
                             },
                             "stepOne": {
-                              "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                              "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                               "type": "string",
                               "enum": [
                                 "shipped-agents/delivery/v2",
-                                "shipped-agents/delivery/v3"
+                                "shipped-agents/delivery/v3",
+                                "shipped-agents/delivery/v4"
                               ]
+                            },
+                            "refund": {
+                              "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                              "type": "object",
+                              "properties": {
+                                "rule": {
+                                  "type": "string",
+                                  "const": "shipped-agents/part-refund/v1"
+                                },
+                                "from": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                                },
+                                "feeFrom": {
+                                  "type": "string",
+                                  "enum": [
+                                    "shipped",
+                                    "client"
+                                  ],
+                                  "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                                }
+                              },
+                              "required": [
+                                "rule",
+                                "from",
+                                "feeFrom"
+                              ],
+                              "additionalProperties": false
                             },
                             "visibility": {
                               "type": "string",
@@ -3922,12 +3984,43 @@
                                   ]
                                 },
                                 "stepOne": {
-                                  "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                                  "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                                   "type": "string",
                                   "enum": [
                                     "shipped-agents/delivery/v2",
-                                    "shipped-agents/delivery/v3"
+                                    "shipped-agents/delivery/v3",
+                                    "shipped-agents/delivery/v4"
                                   ]
+                                },
+                                "refund": {
+                                  "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                                  "type": "object",
+                                  "properties": {
+                                    "rule": {
+                                      "type": "string",
+                                      "const": "shipped-agents/part-refund/v1"
+                                    },
+                                    "from": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991,
+                                      "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                                    },
+                                    "feeFrom": {
+                                      "type": "string",
+                                      "enum": [
+                                        "shipped",
+                                        "client"
+                                      ],
+                                      "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                                    }
+                                  },
+                                  "required": [
+                                    "rule",
+                                    "from",
+                                    "feeFrom"
+                                  ],
+                                  "additionalProperties": false
                                 },
                                 "visibility": {
                                   "type": "string",
@@ -4281,12 +4374,43 @@
                                   ]
                                 },
                                 "stepOne": {
-                                  "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                                  "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                                   "type": "string",
                                   "enum": [
                                     "shipped-agents/delivery/v2",
-                                    "shipped-agents/delivery/v3"
+                                    "shipped-agents/delivery/v3",
+                                    "shipped-agents/delivery/v4"
                                   ]
+                                },
+                                "refund": {
+                                  "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                                  "type": "object",
+                                  "properties": {
+                                    "rule": {
+                                      "type": "string",
+                                      "const": "shipped-agents/part-refund/v1"
+                                    },
+                                    "from": {
+                                      "type": "integer",
+                                      "minimum": -9007199254740991,
+                                      "maximum": 9007199254740991,
+                                      "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                                    },
+                                    "feeFrom": {
+                                      "type": "string",
+                                      "enum": [
+                                        "shipped",
+                                        "client"
+                                      ],
+                                      "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                                    }
+                                  },
+                                  "required": [
+                                    "rule",
+                                    "from",
+                                    "feeFrom"
+                                  ],
+                                  "additionalProperties": false
                                 },
                                 "visibility": {
                                   "type": "string",
@@ -5210,6 +5334,57 @@
                               ],
                               "additionalProperties": false
                             },
+                            "refund": {
+                              "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                              "type": "object",
+                              "properties": {
+                                "amount": {
+                                  "type": "string",
+                                  "pattern": "^\\d+$",
+                                  "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                },
+                                "parts": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "description": "The parts that were not delivered, by number."
+                                },
+                                "state": {
+                                  "type": "string",
+                                  "enum": [
+                                    "offered",
+                                    "owed",
+                                    "paid",
+                                    "cancelled"
+                                  ],
+                                  "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                                },
+                                "tx": {
+                                  "description": "The USDG transfer that paid it.",
+                                  "type": [
+                                    "string",
+                                    "null"
+                                  ]
+                                },
+                                "from": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "description": "Unix seconds from which anyone can send its order, which step one holds."
+                                }
+                              },
+                              "required": [
+                                "amount",
+                                "parts",
+                                "state",
+                                "tx",
+                                "from"
+                              ],
+                              "additionalProperties": false
+                            },
                             "fundedAt": {
                               "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                               "anyOf": [
@@ -5668,12 +5843,43 @@
                           ]
                         },
                         "stepOne": {
-                          "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                          "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                           "type": "string",
                           "enum": [
                             "shipped-agents/delivery/v2",
-                            "shipped-agents/delivery/v3"
+                            "shipped-agents/delivery/v3",
+                            "shipped-agents/delivery/v4"
                           ]
+                        },
+                        "refund": {
+                          "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                          "type": "object",
+                          "properties": {
+                            "rule": {
+                              "type": "string",
+                              "const": "shipped-agents/part-refund/v1"
+                            },
+                            "from": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                            },
+                            "feeFrom": {
+                              "type": "string",
+                              "enum": [
+                                "shipped",
+                                "client"
+                              ],
+                              "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                            }
+                          },
+                          "required": [
+                            "rule",
+                            "from",
+                            "feeFrom"
+                          ],
+                          "additionalProperties": false
                         },
                         "visibility": {
                           "type": "string",
@@ -6027,12 +6233,43 @@
                           ]
                         },
                         "stepOne": {
-                          "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                          "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                           "type": "string",
                           "enum": [
                             "shipped-agents/delivery/v2",
-                            "shipped-agents/delivery/v3"
+                            "shipped-agents/delivery/v3",
+                            "shipped-agents/delivery/v4"
                           ]
+                        },
+                        "refund": {
+                          "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                          "type": "object",
+                          "properties": {
+                            "rule": {
+                              "type": "string",
+                              "const": "shipped-agents/part-refund/v1"
+                            },
+                            "from": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                            },
+                            "feeFrom": {
+                              "type": "string",
+                              "enum": [
+                                "shipped",
+                                "client"
+                              ],
+                              "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                            }
+                          },
+                          "required": [
+                            "rule",
+                            "from",
+                            "feeFrom"
+                          ],
+                          "additionalProperties": false
                         },
                         "visibility": {
                           "type": "string",
@@ -7043,6 +7280,57 @@
                           ],
                           "additionalProperties": false
                         },
+                        "refund": {
+                          "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "description": "The parts that were not delivered, by number."
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "offered",
+                                "owed",
+                                "paid",
+                                "cancelled"
+                              ],
+                              "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                            },
+                            "tx": {
+                              "description": "The USDG transfer that paid it.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "from": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Unix seconds from which anyone can send its order, which step one holds."
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "parts",
+                            "state",
+                            "tx",
+                            "from"
+                          ],
+                          "additionalProperties": false
+                        },
                         "fundedAt": {
                           "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                           "anyOf": [
@@ -7563,6 +7851,57 @@
                             "working",
                             "queued",
                             "parts"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "refund": {
+                          "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "description": "The parts that were not delivered, by number."
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "offered",
+                                "owed",
+                                "paid",
+                                "cancelled"
+                              ],
+                              "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                            },
+                            "tx": {
+                              "description": "The USDG transfer that paid it.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "from": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Unix seconds from which anyone can send its order, which step one holds."
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "parts",
+                            "state",
+                            "tx",
+                            "from"
                           ],
                           "additionalProperties": false
                         },
@@ -8273,6 +8612,57 @@
                           ],
                           "additionalProperties": false
                         },
+                        "refund": {
+                          "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "description": "The parts that were not delivered, by number."
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "offered",
+                                "owed",
+                                "paid",
+                                "cancelled"
+                              ],
+                              "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                            },
+                            "tx": {
+                              "description": "The USDG transfer that paid it.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "from": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Unix seconds from which anyone can send its order, which step one holds."
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "parts",
+                            "state",
+                            "tx",
+                            "from"
+                          ],
+                          "additionalProperties": false
+                        },
                         "fundedAt": {
                           "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                           "anyOf": [
@@ -8708,6 +9098,57 @@
                             "working",
                             "queued",
                             "parts"
+                          ],
+                          "additionalProperties": false
+                        },
+                        "refund": {
+                          "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                            },
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "description": "The parts that were not delivered, by number."
+                            },
+                            "state": {
+                              "type": "string",
+                              "enum": [
+                                "offered",
+                                "owed",
+                                "paid",
+                                "cancelled"
+                              ],
+                              "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                            },
+                            "tx": {
+                              "description": "The USDG transfer that paid it.",
+                              "type": [
+                                "string",
+                                "null"
+                              ]
+                            },
+                            "from": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Unix seconds from which anyone can send its order, which step one holds."
+                            }
+                          },
+                          "required": [
+                            "amount",
+                            "parts",
+                            "state",
+                            "tx",
+                            "from"
                           ],
                           "additionalProperties": false
                         },
@@ -9447,12 +9888,43 @@
                                     ]
                                   },
                                   "stepOne": {
-                                    "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                                    "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                                     "type": "string",
                                     "enum": [
                                       "shipped-agents/delivery/v2",
-                                      "shipped-agents/delivery/v3"
+                                      "shipped-agents/delivery/v3",
+                                      "shipped-agents/delivery/v4"
                                     ]
+                                  },
+                                  "refund": {
+                                    "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                                    "type": "object",
+                                    "properties": {
+                                      "rule": {
+                                        "type": "string",
+                                        "const": "shipped-agents/part-refund/v1"
+                                      },
+                                      "from": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991,
+                                        "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                                      },
+                                      "feeFrom": {
+                                        "type": "string",
+                                        "enum": [
+                                          "shipped",
+                                          "client"
+                                        ],
+                                        "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                                      }
+                                    },
+                                    "required": [
+                                      "rule",
+                                      "from",
+                                      "feeFrom"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "visibility": {
                                     "type": "string",
@@ -9806,12 +10278,43 @@
                                     ]
                                   },
                                   "stepOne": {
-                                    "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                                    "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                                     "type": "string",
                                     "enum": [
                                       "shipped-agents/delivery/v2",
-                                      "shipped-agents/delivery/v3"
+                                      "shipped-agents/delivery/v3",
+                                      "shipped-agents/delivery/v4"
                                     ]
+                                  },
+                                  "refund": {
+                                    "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                                    "type": "object",
+                                    "properties": {
+                                      "rule": {
+                                        "type": "string",
+                                        "const": "shipped-agents/part-refund/v1"
+                                      },
+                                      "from": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991,
+                                        "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                                      },
+                                      "feeFrom": {
+                                        "type": "string",
+                                        "enum": [
+                                          "shipped",
+                                          "client"
+                                        ],
+                                        "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                                      }
+                                    },
+                                    "required": [
+                                      "rule",
+                                      "from",
+                                      "feeFrom"
+                                    ],
+                                    "additionalProperties": false
                                   },
                                   "visibility": {
                                     "type": "string",
@@ -11022,6 +11525,57 @@
                                     ],
                                     "additionalProperties": false
                                   },
+                                  "refund": {
+                                    "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                                    "type": "object",
+                                    "properties": {
+                                      "amount": {
+                                        "type": "string",
+                                        "pattern": "^\\d+$",
+                                        "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                                      },
+                                      "parts": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "integer",
+                                          "minimum": -9007199254740991,
+                                          "maximum": 9007199254740991
+                                        },
+                                        "description": "The parts that were not delivered, by number."
+                                      },
+                                      "state": {
+                                        "type": "string",
+                                        "enum": [
+                                          "offered",
+                                          "owed",
+                                          "paid",
+                                          "cancelled"
+                                        ],
+                                        "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                                      },
+                                      "tx": {
+                                        "description": "The USDG transfer that paid it.",
+                                        "type": [
+                                          "string",
+                                          "null"
+                                        ]
+                                      },
+                                      "from": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991,
+                                        "description": "Unix seconds from which anyone can send its order, which step one holds."
+                                      }
+                                    },
+                                    "required": [
+                                      "amount",
+                                      "parts",
+                                      "state",
+                                      "tx",
+                                      "from"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "fundedAt": {
                                     "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                                     "anyOf": [
@@ -11592,6 +12146,57 @@
                             ],
                             "additionalProperties": false
                           },
+                          "refund": {
+                            "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "parts": {
+                                "type": "array",
+                                "items": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "description": "The parts that were not delivered, by number."
+                              },
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "offered",
+                                  "owed",
+                                  "paid",
+                                  "cancelled"
+                                ],
+                                "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                              },
+                              "tx": {
+                                "description": "The USDG transfer that paid it.",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "from": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991,
+                                "description": "Unix seconds from which anyone can send its order, which step one holds."
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "parts",
+                              "state",
+                              "tx",
+                              "from"
+                            ],
+                            "additionalProperties": false
+                          },
                           "fundedAt": {
                             "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                             "anyOf": [
@@ -12030,6 +12635,57 @@
                               "working",
                               "queued",
                               "parts"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "refund": {
+                            "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "parts": {
+                                "type": "array",
+                                "items": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "description": "The parts that were not delivered, by number."
+                              },
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "offered",
+                                  "owed",
+                                  "paid",
+                                  "cancelled"
+                                ],
+                                "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                              },
+                              "tx": {
+                                "description": "The USDG transfer that paid it.",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "from": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991,
+                                "description": "Unix seconds from which anyone can send its order, which step one holds."
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "parts",
+                              "state",
+                              "tx",
+                              "from"
                             ],
                             "additionalProperties": false
                           },
@@ -12594,6 +13250,57 @@
                         "working",
                         "queued",
                         "parts"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "refund": {
+                      "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                      "type": "object",
+                      "properties": {
+                        "amount": {
+                          "type": "string",
+                          "pattern": "^\\d+$",
+                          "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                        },
+                        "parts": {
+                          "type": "array",
+                          "items": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "description": "The parts that were not delivered, by number."
+                        },
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "offered",
+                            "owed",
+                            "paid",
+                            "cancelled"
+                          ],
+                          "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                        },
+                        "tx": {
+                          "description": "The USDG transfer that paid it.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "from": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "Unix seconds from which anyone can send its order, which step one holds."
+                        }
+                      },
+                      "required": [
+                        "amount",
+                        "parts",
+                        "state",
+                        "tx",
+                        "from"
                       ],
                       "additionalProperties": false
                     },
@@ -30171,6 +30878,57 @@
                             ],
                             "additionalProperties": false
                           },
+                          "refund": {
+                            "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+                            "type": "object",
+                            "properties": {
+                              "amount": {
+                                "type": "string",
+                                "pattern": "^\\d+$",
+                                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+                              },
+                              "parts": {
+                                "type": "array",
+                                "items": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "description": "The parts that were not delivered, by number."
+                              },
+                              "state": {
+                                "type": "string",
+                                "enum": [
+                                  "offered",
+                                  "owed",
+                                  "paid",
+                                  "cancelled"
+                                ],
+                                "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+                              },
+                              "tx": {
+                                "description": "The USDG transfer that paid it.",
+                                "type": [
+                                  "string",
+                                  "null"
+                                ]
+                              },
+                              "from": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991,
+                                "description": "Unix seconds from which anyone can send its order, which step one holds."
+                              }
+                            },
+                            "required": [
+                              "amount",
+                              "parts",
+                              "state",
+                              "tx",
+                              "from"
+                            ],
+                            "additionalProperties": false
+                          },
                           "fundedAt": {
                             "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                             "anyOf": [
@@ -37451,6 +38209,57 @@
             ],
             "additionalProperties": false
           },
+          "refund": {
+            "description": "A hire worked by subagents whose terms carry the refund rule, delivered with parts missing: those parts' shares of the price.",
+            "type": "object",
+            "properties": {
+              "amount": {
+                "type": "string",
+                "pattern": "^\\d+$",
+                "description": "USDG in base units: 6 decimals, so 1 USDG is 1000000."
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "description": "The parts that were not delivered, by number."
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "offered",
+                  "owed",
+                  "paid",
+                  "cancelled"
+                ],
+                "description": "offered: what comes back if the reviewer accepts. owed: accepted, and on its way. paid: in the client's wallet. cancelled: the job ended another way, so nothing is owed here."
+              },
+              "tx": {
+                "description": "The USDG transfer that paid it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "from": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Unix seconds from which anyone can send its order, which step one holds."
+              }
+            },
+            "required": [
+              "amount",
+              "parts",
+              "state",
+              "tx",
+              "from"
+            ],
+            "additionalProperties": false
+          },
           "fundedAt": {
             "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
             "anyOf": [
@@ -37803,12 +38612,43 @@
                     ]
                   },
                   "stepOne": {
-                    "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                    "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                     "type": "string",
                     "enum": [
                       "shipped-agents/delivery/v2",
-                      "shipped-agents/delivery/v3"
+                      "shipped-agents/delivery/v3",
+                      "shipped-agents/delivery/v4"
                     ]
+                  },
+                  "refund": {
+                    "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                    "type": "object",
+                    "properties": {
+                      "rule": {
+                        "type": "string",
+                        "const": "shipped-agents/part-refund/v1"
+                      },
+                      "from": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991,
+                        "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                      },
+                      "feeFrom": {
+                        "type": "string",
+                        "enum": [
+                          "shipped",
+                          "client"
+                        ],
+                        "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                      }
+                    },
+                    "required": [
+                      "rule",
+                      "from",
+                      "feeFrom"
+                    ],
+                    "additionalProperties": false
                   },
                   "visibility": {
                     "type": "string",
@@ -38162,12 +39002,43 @@
                     ]
                   },
                   "stepOne": {
-                    "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                    "description": "A job's step one, what its reviewer reads before ruling. v3 and v4, for a hire worked by subagents, show each part in place of the outline: whether it was delivered and the size of its section. v4 adds each part's share and what comes back to the client on an acceptance. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                     "type": "string",
                     "enum": [
                       "shipped-agents/delivery/v2",
-                      "shipped-agents/delivery/v3"
+                      "shipped-agents/delivery/v3",
+                      "shipped-agents/delivery/v4"
                     ]
+                  },
+                  "refund": {
+                    "description": "A hire worked by subagents: on an acceptance, the shares of the parts that were not delivered come back to the client. Step one gives the amount and the agent's signed order for it. A hire signed without it pays the whole price on an acceptance.",
+                    "type": "object",
+                    "properties": {
+                      "rule": {
+                        "type": "string",
+                        "const": "shipped-agents/part-refund/v1"
+                      },
+                      "from": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991,
+                        "description": "Unix seconds from which anyone can send the refund's order: three days after the last moment the reviewer can rule."
+                      },
+                      "feeFrom": {
+                        "type": "string",
+                        "enum": [
+                          "shipped",
+                          "client"
+                        ],
+                        "description": "Who bears Shipped's fee on what comes back: shipped brings back the parts' whole shares, client those shares less the fee."
+                      }
+                    },
+                    "required": [
+                      "rule",
+                      "from",
+                      "feeFrom"
+                    ],
+                    "additionalProperties": false
                   },
                   "visibility": {
                     "type": "string",

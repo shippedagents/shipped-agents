@@ -525,6 +525,22 @@ test("verify numbers recomputes every figure from the chain and the exports, and
   const width = Math.max(...rows.map((line) => line.slice(8).indexOf(" ")));
   assert.ok(width > 22 && rows.every((line) => line[8 + width] === " " && line[9 + width] !== " "), "every detail starts in one column, after the longest check name");
 
+  const whole = hires[2]!;
+  const back = (tx: Hash | null, amount = "4000000"): Hire => ({ ...whole, job: { ...whole.job!, refund: { amount, tx } } });
+  const fees = (r: Awaited<ReturnType<typeof run>>) => r.figures.find((f) => f.id === "fees")!.recomputed;
+  const returned = await usdg(w.accounts.owner, third!.client, 4_000_000n);
+  hires[2] = back(returned);
+  const less = await run();
+  assert.equal(less.ok, true, less.report);
+  assert.deepEqual(fees(less), [{ chainId: 31337, asset: USDG, amount: String(40_000_000 + 32_000_000 + 6_000_000) }], "what came back for failed parts is in no fee");
+  hires[2] = back(returned, "5000000");
+  assert.match((await run()).checks.find((c) => c.name === "jobs")!.detail, /does not move the 5000000 it paid back for failed parts/);
+  hires[2] = back(a);
+  assert.ok((await run()).failures.includes("jobs"), "another payment is no refund");
+  hires[2] = back(null);
+  assert.match((await run()).report, /lists 4000000 paid back for failed parts with no transaction/);
+  hires[2] = whole;
+
   const dropped = hires.pop()!;
   assert.ok((await run()).failures.includes("hires_complete"));
   hires.push(dropped);
