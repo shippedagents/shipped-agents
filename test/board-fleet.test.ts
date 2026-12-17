@@ -9,6 +9,7 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { boardFleet, boardReserve } from "../src/board/fleet.ts";
 import type { BoardChain, BoardSettings } from "../src/board/chain.ts";
 import { fleetWorker, openBoard } from "../src/board/worker.ts";
+import { opsRoutes } from "../src/operator.ts";
 import type { Gateway } from "../src/board/gateway.ts";
 import { CHAIN_ID } from "../src/chain.ts";
 import { PRICED_MODELS } from "../src/prices.ts";
@@ -35,7 +36,7 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     signedIn: [{ agentId: 7, wallet: accounts.get("7")!.address, name: "Reader", enrolled: SIGNED_IN }],
     ...over,
   };
-  const state = { now: 1_800_000_000, paused: null as object | null, calls: [] as string[], approved: 0n, failLogin: false, refusals: [] as number[], waited: [] as number[] };
+  const state = { now: 1_800_000_000, paused: null as object | null, calls: [] as string[], approved: 0n, failLogin: false, refusals: [] as number[], waited: [] as number[], loginGate: null as Promise<void> | null };
   const jobs = new Map<number, Record<string, unknown> & { status: number; worker: Address; deadline: number }>();
   const rowOf = (job: number) => {
     if (!jobs.has(job)) jobs.set(job, {
@@ -84,6 +85,7 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     login: async (who) => {
       assert.equal(who.name, s.name);
       if (state.failLogin) throw new Error("connection reset");
+      if (state.loginGate) await state.loginGate;
       state.calls.push(`${s.agentId}:login:${s.name}`);
       return {
         ticket: async () => ({ deadline: BigInt(state.now + 900), signature: "0x01" as Hex }),
@@ -243,4 +245,76 @@ test("a sign-in cut short keeps its name, and a later release with other terms a
   assert.deepEqual(status.agents.filter((a) => a.name).map((a) => [a.agentId, a.name]), [["7", "Reader"], ["8", "Reader 2"], ["9", "Reader 3"]]);
   const journal = await later.run({ action: "status", agentId: "8" }) as { reservation: { job: number } };
   assert.equal(journal.reservation.job, 1, "the agent's journal still reads");
+});
+
+test("only a paid, refunded, cancelled or rejected job frees its agent; under appeal, escalated or unknown keeps it held", async (t) => {
+  // Tokyo's statuses, matched against its job API on 17 December 2026.
+  const statuses = { open: 0, accepted: 1, delivered: 2, paid: 3, refunded: 4, cancelled: 5, rejected: 6, rejectPending: 7, escalated: 8, unknown: 9 };
+  const settled = ["paid", "refunded", "cancelled", "rejected"];
+  for (const [name, status] of Object.entries(statuses)) {
+    const { open, rowOf } = setup(t);
+    const board = open();
+    await board.run({ action: "enroll", agentId: "8" });
+    const first = await board.run({ action: "draft", job: 1, paramsHash, source, agentId: "8" }) as { reviewHash: Hash };
+    await board.run({ action: "accept", job: 1, reviewHash: first.reviewHash, agentId: "8" });
+    await board.run({ action: "deliver", job: 1, reviewHash: first.reviewHash, agentId: "8" });
+    rowOf(1).status = status;
+    const next = board.run({ action: "draft", job: 2, paramsHash, source, agentId: "8" });
+    if (settled.includes(name)) {
+      assert.equal((await next as { statement: { job: number } }).statement.job, 2, name);
+      const kept = await board.run({ action: "status", agentId: "8" }) as { done: { job: number; status: number }[] };
+      assert.deepEqual(kept.done.map((d) => [d.job, d.status]), [[1, status]], name);
+    } else {
+      await assert.rejects(next, /one-report reservation/, name);
+      const kept = await board.run({ action: "status", agentId: "8" }) as { reservation: { job: number }; report: unknown; done?: unknown };
+      assert.equal(kept.reservation.job, 1, name);
+      assert.ok(kept.report, `${name}: its report and proof stay`);
+      assert.equal(kept.done, undefined, name);
+    }
+  }
+});
+
+test("the desk resumes beside held board jobs, but not while a sign-in runs or an allowance is outstanding", async (t) => {
+  const { open, state, ctx } = setup(t);
+  const board = open();
+  let paused = true;
+  Object.assign(ctx.config, { caps: [] });
+  const app = opsRoutes({ ...ctx, board, gas: {}, chains: {}, till: {}, log: { info: () => {}, warn: () => {} },
+    funding: async () => [],
+    pause: { state: () => paused ? {} : null, pause: () => { paused = true; return { since: state.now }; }, resume: () => { paused = false; return null; } },
+  } as never, async (_, next) => next());
+  const errors: string[] = [];
+  app.onError((error, c) => {
+    assert.equal(Reflect.get(error, "code"), "board_hold");
+    errors.push(error.message);
+    return c.text("held", 409);
+  });
+  const resume = async () => (await app.request("/resume", { method: "POST", body: "{}" })).status;
+  const pause = () => app.request("/pause", { method: "POST", body: JSON.stringify({ reason: "Board check" }) });
+
+  assert.equal(await resume(), 200, "an agent signed in under an earlier release, nothing held");
+  await pause();
+  await board.run({ action: "enroll", agentId: "8" });
+  const draft = await board.run({ action: "draft", job: 1, paramsHash, source, agentId: "8" }) as { reviewHash: Hash };
+  await board.run({ action: "accept", job: 1, reviewHash: draft.reviewHash, agentId: "8" });
+  assert.equal(await resume(), 200, "an accepted board job does not keep the desk paused");
+  await pause();
+
+  state.approved = 50_000n;
+  assert.equal(await resume(), 409, "an approval not spent by an accept");
+  assert.equal(paused, true);
+  state.approved = 0n;
+
+  const signIn = Promise.withResolvers<void>();
+  state.loginGate = signIn.promise;
+  const enrolling = board.run({ action: "enroll", agentId: "9" });
+  assert.equal(await resume(), 409, "a sign-in under way");
+  signIn.resolve();
+  await enrolling;
+  assert.equal(await resume(), 200);
+  assert.equal(paused, false);
+  assert.deepEqual(errors, [
+    "Agent 7 has a board allowance outstanding. Finish its accept or revoke it, then resume.",
+    "A board sign-in is under way. Resume once it ends.",
+  ]);
 });

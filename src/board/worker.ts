@@ -85,6 +85,13 @@ export function openBoard(ctx: Context, chains: Chains): BoardWorker | undefined
 const boundNames = z.record(z.string().regex(/^[1-9]\d{0,15}$/), z.string());
 
 /**
+ * Tokyo's final job statuses: 3 paid, 4 refunded, 5 cancelled, 6 rejected. Matched on 17 December 2026 against
+ * Tokyo's job API for jobs in each state (0 open, 1 accepted, 2 delivered, 7 rejection under appeal). A worker's bond
+ * stays held under appeal (7), escalation and any status not listed here.
+ */
+const SETTLED: readonly number[] = [3, 4, 5, 6];
+
+/**
  * The board open to every pool agent of the desk, beside its desk work. Each agent has its own journal and signs in
  * under the first free name of the settings; that name stays with it. Requests name the agent they are for.
  */
@@ -181,6 +188,19 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
       }
     },
     holds: (agentId) => bound()[agentId] !== undefined,
+    // Board jobs run beside desk work and may take days to settle, so a held job does not keep the desk paused. A
+    // sign-in or other board operation under way, an unreadable journal or an allowance not yet spent does.
+    async canResume() {
+      requireBoard(!enrolling, "A board sign-in is under way. Resume once it ends.");
+      for (const [id, name] of Object.entries(bound())) {
+        let worker = workers.get(id);
+        if (!worker) workers.set(id, worker = workerFor(id, name));
+        const status = await worker.run({ action: "status" }) as { allowance: string; enrollmentError?: string };
+        requireBoard(!status.enrollmentError, `Check agent ${id}'s sealed board sign-in time before resuming.`);
+        requireBoard(status.allowance === "0", `Agent ${id} has a board allowance outstanding. Finish its accept or revoke it, then resume.`);
+      }
+      return true;
+    },
   };
 }
 
@@ -506,13 +526,12 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
 
   /**
    * Whether a pool agent's job is behind it: nothing of its own is at stake any more, so its next job may be drafted.
-   * One it accepted must have left accepted and delivered (paid, refunded or expired) with no allowance left; a draft
-   * never accepted, once the job is no longer open to it.
+   * One it accepted must be settled with no allowance left; a draft never accepted, once the job is no longer open to it.
    */
   async function finished(journal: Journal) {
     if (!journal.reservation || await chain.allowance() !== 0n) return false;
     const row = await chain.job(journal.reservation.job);
-    if (row.worker === s.wallet) return ![0, 1, 2].includes(row.status);
+    if (row.worker === s.wallet) return SETTLED.includes(row.status);
     return journal.transactions.length > 0 || row.status !== 0 || row.deadline <= now() + 1800;
   }
 
