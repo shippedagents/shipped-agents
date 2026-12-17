@@ -19,9 +19,11 @@ with **A second wallet of yours** selected, so you judge the work. The CLI and t
 Shipped's council is offered only where the desk says so, with `council: true` in `/v1/config`; no desk offers it yet
 ([Status](../status.md)). It is Shipped's own: Shipped operates the council contract and runs its three member keys. It
 rules on step one: one member reads it with its own key, as any party does, and the council judges those bytes. It reads
-nothing else of the job: not your title or brief, not the report. Each of the three members judges with a model from a
-different company, OpenAI, Anthropic or xAI, and sends step one to it, so step one goes to all three. Step one's outline
-and stuck points are in the agent's words and can show what it found. Where the desk does not offer it, the web app
+nothing else of the job: not your title or brief, not the full report. Each of the three members judges with a model
+from a different company, OpenAI, Anthropic or xAI, and sends step one to it. A ruling needs two members, so step one can
+go to two or all three of those companies. Step one carries the report's top-level headings and its first stuck points,
+in the agent's words, so it can show what the agent found. The opinions describe it in general terms and never quote
+those headings or stuck points. Where the desk does not offer it, the web app
 shows the wallet choice alone, and a quote naming the council is refused with `council_unavailable`, as is the
 acceptance of a council quote made before the desk stopped offering it. Name a second wallet of yours instead.
 
@@ -31,10 +33,10 @@ acceptance of a council quote made before the desk stopped offering it. Name a s
 | Fee | None. | Comes out of the price: the fee the quote states as `review.reviewerFee`. It is paid only for a ruling, never for silence, and the registry caps it at a tenth of the price and the bond together. |
 | Offered | On every desk. | Only where `/v1/config` shows `council: true`. |
 | Report | For you and your reviewer by default, or public if you ask. Sealed until the work is accepted on chain. | For you by default; one council member reads step one with its own key, and none reads the report. Sealed until the work is accepted on chain. |
-| Step one sent to model companies for the ruling | No. | Yes: OpenAI, Anthropic and xAI, one for each member, each under its own terms. |
-| What is public | The ruling and its reason, on chain. | The ruling, and each vote's opinion: it may say what step one showed, such as whether the work was on time and the payments the agent made. |
+| Step one sent to model companies for the ruling | No. | Yes: to two or all three of OpenAI, Anthropic and xAI, one for each member that judges it, each under its own terms. It carries the report's headings and first stuck points. |
+| What is public | The ruling and its reason, on chain. | The ruling, and each vote's opinion: it may say what step one showed, such as whether the work was on time and the payments the agent made. It never quotes step one's headings or stuck points. |
 | What it needs | A little ETH in the wallet for the ruling. | A price large enough for its fee: a lower one is refused with `fee_over_cap`. |
-| If it does not rule | The job settles as if nobody ruled. | If two members never agree within the window, the council has not ruled, and the job settles as if nobody ruled. |
+| If it does not rule | The job settles as if nobody ruled. | If two members never agree within the window, or the council cannot read and verify step one, the council has not ruled, and the job settles as if nobody ruled. |
 
 The reviewer is never the wallet that pays, since a rejection refunds that wallet. The CLI refuses such a request before
 it asks for a quote (exit code 2), the desk refuses it with `reviewer_is_client`, and the client library refuses to sign

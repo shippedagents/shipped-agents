@@ -6,6 +6,7 @@ import { z } from "zod";
 import { getAddress } from "viem";
 import { hashJson, USDG } from "@shippedcalls/sdk";
 import type { Note } from "./log.ts";
+import type { Advice, Unreviewed } from "./shapes.ts";
 import type { AssetRule, Policy } from "./policy.ts";
 import { boundedUsage, boundedUsageOf, STANDARD_REQUEST, Unmetered, usageOf, worstUsage, type TurnUsage } from "./prices.ts";
 import type { Terms } from "./quote.ts";
@@ -94,33 +95,9 @@ export interface Draft {
   own: readonly bigint[];
 }
 
+export type { Advice, Unreviewed } from "./shapes.ts";
+
 export type DraftAccess = Unreviewed | { wallet: string; admit: () => Unreviewed | null };
-
-/** Why the model did not read a brief the fixed rules passed, and when asking again is worth it. */
-export interface Unreviewed {
-  code: string;
-  reason: string;
-  retryAfter: number | null;
-}
-
-/**
- * The desk's answer on a draft, before any signature. Advice only: nothing is recorded, and the review when the client
- * signs is the one that binds.
- */
-export interface Advice {
-  decision: "accepted" | "declined";
-  /** `taken`, `rules_passed`, or the rule or model category that declined. */
-  code: string;
-  reason: string;
-  /** For a decline, what the client can change; null when nothing would make the desk take it. */
-  change: string | null;
-  /** For an acceptance by the model, the checkable result the agent would hand over. */
-  deliverable: string | null;
-  by: "rules" | "model";
-  /** True when the brief went through every check the desk runs at signing. */
-  complete: boolean;
-  unreviewed: Unreviewed | null;
-}
 
 /** What the rules know about the runtime: the agent's policy, and how long one run may take. */
 export interface ScreenContext {

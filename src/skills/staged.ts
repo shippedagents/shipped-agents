@@ -9,30 +9,16 @@ import { syncDir, writeAtomic, type Sealer } from "../seal.ts";
 import type { HoldingRow, Store } from "../store.ts";
 import { checkSkill, fromBundle, type Problem } from "./check.ts";
 import { SeatSkillError, type SeatSkills } from "./seat.ts";
+import type { SkillState, StagedState } from "../shapes.ts";
 
 /**
  * A seat's own skills, checked in the client's page, staged on the desk against the quote before the seat exists. The
  * quote's terms name each by its skill hash, and the client's signature covers the terms, so only those exact files
  * are taken: sealed, kept apart for that quote and its client, never served back, loaded only onto the seat that quote
- * opens for that client, and dropped when the quote lapses unpaid or its seat never opens.
- *
- * Each skill is, in turn:
- * - `missing`: named in the terms, its files not on the desk;
- * - `staged`: on the desk, the quote not paid yet;
- * - `loading`: the quote is paid and the seat is being recorded;
- * - `loaded`: installed on the seat, as its record shows;
- * - `refused`: it could not be loaded, with the reason.
+ * opens for that client, and dropped when the quote lapses unpaid or its seat never opens. `StagedState` lists where
+ * each one stands.
  */
-export type StagedState = "missing" | "staged" | "loading" | "loaded" | "refused";
-
-export interface SkillState {
-  name: string;
-  source: "upload" | "catalog";
-  hash: string | null;
-  state: StagedState;
-  reason: string | null;
-  problems: Problem[];
-}
+export type { SkillState, StagedState } from "../shapes.ts";
 
 const SCHEMA = `
 create table if not exists staged_skills (

@@ -1,5 +1,6 @@
 import type { SkillRecord } from "./skills/seat.ts";
 import type { AgentRow, Store } from "./store.ts";
+import type { RosterEntry } from "./shapes.ts";
 
 /** What each kind of agent takes on: the pool agent jobs and runs, a seat agent one client's month at a time. */
 const TAKES = { pool: ["job", "run"], seat: ["seat"] } as const;
@@ -12,27 +13,7 @@ export const agentName = (agentId: string) => `Shipped Agent ${agentId}`;
  * the skills it loads, and the work its record shows. Everything here is public on the agent's record already, but
  * for a held seat agent's skills, which are left out: they are its client's choice.
  */
-export interface RosterEntry {
-  agentId: string;
-  name: string;
-  takes: readonly ("job" | "run" | "seat")[];
-  /** A seat agent no client holds or is paying for, or the pool agent while it takes work. */
-  free: boolean;
-  /** What it loads now; none for a seat agent a client holds, whose skills are that client's choice and not shown here. */
-  skills: { name: string; source: string; version: string }[];
-  record: {
-    /** When the desk made the agent, in unix seconds. */
-    since: number;
-    /** Jobs whose reviewer accepted the work, so the agent was paid. */
-    jobsAccepted: number;
-    /** Jobs that ended refunded: rejected, given up, or left without a ruling. */
-    jobsRefunded: number;
-    /** Commissioned runs whose report was delivered. */
-    runsDelivered: number;
-    /** Seat months clients paid for, renewals included. */
-    seatMonths: number;
-  };
-}
+export type { RosterEntry } from "./shapes.ts";
 
 export type AgentReady = (row: AgentRow, product?: "job" | "run" | "seat") => boolean;
 

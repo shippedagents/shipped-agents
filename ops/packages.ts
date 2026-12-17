@@ -1,12 +1,14 @@
 // Builds the four npm packages from this repository's sources: the CLI, the client library and the two MCP servers.
 // Each is bundled with esbuild into ops/out/packages/<name>/dist, so what is published is JavaScript Node runs from
 // node_modules, and its dependencies are the packages its bundle imports, at the versions this repository pins.
-// Nothing here publishes: .github/workflows/publish.yml does, from the folders this writes.
+// The library ships declarations for its public surface only. Nothing here publishes: .github/workflows/publish.yml
+// does, from the tarballs --check packs into ops/out/tarballs.
 //
 //   node --disable-warning=ExperimentalWarning ops/packages.ts            build every package
-//   node --disable-warning=ExperimentalWarning ops/packages.ts --check    build, then pack each one dry and check it
+//   node --disable-warning=ExperimentalWarning ops/packages.ts --check    build, pack, check, and install each tarball
+//                                                                           outside the repository to run it
 import { spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { builtinModules } from "node:module";
@@ -16,6 +18,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
 
 export const ROOT = join(import.meta.dirname, "..");
 export const OUT = join(ROOT, "ops", "out", "packages");
+/** Where --check leaves the tarballs it checked, with packages.json listing them: what the publish job publishes. */
+export const TARBALLS = join(ROOT, "ops", "out", "tarballs");
 export const REPOSITORY = "git+https://github.com/shippedagents/shipped-agents.git";
 
 export interface Spec {
@@ -178,17 +182,74 @@ export async function buildPackage(spec: Spec, out = OUT): Promise<{ dir: string
   return { dir, manifest };
 }
 
+/**
+ * Declarations for the entries' public surface: tsc writes one for every module the entries reach, and only those the
+ * entries' own declarations import are kept, so a module the library bundles but never names in a type ships none.
+ */
 function declarations(spec: Spec, dir: string) {
+  const emitted = join(dir, ".types");
   const config = join(dir, "tsconfig.types.json");
   writeFileSync(config, JSON.stringify({
     extends: relative(dir, join(ROOT, "tsconfig.json")),
-    compilerOptions: { noEmit: false, declaration: true, emitDeclarationOnly: true, rootDir: relative(dir, join(ROOT, "src")), outDir: "dist/types" },
+    compilerOptions: { noEmit: false, declaration: true, emitDeclarationOnly: true, rootDir: relative(dir, join(ROOT, "src")), outDir: ".types", typeRoots: [join(ROOT, "node_modules", "@types")] },
     include: [],
     files: Object.values(spec.entries).map((file) => relative(dir, join(ROOT, file))),
   }));
   const tsc = spawnSync(process.execPath, [join(ROOT, "node_modules", "typescript", "bin", "tsc"), "-p", config], { cwd: dir, encoding: "utf8" });
   rmSync(config);
   if (tsc.status !== 0) throw new Error(`Declarations for ${spec.dir} failed:\n${tsc.stdout}${tsc.stderr}`);
+  for (const file of declared(emitted, entryDeclarations(spec))) {
+    mkdirSync(dirname(join(dir, "dist", "types", file)), { recursive: true });
+    cpSync(join(emitted, file), join(dir, "dist", "types", file));
+  }
+  rmSync(emitted, { recursive: true, force: true });
+}
+
+/** Each entry's declaration file, relative to the declarations' root: src/client/node.ts is client/node.d.ts. */
+const entryDeclarations = (spec: Spec) => Object.values(spec.entries).map((file) => relative(join(ROOT, "src"), join(ROOT, file)).replace(/\.ts$/, ".d.ts"));
+
+const SPECIFIER = /(?:^|\s)(?:import|export)\b[^;"']*?\sfrom\s+["']([^"']+)["']|\bimport\(\s*["']([^"']+)["']\s*\)|^\/\/\/\s*<reference\s+types=["']([^"']+)["']/gm;
+
+/** Every module one declaration file imports, as written. */
+export function specifiers(text: string): string[] {
+  return [...text.matchAll(SPECIFIER)].map((m) => m[1] ?? m[2] ?? m[3]!);
+}
+
+/** The declaration files under `root` that `entries` import, themselves included, relative to `root`. */
+export function declared(root: string, entries: string[]): string[] {
+  const found = new Set<string>();
+  const visit = (file: string) => {
+    if (found.has(file)) return;
+    found.add(file);
+    for (const specifier of specifiers(readFileSync(join(root, file), "utf8"))) {
+      if (!specifier.startsWith(".")) continue;
+      const target = join(dirname(file), specifier.replace(/\.(ts|js)$/, "")) + ".d.ts";
+      if (existsSync(join(root, target))) visit(target);
+    }
+  };
+  entries.forEach(visit);
+  return [...found].sort();
+}
+
+/**
+ * What a project that installs the library would fail to resolve in its declarations: a package it does not depend on,
+ * or, from the main entry, which runs in a browser, a Node module.
+ */
+export function declarationProblems(spec: Spec, dir: string, manifest: Manifest): string[] {
+  const root = join(dir, "dist", "types");
+  const deps = new Set(Object.keys(manifest.dependencies ?? {}));
+  const [main] = entryDeclarations(spec);
+  const browser = new Set(declared(root, [main!]));
+  const out: string[] = [];
+  for (const file of declared(root, entryDeclarations(spec))) {
+    for (const specifier of specifiers(readFileSync(join(root, file), "utf8"))) {
+      if (specifier.startsWith(".")) continue;
+      if (builtin(specifier) || specifier === "node") {
+        if (browser.has(file)) out.push(`types/${file} imports ${specifier}, which a browser project has no types for`);
+      } else if (!deps.has(packageOf(specifier))) out.push(`types/${file} imports ${specifier}, which the package does not depend on`);
+    }
+  }
+  return out;
 }
 
 /** Secrets and private paths that must never be in a published file. */
@@ -218,15 +279,19 @@ export function fileProblems(name: string, text: string): string[] {
 interface Packed {
   name: string;
   version: string;
+  filename: string;
   size: number;
   unpackedSize: number;
   files: { path: string; size: number }[];
 }
 
-export function packDry(dir: string): Packed {
-  const run = spawnSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: dir, encoding: "utf8", env: { ...process.env, npm_config_loglevel: "error" } });
+/** Packs a built package into `destination` as npm would publish it: the tarball's path and what npm put in it. */
+export function pack(dir: string, destination: string): Packed & { tarball: string } {
+  mkdirSync(destination, { recursive: true });
+  const run = spawnSync("npm", ["pack", "--json", "--ignore-scripts", "--pack-destination", destination], { cwd: dir, encoding: "utf8", env: { ...process.env, npm_config_loglevel: "error" } });
   if (run.status !== 0) throw new Error(`npm pack failed in ${dir}:\n${run.stderr}`);
-  return (JSON.parse(run.stdout) as Packed[])[0]!;
+  const packed = (JSON.parse(run.stdout) as Packed[])[0]!;
+  return { ...packed, tarball: join(destination, packed.filename) };
 }
 
 /** Everything wrong with a built package: its manifest, its files and their contents, and its registry entry. */
@@ -258,12 +323,19 @@ export function packageProblems(spec: Spec, dir: string, manifest: Manifest, pac
       if (!npm || npm.identifier !== manifest.name || npm.version !== manifest.version) out.push(`server.json's npm package is not ${manifest.name}@${manifest.version}`);
     }
   }
+  if (spec.types) out.push(...declarationProblems(spec, dir, manifest));
+  if (spec.dir === "client") {
+    const meta = read<Metafile>(join(dir, ".meta.json"));
+    const reached = builtinsReached(meta, relative(ROOT, join(dir, "dist", "index.js")));
+    if (reached.length) out.push(`the library's main entry reaches ${reached.join(", ")}, so it would not run in a browser`);
+  }
   return out;
 }
 
 const leaves = (value: unknown): string[] => (typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(leaves) : []);
 
-const run = (args: string[], env: NodeJS.ProcessEnv = {}) => spawnSync(process.execPath, args, { encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...env }, timeout: 60_000 });
+const node = (args: string[], { cwd, env = {} }: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) =>
+  spawnSync(process.execPath, args, { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "", ...env }, timeout: 60_000 });
 
 async function serves(file: string, version: string, env: Record<string, string>): Promise<string[]> {
   const mcp = new Client({ name: "package-check", version: "1" });
@@ -281,50 +353,58 @@ async function serves(file: string, version: string, env: Record<string, string>
   }
 }
 
-/** Runs what a package installs: the command's help, an MCP server's handshake, the library's exports and types. */
-export async function smokeProblems(spec: Spec, dir: string, manifest: Manifest): Promise<string[]> {
-  const out: string[] = [];
-  const meta = read<Metafile>(join(dir, ".meta.json"));
-  if (spec.dir === "cli") {
-    const help = run([join(dir, "dist", "cli.js"), "--help"]);
-    if (help.status !== 0 || !help.stdout.includes("Usage: shipped-agents ")) out.push(`--help exited ${help.status}: ${help.stderr.trim().slice(0, 300)}`);
-    const ops = run([join(dir, "dist", "cli.js"), "ops"]);
-    if (ops.status !== 2 || !ops.stderr.includes("checkout")) out.push(`ops should point to a checkout, and exited ${ops.status}`);
-  }
-  if (spec.dir === "mcp") out.push(...(await serves(join(dir, "dist", "mcp.js"), manifest.version, { SHIPPED_AGENTS_URL: "http://127.0.0.1:9" })));
-  if (spec.dir === "jobs-mcp") {
-    const state = mkdtempIn("jobs-state");
-    try {
-      out.push(...(await serves(join(dir, "dist", "jobs-mcp.js"), manifest.version, { SHIPPED_AGENTS_RPC: "http://127.0.0.1:9", SHIPPED_AGENTS_JOBS_STATE: state })));
-    } finally {
-      rmSync(state, { recursive: true, force: true });
+const pinned = (name: string) => read<{ devDependencies: Record<string, string> }>(join(ROOT, "package.json")).devDependencies[name];
+
+/**
+ * Installs a packed tarball from npm's registry into an empty project outside this repository, as a user would, so
+ * nothing in this checkout's node_modules stands in for a dependency the package does not declare, then runs what it
+ * installed: the command's help, an MCP server's handshake, the library's imports and a program that compiles against
+ * its declarations with skipLibCheck off.
+ */
+export async function installedProblems(spec: Spec, tarball: string, manifest: Manifest): Promise<string[]> {
+  const project = mkdtempSync(join(tmpdir(), `shipped-agents-${spec.dir}-`));
+  try {
+    writeFileSync(join(project, "package.json"), JSON.stringify({ name: "package-check", private: true, type: "module" }));
+    const tools = spec.types ? [`typescript@${pinned("typescript")}`, `@types/node@${pinned("@types/node")}`] : [];
+    const install = spawnSync("npm", ["install", "--no-audit", "--no-fund", "--ignore-scripts", "--no-package-lock", tarball, ...tools], {
+      cwd: project,
+      encoding: "utf8",
+      env: { ...process.env, npm_config_loglevel: "error" },
+      timeout: 300_000,
+    });
+    if (install.status !== 0) return [`npm install of the tarball failed: ${install.stderr.trim().slice(0, 500)}`];
+    const bin = (name: string) => join(project, "node_modules", ".bin", name);
+    const out: string[] = [];
+    if (spec.dir === "cli") {
+      const help = node([bin("shipped-agents"), "--help"]);
+      if (help.status !== 0 || !help.stdout.includes("Usage: shipped-agents ")) out.push(`--help exited ${help.status}: ${help.stderr.trim().slice(0, 300)}`);
+      const ops = node([bin("shipped-agents"), "ops"]);
+      if (ops.status !== 2 || !ops.stderr.includes("checkout")) out.push(`ops should point to a checkout, and exited ${ops.status}`);
     }
+    if (spec.dir === "mcp") out.push(...(await serves(bin("shipped-agents-mcp"), manifest.version, { SHIPPED_AGENTS_URL: "http://127.0.0.1:9" })));
+    if (spec.dir === "jobs-mcp") {
+      const state = join(project, "jobs-state");
+      mkdirSync(state);
+      out.push(...(await serves(bin("shipped-agents-jobs-mcp"), manifest.version, { SHIPPED_AGENTS_RPC: "http://127.0.0.1:9", SHIPPED_AGENTS_JOBS_STATE: state })));
+    }
+    if (spec.dir === "client") {
+      writeFileSync(join(project, "probe.js"), `const m = await import(${JSON.stringify(manifest.name)}); const n = await import(${JSON.stringify(`${manifest.name}/node`)});
+if (typeof m.createClient !== "function" || typeof n.nodeChecks !== "function" || typeof n.loadAccount !== "function") process.exit(1);
+`);
+      const probe = node(["probe.js"], { cwd: project });
+      if (probe.status !== 0) out.push(`importing the library failed: ${probe.stderr.trim().slice(0, 300)}`);
+      out.push(...consumerTypes(project, manifest.name));
+    }
+    return out;
+  } finally {
+    rmSync(project, { recursive: true, force: true });
   }
-  if (spec.dir === "client") {
-    const index = relative(ROOT, join(dir, "dist", "index.js"));
-    const reached = builtinsReached(meta, index);
-    if (reached.length) out.push(`the library's main entry reaches ${reached.join(", ")}, so it would not run in a browser`);
-    const probe = run(["--input-type=module", "-e", `const m = await import(${JSON.stringify(join(dir, "dist", "index.js"))}); const n = await import(${JSON.stringify(join(dir, "dist", "node.js"))}); if (typeof m.createClient !== "function" || typeof n.nodeChecks !== "function" || typeof n.loadAccount !== "function") process.exit(1);`]);
-    if (probe.status !== 0) out.push(`importing the library failed: ${probe.stderr.trim().slice(0, 300)}`);
-    out.push(...consumerTypes(dir, manifest.name));
-  }
-  return out;
 }
 
-const mkdtempIn = (label: string) => {
-  const dir = join(tmpdir(), `shipped-agents-${label}-${process.pid}-${Date.now()}`);
-  mkdirSync(dir, { recursive: true });
-  return dir;
-};
-
-/** Compiles a small program against the library's declarations, as a project that installed it would. */
-function consumerTypes(dir: string, name: string): string[] {
-  const consumer = join(dirname(dir), ".consumer");
-  rmSync(consumer, { recursive: true, force: true });
-  mkdirSync(join(consumer, "node_modules", ...name.split("/").slice(0, -1)), { recursive: true });
-  cpSync(dir, join(consumer, "node_modules", name), { recursive: true });
-  writeFileSync(join(consumer, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2024", module: "nodenext", moduleResolution: "nodenext", strict: true, noEmit: true, types: ["node"], skipLibCheck: false }, files: ["use.ts"] }));
-  writeFileSync(join(consumer, "use.ts"), `import { createClient, DEFAULT_DESK, ShippedError, type ShippedAgents, type TaskView, type HireOptions } from "${name}";
+/** Compiles a small program against the installed library's declarations, with the TypeScript installed beside it. */
+function consumerTypes(project: string, name: string): string[] {
+  writeFileSync(join(project, "tsconfig.json"), JSON.stringify({ compilerOptions: { target: "es2024", module: "nodenext", moduleResolution: "nodenext", strict: true, noEmit: true, types: ["node"], skipLibCheck: false }, files: ["use.ts"] }));
+  writeFileSync(join(project, "use.ts"), `import { createClient, DEFAULT_DESK, ShippedError, type ShippedAgents, type TaskView, type HireOptions } from "${name}";
 import { nodeChecks, loadAccount } from "${name}/node";
 
 const shipped: ShippedAgents = createClient({ desk: DEFAULT_DESK, ...nodeChecks({}) });
@@ -333,8 +413,7 @@ export const reads = async (id: string): Promise<TaskView> => shipped.task(id);
 export const wallet = loadAccount;
 export { options, ShippedError };
 `);
-  const tsc = spawnSync(process.execPath, [join(ROOT, "node_modules", "typescript", "bin", "tsc"), "-p", consumer], { encoding: "utf8" });
-  rmSync(consumer, { recursive: true, force: true });
+  const tsc = node([join(project, "node_modules", "typescript", "bin", "tsc"), "-p", project]);
   return tsc.status === 0 ? [] : [`a project using the library does not compile against its declarations:\n${tsc.stdout}${tsc.stderr}`.trim()];
 }
 
@@ -342,6 +421,8 @@ const kb = (bytes: number) => `${(bytes / 1024).toFixed(1)} kB`;
 
 async function main() {
   const check = process.argv.includes("--check");
+  if (check) rmSync(TARBALLS, { recursive: true, force: true });
+  const listed: { dir: string; name: string; version: string; file: string }[] = [];
   let failed = false;
   for (const spec of PACKAGES) {
     const { dir, manifest } = await buildPackage(spec);
@@ -349,14 +430,16 @@ async function main() {
       console.log(`${manifest.name}@${manifest.version}  ${relative(ROOT, dir)}`);
       continue;
     }
-    const packed = packDry(dir);
-    const problems = [...packageProblems(spec, dir, manifest, packed), ...(await smokeProblems(spec, dir, manifest))];
+    const packed = pack(dir, TARBALLS);
+    const problems = [...packageProblems(spec, dir, manifest, packed), ...(await installedProblems(spec, packed.tarball, manifest))];
     const deps = Object.keys(manifest.dependencies ?? {}).join(", ") || "none";
     console.log(`${problems.length ? "FAIL" : "ok  "} ${manifest.name}@${manifest.version}  ${packed.files.length} files, ${kb(packed.size)} packed, ${kb(packed.unpackedSize)} unpacked  dependencies: ${deps}`);
     for (const p of problems) console.log(`     ${p}`);
     failed ||= problems.length > 0;
+    listed.push({ dir: spec.dir, name: manifest.name, version: manifest.version, file: packed.filename });
   }
   if (failed) process.exit(1);
+  if (check) writeFileSync(join(TARBALLS, "packages.json"), `${JSON.stringify(listed, null, 2)}\n`);
 }
 
 if (import.meta.main) await main();
