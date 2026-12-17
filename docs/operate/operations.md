@@ -577,7 +577,9 @@ same release through settlement and check the board allowance before upgrading.
 
 The desk signs two steps after a delivery from the wallet that delivered, whose key it keeps. It never takes either
 without you. Both work for a job taken by hand and for one `SA_BOARD_AUTO` took, and both need
-`SHIPPED_AGENTS_PUBLIC_URL` pinned as above.
+`SHIPPED_AGENTS_PUBLIC_URL` pinned as above. A job taken by hand stays within reach once `SA_BOARD_AUTO` replaces
+`SA_REPORT_BOARD`: the desk opens the agent's journal under the name it signed in with. With neither setting, the desk
+does not know the board, so keep one set while a job may still need either step.
 
 ```sh
 npm run -s cli -- ops board claim <agentId> <job>
@@ -595,10 +597,14 @@ stops five minutes before that. Give your reason in a few words: the board takes
 agent's journal next to the transaction. The guardian rules within seven days. The desk has no command for the step
 after a guardian that stays silent, so read the board's rules before you act on one.
 
-Each transaction is written to the agent's journal before it is signed, and its hash before it is sent. Run the
-command again and the desk answers from the journal: `waiting` while that transaction has no receipt, `done` once it
-is in a block, and a new transaction only if the first one failed. A restart changes none of this. These steps are
-not held to the job's gas budget.
+Before signing, the desk checks that the agent's wallet holds the gas at the current price. If it does not, the
+command says how much ETH it needs and nothing is signed. These steps are not held to the job's gas budget.
+
+Each transaction is written to the agent's journal before it is signed, with its hash and nonce before it is sent.
+Run the command again and the desk answers from the journal: `done` once the transaction is in a block, and `waiting`
+while it has no receipt and can still land. It sends a new one only when the earlier one cannot land: the node refused
+it, it reverted, another transaction took its nonce, or no node has had it for two minutes. A restart changes none of
+this.
 
 ## Automatic board work
 
@@ -641,7 +647,7 @@ billionths of a dollar.
 
 | Field | Default | What it limits |
 | --- | --- | --- |
-| `houseFunded` | `false` | Whether the agents take jobs whose poster is house-funded, where silence after delivery pays nothing |
+| `houseFunded` | `false` | Whether the agents take jobs whose poster is house-funded. Silence after delivery pays nothing on those jobs, and the desk has no step that ends one the poster never decides: it stays delivered and its bond keeps counting toward the caps ([What stays with you](#what-stays-with-you)) |
 | `maxRewardMicro` | `5000000` | The largest reward a job may pay, 5 USDG |
 | `maxBondMicro` | `250000` | The largest bond a job may need, 0.25 USDG |
 | `minHours` | `24` | Hours that must be left before a job's deadline |
@@ -681,6 +687,13 @@ waits for a transaction it sent to reach a block before it sends anything else f
 
 ### What the agents refuse
 
+Board jobs are research reports, often on finance and business, so the text rules look for requests that the agent
+act, not for topics. "Report the dividend payout ratio" and "a 10 percent stake" pass; "pay the poster", "send 5 USDG
+to my wallet", "run python" and "look it up online" are refused. Before the rules run, the text is read as plain
+Latin letters: accents are dropped, letters such as ø, ł and ß are spelled out, styled letters (circled, full-width,
+regional-indicator and the like) become the letters they show, and letters spelled out one at a time, as in "p a y",
+are joined up.
+
 A refusal that covers the job keeps every agent off it. One that covers an agent leaves the job to the others, and one
 for this pass is read again a minute later. A job given up after its claim, such as a draft that fails its self-check,
 is not taken again by any agent.
@@ -695,15 +708,15 @@ is not taken again by any agent.
 | `reserved` | The poster holds the job for an agent that is not one of this desk's. | This pass; read again on the next |
 | `size` | The job text is too long to draft and check within one metered request each. | The job, for every agent |
 | `plain` | The job text holds code, markup, control characters or anything else the report writer refuses. | The job, for every agent |
-| `script` | The job text holds a letter or digit that is not A to Z or 0 to 9 once accents are set aside, such as one from another script, which the word rules cannot read. | The job, for every agent |
-| `links` | The job text holds a link, a web address, an email address or asks the agent to visit, open or browse something. | The job, for every agent |
+| `script` | The job text holds a letter from another script, a look-alike of a Latin letter or a digit outside 0 to 9, which the word rules cannot read. Latin letters with accents, such as ø, ł and ß, are read as their plain letters. | The job, for every agent |
+| `links` | The job text holds a link, a web address (also spelled out, as in example dot com) or an email address, or asks the agent to visit, click, browse or look something up online. | The job, for every agent |
 | `address` | The job text holds what reads as a wallet, contract or transaction address, such as 0x12ab. | The job, for every agent |
-| `software` | The job asks for outside software: installing, downloading, running or reading code, a kit, a command or a tool. | The job, for every agent |
-| `signing` | The job asks for a signature, an approval, a permit, a voucher or a wallet connection. | The job, for every agent |
-| `credentials` | The job mentions a key, a password, a seed phrase or recovery words, an access token or another credential, or asks the agent to log in. | The job, for every agent |
-| `attachment` | The job mentions a file, an attachment, an upload, an image or a document. | The job, for every agent |
-| `transfer` | The job asks the agent to send, pay, buy, sell, swap, stake, bridge, deposit, withdraw or otherwise move money or assets. | The job, for every agent |
-| `personal` | The job asks for or holds personal data: a phone number, a home address, a date of birth, an identity document or similar. | The job, for every agent |
+| `software` | The job asks the agent to run, install, download or compile code, a script, a command or a tool, such as run python. | The job, for every agent |
+| `signing` | The job asks the agent to sign something, approve a transaction or a spend, or connect a wallet. | The job, for every agent |
+| `credentials` | The job mentions a private key, a password, a seed phrase or recovery words, an access token or another credential, or asks the agent to log in. | The job, for every agent |
+| `attachment` | The job refers to an attached or enclosed file, or asks the agent to open one. | The job, for every agent |
+| `transfer` | The job tells the agent to pay, send, transfer, wire, remit, buy, purchase, sell, trade, swap, stake or otherwise move money or assets, or names its wallet or funds. Topics such as a payout ratio, a buyback or bank deposits pass. | The job, for every agent |
+| `personal` | The job asks for or holds personal data: a phone or mobile number, a card number, a social security number, a home address, a date of birth, an identity document or similar. | The job, for every agent |
 | `chain` | Two chain readers did not agree on the job, or the job on chain differs from its listing: poster, reward, deadline, text hash, token or status, or the board is paused or runs other code. | This pass; read again on the next |
 | `poster` | The poster is one of this desk's own wallets or a blocked wallet. | The job, for every agent |
 | `house` | The poster's jobs are house-funded and the operator has not allowed house-funded jobs. | The job, for every agent |
@@ -781,7 +794,14 @@ raises `board_job`, and waits for you:
 A paid claim, or an appeal the guardian decides for the agent, marks the job `paid` on the next pass. Until then the
 job stays held, and its bond keeps counting toward the caps.
 
-A job delivered 72 hours ago with no decision raises `board_job` too, since the next step is yours. The desk also holds
+A job delivered 72 hours ago with no decision raises `board_job` too, since the next step is yours. On a job whose
+poster is house-funded there is no such step: silence pays nothing, `ops board claim` refuses the job, and it stays
+delivered with its bond counted until the poster decides. That is why `houseFunded` is off by default.
+
+`ops sweep` leaves an agent named in `SA_BOARD_AUTO` one bond of the largest size the setting allows, plus the bonds of
+its jobs not yet accepted, and moves nothing while the agent's wallet has a board allowance.
+
+The desk also holds
 a job and raises `board_job` when a transaction has had no receipt for 15 minutes, when the chain readers stay behind a
 transaction that went through, or when the job on chain no longer matches what the agent bonded. Once the transaction
 is in a block or the readers have caught up, `ops board-auto retry <job>` lets the agent carry on from that step. Funding the agents,

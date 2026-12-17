@@ -220,6 +220,20 @@ test("a local wallet signs only the six exact calls, with explicit fees reserved
     assert.equal(await worker.reverted(hash), false);
   }
 
+  // Where a transaction with no receipt stands: signed and never sent, then passed by another at its nonce.
+  const nonce = await reads.getTransactionCount({ address: account.address });
+  const unsent = keccak256(await account.signTransaction({ to: board, data: cases[4]![2], nonce, gas: 100_000n, gasPrice: await reads.getGasPrice(), chainId: 31337, type: "legacy" }));
+  assert.equal(await worker.standing(unsent, nonce), "free");
+  const taken: Hash[] = [];
+  await worker.send(agent, cases[4]![0], () => {}, (hash) => taken.push(hash));
+  assert.equal(await worker.standing(unsent, nonce), "passed");
+  assert.equal(await worker.standing(taken[0]!, nonce), "held", "a node has the one that took the nonce");
+
+  // A wallet with too little ETH for the gas signs nothing.
+  await client.setBalance({ address: account.address, value: 1n });
+  await assert.rejects(worker.send(agent, cases[5]![0], () => assert.fail(), () => assert.fail()), /The agent's wallet holds 0\.000000000000000001 ETH, and this appeal needs/);
+  await client.setBalance({ address: account.address, value: parseEther("1") });
+
   // A contract can start reverting after estimation, even when the wallet submitted exactly what it estimated.
   const estimate = reads.estimateGas;
   reads.estimateGas = async (request) => {

@@ -14,8 +14,9 @@ import type { Store } from "../store.ts";
 import { board, boardIdentity, boardWallet, requireBoard, type BoardWallet, type Call } from "./chain.ts";
 import { boardGateway, type BoardGateway, type BoardJob } from "./gateway.ts";
 import { bondOf, chainMatches, inputsOf, lengthProblem, scopeOf, screenTerms, screenText, statedLimits, type Refusal, type Rule, type Snapshot } from "./rules.ts";
-import { SETTLED, takeStep, type Step } from "./settle.ts";
+import { mayLand, refusedSend, SETTLED, takeStep, type Step, type StepResult, type StepTx } from "./settle.ts";
 import { readersOf, witness, type Witness } from "./witness.ts";
+import { poolJournals } from "./worker.ts";
 import { checkReport, checkReserve, ReportRefused, reportReserve, writeReport } from "./write.ts";
 
 const positive = z.int().positive();
@@ -63,15 +64,10 @@ const LIVE: State[] = ["claimed", "ticketed", "drafted", "bonding", "accepted", 
 /** Problems before the bond give the job up; after it, the job waits for the next pass or for the operator. */
 const BEFORE_BOND: State[] = ["claimed", "ticketed", "drafted"];
 const ENDED: State[] = ["paid", "dropped", "closed"];
+/** States in which a job's bond is still in the agent's wallet. */
+const BEFORE_ACCEPT: State[] = ["claimed", "ticketed", "drafted", "bonding"];
 
-interface Tx {
-  operation: Call["operation"];
-  wei: string;
-  hash?: Hash;
-  at: number;
-  /** The operator's, for an appeal. */
-  reason?: string;
-}
+type Tx = StepTx & { operation: Call["operation"]; at: number };
 
 interface JobRow {
   job: number;
@@ -164,7 +160,9 @@ export interface AutoDeps {
   witness: Pick<Witness, "job" | "readers">;
   /** The agent's runtime evidence hash, once its wallet and runtime match the registries; throws otherwise. */
   identity: (agent: Agent, seat: Seat) => Promise<Hash>;
-  wallet: (address: Address) => Pick<BoardWallet, "allowance" | "receipt" | "funded" | "send">;
+  wallet: (address: Address) => Pick<BoardWallet, "allowance" | "receipt" | "standing" | "funded" | "send">;
+  /** Claims and appeals on jobs a pool agent took by hand on the pool board, whose journals outlive it. */
+  journals?: (req: { action: Step; agentId: string; job: number; reason?: string }) => Promise<StepResult>;
   api: MessagesApi;
   /** Wallets the desk runs: a job they post is never taken. */
   own: () => Address[];
@@ -194,12 +192,19 @@ export function openBoardAuto({ config, enclave, pool, store, pause, log }: { co
   requireBoard(env.SA_REPORT_BOARD === undefined, "Set SA_BOARD_AUTO or SA_REPORT_BOARD, not both.");
   const s = autoSettings(raw);
   const floor = poolFloor(config);
+  const readers = witness(readersOf(chains.urls));
+  // The bond only shapes an approval, which a claim or an appeal never sends.
+  const stepChain = (wallet: Address) => {
+    const w = boardWallet(chains, wallet, floor);
+    return { receipt: w.receipt, standing: w.standing, agreed: readers.job, send: (agent: Agent, call: Call, reserve: (wei: bigint) => void, record: (hash: Hash, nonce: number) => void) => w.send(agent, call, 0n, reserve, record) };
+  };
   return boardAuto(s, {
     config, enclave, pool, store, pause, log,
     gateway: boardGateway({ ...s, board }),
-    witness: witness(readersOf(chains.urls)),
+    witness: readers,
     identity: (agent, seat) => boardIdentity(chains, pool, seat, enclave.composeHash).identity(agent),
     wallet: (address) => boardWallet(chains, address, floor),
+    journals: poolJournals({ config, enclave, pool }, s, stepChain, Object.fromEntries(s.agents.map((a) => [String(a.agentId), a.name]))),
     api: claudeMessages(config),
     own: () => [...store.agents.list().map((a) => getAddress(a.wallet)), ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null)],
   });
@@ -351,30 +356,36 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
    * Sends one transaction for the job within its gas budget, keeping room for the steps after it. The journal holds the
    * transaction before it is signed and its hash before it is broadcast. An operator's revoke is not held to the budget.
    */
-  async function send(row: JobRow, agent: Agent, call: Call, { budget = true, reason }: { budget?: boolean; reason?: string } = {}) {
+  async function send(row: JobRow, agent: Agent, call: Call, { budget = true } = {}) {
     // The journal as stored now: the row passed in may predate a transaction sent earlier in this step.
     const txs = txsOf(get(row.job)!);
-    const tx: Tx = { operation: call.operation, wei: "0", at: now(), ...(reason && { reason }) };
+    const tx: Tx = { operation: call.operation, wei: "0", at: now() };
     const limit = BigInt(settings.gasWei);
-    await deps.wallet(row.wallet as Address).send(agent, call, BigInt(row.bond), (wei) => {
-      const used = txs.reduce((sum, t) => sum + BigInt(t.wei), 0n);
-      const keep = call.operation === "approve" ? limit * 2n / 3n : call.operation === "accept" ? limit / 3n : 0n;
-      requireBoard(wei > 0n && (!budget || used + wei + keep <= limit), "The board gas budget is too low for this transaction.");
-      tx.wei = String(wei);
-      txs.push(tx);
-      update(row.job, { gas: JSON.stringify(txs) });
-    }, (hash) => {
-      tx.hash = hash;
-      update(row.job, { gas: JSON.stringify(txs) });
-    });
-    return tx.hash ?? null;
+    const persist = () => update(row.job, { gas: JSON.stringify(txs) });
+    try {
+      await deps.wallet(row.wallet as Address).send(agent, call, BigInt(row.bond), (wei) => {
+        const used = txs.reduce((sum, t) => sum + BigInt(t.wei), 0n);
+        const keep = call.operation === "approve" ? limit * 2n / 3n : call.operation === "accept" ? limit / 3n : 0n;
+        requireBoard(wei > 0n && (!budget || used + wei + keep <= limit), "The board gas budget is too low for this transaction.");
+        tx.wei = String(wei);
+        txs.push(tx);
+        persist();
+      }, (hash, nonce) => {
+        Object.assign(tx, { hash, nonce });
+        persist();
+      });
+    } catch (error) {
+      if (refusedSend(error, tx)) persist();
+      throw error;
+    }
   }
 
-  /** The last transaction sent for this job that no later block holds yet, or null. */
+  /** The last transaction sent for this job that no later block holds yet and that can still land, or null. */
   async function pending(row: JobRow) {
-    const last = txsOf(row).findLast((t) => t.hash);
-    if (!last?.hash) return null;
-    return await deps.wallet(row.wallet as Address).receipt(last.hash) === null ? last : null;
+    const wallet = deps.wallet(row.wallet as Address);
+    const last = txsOf(row).findLast((t) => t.hash && !t.refused);
+    if (!last?.hash || await wallet.receipt(last.hash) !== null) return null;
+    return await mayLand(last, wallet, now()) ? last : null;
   }
   function waiting(row: JobRow, tx: Tx) {
     if (now() - tx.at > STUCK) hold(row, `The ${tx.operation} transaction ${tx.hash} has no receipt after 15 minutes. Check it before anything else is sent from this wallet.`);
@@ -777,7 +788,10 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     for (const row of all<JobRow>(`select * from board_auto_jobs where state in ('held', 'bonding', 'accepted', 'delivering', 'delivered') order by job`)) {
       if (row.state === "held") out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) needs the operator: ${row.note}`, since: row.entered });
       else if (row.state === "delivered" && row.delivered_at !== null && t - row.delivered_at > DECISION) {
-        out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) was delivered 72 hours ago with no decision. Once the board's review window has passed, claim the payout with ops board claim ${row.agent_id} ${row.job}.`, since: row.delivered_at + DECISION });
+        const next = row.house
+          ? "Its poster is house-funded, so silence pays nothing and there is no claim: the job and its bond wait for the poster's decision."
+          : `Once the board's review window has passed, claim the payout with ops board claim ${row.agent_id} ${row.job}.`;
+        out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) was delivered 72 hours ago with no decision. ${next}`, since: row.delivered_at + DECISION });
       } else if (row.state !== "delivered" && t - row.entered > STUCK) {
         out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) has been ${row.state} for more than 15 minutes${row.note ? `: ${row.note}` : "."}`, since: row.entered });
       }
@@ -895,7 +909,11 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
      * A claim after the poster's silence or an appeal of a rejection, sent from the wallet that delivered the job, only
      * when the operator asks for it. Taken once: asked again, it reports the transaction already sent.
      */
-    async step({ action, agentId, job, reason }: { action: Step; agentId: string; job: number; reason?: string }) {
+    async step(req: { action: Step; agentId: string; job: number; reason?: string }): Promise<StepResult & { row?: ReturnType<typeof view> }> {
+      const { action, agentId, job, reason } = req;
+      const found = get(job);
+      // A job this loop never took may be in a pool agent's journal from the pool board.
+      if (found?.agent_id !== agentId && deps.journals) return await deps.journals(req);
       const row = jobOf(job);
       if (row.agent_id !== agentId) throw new DeskError(409, "board_hold", `Agent ${row.agent_id} took board job ${job}, not agent ${agentId}.`);
       if (!["delivered", "held"].includes(row.state) || !row.report) throw new DeskError(409, "board_hold", "Only a delivered job that is not settled can be claimed or appealed.");
@@ -904,10 +922,12 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       if (stepping.has(job)) throw new DeskError(409, "board_hold", "A claim or appeal for this job is under way.");
       stepping.add(job);
       try {
+        const txs = txsOf(row);
+        const wallet = deps.wallet(row.wallet as Address);
         const result = await takeStep({
-          step: action, job, txs: txsOf(row), receipt: (hash) => deps.wallet(row.wallet as Address).receipt(hash), read: witness.job,
-          mine: { wallet: row.wallet as Address, reportHash: reportOf(row).statement.reportHash, now: now() },
-          send: () => send(row, agent, { operation: action, job }, { budget: false, reason }),
+          step: action, job, reason, txs, persist: () => update(job, { gas: JSON.stringify(txs) }),
+          wallet: { receipt: wallet.receipt, standing: wallet.standing, send: (call, reserve, record) => wallet.send(agent, call, BigInt(row.bond), reserve, record) },
+          read: witness.job, mine: { wallet: row.wallet as Address, reportHash: reportOf(row).statement.reportHash, now: now() },
         });
         if (result.state === "sent") log.info(`board-auto: ${action} sent by the operator`, { job, agent: agentId, ...(reason && { reason }) });
         // The next pass settles the job if the readers lag behind the transaction now.
@@ -919,6 +939,15 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       }
     },
     alerts,
+    /**
+     * USDG an agent's automatic board work needs in its wallet, in micro units: the bonds of its jobs not yet accepted,
+     * held ones included, and one bond of the largest size the setting allows while the setting names the agent.
+     */
+    keeps(agentId: string) {
+      const before = list(BEFORE_ACCEPT);
+      const open = one<{ bonds: number }>(`select coalesce(sum(bond), 0) as bonds from board_auto_jobs where agent_id = ? and (state in (${before}) or (state = 'held' and held_from in (${before})))`, agentId)!.bonds;
+      return BigInt(open + (seats.has(agentId) ? largestBond : 0));
+    },
     /** Whether the agent has a board job that is not paid, closed or given up: it must keep its wallet until then. */
     holds: (agentId: string) => !!one(`select 1 from board_auto_jobs where agent_id = ? and state not in (${list(ENDED)})`, agentId),
   };

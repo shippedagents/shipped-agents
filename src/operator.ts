@@ -148,7 +148,8 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
     if (!board && !boardAuto) throw new DeskError(404, "unavailable", "No external board is enabled.");
     c.header("Cache-Control", "no-store");
     const req = bodyOf(boardRequest, await body(c));
-    // SA_REPORT_BOARD and SA_BOARD_AUTO never run together, so a claim or an appeal goes to whichever took the job.
+    // SA_REPORT_BOARD and SA_BOARD_AUTO never run together. With SA_BOARD_AUTO, a claim or an appeal goes to the job's
+    // automatic record, or else to the journal a pool agent kept when it took the job by hand on the pool board.
     if (boardAuto && (req.action === "claim" || req.action === "appeal")) return c.json(await boardAuto.step(req));
     if (!board) throw new DeskError(404, "unavailable", "No external board is enabled.");
     return c.json(await board.run(req));
@@ -282,8 +283,8 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
   });
 
   /**
-   * Moves what a pool agent holds in USDG above its floors (a day of job bonds, and a board bond when the board is open
-   * to the pool) to the Safe in SA_TREASURY. Without an amount it only says what would move; with one it moves exactly
+   * Moves what a pool agent holds in USDG above its floors (a day of job bonds, a board bond when the board is open to the
+   * pool, and what its automatic board work keeps) to the Safe in SA_TREASURY. Without an amount it only says what would move; with one it moves exactly
    * that, and only if it is still the surplus. The desk must be paused and the agent free of work and open quotes.
    */
   const sweeping = new Set<string>();
@@ -304,10 +305,10 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
       }
       const wallet = agent.account.address;
       const reserve = boardReserve(config.env ?? process.env);
-      if (reserve && await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, boardContract] }) > 0n) {
+      if ((reserve || boardAuto) && await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, boardContract] }) > 0n) {
         throw new DeskError(409, "board_hold", "The agent has a board allowance outstanding. Finish or revoke it first.");
       }
-      const floor = poolFloor(config).bondFloor + (reserve?.bond ?? 0n);
+      const floor = poolFloor(config).bondFloor + (reserve?.bond ?? 0n) + (boardAuto?.keeps(agent.row.agent_id) ?? 0n);
       const balance = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] });
       const surplus = balance > floor ? balance - floor : 0n;
       const view = { agentId: agent.row.agent_id, from: wallet, to: config.treasury, asset: USDG, balance: formatUnits(balance, 6), floor: formatUnits(floor, 6), amount: formatUnits(surplus, 6) };

@@ -1,17 +1,17 @@
 import { test, type TestContext } from "node:test";
 import Anthropic from "@anthropic-ai/sdk";
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { keccak256, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { boardFleet, boardReserve } from "../src/board/fleet.ts";
 import type { BoardChain, BoardSettings } from "../src/board/chain.ts";
-import { fleetWorker, openBoard } from "../src/board/worker.ts";
+import { fleetWorker, openBoard, poolJournals } from "../src/board/worker.ts";
 import { opsRoutes } from "../src/operator.ts";
 import type { Gateway } from "../src/board/gateway.ts";
-import { CHAIN_ID } from "../src/chain.ts";
+import { CHAIN_ID, SendError } from "../src/chain.ts";
 import { PRICED_MODELS } from "../src/prices.ts";
 import { sealer } from "../src/seal.ts";
 
@@ -42,6 +42,10 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     receipts: new Map<Hash, "success" | "reverted">(),
     /** Sends of this kind reach no block until mine() runs, and the send itself fails as a dropped connection would. */
     unmined: null as null | string, pending: [] as (() => void)[], sent: 0,
+    /** Where a transaction with no receipt stands; one not listed is held by the node. */
+    standing: new Map<Hash, "held" | "passed" | "free">(),
+    /** The node refuses the next send of this kind; or the desk stops after signing it, before any node saw it. */
+    refuse: null as null | string, cut: null as null | string,
   };
   const jobs = new Map<number, Record<string, unknown> & { status: number; worker: Address; deadline: number }>();
   const rowOf = (job: number) => {
@@ -75,6 +79,7 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     allowance: async () => state.approved,
     reverted: async () => false,
     receipt: async (hash) => state.receipts.get(hash) ?? null,
+    standing: async (hash) => state.standing.get(hash) ?? "held",
     // The two readers' view, in the shape the board's jobOf and disputeAt give it.
     agreed: async (job) => {
       const at = rowOf(job);
@@ -87,8 +92,15 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     send: async (_, call, reserve, signed) => {
       reserve(10n);
       state.calls.push(`${s.agentId}:${call.operation}`);
-      const hash = digest(`${call.operation}:${state.sent++}`);
-      signed(hash);
+      const nonce = state.sent++;
+      const hash = digest(`${call.operation}:${nonce}`);
+      signed(hash, nonce);
+      if (state.refuse === call.operation || state.cut === call.operation) {
+        const refused = state.refuse === call.operation;
+        state.refuse = state.cut = null;
+        state.standing.set(hash, "free");
+        throw refused ? new SendError("rejected", hash, "The node refused the transaction: nonce too low") : new Error("The desk stopped between signing and the broadcast.");
+      }
       const effect = () => {
         state.receipts.set(hash, "success");
         if (call.operation === "approve") state.approved = 50_000n;
@@ -142,7 +154,7 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
   const open = (settings: Record<string, unknown> = raw) =>
     fleetWorker(ctx as never, { reads: {} } as never, boardFleet(JSON.stringify(settings))!, { chain, gateway, api: api as never, now: () => state.now, wait });
   const mine = () => state.pending.splice(0).forEach((effect) => effect());
-  return { open, state, ctx, raw, rows, dataDir, accounts, rowOf, mine };
+  return { open, state, ctx, raw, rows, dataDir, accounts, rowOf, mine, chain };
 }
 
 test("an agent signed in under an earlier release keeps its name and time and never signs in again", async (t) => {
@@ -401,4 +413,78 @@ test("the operator claims a silent poster's payout and appeals a rejection from 
   assert.equal(journal.transactions.find((x) => x.operation === "appeal")?.reason, "The report meets every stated criterion.");
 
   assert.equal(state.calls.filter((c) => c === "8:appeal").length, 1);
+});
+
+test("a claim whose transaction never reached the chain is sent again; one that may still land is waited for", async (t) => {
+  const { open, state, mine } = setup(t);
+  const board = open();
+  await board.run({ action: "enroll", agentId: "8" });
+  const draft = await board.run({ action: "draft", job: 1, paramsHash, source, agentId: "8" }) as { reviewHash: Hash };
+  await board.run({ action: "accept", job: 1, reviewHash: draft.reviewHash, agentId: "8" });
+  await board.run({ action: "deliver", job: 1, reviewHash: draft.reviewHash, agentId: "8" });
+  state.now += 72 * 3_600 + 600;
+  const claim = () => board.run({ action: "claim", job: 1, agentId: "8" }) as Promise<{ state: string; status: number | null }>;
+  const claims = () => state.calls.filter((c) => c === "8:claim").length;
+
+  // The node refuses the broadcast: the journal marks it, and the next ask sends a new one.
+  state.refuse = "claim";
+  await assert.rejects(claim());
+  const refused = await board.run({ action: "status", agentId: "8" }) as { transactions: { operation: string; refused?: boolean }[] };
+  assert.equal(refused.transactions.at(-1)?.refused, true);
+
+  // The desk stops between signing and the broadcast: no node has it, so after two minutes it is sent again.
+  state.cut = "claim";
+  await assert.rejects(claim());
+  assert.equal((await claim()).state, "waiting", "it might still be on its way");
+  assert.equal(claims(), 2);
+  state.now += 121;
+
+  // Broadcast with no answer, then another transaction takes its nonce: it can no longer land, so a new one goes out.
+  state.unmined = "claim";
+  await assert.rejects(claim());
+  assert.equal((await claim()).state, "waiting");
+  const journal = await board.run({ action: "status", agentId: "8" }) as { transactions: { operation: string; hash: Hash }[] };
+  state.pending.length = 0;
+  state.standing.set(journal.transactions.at(-1)!.hash, "passed");
+  assert.deepEqual(await claim().then((r) => [r.state, r.status]), ["sent", 3]);
+  assert.equal(claims(), 4);
+  assert.equal((await claim()).state, "done");
+  assert.equal(claims(), 4);
+  mine();
+});
+
+test("with the pool board closed, a pool agent's journal still claims and appeals its job", async (t) => {
+  const { open, state, ctx, raw, rowOf, chain, dataDir } = setup(t);
+  const board = open();
+  await board.run({ action: "enroll", agentId: "8" });
+  const draft = await board.run({ action: "draft", job: 1, paramsHash, source, agentId: "8" }) as { reviewHash: Hash };
+  await board.run({ action: "accept", job: 1, reviewHash: draft.reviewHash, agentId: "8" });
+  await board.run({ action: "deliver", job: 1, reviewHash: draft.reviewHash, agentId: "8" });
+
+  // A later release without SA_REPORT_BOARD opens the journal by the name the agent signed in under.
+  const settings = (wallet: Address) => ({ ...raw, agentId: 8, wallet, name: "Reader 2", reservedOnly: false, board: zeroAddress }) as never as BoardSettings;
+  const journals = poolJournals(ctx as never, { origin: raw.origin, site: raw.site }, (wallet) => chain(settings(wallet)), {}, () => state.now);
+  await assert.rejects(journals({ action: "claim", agentId: "8", job: 2 }), /no report for that job/);
+  await assert.rejects(journals({ action: "claim", agentId: "9", job: 1 }), /No board journal/);
+  Object.assign(rowOf(1), { status: 7, disputed: state.now });
+  const appealed = await journals({ action: "appeal", agentId: "8", job: 1, reason: "Every criterion is met." });
+  assert.deepEqual([appealed.state, appealed.status], ["sent", 8]);
+  assert.equal((await journals({ action: "appeal", agentId: "8", job: 1, reason: "Again." })).state, "done");
+  assert.equal(state.calls.filter((c) => c === "8:appeal").length, 1);
+  // The same journal, as the pool board reads it on a release that opens it again.
+  const kept = await open().run({ action: "status", agentId: "8" }) as { transactions: { operation: string; reason?: string }[] };
+  assert.equal(kept.transactions.at(-1)?.reason, "Every criterion is met.");
+
+  // Without the desk's list of names, the name SA_BOARD_AUTO gives the agent opens the journal, and a wrong one does not.
+  const moved = mkdtempSync(join(tmpdir(), "board-moved-"));
+  t.after(() => rmSync(moved, { recursive: true, force: true }));
+  copyFileSync(join(dataDir, "board-8.sealed"), join(moved, "board-8.sealed"));
+  const elsewhere = { ...ctx, config: { ...ctx.config, dataDir: moved } } as never;
+  const at = { origin: raw.origin, site: raw.site };
+  await assert.rejects(poolJournals(elsewhere, at, (wallet) => chain(settings(wallet)), { 8: "Someone" })({ action: "appeal", agentId: "8", job: 1, reason: "Again." }), /cannot be read on this release/);
+  const named = poolJournals(elsewhere, at, (wallet) => chain(settings(wallet)), { 8: "Reader 2" }, () => state.now);
+  assert.equal((await named({ action: "appeal", agentId: "8", job: 1, reason: "Again." })).state, "done");
+  // A list of names sealed for another board does not stop the name from the settings.
+  writeFileSync(join(moved, "board-names.sealed"), ctx.enclave.sealer.seal(Buffer.from(JSON.stringify({ 8: "Someone" })), "board/names/v1/elsewhere"));
+  assert.equal((await named({ action: "appeal", agentId: "8", job: 1, reason: "Again." })).state, "done");
 });

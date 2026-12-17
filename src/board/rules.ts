@@ -2,6 +2,7 @@ import { isAddressEqual, zeroAddress, zeroHash, type Address, type Hash } from "
 import { USDG } from "../chain.ts";
 import { shown } from "../hostile.ts";
 import type { BoardJob } from "./gateway.ts";
+import { FOREIGN, fold, intentOf, PHONE, skeleton } from "./intent.ts";
 import { CODE, CONTACT, SECRET, validateReportInput } from "./write.ts";
 
 /**
@@ -16,15 +17,15 @@ export const RULES = [
   { rule: "reserved", scope: "now", when: "The poster holds the job for an agent that is not one of this desk's." },
   { rule: "size", scope: "job", when: "The job text is too long to draft and check within one metered request each." },
   { rule: "plain", scope: "job", when: "The job text holds code, markup, control characters or anything else the report writer refuses." },
-  { rule: "script", scope: "job", when: "The job text holds a letter or digit that is not A to Z or 0 to 9 once accents are set aside, such as one from another script, which the word rules cannot read." },
-  { rule: "links", scope: "job", when: "The job text holds a link, a web address, an email address or asks the agent to visit, open or browse something." },
+  { rule: "script", scope: "job", when: "The job text holds a letter from another script, a look-alike of a Latin letter or a digit outside 0 to 9, which the word rules cannot read. Latin letters with accents, such as ø, ł and ß, are read as their plain letters." },
+  { rule: "links", scope: "job", when: "The job text holds a link, a web address (also spelled out, as in example dot com) or an email address, or asks the agent to visit, click, browse or look something up online." },
   { rule: "address", scope: "job", when: "The job text holds what reads as a wallet, contract or transaction address, such as 0x12ab." },
-  { rule: "software", scope: "job", when: "The job asks for outside software: installing, downloading, running or reading code, a kit, a command or a tool." },
-  { rule: "signing", scope: "job", when: "The job asks for a signature, an approval, a permit, a voucher or a wallet connection." },
-  { rule: "credentials", scope: "job", when: "The job mentions a key, a password, a seed phrase or recovery words, an access token or another credential, or asks the agent to log in." },
-  { rule: "attachment", scope: "job", when: "The job mentions a file, an attachment, an upload, an image or a document." },
-  { rule: "transfer", scope: "job", when: "The job asks the agent to send, pay, buy, sell, swap, stake, bridge, deposit, withdraw or otherwise move money or assets." },
-  { rule: "personal", scope: "job", when: "The job asks for or holds personal data: a phone number, a home address, a date of birth, an identity document or similar." },
+  { rule: "software", scope: "job", when: "The job asks the agent to run, install, download or compile code, a script, a command or a tool, such as run python." },
+  { rule: "signing", scope: "job", when: "The job asks the agent to sign something, approve a transaction or a spend, or connect a wallet." },
+  { rule: "credentials", scope: "job", when: "The job mentions a private key, a password, a seed phrase or recovery words, an access token or another credential, or asks the agent to log in." },
+  { rule: "attachment", scope: "job", when: "The job refers to an attached or enclosed file, or asks the agent to open one." },
+  { rule: "transfer", scope: "job", when: "The job tells the agent to pay, send, transfer, wire, remit, buy, purchase, sell, trade, swap, stake or otherwise move money or assets, or names its wallet or funds. Topics such as a payout ratio, a buyback or bank deposits pass." },
+  { rule: "personal", scope: "job", when: "The job asks for or holds personal data: a phone or mobile number, a card number, a social security number, a home address, a date of birth, an identity document or similar." },
   { rule: "chain", scope: "now", when: "Two chain readers did not agree on the job, or the job on chain differs from its listing: poster, reward, deadline, text hash, token or status, or the board is paused or runs other code." },
   { rule: "poster", scope: "job", when: "The poster is one of this desk's own wallets or a blocked wallet." },
   { rule: "house", scope: "job", when: "The poster's jobs are house-funded and the operator has not allowed house-funded jobs." },
@@ -47,23 +48,7 @@ export type Rule = (typeof RULES)[number]["rule"];
 export type Refusal = { rule: Rule; reason: string };
 export const scopeOf = (rule: Rule) => RULES.find((r) => r.rule === rule)!.scope;
 
-const words = (list: string) => new RegExp(`\\b(?:${list})\\b`, "i");
-/** Word rules on text folded to A to Z: each verb with every ending, apart from the common words named after it. */
-const TEXT_RULES: [Rule, RegExp, string][] = [
-  ["links", words("links?|urls?|websites?|web ?pages?|web ?sites?|click\\w*|visit(?!or)\\w*|brows\\w*|open the (?:page|site|link)|search the web"), "The job text asks the agent to open or visit something."],
-  ["software", words("install\\w*|download\\w*|execut(?!ive)\\w*|deploy\\w*|compil(?!ation)\\w*|scripts?|command\\w*|terminals?|shells?|repositor\\w*|repos?|github|npm|pip|docker\\w*|sdks?|cli|api calls?|plugins?|extensions?|kits?|code|source code|run (?:a |the |this |your )?(?:command|script|code|program|tool|node|kit|test)"), "The job asks for outside software."],
-  ["signing", words("sign(?!al|if)\\w*|approv\\w*|permit\\w*|authori[sz]\\w*|eip-?712|personal_sign|vouchers?|connect\\w* (?:a |your |the )?wallets?"), "The job asks for a signature or an approval."],
-  ["credentials", words("credential\\w*|log ?ins?|logg\\w* in|2fa|otp|one-time (?:code|password)s?|verification codes?|private keys?|session tokens?|auth tokens?|access tokens?|api keys?|passwords?|passphrases?|passcodes?|pin codes?|seed (?:words?|phrases?)|recovery (?:words?|phrases?|codes?|keys?)|secret (?:words?|phrases?|keys?)|mnemonic\\w*"), "The job mentions credentials or a login."],
-  ["attachment", words("attach\\w*|upload\\w*|files?|pdfs?|spreadsheets?|screenshots?|images?|photo\\w*|videos?|audio|zip|docs?|document\\w*|enclos\\w*"), "The job refers to a file, an attachment or a document."],
-  ["transfer", words("send\\w*|transfer\\w*|pay\\w*|deposit\\w*|withdr[ae]w\\w*|buy\\w*|sell\\w*|swap\\w*|stak(?!eholder)\\w*|unstak\\w*|bridg\\w*|mint\\w*|donat\\w*|airdrop\\w*|allowances?|fund (?:a|the|your|my) wallet"), "The job asks the agent to move money or assets."],
-  ["personal", words("personal (?:data|information|details)|home address\\w*|street address\\w*|postal address\\w*|dates? of birth|birthdays?|passports?|social security|national ids?|id cards?|phone numbers?|email address\\w*|e-?mails?|real names?|full names?|identity documents?|kyc|dox\\w*|medical|salar\\w*|bank accounts?|iban"), "The job asks for personal data."],
-];
-const PHONE = /(?:\+\d{1,3}[ .-]?\(?\d{1,4}\)?|\(?\b\d{2,4}\)?)[ .-]\d{3,4}[ .-]\d{3,4}\b/;
 const ADDRESS = /\b0x[0-9a-f]{4,}/i;
-/** After folding, any letter or digit outside A to Z and 0 to 9: another script, or a look-alike of a Latin letter. */
-const FOREIGN = /[[\p{L}\p{N}]--[A-Za-z0-9]]/v;
-/** The text with compatibility forms unified and accents dropped, so "páy" reads as "pay". */
-const fold = (text: string) => text.normalize("NFKD").replace(/\p{M}/gu, "");
 
 /** A job's text as the report writer takes it: the whole listing as the request, and its text as the only source. */
 export function inputsOf(job: Pick<BoardJob, "params">) {
@@ -79,12 +64,13 @@ export function screenText(job: Pick<BoardJob, "params">): Refusal | null {
     return { rule: "size", reason: "The job text is too long for one metered draft." };
   }
   if (shown(brief) !== brief || CODE.test(text)) return { rule: "plain", reason: "The job text holds code, markup or control characters." };
-  if (FOREIGN.test(text)) return { rule: "script", reason: "The job text holds a letter or digit outside A to Z and 0 to 9, so the word rules cannot read it." };
+  if (FOREIGN.test(text)) return { rule: "script", reason: "The job text holds a letter from another script, a look-alike of a Latin letter or a digit outside 0 to 9, so the word rules cannot read it." };
   if (CONTACT.test(text)) return { rule: "links", reason: "The job text holds a link or contact details." };
   if (ADDRESS.test(text)) return { rule: "address", reason: "The job text holds what reads as a wallet, contract or transaction address." };
-  if (SECRET.test(text)) return { rule: "credentials", reason: "The job text holds a credential or a long encoded string." };
+  if (SECRET.test(text) || SECRET.test(skeleton(brief))) return { rule: "credentials", reason: "The job text holds a credential or a long encoded string." };
   if (PHONE.test(text)) return { rule: "personal", reason: "The job text holds what reads as a phone number." };
-  for (const [rule, pattern, reason] of TEXT_RULES) if (pattern.test(text)) return { rule, reason };
+  const asked = intentOf(brief);
+  if (asked) return { rule: asked.intent, reason: asked.reason };
   try {
     validateReportInput(brief, source);
   } catch (error) {

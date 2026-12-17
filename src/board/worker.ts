@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
-import { isAddressEqual, keccak256, stringToBytes, zeroAddress, zeroHash, type Hash } from "viem";
+import { isAddressEqual, keccak256, stringToBytes, zeroAddress, zeroHash, type Address, type Hash } from "viem";
 import { z } from "zod";
 import type { Agent, AgentPool } from "../agents.ts";
 import { CHAIN_ID, type Chains } from "../chain.ts";
@@ -16,7 +16,7 @@ import { board, boardChain, boardIdentity, boardSettings, dedicatedBoard, requir
 import { readBoardState } from "./file.ts";
 import { boardFleet, type BoardFleet } from "./fleet.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
-import { SETTLED, takeStep } from "./settle.ts";
+import { refusedSend, SETTLED, takeStep, type Step, type StepTx } from "./settle.ts";
 import { ReportRefused, reportReserve, validateReportInput, writeReport } from "./write.ts";
 
 const digest = (text: string) => keccak256(stringToBytes(text));
@@ -50,8 +50,7 @@ interface Journal {
   enrolled?: number;
   reservation?: { job: number; paramsHash: Hash; modelNanos: number };
   report?: Report;
-  /** `reason` is the operator's, for an appeal. */
-  transactions: { operation: Operation; wei: string; hash?: Hash; reason?: string }[];
+  transactions: (StepTx & { operation: Operation })[];
   uploaded?: { hash: Hash; confirmed: boolean };
   /** A pool agent's earlier jobs, kept once nothing of the agent's was at stake on them any more. */
   done?: { job: number; status: number; reportHash: Hash | null; transactions: Journal["transactions"] }[];
@@ -88,6 +87,22 @@ export function openBoard(ctx: Context, chains: Chains): BoardWorker | undefined
 
 const boundNames = z.record(z.string().regex(/^[1-9]\d{0,15}$/), z.string());
 
+/** Names belong to the board, not to its terms: a later release may change the reward, gas or names and keep them. */
+function namesFile(config: Config, at: { origin: string; site: string }) {
+  return { path: join(config.dataDir, "board-names.sealed"), label: "board/names/v1/" + digest(JSON.stringify({ origin: at.origin, site: at.site })) };
+}
+
+/** The names pool agents signed in under on the board at `at`, by agent. */
+function sealedNames({ config, enclave }: Pick<Context, "config" | "enclave">, at: { origin: string; site: string }): Record<string, string> {
+  const { path, label } = namesFile(config, at);
+  const sealed = readBoardState(path);
+  return sealed === null ? {} : boundNames.parse(JSON.parse(enclave.sealer.open(sealed, label).toString()));
+}
+
+/** A pool agent's journal is bound to its board identity, so a later release may change the terms and still read it. */
+const journalLabel = (s: { agentId: number; wallet: Address; name: string; origin: string; site: string }) =>
+  "board/agent/v1/" + digest(JSON.stringify({ chainId: CHAIN_ID, board, agentId: s.agentId, wallet: s.wallet, name: s.name, origin: s.origin, site: s.site }));
+
 /**
  * The board open to every pool agent of the desk, beside its desk work. Each agent has its own journal and signs in
  * under the first free name of the settings; that name stays with it. Requests name the agent they are for.
@@ -105,14 +120,10 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
       "Check the board wallet policy.");
   }
   const { names: _names, signedIn: _signedIn, ...terms } = f;
-  const path = join(config.dataDir, "board-names.sealed");
-  // Names belong to the board, not to its terms: a later release may change the reward, gas or names and keep them.
-  const label = "board/names/v1/" + digest(JSON.stringify({ origin: f.origin, site: f.site }));
+  const { path, label } = namesFile(config, f);
   const earlier = new Map(f.signedIn.map((a) => [String(a.agentId), a]));
   function bound(): Record<string, string> {
-    const sealed = readBoardState(path);
-    const names = sealed === null ? {} : boundNames.parse(JSON.parse(enclave.sealer.open(sealed, label).toString()));
-    return { ...names, ...Object.fromEntries([...earlier].map(([id, a]) => [id, a.name])) };
+    return { ...sealedNames(ctx, f), ...Object.fromEntries([...earlier].map(([id, a]) => [id, a.name])) };
   }
   const api = make.api ?? claudeMessages(config);
   const workers = new Map<string, BoardWorker>();
@@ -307,6 +318,67 @@ export function enrollmentWorker(ctx: Context, s: BoardIdentity, chain: ReturnTy
   });
 }
 
+/** A claim, or an appeal with its reason, as the operator's route has checked it. */
+type StepRequest = { action: Step; agentId: string; job: number; reason?: string };
+/** What a claim or an appeal needs of the board and the agent's wallet. */
+export type StepChain = Pick<BoardChain, "receipt" | "standing" | "agreed" | "send">;
+
+/** A claim or an appeal on the job in a pool agent's journal, from the agent's wallet. */
+function stepOn(journal: Journal, persist: () => void, agent: Agent, wallet: Address, chain: StepChain, req: StepRequest, now: number) {
+  const report = journal.report;
+  requireBoard(journal.reservation?.job === req.job && report?.statement.job === req.job, "This agent's journal holds no report for that job.");
+  return takeStep({
+    step: req.action, job: req.job, reason: req.action === "appeal" ? req.reason : undefined, txs: journal.transactions, persist,
+    wallet: { receipt: chain.receipt, standing: chain.standing, send: (call, reserve, record) => chain.send(agent, call, reserve, record) },
+    read: chain.agreed, mine: { wallet, reportHash: report.statement.reportHash, now },
+  });
+}
+
+/**
+ * Claims and appeals on jobs pool agents took by hand, once SA_REPORT_BOARD no longer opens the board to the pool. Each
+ * agent's journal stays sealed in the data directory under the name it signed in with, which `names` may supply when
+ * the desk's sealed list of names lacks it. Only one request per agent runs at a time.
+ */
+export function poolJournals(ctx: Pick<Context, "config" | "enclave" | "pool">, at: { origin: string; site: string }, chain: (wallet: Address) => StepChain,
+  names: Record<string, string> = {}, now = () => Math.floor(Date.now() / 1000)) {
+  const { config, enclave, pool } = ctx;
+  const busy = new Set<string>();
+  return async (req: StepRequest) => {
+    const agent = pool.get(req.agentId);
+    requireBoard(agent && agent.id === BigInt(req.agentId) && agent.row.kind === "pool", "Name a pool agent of this desk.");
+    // Taken before the journal is read, so a second request cannot step on a copy the first is about to change.
+    requireBoard(!busy.has(req.agentId), "A board request for this agent is under way.");
+    busy.add(req.agentId);
+    try {
+      const path = join(config.dataDir, `board-${req.agentId}.sealed`);
+      const sealed = readBoardState(path);
+      requireBoard(sealed !== null, "No board journal of this agent holds that job.");
+      let known: string | undefined;
+      try {
+        known = sealedNames(ctx, at)[req.agentId];
+      } catch {
+        // The list of names was sealed for another board: the name from the settings may still open the journal.
+      }
+      const opened = [...new Set([known, names[req.agentId]])].flatMap((name) => {
+        if (name === undefined) return [];
+        const label = journalLabel({ agentId: Number(req.agentId), wallet: agent.account.address, name, origin: at.origin, site: at.site });
+        try {
+          return [{ label, journal: JSON.parse(enclave.sealer.open(sealed, label).toString()) as Journal }];
+        } catch {
+          // Sealed under another name: the next one may open it.
+          return [];
+        }
+      })[0];
+      requireBoard(opened, "The agent's board journal cannot be read on this release. Set SA_REPORT_BOARD as when it took the job to claim or appeal it.");
+      const { journal, label } = opened;
+      const persist = () => writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify(journal)), label));
+      return await stepOn(journal, persist, agent, agent.account.address, chain(agent.account.address), req, now());
+    } finally {
+      busy.delete(req.agentId);
+    }
+  };
+}
+
 export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
   gateway: Gateway, api: MessagesApi, now = () => Math.floor(Date.now() / 1000), own?: Own): BoardWorker {
   if (!own) checkRelease(ctx, s);
@@ -316,10 +388,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
   const reserve = reportReserve(model);
   requireBoard(config.model.apiKey && reserve <= BigInt(s.modelNanos), "Board work needs one metered report in budget.");
   const path = own?.path ?? join(config.dataDir, "board.sealed");
-  // A pool agent's journal is bound to its board identity, so a later release may change the terms and still read it.
-  const label = own
-    ? "board/agent/v1/" + digest(JSON.stringify({ chainId: CHAIN_ID, board: s.board, agentId: s.agentId, wallet: s.wallet, name: s.name, origin: s.origin, site: s.site }))
-    : "board/" + digest(JSON.stringify(s));
+  const label = own ? journalLabel(s) : "board/" + digest(JSON.stringify(s));
   function read(): Journal | null {
     const sealed = readBoardState(path);
     if (sealed === null) return null;
@@ -351,22 +420,25 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       };
     }
 
-    /** A claim or appeal the operator starts after the delivery is not held to the job's gas budget. */
-    async function send(call: Call, { budget = true, reason }: { budget?: boolean; reason?: string } = {}) {
-      const tx: Journal["transactions"][number] = { operation: call.operation, wei: "0", ...(reason && { reason }) };
-      await chain.send(agent!, call, (wei) => {
-        const used = journal.transactions.reduce((sum, item) => sum + BigInt(item.wei), 0n);
-        const limit = BigInt(s.gasWei);
-        const keep = call.operation === "approve" ? limit * 2n / 3n : call.operation === "accept" ? limit / 3n : 0n;
-        requireBoard(wei > 0n && (!budget || used + wei + keep <= limit), "The board gas budget is too low for this transaction.");
-        tx.wei = String(wei);
-        journal.transactions.push(tx);
-        save(journal);
-      }, (hash) => {
-        tx.hash = hash;
-        save(journal);
-      });
-      return tx.hash ?? null;
+    async function send(call: Call) {
+      const tx: Journal["transactions"][number] = { operation: call.operation, wei: "0", at: now() };
+      try {
+        await chain.send(agent!, call, (wei) => {
+          const used = journal.transactions.reduce((sum, item) => sum + BigInt(item.wei), 0n);
+          const limit = BigInt(s.gasWei);
+          const keep = call.operation === "approve" ? limit * 2n / 3n : call.operation === "accept" ? limit / 3n : 0n;
+          requireBoard(wei > 0n && used + wei + keep <= limit, "The board gas budget is too low for this transaction.");
+          tx.wei = String(wei);
+          journal.transactions.push(tx);
+          save(journal);
+        }, (hash, nonce) => {
+          Object.assign(tx, { hash, nonce });
+          save(journal);
+        });
+      } catch (error) {
+        if (refusedSend(error, tx)) save(journal);
+        throw error;
+      }
     }
 
     if (req.action === "revoke") {
@@ -376,16 +448,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       return { revoked: true, transactions: journal.transactions };
     }
 
-    if (req.action === "claim" || req.action === "appeal") {
-      const report = journal.report;
-      requireBoard(journal.reservation?.job === req.job && report?.statement.job === req.job, "This agent's journal holds no report for that job.");
-      const reason = req.action === "appeal" ? req.reason : undefined;
-      return await takeStep({
-        step: req.action, job: req.job, txs: journal.transactions, receipt: chain.receipt, read: chain.agreed,
-        mine: { wallet: s.wallet, reportHash: report.statement.reportHash, now: now() },
-        send: () => send({ operation: req.action, job: req.job }, { budget: false, reason }),
-      });
-    }
+    if (req.action === "claim" || req.action === "appeal") return await stepOn(journal, () => save(journal), agent, s.wallet, chain, req, now());
 
     requireBoard(!invalidTime, "Check the sealed enrollment time.");
     ready(agent);
@@ -423,7 +486,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       requireBoard(report && same() && row.status === 1 && row.worker === s.wallet && row.locked === String(bond)
         && row.deadline > now() + 120 && await chain.allowance() === 0n, "Check acceptance, bond, allowance and time left.");
       const reportHash = report.statement.reportHash;
-      const previous = journal.transactions.findLast((t) => t.operation === "deliver" && t.hash);
+      const previous = journal.transactions.findLast((t) => t.operation === "deliver" && t.hash && !t.refused);
       requireBoard(!previous?.hash || await chain.reverted(previous.hash), "Check the existing delivery on chain.");
       if (!journal.uploaded) {
         const session = await login();

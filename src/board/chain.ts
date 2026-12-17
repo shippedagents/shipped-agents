@@ -1,5 +1,5 @@
 import { usdgToUnits } from "@shippedcalls/sdk";
-import { encodeFunctionData, erc20Abi, getAddress, isAddressEqual, keccak256, TransactionReceiptNotFoundError, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, formatEther, getAddress, isAddressEqual, keccak256, TransactionNotFoundError, TransactionReceiptNotFoundError, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { z } from "zod";
 import { CHAIN_ID, IDENTITY_REGISTRY, sendGas, submit, USDG, type Chains } from "../chain.ts";
 import { bindingOf, identityAbi } from "../registry.ts";
@@ -149,18 +149,43 @@ export function boardWallet(chains: Chains, wallet: Address, floor: Pick<ReturnT
     requireBoard(approved === 0n, "The board already has an allowance. Check the last receipt.");
   }
 
-  async function send(agent: Agent, call: Call, bond: bigint, reserve: (wei: bigint) => void, record: (tx: Hash) => void) {
+  /**
+   * Where a transaction with no receipt stands: "held" while a node has it or another transaction waits at its nonce,
+   * "passed" once another transaction took its nonce, so it can never land, and "free" while nothing waits at its nonce,
+   * as after a broadcast that never reached the node.
+   */
+  async function standing(hash: Hash, nonce: number): Promise<"held" | "passed" | "free"> {
+    // Counted before the lookup, so a transaction of ours that lands in between is found by it.
+    const [mined, pending] = await Promise.all([
+      reads.getTransactionCount({ address: wallet, blockTag: "latest" }),
+      reads.getTransactionCount({ address: wallet, blockTag: "pending" }),
+    ]);
+    const known = await reads.getTransaction({ hash }).then(() => true, (error: unknown) => {
+      if (error instanceof TransactionNotFoundError) return false;
+      throw error;
+    });
+    if (known) return "held";
+    if (mined > nonce) return "passed";
+    return pending <= nonce ? "free" : "held";
+  }
+
+  async function send(agent: Agent, call: Call, bond: bigint, reserve: (wei: bigint) => void, record: (tx: Hash, nonce: number) => void) {
     const tx = transaction(call, bond);
     const [estimate, price] = await Promise.all([reads.estimateGas({ ...tx, account: wallet }), reads.getGasPrice()]);
     const gas = sendGas(estimate);
     const gasPrice = sendGas(price);
     requireBoard(price > 0n && gas > 0n, "No gas estimate.");
+    if (call.operation === "claim" || call.operation === "appeal") {
+      // Nothing else funds the operator's steps: a wallet short of gas would only have its transaction refused.
+      const balance = await reads.getBalance({ address: wallet });
+      requireBoard(balance >= gas * gasPrice, `The agent's wallet holds ${formatEther(balance)} ETH, and this ${call.operation} needs ${formatEther(gas * gasPrice)} ETH for gas at the current price. Fund the agent's gas, then run the command again.`);
+    }
     reserve(gas * gasPrice);
     const hash = await submit(chains.writer(agent.account), agent.account, { ...tx, gas, gasPrice, type: "legacy" }, record);
     const receipt = await reads.waitForTransactionReceipt({ hash, confirmations: 2, timeout: 90_000 });
     requireBoard(receipt.transactionHash === hash && receipt.status === "success", "Check the board transaction receipt before continuing.");
   }
-  return { allowance, reverted, receipt, funded, send };
+  return { allowance, reverted, receipt, standing, funded, send };
 }
 
 export type BoardWallet = ReturnType<typeof boardWallet>;
@@ -191,11 +216,11 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
   }
 
   return {
-    checkChain, reverted: worker.reverted, receipt: worker.receipt, identity, job, allowance: worker.allowance,
+    checkChain, reverted: worker.reverted, receipt: worker.receipt, standing: worker.standing, identity, job, allowance: worker.allowance,
     /** The job as two chain readers on different hosts agree on it, for the steps an operator takes after a delivery. */
     agreed: (jobId: number) => (readers ??= witness(readersOf(chains.urls))).job(jobId),
     funded: () => worker.funded(bond, BigInt(s.gasWei)),
-    send: (agent: Agent, call: Call, reserve: (wei: bigint) => void, record: (tx: Hash) => void) => worker.send(agent, call, bond, reserve, record),
+    send: (agent: Agent, call: Call, reserve: (wei: bigint) => void, record: (tx: Hash, nonce: number) => void) => worker.send(agent, call, bond, reserve, record),
   };
 }
 

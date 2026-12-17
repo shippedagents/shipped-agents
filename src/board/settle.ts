@@ -1,4 +1,6 @@
 import { isAddressEqual, type Address, type Hash } from "viem";
+import { SendError } from "../chain.ts";
+import type { Call } from "./chain.ts";
 import { requireBoard } from "./contract.ts";
 import type { Snapshot } from "./rules.ts";
 
@@ -41,37 +43,93 @@ export function stepState(step: Step, at: Snapshot, mine: { wallet: Address; rep
   return null;
 }
 
+/** One transaction in an agent's journal, in the shape both the pool board and the loop keep it. */
 export interface StepTx {
   operation: string;
+  wei: string;
   hash?: Hash;
+  /** The nonce it was signed with, to tell when it can no longer land. */
+  nonce?: number;
+  /** When it was signed for, in seconds. */
+  at?: number;
+  /** The node refused the broadcast, so it never reached the chain. */
+  refused?: true;
+  /** The operator's, for an appeal. */
+  reason?: string;
+}
+
+/** The agent's wallet, as a step needs it. */
+export interface StepWallet {
+  receipt: (hash: Hash) => Promise<"success" | "reverted" | null>;
+  standing: (hash: Hash, nonce: number) => Promise<"held" | "passed" | "free">;
+  send: (call: Call, reserve: (wei: bigint) => void, record: (hash: Hash, nonce: number) => void) => Promise<void>;
 }
 
 /**
- * Takes a step once. The journal decides first: a transaction of this kind that has no receipt yet is waited for and one
- * that went through is not sent again. Only when none did is the job read on two chain readers and the transaction sent.
- * `send` writes it to the journal before it is signed and its hash before it is broadcast, so a restart lands here again,
- * and returns that hash.
+ * How long a transaction no node holds, at a nonce nothing waits at, counts as on its way. The desk's own queue gives
+ * such a nonce back after a minute; a restart frees it at once.
  */
-export async function takeStep({ step, job, txs, receipt, read, mine, send }: {
+const QUIET = 120;
+
+/**
+ * Takes a step once. The journal decides first: a transaction of this kind that went through is not sent again, and one
+ * with no receipt yet is waited for while it can still land. One the node refused, one that reverted and one that can
+ * no longer land (another transaction took its nonce, or none ever reached the node) are passed over. Only then is the
+ * job read on two chain readers and a transaction sent, written to `txs` before it is signed and given its hash before
+ * it is broadcast. `persist` stores `txs` each time, so a restart lands here again.
+ */
+export async function takeStep({ step, job, reason, txs, persist, wallet, read, mine }: {
   step: Step;
   job: number;
+  reason?: string;
   txs: StepTx[];
-  receipt: (hash: Hash) => Promise<"success" | "reverted" | null>;
+  persist: () => void;
+  wallet: StepWallet;
   read: (job: number) => Promise<Snapshot>;
   mine: { wallet: Address; reportHash: Hash; now: number };
-  send: () => Promise<Hash | null>;
 }) {
   // After the transaction, a reader that lags only leaves the status unknown: the journal already answers the next ask.
   const status = () => read(job).then((at) => at.status, () => null);
-  for (const tx of txs.filter((t) => t.operation === step && t.hash)) {
-    const outcome = await receipt(tx.hash!);
-    if (outcome === null) return { step, job, state: "waiting" as const, hash: tx.hash!, status: null };
-    if (outcome === "success") return { step, job, state: "done" as const, hash: tx.hash!, status: await status() };
+  for (const tx of txs) {
+    if (tx.operation !== step || !tx.hash || tx.refused) continue;
+    const outcome = await wallet.receipt(tx.hash);
+    if (outcome === "success") return { step, job, state: "done" as const, hash: tx.hash, status: await status() };
+    if (outcome === null && await mayLand(tx, wallet, mine.now)) return { step, job, state: "waiting" as const, hash: tx.hash, status: null };
   }
   const at = await read(job);
   const problem = stepState(step, at, mine);
   if (problem === "done") return { step, job, state: "done" as const, hash: null, status: at.status };
   requireBoard(problem === null, problem ?? "");
-  const hash = await send();
-  return { step, job, state: "sent" as const, hash, status: await status() };
+  const tx: StepTx = { operation: step, wei: "0", at: mine.now, ...(reason && { reason }) };
+  try {
+    await wallet.send({ operation: step, job }, (wei) => {
+      tx.wei = String(wei);
+      txs.push(tx);
+      persist();
+    }, (hash, nonce) => {
+      Object.assign(tx, { hash, nonce });
+      persist();
+    });
+  } catch (error) {
+    if (refusedSend(error, tx)) persist();
+    throw error;
+  }
+  return { step, job, state: "sent" as const, hash: tx.hash ?? null, status: await status() };
+}
+
+export type StepResult = Awaited<ReturnType<typeof takeStep>>;
+
+/** Whether a journalled transaction with no receipt can still land. One signed before nonces were journalled is taken to. */
+export async function mayLand(tx: StepTx, wallet: Pick<StepWallet, "standing">, now: number) {
+  if (tx.refused || !tx.hash) return false;
+  if (tx.nonce === undefined) return true;
+  const where = await wallet.standing(tx.hash, tx.nonce);
+  return where === "held" || (where === "free" && now - (tx.at ?? now) <= QUIET);
+}
+
+/** Marks a journalled transaction the node refused to take, which never reached the chain. True when it did. */
+export function refusedSend(error: unknown, tx: StepTx): boolean {
+  if (!(error instanceof SendError) || error.code !== "rejected" || !tx.hash || error.hash !== tx.hash) return false;
+  tx.refused = true;
+  return true;
 }

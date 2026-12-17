@@ -3,6 +3,7 @@ import { z } from "zod";
 import { shown } from "../hostile.ts";
 import { busyWait, type MessagesApi } from "../model.ts";
 import { boundedUsageOf, priceOf, STANDARD_REQUEST } from "../prices.ts";
+import { intentOf } from "./intent.ts";
 
 const REQUEST_BYTES = 24_576;
 const INPUT = REQUEST_BYTES + 8_192;
@@ -18,7 +19,6 @@ export function reportReserve(model: string): bigint {
 export const CONTACT = /@|\/\/|\b(?:https?|ftp|mailto|javascript|file):|data:[\w.+-]+\/[\w.+-]+|[\p{L}\d-]{1,63}[.\u3002][\p{L}]{2,}|\b(?:\d{1,3}\.){3}\d{1,3}\b/iu;
 export const SECRET = /[a-z0-9+/_-]{48,}|\b(?:private[ _-]?key|seed phrase|recovery phrase|mnemonic|api[ _-]?key|password|passphrase|bearer|access[ _-]?token|client[ _-]?secret)\b|\b(?:secret|token|key)\s*[:=]|\b(?:sk|pk|ghp|xox[bp])[-_][\w-]{8,}/i;
 export const CODE = /[\x60{}\\]|\p{Cf}|<\s*[!/?\p{L}]|^#!|\$\(|\]\s*\(|=>|\b(?:eval|exec|fetch|alert|function|console\.log)\s*\(/imu;
-const ACTION = /\b(?:sign|approve|transfer|send|pay|buy|sell|swap|stake|execute|deploy|install|browse|download|upload|log in|search the web|run (?:a |the )?(?:command|script|code))\b/i;
 
 function plain(text: string, limit: number): boolean {
   if (typeof text !== "string" || Buffer.byteLength(text) > limit || shown(text) !== text) return false;
@@ -28,7 +28,7 @@ function plain(text: string, limit: number): boolean {
 
 export function validateReportBrief(brief: string): void {
   if (!plain(brief, 4_096)) throw new Error("Supply a plain report brief without links, contact details, credentials or code.");
-  if (ACTION.test(brief.normalize("NFKC"))) throw new Error("Only written reports from the supplied reference are supported.");
+  if (intentOf(brief)) throw new Error("Only written reports from the supplied reference are supported.");
 }
 
 export function validateReportInput(brief: string, source: string): void {
