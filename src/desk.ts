@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { CallsError, canonical, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
-import { gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
+import { byLoad, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
@@ -18,7 +18,7 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
-import { buildQuote, COUNCIL_UNAVAILABLE, jobBond, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, COUNCIL_UNAVAILABLE, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
@@ -185,14 +185,21 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return null;
   }
 
+  /**
+   * Screens what the agent will work from. A hire in parts is screened as the brief the agent reads, in pieces no longer
+   * than the screen reads at once: the hire's brief with as many whole parts as fit, then the rest, so every part's own
+   * brief is reviewed before anything is recorded or charged.
+   */
   async function screened(terms: Terms) {
     if (!screen) return;
-    const verdict = await screen(terms);
-    if (verdict.decision === "take") return;
-    const next = verdict.decision === "retry" ? verdict.next : changeFor(verdict.code);
-    const detail = `${verdict.reason} Nothing was charged.${next ? ` ${next}` : ""}`;
-    if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", detail, verdict.retryAfter);
-    throw new DeskError(422, "declined", detail);
+    for (const piece of screenPieces(terms)) {
+      const verdict = await screen(piece);
+      if (verdict.decision === "take") continue;
+      const next = verdict.decision === "retry" ? verdict.next : changeFor(verdict.code);
+      const detail = `${verdict.reason} Nothing was charged.${next ? ` ${next}` : ""}`;
+      if (verdict.decision === "retry") throw new DeskError(503, "screening_unavailable", detail, verdict.retryAfter);
+      throw new DeskError(422, "declined", detail);
+    }
   }
 
   function admit(client: Address) {
@@ -226,8 +233,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /**
-   * Jobs and runs go to the pool agent. A seat goes to the idle seat agent with the fewest open quotes on it. A client
-   * that chose an agent gets that one if it is free for the product, and is told which are otherwise.
+   * Jobs and runs go to the least busy pool agent free for them. A seat goes to the idle seat agent with the fewest
+   * open quotes on it. A client that chose an agent gets that one if it is free for the product, and is told which are
+   * otherwise.
    */
   function agentFor(request: QuoteRequest): Agent {
     const price = request.product === "job" ? priceOf(request, config) : null;
@@ -263,7 +271,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (!agent) throw new DeskError(503, "no_agent", "No seat is free right now. Ask again in a few minutes.", 300);
       return agent;
     }
-    const row = price !== null && store.agents.list().find(available);
+    const row = price !== null && byLoad(store, store.agents.list().filter(available))[0];
     if (!row && blocked.length) refuseJob(blocked);
     const agent = price === null ? pool.pick("pool") : row && pool.get(row.agent_id);
     if (!agent) throw new DeskError(503, "no_agent", "No agent is free for this right now. Ask again in a few minutes.", 300);
@@ -313,6 +321,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
       if (seat && !holder) return { ...q, notices: [RENEWAL_CAPS] };
+      const hire = request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id) : [];
+      if (hire.length) return { ...q, notices: hire };
       return q;
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
@@ -534,11 +544,43 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const at = Math.min(...blocked.filter((time) => time !== null));
     const retry = Number.isFinite(at) ? Math.max(1, at - now()) : null;
     const when = retry ? ` Ask again after ${new Date(at * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}.` : " Ask for a new quote later.";
-    throw new DeskError(503, "agent_unavailable", `No available agent can cover this job's bond and gas right now. Nothing was signed.${when}`, retry);
+    // On a desk that takes hires, the refusal says how many agents it has, so a client knows nothing is queued for it.
+    const staff = config.hire ? ` ${noneOf(jobAgents().length)} can take it now, and nothing is queued for you.` : "";
+    throw new DeskError(503, "agent_unavailable", `No available agent can cover this job's bond and gas right now.${staff} Nothing was signed.${when}`, retry);
   }
 
+  const noneOf = (of: number) => (of === 0 ? "No agent on this desk" : of === 1 ? "This desk's one agent" : `None of this desk's ${of} agents`);
+
+  /** The agents that take jobs: free for one by kind and runtime, whatever they hold now. */
+  const jobAgents = () => store.agents.list().filter((row) => freeFor(row, "job", pool.ready));
+
+  /**
+   * How many agents can take a job hire of `price` now: each free for a job, its bond within its rolling day of bonds
+   * and its wallet holding the bond and the gas, as a quote checks the one it picks. `of` is how many agents take jobs.
+   */
+  function capacity(price: bigint) {
+    const all = jobAgents();
+    const ready = all.filter((row) => jobBlocked(row, price) === undefined);
+    return { agents: ready.length, of: all.length, ids: ready.map((row) => row.agent_id) };
+  }
+
+  /** What a job quote on a desk that takes hires says before signing: the bond, and how many agents can take it now. */
+  function hireNotices(price: bigint, agentId: string): string[] {
+    if (!config.hire) return [];
+    const bond = jobBond(price, config);
+    const rate = `${config.workerBondBps / 100}% of the hire${config.bondCap !== null ? `, up to ${usdg(config.bondCap)}` : ""}`;
+    const { agents, of } = capacity(price);
+    const able = of === 1 ? "This desk's one agent can" : `${agents} of this desk's ${of} agents can`;
+    return [
+      `The agent's bond on this hire is ${usdg(bond)}: ${rate}. If your reviewer rejects the work, the bond comes to you.`,
+      `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
+    ];
+  }
+
+  // The least a job on this desk pays: an agent that cannot take it is not ready for a job, as /v1/capacity counts it.
+  const leastJob = config.hire && config.hire.min > config.prices.jobMin ? config.hire.min : config.prices.jobMin;
   function agentReady(row: AgentRow, product?: QuoteRequest["product"]) {
-    return pool.ready(row) && (product !== "job" || jobBlocked(row, config.prices.jobMin) === undefined);
+    return pool.ready(row) && (product !== "job" || jobBlocked(row, leastJob) === undefined);
   }
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */
@@ -1330,7 +1372,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, agentReady, refreshJobFunds, quote, quoteBundle, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  return { registry: pool.registry, agentReady, refreshJobFunds, capacity, quote, quoteBundle, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

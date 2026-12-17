@@ -6,6 +6,7 @@ import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { boundedUsage, MIN_OUTPUT } from "./prices.ts";
+import { bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
 import { sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 import type { TradingSettings } from "./trading/guard.ts";
@@ -40,6 +41,13 @@ export interface Config {
    */
   bondDay: bigint | null;
   /**
+   * The least a job hire comes to, in USDG units (SA_HIRE_MIN), with how many parts one agent works in a hire. A single
+   * job is a hire of one part. Null when the setting is absent: jobs are priced as before and take no parts.
+   */
+  hire: { min: bigint; partsPerAgent: number } | null;
+  /** The most an agent's bond on one job hire comes to, in USDG units (SA_HIRE_BOND_CAP); null for no cap. */
+  bondCap: bigint | null;
+  /**
    * The least time to a job's deadline at which its agent still takes it: the client funds it by the deadline less
    * this, or the agent posts no bond and gives the job up.
    */
@@ -67,6 +75,8 @@ export interface Config {
   /** Where a wallet that is not invited is sent to ask for access, in the refusal and /v1/config. */
   requestAccessUrl: string;
   idleSeats: number;
+  /** Pool agents the desk keeps registered for jobs and runs, besides any dedicated board agent. */
+  poolAgents: number;
   /** Total non-retired seat agents, or null when the desk has no provisioning ceiling. */
   maxSeats: number | null;
   taskCostNanos: number | null;
@@ -185,6 +195,7 @@ const DAY = 86_400;
 /** A seat's month, as SEAT_DAYS in src/quote.ts: no seat setting runs longer. */
 const SEAT_MONTH = 30 * DAY;
 const MAX_IDLE_SEATS = 25;
+const MAX_POOL_AGENTS = 25;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
@@ -219,13 +230,49 @@ function bondBps(env: NodeJS.ProcessEnv): number {
  * SA_BOND_DAY: the most an agent locks in bonds over a day, in USDG. Below one bond on the largest job, the agent could
  * never take a job at the top of the desk's range, so the desk refuses to start.
  */
-function bondDay(env: NodeJS.ProcessEnv, { jobMax }: Config["prices"], bps: number): bigint | null {
+function bondDay(env: NodeJS.ProcessEnv, { jobMax }: Config["prices"], bps: number, cap: bigint | null): bigint | null {
   if (!env.SA_BOND_DAY) return null;
   const day = usdgToUnits(env.SA_BOND_DAY, "SA_BOND_DAY");
-  const largest = (jobMax * BigInt(bps)) / 10_000n;
+  const largest = bondOf(jobMax, bps, cap);
   const say = (units: bigint) => `${Number(units) / 1e6} USDG`;
-  if (day < largest) throw new Error(`SA_BOND_DAY is ${say(day)}, below the ${say(largest)} bond on the largest job this desk quotes (SA_PRICE_JOB_MAX times SA_WORKER_BOND_BPS), so the agent could never take that job. Set it to at least ${say(largest)}, or leave it unset for the USDG day cap or one such bond, whichever is more.`);
+  if (day < largest) throw new Error(`SA_BOND_DAY is ${say(day)}, below the ${say(largest)} bond on the largest job this desk quotes (${cap === null ? "SA_PRICE_JOB_MAX times SA_WORKER_BOND_BPS" : "SA_PRICE_JOB_MAX times SA_WORKER_BOND_BPS, at most SA_HIRE_BOND_CAP"}), so the agent could never take that job. Set it to at least ${say(largest)}, or leave it unset for the USDG day cap or one such bond, whichever is more.`);
   return day;
+}
+
+/**
+ * The most parts one agent works in a hire. Every part's brief is screened before the hire is recorded, and the
+ * reviewer's outline of step one shows the first twelve headings, so more parts wait for subagents to work them.
+ */
+export const PARTS_PER_AGENT = 10;
+
+/**
+ * SA_HIRE_MIN: the least a job hire comes to, in USDG, whether it is one part or many. A minimum above the largest job
+ * the desk quotes could never be met, so the desk refuses to start. SA_HIRE_PARTS_PER_AGENT, read only with it: how many
+ * parts, each with its own brief and share, one agent works in a hire.
+ */
+function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Config["hire"] {
+  if (!env.SA_HIRE_MIN) {
+    if (env.SA_HIRE_PARTS_PER_AGENT) throw new Error("SA_HIRE_PARTS_PER_AGENT goes with SA_HIRE_MIN: a desk takes hires in parts only once it sets a minimum for a hire.");
+    return null;
+  }
+  const min = usdgToUnits(env.SA_HIRE_MIN, "SA_HIRE_MIN");
+  const say = (units: bigint) => `${Number(units) / 1e6} USDG`;
+  if (min <= 0n) throw new Error("SA_HIRE_MIN is more than 0 USDG.");
+  if (min > jobMax) throw new Error(`SA_HIRE_MIN is ${say(min)}, above SA_PRICE_JOB_MAX of ${say(jobMax)}, so no hire could reach it. Raise SA_PRICE_JOB_MAX to at least ${say(min)}.`);
+  // Unset, as many parts as fit in the largest job at the job minimum, up to the most one agent works.
+  const fit = Number(jobMax / (jobMin > 0n ? jobMin : 1n));
+  if (!env.SA_HIRE_PARTS_PER_AGENT && fit < 2) throw new Error(`SA_HIRE_MIN takes hires in parts, and SA_PRICE_JOB_MAX of ${say(jobMax)} holds only ${fit} part at the ${say(jobMin)} SA_PRICE_JOB_MIN. Set SA_PRICE_JOB_MIN to the least a part pays, and SA_PRICE_JOB_MAX to at least twice that and at least SA_HIRE_MIN.`);
+  const parts = int(env, "SA_HIRE_PARTS_PER_AGENT", Math.min(PARTS_PER_AGENT, fit), 2, PARTS_PER_AGENT);
+  if (BigInt(parts) * jobMin > jobMax) throw new Error(`SA_HIRE_PARTS_PER_AGENT is ${parts}, and ${parts} parts at the ${say(jobMin)} job minimum come to more than SA_PRICE_JOB_MAX of ${say(jobMax)}. Lower it to at most ${jobMax / jobMin}.`);
+  return { min, partsPerAgent: parts };
+}
+
+/** SA_HIRE_BOND_CAP: the most an agent's bond on one job hire comes to, in USDG. Unset, the bond is its share of the price. */
+function bondCap(env: NodeJS.ProcessEnv): bigint | null {
+  if (!env.SA_HIRE_BOND_CAP) return null;
+  const cap = usdgToUnits(env.SA_HIRE_BOND_CAP, "SA_HIRE_BOND_CAP");
+  if (cap <= 0n) throw new Error("SA_HIRE_BOND_CAP is more than 0 USDG. Leave it unset for a bond that is its share of the price.");
+  return cap;
 }
 
 /** The shortest time to a deadline the desk quotes a job for. */
@@ -451,6 +498,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (topupMin > topupMax) throw new Error("SA_TOPUP_MIN is above SA_TOPUP_MAX, so no top-up could be ordered.");
   const priced = prices(env, dev);
   const bondShare = bondBps(env);
+  const capped = bondCap(env);
   const config: Config = {
     taskCostNanos: env.SA_TASK_MODEL_CAP === undefined ? null : Number(usdg(env, "SA_TASK_MODEL_CAP", "0") * 1000n),
     dataDir,
@@ -466,7 +514,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     treasury: address(env, "SA_TREASURY"),
     prices: priced,
     workerBondBps: bondShare,
-    bondDay: bondDay(env, priced, bondShare),
+    bondDay: bondDay(env, priced, bondShare, capped),
+    hire: hire(env, priced),
+    bondCap: capped,
     minWorkSeconds: minWork(env, fundByGrace),
     fundByGrace,
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),
@@ -477,8 +527,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     blockedWallets: blockedWallets === undefined ? null : list(blockedWallets),
     inviteOnly: inviteOnly === undefined ? null : inviteOnly === "1",
     requestAccessUrl,
-    // Each idle seat agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
+    // Each kept agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
     idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
+    poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_POOL_AGENTS),
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
@@ -564,6 +615,8 @@ export function publicView(config: Config) {
     treasury: config.treasury,
     prices: Object.fromEntries(Object.entries(config.prices).map(([k, v]) => [k, v.toString()])),
     workerBondBps: config.workerBondBps,
+    ...(config.bondCap !== null ? { bondCap: config.bondCap.toString() } : {}),
+    ...(config.hire ? { hire: { min: config.hire.min.toString(), partsPerAgent: config.hire.partsPerAgent } } : {}),
     minWorkSeconds: config.minWorkSeconds,
     fundByGrace: config.fundByGrace,
     reviewWindow: config.reviewWindow,

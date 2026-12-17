@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Problem } from "./skills/check.ts";
 import { privateTermsSchema, termsSchema } from "./terms-shape.ts";
 import { NETWORKS, TRADE_SKILL, VENUES } from "./trading/mandate.ts";
 import { tradingRecordSchema } from "./trading/shape.ts";
@@ -82,6 +83,7 @@ export const revisionsSummarySchema = z
     left: z.number().int().describe("Notes the job still takes, of three."),
     until: z.number().int().describe("The last moment the desk takes a note, in unix seconds: the job's deadline less the time the agent needs to work on it."),
     working: z.boolean().describe("The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."),
+    parts: z.number().int().min(2).optional().describe("For a hire in parts, how many it has: a note can name the part it is about."),
   })
   .describe("For a job delivered in two steps without a workroom: its revision notes. Null for any other task, and for a job delivered before the desk took notes.");
 
@@ -245,6 +247,11 @@ export const configSchema = z.strictObject({
   treasury: nullable(text),
   prices: z.strictObject({ jobMin: units, jobMax: units, run: units, seat: units }),
   workerBondBps: z.number().int(),
+  bondCap: units.optional().describe("The most an agent's bond on one job hire comes to. The bond is workerBondBps of the price, up to this. Absent when the desk sets no cap."),
+  hire: z.strictObject({
+    min: units.describe("The least a job hire comes to. A single job is a hire of one part, so it pays at least this too."),
+    partsPerAgent: z.number().int().positive().describe("The most parts a hire has. One agent works every part, each from its own brief and for its share of the price."),
+  }).optional().describe("Job hires in parts: one job on Shipped's job registry, one engagement for the client to sign and one payment, split into parts. Absent when the desk sets no minimum for a hire, and then a job takes no parts."),
   minWorkSeconds: z.number().int().optional().describe("A job has to be funded this long before its deadline for its agent to take it."),
   fundByGrace: z.number().int().describe("Seconds after a job's fund-by time in which the desk still takes a payment that landed by then."),
   reviewWindow: z.number().int(),
@@ -366,3 +373,81 @@ export type FeaturedView = z.infer<typeof featuredSchema>;
 export const bundleQuoteSchema = z.strictObject({ bundleId: text, total: units, expiresAt: at, quotes: z.array(quoteViewSchema) });
 /** A bundle as its client follows it: each seat's quote, and its task once taken. */
 export const bundleViewSchema = z.strictObject({ bundleId: text, client: text, total: units, expiresAt: at, paid: z.boolean(), seats: z.array(z.strictObject({ quoteId: text, task: z.union([taskViewSchema, z.null()]) })) });
+
+/** Why the model did not read a brief the fixed rules passed, and when asking again is worth it. */
+export interface Unreviewed {
+  code: string;
+  reason: string;
+  retryAfter: number | null;
+}
+
+/**
+ * The desk's answer on a draft, before any signature. Advice only: nothing is recorded, and the review when the client
+ * signs is the one that binds.
+ */
+export interface Advice {
+  decision: "accepted" | "declined";
+  /** `taken`, `rules_passed`, or the rule or model category that declined. */
+  code: string;
+  reason: string;
+  /** For a decline, what the client can change; null when nothing would make the desk take it. */
+  change: string | null;
+  /** For an acceptance by the model, the checkable result the agent would hand over. */
+  deliverable: string | null;
+  by: "rules" | "model";
+  /** True when the brief went through every check the desk runs at signing. */
+  complete: boolean;
+  unreviewed: Unreviewed | null;
+}
+
+/**
+ * Where each of a seat's own skills stands, in turn:
+ * - `missing`: named in the terms, its files not on the desk;
+ * - `staged`: on the desk, the quote not paid yet;
+ * - `loading`: the quote is paid and the seat is being recorded;
+ * - `loaded`: installed on the seat, as its record shows;
+ * - `refused`: it could not be loaded, with the reason.
+ */
+export type StagedState = "missing" | "staged" | "loading" | "loaded" | "refused";
+
+export interface SkillState {
+  name: string;
+  source: "upload" | "catalog";
+  hash: string | null;
+  state: StagedState;
+  reason: string | null;
+  problems: Problem[];
+}
+
+export interface RosterEntry {
+  agentId: string;
+  name: string;
+  takes: readonly ("job" | "run" | "seat")[];
+  /** A seat agent no client holds or is paying for, or the pool agent while it takes work. */
+  free: boolean;
+  /** What it loads now; none for a seat agent a client holds, whose skills are that client's choice and not shown here. */
+  skills: { name: string; source: string; version: string }[];
+  record: {
+    /** When the desk made the agent, in unix seconds. */
+    since: number;
+    /** Jobs whose reviewer accepted the work, so the agent was paid. */
+    jobsAccepted: number;
+    /** Jobs that ended refunded: rejected, given up, or left without a ruling. */
+    jobsRefunded: number;
+    /** Commissioned runs whose report was delivered. */
+    runsDelivered: number;
+    /** Seat months clients paid for, renewals included. */
+    seatMonths: number;
+  };
+}
+
+/** How many agents can take a job hire of a given price now, with the bond on it and the desk's hire settings. */
+export const capacitySchema = z.strictObject({
+  amount: units.describe("The hire's price this answer is for."),
+  bond: units.describe("The agent's bond on a hire of that price: workerBondBps of it, up to bondCap where the desk sets one."),
+  agents: z.number().int().nonnegative().describe("How many agents can take a hire of that price now: free for a job, with room for its bond in their rolling day of bonds, and holding the bond and the gas. A quote goes to one of them."),
+  of: z.number().int().nonnegative().describe("How many agents take jobs on this desk, whatever they hold now."),
+  min: nullable(units).describe("The least a job hire comes to, or null where the desk sets no minimum."),
+  partsPerAgent: nullable(z.number().int().positive()).describe("The most parts a hire has, since one agent works every part, or null where the desk does not split hires into parts."),
+});
+export type Capacity = z.infer<typeof capacitySchema>;

@@ -1,8 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { getAddress, keccak256, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
-import { z } from "zod";
+import { keccak256, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
 import { canonical, CallsError, COUNCIL_MIN_FEE, jobTerms, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
-import { checksSchema, inputsSchema, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
+import { bondOf, PUBLIC_TITLES, privateFits, privateTermsSchema } from "./terms-shape.ts";
 import { checksSeconds, EVIDENCE } from "./workroom/wording.ts";
 import { caip10, USDG } from "./chain.ts";
 import { DELIVERY_V2 } from "./delivery.ts";
@@ -12,7 +11,8 @@ import { format } from "./policy.ts";
 import { engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
 import type { Product, QuoteRow } from "./store.ts";
 import type { Bill, TermsBill } from "./shapes.ts";
-import { mandateRequest, type Mandate } from "./trading/mandate.ts";
+import type { Mandate } from "./trading/mandate.ts";
+import type { AskedCaps, QuoteRequest, Visibility } from "./quote-request.ts";
 
 export const QUOTE_TTL = 3_600;
 const DAY = 86_400;
@@ -23,121 +23,7 @@ const FUND_WINDOW = 600;
 /** The most one delivery's files may take on any desk: what a quote assumes when it is not told the desk's own limit. */
 const ARCHIVE_MAX = 256 * 1024 * 1024;
 
-export const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "Expected an address: 0x and 40 hex characters.").transform((v) => getAddress(v));
-
-/** Who may read the delivered report: anyone with its address, or only the client and the reviewer. */
-export type Visibility = "public" | "parties";
-const visibility = z.enum(["public", "parties"]).optional();
-const brief = z.string().min(20, "Write the brief in 20 to 1,500 characters.").max(1500, "Write the brief in 20 to 1,500 characters.");
-const ownPayees = z.array(address).max(20, "List at most 20 payees.").default([]);
-/** Catalog products by id. The quote names each at the version listed when it is issued, with its skill hash. */
-const skills = z
-  .array(z.string().max(64))
-  .max(20, "Pick at most 20 skills.")
-  .refine((list) => new Set(list).size === list.length, "Pick each skill once.")
-  .default([]);
-/** The picture of the order the client's build drew: the draft's id and the version it is pinned to, carried into the terms unchanged. */
-const figure = z
-  .strictObject({
-    seed: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "Give the figure's seed as a lowercase UUID."),
-    version: z.number().int().min(1).max(65_535),
-  })
-  .optional()
-  .describe("The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture.");
-
-/** The agent the client chose, by its id: quoted if it is free for the product, refused otherwise. */
-const agent = z
-  .string()
-  .regex(/^\d{1,20}$/, "Give the agent as its decimal id.")
-  .optional()
-  .describe("The agent you choose, by its id, from GET /v1/agents: the desk quotes it if it is free for this product and refuses the quote with agent_unavailable otherwise. Left out, the desk picks one. Not with agentId, a renewal, which keeps its seat's agent.");
-
-const capAmount = z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, 'Give a cap in USDG as a decimal string, such as "20" or "12.5".');
-/** A seat client's own caps on what its usage may come to in a month, in USDG: never above the desk's. */
-const caps = z
-  .strictObject({
-    model: capAmount.optional().describe("The most this seat's model use may come to in a month, at most the desk's seats.modelCap."),
-    spend: capAmount.optional().describe("The most this seat's spending may come to in a month, at most the desk's seats.spendCap."),
-    allSeats: capAmount.optional().describe("The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month. It is the wallet's: it replaces the one it set before and holds until it sets another."),
-  })
-  .optional()
-  .describe("Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms' private part carries the caps that apply, yours or the desk's, so your signature covers them and the public terms do not show them. A renewal keeps the seat's caps unless it names new ones.");
-
-/** Terminal work on the client's files, in a workroom with no network: private to the parties, and offered only where the desk runs one. */
-const workroom = z
-  .literal(true)
-  .optional()
-  .describe("Ask for a workroom: the agent works in a shell with no network, and from its first command every tool that reaches outside the desk is closed, so it can call out only before then. Web search, web fetch and connectors are off for the whole hire, which is private to its parties. A desk that offers no workroom refuses the quote.");
-/** The client's files for the workroom: listed in the private terms, uploaded before the accept. */
-const inputs = inputsSchema
-  .optional()
-  .describe("Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.");
-/** A job's acceptance checks: run by the desk on the delivered files, evidence for the reviewer. */
-const checks = checksSchema
-  .optional()
-  .describe("A job's acceptance checks, at most 5, each a command and the seconds it may run (at most 600). Once the agent delivers, the desk runs each in a fresh workroom, from /work, with the delivered files read-only in /work/out and your files in /in; a check passes when it exits 0 in time. The checks share /work, so name paths in full. The checks are evidence for the reviewer, and the reviewer's ruling decides the payment. Kept in the private terms; the agent can read them only once its workroom is in use. Only on a job with workroom: true.");
-
-export const seatQuoteRequest = z.strictObject({
-  product: z.literal("seat"),
-  client: address,
-  brief,
-  skills,
-  visibility,
-  ownPayees,
-  /** The seat's own skills, each by name and skill hash: staged on the desk before the seat is recorded, loaded when it is. */
-  uploads: z
-    .array(z.strictObject({ name: z.string().max(64).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Name each skill as its manifest does."), hash: z.string().regex(/^0x[0-9a-fA-F]{64}$/, "Give each skill's hash as 0x and 64 hex characters.") }))
-    .max(20, "Bring at most 20 skills of your own.")
-    .refine((list) => new Set(list.map((u) => u.name)).size === list.length, "Name each skill of your own once.")
-    .default([]),
-  /** Renews a seat the client already holds. */
-  agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
-  agent,
-  caps,
-  /** Attaches the trade skill: the agent trades the client's own account within this mandate. */
-  trading: mandateRequest.optional(),
-  figure,
-});
-
-export const quoteRequest = z.discriminatedUnion("product", [
-  z.strictObject({
-    product: z.literal("job"),
-    client: address,
-    title: z.string().min(3, "Write the title in 3 to 96 characters.").max(96, "Write the title in 3 to 96 characters."),
-    brief,
-    /** USDG, as a decimal string. */
-    amount: z.string().regex(/^\d+(\.\d{1,6})?$/, 'Give the price in USDG as a decimal string, such as "10" or "12.5".'),
-    deadline: z.number().int("Give the deadline in whole unix seconds."),
-    /** Who accepts or rejects the work: a wallet other than the client, or Shipped's council. */
-    reviewer: z.union([z.literal("council"), address], 'Name "council" or a reviewer wallet other than the client.'),
-    agent,
-    visibility,
-    ownPayees,
-    skills,
-    figure,
-    workroom,
-    inputs,
-    checks,
-  }),
-  z.strictObject({
-    product: z.literal("run"),
-    client: address,
-    /** The product's public docs: the agent starts from here and nowhere else. */
-    docsUrl: z.url({ protocol: /^https$/, error: "Give the docs as an https URL." }),
-    brief,
-    agent,
-    visibility,
-    ownPayees,
-    figure,
-    workroom,
-    inputs,
-    // Named here only to be refused with the reason: a run has no reviewer to weigh them.
-    checks,
-  }),
-  seatQuoteRequest,
-], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
-
-export type QuoteRequest = z.infer<typeof quoteRequest>;
+export { address, quoteRequest, seatQuoteRequest, type QuoteRequest, type Visibility } from "./quote-request.ts";
 
 /** Terms quoted before the client's words were kept private: every field is in the served document. */
 export const TERMS_V1 = "shipped-agents/terms/v1";
@@ -209,6 +95,8 @@ export interface Terms {
   inputs?: InputFile[];
   /** A workroom job's acceptance checks, from the private part. Absent when it names none. */
   checks?: Check[];
+  /** A job hire's parts, from the private part. Absent from a hire of one part. */
+  parts?: HirePart[];
   issuedAt: number;
   validUntil: number;
 }
@@ -225,7 +113,7 @@ export interface SeatCaps {
  * desk's. A cap above the desk's is refused when asked for, and lowered to the desk's when carried over. The cap
  * across seats is the wallet's: a quote carries one only when asked, and the one the wallet set last holds otherwise.
  */
-export function seatCaps(asked: z.infer<typeof caps>, desk: { modelCap: bigint; spendCap: bigint; modelReserve?: bigint }, carried: SeatCaps | null = null): SeatCaps {
+export function seatCaps(asked: AskedCaps, desk: { modelCap: bigint; spendCap: bigint; modelReserve?: bigint }, carried: SeatCaps | null = null): SeatCaps {
   const ceiling = { model: desk.modelCap, spend: desk.spendCap };
   const of = (kind: "model" | "spend" | "allSeats") => (asked?.[kind] === undefined ? null : usdgToUnits(asked[kind]!, `caps.${kind}`));
   const cap = (kind: "model" | "spend") => {
@@ -258,7 +146,7 @@ export interface Check {
 }
 
 /** Terms as served at their hash and signed over: a v2 document holds none of the client's words. */
-export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "trading"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
+export type PublicTerms = Omit<Terms, "brief" | "docsUrl" | "uploads" | "inputs" | "checks" | "caps" | "parts" | "trading"> & Partial<Pick<Terms, "brief" | "docsUrl" | "uploads">>;
 
 /**
  * Everything the client of a v2 quote chose in words, kept off the public terms: the title, the brief, the docs address
@@ -281,6 +169,15 @@ export interface PrivateTerms {
   caps?: SeatCaps;
   /** A seat's trading mandate. Absent from every other hire, and from seats that do not trade. */
   trading?: Mandate;
+  /** A job hire's parts. Absent from a hire of one part, so a single job hashes as it did. */
+  parts?: HirePart[];
+}
+
+/** A part of a job hire: its share of the price in USDG units, and its own title and brief, or null for the hire's. */
+export interface HirePart {
+  amount: string;
+  title: string | null;
+  brief: string | null;
 }
 
 /** The hash v2 terms carry of their private part. */
@@ -297,7 +194,7 @@ export function termsOf(row: Pick<QuoteRow, "terms" | "private">): Terms {
   const parsed = privateTermsSchema.safeParse(JSON.parse(row.private));
   if (!parsed.success || !privateFits(served.product, parsed.data, served.workroom === true)) throw new Error(`Quote ${served.quoteId}'s private part does not fit a ${served.product}.`);
   const part = parsed.data as PrivateTerms;
-  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.trading ? { trading: part.trading } : {}) };
+  return { ...served, title: part.title, brief: part.brief, docsUrl: part.docsUrl, ...(part.uploads.length ? { uploads: part.uploads } : {}), ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}), ...(part.trading ? { trading: part.trading } : {}) };
 }
 
 /**
@@ -393,15 +290,88 @@ function registryRefusal(error: CallsError, { fee, bps }: { fee: bigint; bps: nu
  */
 export const visibilityOf = (request: QuoteRequest): Visibility => request.visibility ?? "parties";
 
-export const jobBond = (price: bigint, config: Config) => (price * BigInt(config.workerBondBps)) / 10_000n;
+/** The agent's bond on a job of `price`: the desk's share of the price, at most SA_HIRE_BOND_CAP when it sets one. */
+export const jobBond = (price: bigint, config: Pick<Config, "workerBondBps"> & Partial<Pick<Config, "bondCap">>) => bondOf(price, config.workerBondBps, config.bondCap ?? null);
 
 export function priceOf(request: QuoteRequest, config: Config): bigint {
   if (request.product === "run") return config.prices.run;
   if (request.product === "seat") return config.prices.seat;
   const amount = usdgToUnits(request.amount, "amount");
+  if (config.hire && amount < config.hire.min) throw new QuoteError("below_hire_minimum", `A job hire on this desk is at least ${usdgText(config.hire.min)} USDG, whether one agent works it or it is split into parts. Ask for ${usdgText(config.hire.min)} USDG or more. Nothing was quoted.`);
   if (amount < config.prices.jobMin) throw new QuoteError("below_minimum", `A job pays at least ${usdgText(config.prices.jobMin)} USDG.`);
   if (amount > config.prices.jobMax) throw new QuoteError("above_maximum", `A job pays at most ${usdgText(config.prices.jobMax)} USDG.`);
   return amount;
+}
+
+/** Why a job hire under the desk's minimum is refused: the minimum, and that splitting the hire does not lower it. */
+
+/**
+ * A job request's parts as the private terms hold them, checked against the price: each at least the desk's job
+ * minimum, together exactly the price, and no more than one agent works in a hire. Null for a hire of one part.
+ */
+export function partsOf(request: QuoteRequest, price: bigint, config: Pick<Config, "hire" | "prices">): HirePart[] | null {
+  if (request.product !== "job" || request.parts === undefined) return null;
+  if (!config.hire) throw new QuoteError("parts_unavailable", "This desk does not split a hire into parts. Leave parts out and hire one job.");
+  if (request.workroom === true) throw new QuoteError("bad_parts", "A hire with a workroom is one part. Leave parts out, or ask without a workroom.");
+  const most = config.hire.partsPerAgent;
+  if (request.parts.length > most) throw new QuoteError("too_many_parts", `One agent works every part of a hire on this desk, so a hire has at most ${most} parts, and this one has ${request.parts.length}. Ask for ${most} parts or fewer. Nothing was quoted.`);
+  const shares = request.parts.map((p, n) => {
+    const share = usdgToUnits(p.amount, `parts.${n}.amount`);
+    if (share < config.prices.jobMin) throw new QuoteError("bad_parts", `Part ${n + 1} is ${usdgText(share)} USDG, and each part is at least ${usdgText(config.prices.jobMin)} USDG. Nothing was quoted.`);
+    return share;
+  });
+  const sum = shares.reduce((total, share) => total + share, 0n);
+  if (sum !== price) throw new QuoteError("bad_parts", `The parts come to ${usdgText(sum)} USDG and the hire's amount is ${usdgText(price)} USDG. Make the parts add up to the amount. Nothing was quoted.`);
+  return request.parts.map((p, n) => ({ amount: shares[n]!.toString(), title: p.title ?? null, brief: p.brief ?? null }));
+}
+
+/**
+ * The brief the agent works from: the hire's own, or for a hire in parts, the hire's brief followed by each part in
+ * order, with its share and its own title and brief, and how the report is laid out.
+ */
+export function workBrief(terms: Pick<Terms, "title" | "brief" | "parts" | "price">, from = 0, to = terms.parts?.length ?? 0): string {
+  const parts = terms.parts;
+  if (!parts?.length) return terms.brief;
+  const total = BigInt(terms.price.amount);
+  const lines = [
+    terms.brief,
+    "",
+    `This hire has ${parts.length} parts. Work each part from its own brief, in order, and give each part about its share of your time and budget. Deliver one report with one top-level section for each part, in this order, each headed "Part n: " and the part's title.`,
+  ];
+  for (let n = from; n < to; n++) {
+    const part = parts[n]!;
+    const share = BigInt(part.amount);
+    lines.push("", `Part ${n + 1}: ${part.title ?? terms.title} (${usdgText(share)} of ${usdgText(total)} USDG, ${Number((share * 1000n) / total) / 10}% of the hire)`, part.brief ?? "Work from the hire's brief above.");
+  }
+  return lines.join("\n");
+}
+
+/** The most of a brief the desk's screen reads at once, as src/screen.ts declines a longer one. */
+const SCREEN_READS = 10_000;
+
+/**
+ * What the screen reviews of a hire: its terms as they are, or for a hire in parts, the brief the agent reads cut into
+ * pieces the screen reads whole, each the hire's brief and as many whole parts as fit beside it.
+ */
+export function screenPieces(terms: Terms): Terms[] {
+  if (!terms.parts?.length) return [terms];
+  const { parts: _, ...whole } = terms;
+  return briefPieces(terms).map((brief) => ({ ...whole, brief }));
+}
+
+/** The brief the agent reads of a hire in parts, cut into pieces the screen reads whole, the parts numbered throughout. */
+export function briefPieces(terms: Pick<Terms, "title" | "brief" | "parts" | "price">): string[] {
+  const parts = terms.parts;
+  if (!parts?.length) return [terms.brief];
+  const pieces: string[] = [];
+  let from = 0;
+  while (from < parts.length) {
+    let to = from + 1;
+    while (to < parts.length && workBrief(terms, from, to + 1).length <= SCREEN_READS) to++;
+    pieces.push(workBrief(terms, from, to));
+    from = to;
+  }
+  return pieces;
 }
 
 /** The pins for `skills`, in their order. The desk pins every skill it resolved before it builds the quote. */
@@ -458,6 +428,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
   if (ctx.trading && visibilityOf(request) !== "parties") throw new QuoteError("trading_private", "A seat that trades is private to its client: its mandate and record are never public. Ask again with visibility parties, or leave visibility out.");
   const quoteId = randomUUID();
   const bond = jobBond(price, config);
+  const split = partsOf(request, price, config);
   const uploads = request.product === "seat" ? request.uploads.map((u) => ({ name: u.name, hash: u.hash.toLowerCase() })) : [];
   const part: PrivateTerms = {
     format: "shipped-agents/terms-private/v1",
@@ -470,6 +441,7 @@ export function buildQuote(request: QuoteRequest, ctx: { config: Config; provide
     ...(tests ? { checks: tests.map((c) => ({ command: c.command, timeoutSeconds: c.timeoutSeconds })), evidence: EVIDENCE } : {}),
     ...(request.product === "seat" ? { caps: seatCaps(request.caps, config.seats, ctx.caps ?? null) } : {}),
     ...(ctx.trading ? { trading: ctx.trading } : {}),
+    ...(split ? { parts: split } : {}),
   };
   const terms: PublicTerms = {
     format: TERMS_V2,

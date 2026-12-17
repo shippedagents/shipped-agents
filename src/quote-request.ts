@@ -1,0 +1,161 @@
+import { getAddress } from "viem";
+import { z } from "zod";
+import { checksSchema, inputsSchema } from "./terms-shape.ts";
+import { mandateRequest } from "./trading/mandate.ts";
+
+// What a client sends for a quote and for a draft's review, with no Node-only or server import, so the library's
+// declarations carry them to a browser project without the desk's own modules.
+
+export const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/, "Expected an address: 0x and 40 hex characters.").transform((v) => getAddress(v));
+
+/** Who may read the delivered report: anyone with its address, or only the client and the reviewer. */
+export type Visibility = "public" | "parties";
+const visibility = z.enum(["public", "parties"]).optional();
+const brief = z.string().min(20, "Write the brief in 20 to 1,500 characters.").max(1500, "Write the brief in 20 to 1,500 characters.");
+const ownPayees = z.array(address).max(20, "List at most 20 payees.").default([]);
+/** Catalog products by id. The quote names each at the version listed when it is issued, with its skill hash. */
+const skills = z
+  .array(z.string().max(64))
+  .max(20, "Pick at most 20 skills.")
+  .refine((list) => new Set(list).size === list.length, "Pick each skill once.")
+  .default([]);
+/** The picture of the order the client's build drew: the draft's id and the version it is pinned to, carried into the terms unchanged. */
+const figure = z
+  .strictObject({
+    seed: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, "Give the figure's seed as a lowercase UUID."),
+    version: z.number().int().min(1).max(65_535),
+  })
+  .optional()
+  .describe("The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture.");
+
+/** The agent the client chose, by its id: quoted if it is free for the product, refused otherwise. */
+const agent = z
+  .string()
+  .regex(/^\d{1,20}$/, "Give the agent as its decimal id.")
+  .optional()
+  .describe("The agent you choose, by its id, from GET /v1/agents: the desk quotes it if it is free for this product and refuses the quote with agent_unavailable otherwise. Left out, the desk picks one. Not with agentId, a renewal, which keeps its seat's agent.");
+
+const capAmount = z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, 'Give a cap in USDG as a decimal string, such as "20" or "12.5".');
+/** A seat client's own caps on what its usage may come to in a month, in USDG: never above the desk's. */
+const caps = z
+  .strictObject({
+    model: capAmount.optional().describe("The most this seat's model use may come to in a month, at most the desk's seats.modelCap."),
+    spend: capAmount.optional().describe("The most this seat's spending may come to in a month, at most the desk's seats.spendCap."),
+    allSeats: capAmount.optional().describe("The most every seat this wallet holds on the desk may use together, model use and spending, each seat counted over its current month. It is the wallet's: it replaces the one it set before and holds until it sets another."),
+  })
+  .optional()
+  .describe("Caps of your own, in USDG, on what the seat's usage may come to. Usage is billed on your next renewal at cost plus the desk's handling fee, so these bound that bill. The terms' private part carries the caps that apply, yours or the desk's, so your signature covers them and the public terms do not show them. A renewal keeps the seat's caps unless it names new ones.");
+
+/** Terminal work on the client's files, in a workroom with no network: private to the parties, and offered only where the desk runs one. */
+const workroom = z
+  .literal(true)
+  .optional()
+  .describe("Ask for a workroom: the agent works in a shell with no network, and from its first command every tool that reaches outside the desk is closed, so it can call out only before then. Web search, web fetch and connectors are off for the whole hire, which is private to its parties. A desk that offers no workroom refuses the quote.");
+/** The client's files for the workroom: listed in the private terms, uploaded before the accept. */
+const inputs = inputsSchema
+  .optional()
+  .describe("Files for the workroom, each by name, size in bytes and sha256, at most 20 and 255 MiB in all. The private terms list them; upload each with PUT /v1/quotes/{quoteId}/inputs/{name}, with your signature over the quote in x-engagement-signature, before you accept or pay, and the agent finds them read-only in /in. Only with workroom: true.");
+/** A job's acceptance checks: run by the desk on the delivered files, evidence for the reviewer. */
+const checks = checksSchema
+  .optional()
+  .describe("A job's acceptance checks, at most 5, each a command and the seconds it may run (at most 600). Once the agent delivers, the desk runs each in a fresh workroom, from /work, with the delivered files read-only in /work/out and your files in /in; a check passes when it exits 0 in time. The checks share /work, so name paths in full. The checks are evidence for the reviewer, and the reviewer's ruling decides the payment. Kept in the private terms; the agent can read them only once its workroom is in use. Only on a job with workroom: true.");
+
+/** The caps a seat client asks for, as sent. */
+export type AskedCaps = z.infer<typeof caps>;
+
+/**
+ * A job hire in parts: each part a share of the price with its own brief, or the hire's. Offered only where the desk
+ * sets a minimum for a hire (SA_HIRE_MIN). The hire stays one job on Shipped's job registry, with one engagement, one
+ * payment, one reviewer and one bond; the agent works each part and delivers one report with a section for each.
+ */
+const parts = z
+  .array(
+    z.strictObject({
+      amount: z.string().regex(/^\d+(\.\d{1,6})?$/, 'Give each part\'s share in USDG as a decimal string, such as "20" or "12.5".').describe("The part's share of the price, in USDG. The parts' shares add up to amount."),
+      title: z.string().min(3, "Write a part's title in 3 to 96 characters.").max(96, "Write a part's title in 3 to 96 characters.").optional().describe("The part's own title. Left out, the part takes the hire's."),
+      brief: z.string().min(20, "Write a part's brief in 20 to 1,500 characters.").max(1500, "Write a part's brief in 20 to 1,500 characters.").optional().describe("What this part delivers. Left out, the part works from the hire's brief."),
+    }),
+  )
+  .min(2, "A hire in parts has 2 parts or more. For one part, leave parts out.")
+  .optional()
+  .describe("Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.");
+
+export const seatQuoteRequest = z.strictObject({
+  product: z.literal("seat"),
+  client: address,
+  brief,
+  skills,
+  visibility,
+  ownPayees,
+  /** The seat's own skills, each by name and skill hash: staged on the desk before the seat is recorded, loaded when it is. */
+  uploads: z
+    .array(z.strictObject({ name: z.string().max(64).regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "Name each skill as its manifest does."), hash: z.string().regex(/^0x[0-9a-fA-F]{64}$/, "Give each skill's hash as 0x and 64 hex characters.") }))
+    .max(20, "Bring at most 20 skills of your own.")
+    .refine((list) => new Set(list.map((u) => u.name)).size === list.length, "Name each skill of your own once.")
+    .default([]),
+  /** Renews a seat the client already holds. */
+  agentId: z.string().regex(/^\d+$/, "Give the seat as its decimal agent id.").optional(),
+  agent,
+  caps,
+  /** Attaches the trade skill: the agent trades the client's own account within this mandate. */
+  trading: mandateRequest.optional(),
+  figure,
+});
+
+export const quoteRequest = z.discriminatedUnion("product", [
+  z.strictObject({
+    product: z.literal("job"),
+    client: address,
+    title: z.string().min(3, "Write the title in 3 to 96 characters.").max(96, "Write the title in 3 to 96 characters."),
+    brief,
+    /** USDG, as a decimal string. */
+    amount: z.string().regex(/^\d+(\.\d{1,6})?$/, 'Give the price in USDG as a decimal string, such as "10" or "12.5".'),
+    deadline: z.number().int("Give the deadline in whole unix seconds."),
+    /** Who accepts or rejects the work: a wallet other than the client, or Shipped's council. */
+    reviewer: z.union([z.literal("council"), address], 'Name "council" or a reviewer wallet other than the client.'),
+    agent,
+    visibility,
+    ownPayees,
+    skills,
+    figure,
+    workroom,
+    inputs,
+    checks,
+    parts,
+  }),
+  z.strictObject({
+    product: z.literal("run"),
+    client: address,
+    /** The product's public docs: the agent starts from here and nowhere else. */
+    docsUrl: z.url({ protocol: /^https$/, error: "Give the docs as an https URL." }),
+    brief,
+    agent,
+    visibility,
+    ownPayees,
+    figure,
+    workroom,
+    inputs,
+    // Named here only to be refused with the reason: a run has no reviewer to weigh them.
+    checks,
+  }),
+  seatQuoteRequest,
+], { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) });
+
+export type QuoteRequest = z.infer<typeof quoteRequest>;
+
+const [job, run, seat] = quoteRequest.options;
+const client = address.optional().describe("The wallet that will sign, when it is known. Its own limit applies on top of the address's.");
+
+/** A brief as the client has written it before asking for a quote: the same fields, and the same limits, as a quote. */
+export const draftRequest = z.discriminatedUnion(
+  "product",
+  [
+    z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, amount: job.shape.amount.optional().describe("The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase."), parts: job.shape.parts.describe("A hire's parts, as the quote request will list them: each part's brief is read with the hire's, as the agent will read them."), client }),
+    z.strictObject({ product: z.literal("run"), docsUrl: run.shape.docsUrl, brief: run.shape.brief, ownPayees: run.shape.ownPayees, client }),
+    z.strictObject({ product: z.literal("seat"), brief: seat.shape.brief, client }),
+  ],
+  { error: (issue) => (issue.code === "invalid_union" ? 'Set product to "job", "run" or "seat".' : undefined) },
+);
+
+export type DraftRequest = z.infer<typeof draftRequest>;
+export type DraftInput = z.input<typeof draftRequest>;

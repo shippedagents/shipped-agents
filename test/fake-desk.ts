@@ -47,8 +47,8 @@ export interface CatalogListing {
  * A desk in miniature for the client's unit tests: real quotes, terms, typed data and x402 requirements from the
  * desk's own builders, served over a fetch function the test can make lie.
  */
-export function fakeDesk({ chainId = 4663, till = TILL }: { chainId?: number; till?: Address | null } = {}) {
-  const config = loadConfig({ ...DEV_PRICES, SA_COUNCIL_READS_STEP_ONE: "1", SA_PUBLIC_URL: "https://desk.test", SA_ENGAGEMENT_REGISTRY: REGISTRY, SA_CHAIN_ID: String(chainId), SA_REVENUE_WALLET: "0x00000000000000000000000000000000000000e1" });
+export function fakeDesk({ chainId = 4663, till = TILL, env = {} }: { chainId?: number; till?: Address | null; env?: Record<string, string> } = {}) {
+  const config = loadConfig({ ...DEV_PRICES, SA_COUNCIL_READS_STEP_ONE: "1", SA_PUBLIC_URL: "https://desk.test", SA_ENGAGEMENT_REGISTRY: REGISTRY, SA_CHAIN_ID: String(chainId), SA_REVENUE_WALLET: "0x00000000000000000000000000000000000000e1", ...env });
   const quotes = new Map<string, Quote>();
   const tasks = new Map<string, TaskView>();
   const byQuote = new Map<string, string>();

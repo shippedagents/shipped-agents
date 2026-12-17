@@ -76,6 +76,23 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
       { k: "Paid through", v: "A Shipped job you fund" },
       skillsField(terms),
     );
+    const parts = quote.private?.parts;
+    if (parts && parts.length > 1) {
+      fields.push({
+        k: `${parts.length} parts`,
+        v: (
+          <ol>
+            {parts.map((part, i) => (
+              <li key={i}>
+                {part.title ?? terms.title}: {usdg(part.amount)}
+                {part.brief ? "" : ", from the hire's brief"}
+              </li>
+            ))}
+          </ol>
+        ),
+        wide: true,
+      });
+    }
   } else {
     fields.push({ k: "Paid through", v: "x402, into the desk's till" });
     if (terms.product === "run") fields.push({ k: "Docs", v: terms.docsUrl ? <span class="addr">{terms.docsUrl}</span> : "None", wide: true });

@@ -11,7 +11,8 @@ import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
 import { chainName, dateTime, jobPrice, plural, relative, short, usdg } from "../format.ts";
-import { councilShort, fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, toLocalInput, type Errors, type Store } from "../hire.ts";
+import { bondLine, councilShort, fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, spread, toLocalInput, withParts, type Errors, type PartForm, type Store } from "../hire.ts";
+import type { Capacity } from "../../src/shapes.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, Copy, described, Field, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
 import { useQuote } from "./hire.tsx";
@@ -534,7 +535,7 @@ function termsSummary(b: Build, now: number) {
     const price = typed !== null ? usdg(typed) : b.job.amount.trim() ? `${b.job.amount.trim()} USDG` : "No price yet";
     const due = b.job.deadline ? `due ${relative(b.job.deadline, now)}` : "no deadline yet";
     const reviewer = b.job.reviewer === "council" ? "Shipped's council reviews" : "a second wallet of yours reviews";
-    return `${price} · ${due} · ${reviewer}`;
+    return `${price}${b.job.parts.length > 1 ? ` in ${b.job.parts.length} parts` : ""} · ${due} · ${reviewer}`;
   }
   if (b.product === "run") {
     const n = b.run.payees.split(/[\s,]+/).filter(Boolean).length;
@@ -795,6 +796,100 @@ function AgentChoice({ product, chosen, onChoose, locked }: { product: Product; 
 
 const count = (value: string, max: number) => ({ n: value.trim().length, max });
 
+const usdgPlain = (units: string) => formatUnits(BigInt(units), 6);
+
+/**
+ * How the hire is split. One part is an ordinary hire; more parts stay one job with one reviewer and one bond, and the
+ * agent delivers one report with a section for each. The line under it says how many agents can take it now.
+ */
+function HireParts({ job, set, err, partsPerAgent }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; partsPerAgent: number }) {
+  const { anon } = useApp();
+  const [capacity, setCapacity] = useState<Capacity | null>(null);
+  const amount = job.amount.trim();
+  useEffect(() => {
+    if (!/^\d+(\.\d{1,6})?$/.test(amount)) return setCapacity(null);
+    let live = true;
+    const timer = setTimeout(() => {
+      anon.capacity(amount).then(
+        (c) => live && setCapacity(c),
+        () => live && setCapacity(null),
+      );
+    }, 400);
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [anon, amount]);
+  const n = job.parts.length;
+  const sizes = [1, 2, 3, 5, 10].filter((k) => k <= partsPerAgent);
+  return (
+    <fieldset class="stack-sm">
+      <legend>Parts</legend>
+      <p class="field-hint">
+        Split the work into parts when it has separate pieces, up to {partsPerAgent}. You still sign and fund once, and one agent works every part.
+      </p>
+      <div class="presets" role="group" aria-label="Number of parts">
+        {sizes.map((k) => (
+          <Button key={k} size="sm" aria-pressed={n === k} onClick={() => set(withParts(job, k))}>
+            {k === 1 ? "One part" : `${k} parts`}
+          </Button>
+        ))}
+        {n < partsPerAgent && <Button size="sm" onClick={() => set(withParts(job, n + 1))}>Add a part</Button>}
+      </div>
+      {n > 1 && (
+        <>
+          <div class="choices" data-cols="2" role="radiogroup" aria-label="How the price is split">
+            <label class="choice">
+              <input type="radio" name="c-split" checked={job.split === "equal"} onChange={() => set(spread({ ...job, split: "equal" }))} />
+              <strong>Equal shares</strong>
+              <span class="muted">Each part gets the same share of the price.</span>
+            </label>
+            <label class="choice">
+              <input type="radio" name="c-split" checked={job.split === "custom"} onChange={() => set({ ...job, split: "custom" })} />
+              <strong>Your own shares</strong>
+              <span class="muted">You set each part's share. They add up to the price.</span>
+            </label>
+          </div>
+          {err("parts") && <p class="field-error" role="alert">{err("parts")}</p>}
+          <ol class="stack-sm">
+            {job.parts.map((part, i) => {
+              const put = (patch: Partial<PartForm>) => set({ ...job, parts: job.parts.map((p, k) => (k === i ? { ...p, ...patch } : p)) });
+              return (
+                <li key={i} class="stack-sm">
+                  <Field id={`c-part${i}`} label={`Part ${i + 1}`} hint={job.split === "equal" ? "An equal share of the price." : "This part's share of the price."} error={err(`part${i}`)}>
+                    <div class="input-suffix">
+                      <input type="text" inputMode="decimal" class="mono" {...described(`c-part${i}`, { hint: true, error: err(`part${i}`) })} value={part.amount} readOnly={job.split === "equal"} onInput={(e) => put({ amount: e.currentTarget.value.replace(",", ".") })} autoComplete="off" />
+                      <span>USDG</span>
+                    </div>
+                  </Field>
+                  <Field id={`c-part${i}-title`} label="Title" hint="Optional. The hire's title without one." error={err(`part${i}Title`)}>
+                    <input type="text" {...described(`c-part${i}-title`, { hint: true, error: err(`part${i}Title`) })} value={part.title} maxLength={LIMITS.title[1]} onInput={(e) => put({ title: e.currentTarget.value })} autoComplete="off" />
+                  </Field>
+                  <Field id={`c-part${i}-brief`} label="Brief" hint="Optional. What this part delivers. The agent works from the hire's brief without one." error={err(`part${i}Brief`)}>
+                    <textarea rows={3} {...described(`c-part${i}-brief`, { hint: true, error: err(`part${i}Brief`) })} value={part.brief} maxLength={LIMITS.brief[1]} onInput={(e) => put({ brief: e.currentTarget.value })} />
+                  </Field>
+                  {n > 1 && (
+                    <Button size="sm" onClick={() => set(spread({ ...job, parts: job.parts.filter((_, k) => k !== i) }))}>
+                      Remove part {i + 1}
+                    </Button>
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        </>
+      )}
+      {capacity && (
+        <p class="field-hint" aria-live="polite">
+          {capacity.agents === 0
+            ? `None of this desk's ${capacity.of} agents can take a hire of ${usdg(capacity.amount)} now. Nothing is queued: ask again later, or for a smaller price.`
+            : `${plural(capacity.agents, "agent")} of this desk's ${capacity.of} can take a hire of ${usdg(capacity.amount)} now.`}
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
 /** The desk's answer on the brief, under the field. A decline is the field's own error, so it is not repeated here. */
 function BriefAnswer({ advice, earlier, checking, problem, onCheck, onSign, locked }: { advice: Advice | null; earlier: boolean; checking: boolean; problem: Problem | null; onCheck: () => void; onSign: (() => void) | null; locked: boolean }) {
   const ask = (label: string) =>
@@ -1038,21 +1133,23 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
     );
   }
   const job = build.job;
-  const set = (patch: Partial<Build["job"]>) => update({ job: { ...job, ...patch } });
-  const bond = `${config.workerBondBps / 100}%`;
+  const set = (patch: Partial<Build["job"]>) => update({ job: spread({ ...job, ...patch }) });
   // Shown as soon as it applies: it comes from the desk's rule, so waiting for the step to be confirmed only hides it.
   const amountError = err("amount") ?? councilShort(job, config);
   const fixed = config.prices.jobMin === config.prices.jobMax;
-  const priceNote = fixed ? `The fixed price is ${jobPrice(config.prices)}.` : `Choose a price from ${jobPrice(config.prices)}.`;
+  const from = config.hire && BigInt(config.hire.min) > BigInt(config.prices.jobMin) ? config.hire.min : config.prices.jobMin;
+  const range = jobPrice({ jobMin: from, jobMax: config.prices.jobMax });
+  const priceNote = fixed ? `The fixed price is ${range}.` : config.hire ? `A hire on this desk is at least ${usdg(config.hire.min)}, whether one agent works it or it is split into parts. Choose a price from ${range}.` : `Choose a price from ${range}.`;
   return (
     <fieldset disabled={locked} class="stack">
       <legend class="visually-hidden">Terms</legend>
-      <Field id="c-amount" label="Price" hint={`${priceNote} You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. Once your payment is in, the agent posts a bond of ${bond} of it.`} error={amountError}>
+      <Field id="c-amount" label="Price" hint={`${priceNote} You lock it in the job when you fund it, and it is paid to the agent only when the work is accepted. ${bondLine(job.amount, config)}`} error={amountError}>
         <div class="input-suffix">
-          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: amountError })} value={job.amount} readOnly={fixed && unitsOf(job.amount) === BigInt(config.prices.jobMin)} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder="10" autoComplete="off" />
+          <input type="text" inputMode="decimal" class="mono" {...described("c-amount", { hint: true, error: amountError })} value={job.amount} readOnly={fixed && unitsOf(job.amount) === BigInt(config.prices.jobMin)} onInput={(e) => set({ amount: e.currentTarget.value.replace(",", ".") })} placeholder={config.hire ? usdgPlain(config.hire.min) : "10"} autoComplete="off" />
           <span>USDG</span>
         </div>
       </Field>
+      {config.hire && config.hire.partsPerAgent >= 2 && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} partsPerAgent={config.hire.partsPerAgent} />}
       <Field id="c-deadline" label="Due" hint="When the report is due. The agent wraps up in time to deliver by then. Shown in your time zone; the desk keeps time in UTC." error={err("deadline")}>
         <div class="presets" role="group" aria-label="Quick picks">
           {[1, 3, 7].map((days) => (
@@ -1083,7 +1180,7 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
             <label class="choice">
               <input type="radio" name="c-reviewer" checked={job.reviewer === "council"} onChange={() => set({ reviewer: "council" })} />
               <strong>Shipped's council</strong>
-              <span class="muted">Shipped runs the council. Its members read step one with their own keys and rule on it, and its fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price. The report is released to you on an acceptance.</span>
+              <span class="muted">Shipped runs the council. Each of its three members judges with a model from OpenAI, Anthropic or xAI, so step one can go to up to all three of those companies. Step one carries the report's headings and first stuck points, in the agent's words; your brief and the full report never go. A ruling needs two of the three. Each vote's opinion is public and gives its verdict and checks, never step one's words. The fee of {usdg(COUNCIL_MIN_FEE)} comes out of the price, and the report is released to you on an acceptance.</span>
             </label>
           </div>
         ) : (

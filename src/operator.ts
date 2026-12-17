@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { createReadStream, renameSync, writeFileSync } from "node:fs";
 import { Readable } from "node:stream";
 import { Hono, type Context, type MiddlewareHandler } from "hono";
-import { erc20Abi, formatEther, formatUnits, getAddress, isAddress, isAddressEqual, type Address } from "viem";
+import { encodeFunctionData, erc20Abi, formatEther, formatUnits, getAddress, isAddress, isAddressEqual, type Address } from "viem";
+import { usdgToUnits } from "@shippedcalls/sdk";
 import { privateKeyToAccount } from "viem/accounts";
 import { z } from "zod";
 import { bodyDigest, signOperator, type OperatorAuth } from "./access.ts";
@@ -10,18 +11,21 @@ import { accountsOf, gasBook, periodOf, pricesOf, type GasBook } from "./account
 import { readBackup, verifyBackupReceipt, type backupCheck } from "./backup-check.ts";
 import { saveBackup } from "./backup.ts";
 import { sameDesk } from "./client/checks.ts";
+import { board as boardContract } from "./board/chain.ts";
 import { readBoardFile } from "./board/file.ts";
+import { boardReserve } from "./board/fleet.ts";
 import { boardRequest, type BoardWorker } from "./board/worker.ts";
 import type { AgentPool } from "./agents.ts";
 import type { Attention } from "./alerts.ts";
-import { USDG, type Chains } from "./chain.ts";
+import { confirm, submit, USDG, type Chains } from "./chain.ts";
 import { CLI } from "./cli-name.ts";
 import type { Config } from "./config.ts";
 import type { Desk } from "./desk.ts";
 import type { Mail } from "./email.ts";
 import { DeskError } from "./errors.ts";
 import type { Featured, FeaturedState } from "./featured.ts";
-import { batchChecksum, fundingBatches, type Batch, type Need } from "./funding.ts";
+import { batchChecksum, fundingBatches, poolFloor, type Batch, type Need } from "./funding.ts";
+import { spending } from "./gas.ts";
 import { taskView, type Sources } from "./hiring.ts";
 import type { Books } from "./ledger.ts";
 import type { Logger } from "./log.ts";
@@ -29,9 +33,10 @@ import type { Holdings } from "./lifecycle.ts";
 import type { Invites } from "./invites.ts";
 import type { Pause } from "./pause.ts";
 import { paymentView, type Till } from "./settlement.ts";
-import { TASK_STATES, type Product, type Store, type TaskRow } from "./store.ts";
+import { LIVE, TASK_STATES, type Product, type Store, type TaskRow } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
 
+export const sweepBody = z.strictObject({ amount: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, "Give the amount the dry run printed, in USDG.").optional() });
 export const reasonBody = z.strictObject({ reason: z.string().trim().min(3, "Give a reason of 3 to 300 characters.").max(300, "Give a reason of 3 to 300 characters.") });
 export const taskQuery = z.strictObject({
   state: z.enum(TASK_STATES).optional(),
@@ -203,13 +208,13 @@ export function opsRoutes({ board, config, chains, store, desk, till, pool, book
   });
 
   app.post("/agents/:id/retire", async (c) => {
-    if (board && board.agentId === c.req.param("id")) throw new DeskError(409, "board_hold", "This agent is assigned to the board.");
+    if (board && (board.agentId === c.req.param("id") || board.holds?.(c.req.param("id")))) throw new DeskError(409, "board_hold", "This agent is assigned to the board.");
     const { reason } = bodyOf(reasonBody, await body(c));
     return c.json(await desk.retire(c.req.param("id"), reason));
   });
 
   app.post("/agents/:id/rotate", async (c) => {
-    if (board && board.agentId === c.req.param("id")) throw new DeskError(409, "board_hold", "This agent is assigned to the board.");
+    if (board && (board.agentId === c.req.param("id") || board.holds?.(c.req.param("id")))) throw new DeskError(409, "board_hold", "This agent is assigned to the board.");
     const { reason } = bodyOf(reasonBody, await body(c));
     const agent = /^\d+$/.test(c.req.param("id")) ? pool.get(c.req.param("id")) : null;
     if (!agent) throw new DeskError(404, "not_found", "No agent has that id.");
@@ -224,6 +229,52 @@ export function opsRoutes({ board, config, chains, store, desk, till, pool, book
       if (code === "busy") throw new DeskError(409, "busy", (error as Error).message);
       if (code === "needs_gas") throw new DeskError(409, "needs_gas", (error as Error).message);
       throw new DeskError(502, "rotation_incomplete", `The rotation stopped: ${(error as Error).message.slice(0, 300)} Run it again: it carries on from the step it reached.`);
+    }
+  });
+
+  /**
+   * Moves what a pool agent holds in USDG above its floors (a day of job bonds, and a board bond when the board is open
+   * to the pool) to the Safe in SA_TREASURY. Without an amount it only says what would move; with one it moves exactly
+   * that, and only if it is still the surplus. The desk must be paused and the agent free of work and open quotes.
+   */
+  const sweeping = new Set<string>();
+  app.post("/agents/:id/sweep", async (c) => {
+    const { amount } = bodyOf(sweepBody, await body(c));
+    const id = c.req.param("id");
+    const agent = /^\d+$/.test(id) ? pool.get(id) : null;
+    if (!agent) throw new DeskError(404, "not_found", "No agent has that id.");
+    // One sweep per agent at a time: a second would read the balance before the first transfer lands.
+    if (sweeping.has(id)) throw new DeskError(409, "busy", "A sweep for this agent is under way. Wait for it, then run the dry run again.");
+    sweeping.add(id);
+    try {
+      if (!config.treasury) throw new DeskError(409, "no_treasury", "No Safe is set: SA_TREASURY names the Safe that receives the surplus.");
+      if (agent.row.kind !== "pool" || agent.row.status === "retired") throw new DeskError(409, "not_pool", "Only a pool agent's surplus moves to the Safe this way.");
+      if (!pause?.state()) throw new DeskError(409, "not_paused", "Pause the desk first, so no new job counts on this balance.");
+      if (store.tasks.forAgent(agent.row.agent_id).some((t) => LIVE.includes(t.state)) || store.quotes.openFor(agent.row.agent_id).length) {
+        throw new DeskError(409, "busy", "The agent has work under way or open quotes. Try again once they end.");
+      }
+      const wallet = agent.account.address;
+      const reserve = boardReserve(config.env ?? process.env);
+      if (reserve && await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, boardContract] }) > 0n) {
+        throw new DeskError(409, "board_hold", "The agent has a board allowance outstanding. Finish or revoke it first.");
+      }
+      const floor = poolFloor(config).bondFloor + (reserve?.bond ?? 0n);
+      const balance = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] });
+      const surplus = balance > floor ? balance - floor : 0n;
+      const view = { agentId: agent.row.agent_id, from: wallet, to: config.treasury, asset: USDG, balance: formatUnits(balance, 6), floor: formatUnits(floor, 6), amount: formatUnits(surplus, 6) };
+      if (amount === undefined) return c.json({ ...view, tx: null });
+      if (surplus === 0n) throw new DeskError(409, "nothing_to_move", `The agent holds ${view.balance} USDG, no more than its ${view.floor} USDG floor.`);
+      if (usdgToUnits(amount, "amount") !== surplus) throw new DeskError(409, "changed", `The surplus is now ${view.amount} USDG, not ${amount}. Run it again without --send to see the amount.`);
+      log.warn("ops: moving an agent's surplus to the treasury", { agent: view.agentId, amount: view.amount, to: view.to });
+      const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [config.treasury, surplus] });
+      try {
+        const tx = await spending({ purpose: "sweep", agentId: view.agentId }, () => submit(chains.writer(agent.account), agent.account, { to: USDG, data }));
+        return c.json({ ...view, tx: (await confirm(chains.reads, tx)).transactionHash });
+      } catch (error) {
+        throw new DeskError(502, "transfer_unconfirmed", `${(error as Error).message.slice(0, 300)} Read the agent's balance before running it again.`);
+      }
+    } finally {
+      sweeping.delete(id);
     }
   });
 
@@ -456,6 +507,9 @@ Commands:
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
   retire <agentId> <reason>
   attest <agentId>
+  sweep <agentId> [--send <amount>]
+                               What a pool agent holds in USDG above its floors, and the Safe in SA_TREASURY it would
+                               go to. With --send and the amount printed, it moves exactly that. The desk must be paused.
   funding [--batch <file>]
   alerts
   accounts [--month YYYY-MM | --day YYYY-MM-DD | --from t --to t] [--task taskId] [--agent id] [--product p]
@@ -548,6 +602,7 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
     agents: () => ["GET", "/v1/ops/agents"],
     retire: () => (args[0] && reason() ? ["POST", `/v1/ops/agents/${args[0]}/retire`, { reason: reason() }] : null),
     attest: () => (args[0] ? ["POST", `/v1/ops/agents/${args[0]}/attest`, {}] : null),
+    sweep: () => (args.length === 1 && rest.length === (flags.has("send") ? 3 : 1) ? ["POST", `/v1/ops/agents/${args[0]}/sweep`, flags.has("send") ? { amount: flags.get("send") } : {}] : null),
     funding: () => ["GET", flags.has("batch") ? "/v1/ops/funding/batch" : "/v1/ops/funding"],
     alerts: () => ["GET", "/v1/ops/alerts"],
     accounts: () => {

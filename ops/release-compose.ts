@@ -10,6 +10,7 @@
 // they hold a double quote, as JSON settings do. It prints the file's sha256; the compose hash itself is the one
 // `phala deploy --prepare-only` prints for this file, recorded next to it as compose-hash.txt.
 import { boardSettings, dedicatedBoard } from "../src/board/chain.ts";
+import { boardFleet } from "../src/board/fleet.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -29,7 +30,7 @@ const VALUE = /^[\x20-\x23\x25\x26\x28-\x5b\x5d-\x7e]*$/;
 export const SETTINGS: ReadonlySet<string> = new Set(
   `SA_DATA_DIR SA_HOST SA_PORT SA_PUBLIC_URL SA_CHAIN_ID SA_PCCS_URL SA_WEB_DIR SA_SHUTDOWN_GRACE
    SA_ENGAGEMENT_REGISTRY SA_REGISTRY_FROM_BLOCK SA_REVENUE_WALLET SA_TREASURY SA_PRICE_JOB_MIN SA_PRICE_JOB_MAX SA_PRICE_RUN
-   SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_BOND_DAY SA_REVIEW_WINDOW SA_COUNCIL_READS_STEP_ONE SA_PAUSED SA_INVITE_ONLY SA_REQUEST_ACCESS_URL SA_IDLE_SEATS SA_MAX_SEATS
+    SA_PRICE_SEAT SA_WORKER_BOND_BPS SA_BOND_DAY SA_HIRE_MIN SA_HIRE_BOND_CAP SA_HIRE_PARTS_PER_AGENT SA_REVIEW_WINDOW SA_COUNCIL_READS_STEP_ONE SA_PAUSED SA_INVITE_ONLY SA_REQUEST_ACCESS_URL SA_IDLE_SEATS SA_POOL_AGENTS SA_MAX_SEATS
    SA_CAPS SA_CAPS_TOTAL SA_DOLLAR_ASSETS SA_CHAINS SA_PAY_CHAINS SA_RECEIPT_TIMEOUT_MS SA_TX_STUCK_MS
    SA_SEAT_GRACE SA_SEAT_RENEW_WINDOW SA_SEAT_RELEASE_EVERY SA_USAGE_MARKUP_BPS SA_SEAT_MODEL_CAP SA_SEAT_SPEND_CAP
    SA_SEAT_WARN_PERCENT SA_TOPUP_MIN SA_TOPUP_MAX SA_SEAT_SCHEDULES SA_SEAT_RUNS_PER_DAY SA_SEAT_SCHEDULE_GAP
@@ -79,7 +80,10 @@ export function renderCompose(template: string, release: Release): string {
   const values = Object.fromEntries(settings);
   const config = loadConfig({ ...values, ...fixed });
   dedicatedBoard(values);
-  if (values.SA_REPORT_BOARD !== undefined) {
+  if (values.SA_REPORT_BOARD !== undefined && boardFleet(values.SA_REPORT_BOARD)) {
+    // The board open to the pool runs beside an open desk: each agent keeps the board's bond and gas apart from its desk floors.
+    if (!config.paused || config.operators.length !== 1) throw new Error("SA_REPORT_BOARD for the pool needs one operator and SA_PAUSED.");
+  } else if (values.SA_REPORT_BOARD !== undefined) {
     boardSettings(values.SA_REPORT_BOARD);
     if (!config.inviteOnly || !config.paused || config.operators.length !== 1) throw new Error("SA_REPORT_BOARD needs one operator, SA_INVITE_ONLY and SA_PAUSED.");
   }

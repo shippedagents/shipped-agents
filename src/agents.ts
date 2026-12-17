@@ -11,6 +11,7 @@ import type { Keystore } from "./keystore.ts";
 import { silent, type Logger } from "./log.ts";
 import { plural } from "./plural.ts";
 import { bindingOf, freshNonce, identityAbi, providerTypedData, readRegistry, registerAgent, sender, writeRegistry } from "./registry.ts";
+import { OPEN_STATES } from "./revisions.ts";
 import { LIVE, type AgentKind, type AgentRow, type PendingRow, type Store } from "./store.ts";
 import { rotateWallet, type PayChain, type Rotation } from "./wallets.ts";
 
@@ -65,6 +66,22 @@ export function staleEvidence(evidence: string, composeHash: string, now = Math.
 
 export const registrationUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/registration.json`;
 export const evidenceUri = (config: Config, agentId: bigint | string) => `${config.publicUrl}/agents/${agentId}/evidence.json`;
+
+/**
+ * The rows with the least busy first: the fewest tasks under way (a revision being asked for, worked or posted counts as
+ * one), then the fewest open quotes, then as listed. An agent runs one task at a time, so work spread this way starts
+ * sooner and leaves no agent idle while another has a queue. Pass only the rows that can take the work.
+ */
+export function byLoad(store: Store, rows: AgentRow[], now = Math.floor(Date.now() / 1000)): AgentRow[] {
+  const revisions = store.db.prepare("select 1 from sqlite_master where type = 'table' and name = 'revisions'").get() !== undefined;
+  const live = store.db.prepare(`select (select count(*) from tasks where agent_id = ? and state in (${LIVE.map(() => "?").join(", ")}))${revisions
+    ? ` + (select count(*) from revisions r join tasks t on t.id = r.task_id where t.agent_id = ? and r.state in (${OPEN_STATES.map(() => "?").join(", ")}))` : ""} as n`);
+  const open = store.db.prepare("select count(*) as n from quotes where agent_id = ? and status = 'open' and expires_at >= ?");
+  return rows
+    .map((row) => ({ row, busy: (live.get(row.agent_id, ...LIVE, ...(revisions ? [row.agent_id, ...OPEN_STATES] : [])) as { n: number }).n, open: (open.get(row.agent_id, now) as { n: number }).n }))
+    .sort((a, b) => a.busy - b.busy || a.open - b.open)
+    .map(({ row }) => row);
+}
 
 interface PoolDeps {
   config: Config;
@@ -280,24 +297,27 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
     },
     all: () => store.agents.list().map(load),
     /**
-     * The agent a new quote names. Jobs and runs share the pool agent; a seat gets an agent of its own. Nothing is
-     * provisioned here: a quote is unauthenticated, so it must never spend gas. `keep` tops the pool up in the background.
-     * An agent is named only once `finish` has recorded its evidence, the last step after it names the desk its provider.
+     * The agent a new quote names. Jobs and runs go to the least busy pool agent; a seat gets an agent of its own.
+     * Nothing is provisioned here: a quote is unauthenticated, so it must never spend gas. `keep` tops the pool up in the
+     * background. An agent is named only once `finish` has recorded its evidence, the last step after it names the desk
+     * its provider.
      */
     pick(kind: AgentKind): Agent | null {
-      const row = (kind === "pool" ? store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired") : store.agents.idle("seat")).find(ready);
+      const row = (kind === "pool" ? byLoad(store, store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired" && ready(r))) : store.agents.idle("seat")).find(ready);
       return row ? load(row) : null;
     },
     /** Agents whose attestation keeps failing: since when, and the last error. */
     failing: () => [...failing].map(([agentId, { since, error }]) => ({ agentId, since, error })),
     /** Wallets waiting for gas from the treasury, as { wallet, kind }. */
     waiting: () => {
+      // Only as many wallets as the settings still want, so a lower count or an earlier release strands no gas.
       let seats = seatRoom();
-      return store.pending.list().filter((p) => !boardWallet(p.wallet) && (p.kind !== "seat" || seats-- > 0)).map((p) => ({ wallet: p.wallet as Address, kind: p.kind }));
+      let pooled = Math.max(0, config.poolAgents - store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired" && !reserved(r)).length);
+      return store.pending.list().filter((p) => !boardWallet(p.wallet) && (p.kind === "seat" ? seats-- > 0 : pooled-- > 0)).map((p) => ({ wallet: p.wallet as Address, kind: p.kind }));
     },
     /**
-     * Keeps a pool agent for the desk in addition to any dedicated board agent, and up to `idleSeats` free seats
-     * within the total seat ceiling. Unfunded wallets stay in `waiting` until the treasury supplies their gas.
+     * Keeps `poolAgents` pool agents for the desk in addition to any dedicated board agent, and up to `idleSeats` free
+     * seats within the total seat ceiling. Unfunded wallets stay in `waiting` until the treasury supplies their gas.
      */
     async keep(): Promise<void> {
       for (const row of store.agents.list()) {
@@ -315,7 +335,8 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
         }
       }
       const wanted: AgentKind[] = [];
-      if (!store.agents.list().some((r) => r.kind === "pool" && r.status !== "retired" && !reserved(r))) wanted.push("pool");
+      const pooled = store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired" && !reserved(r)).length;
+      for (let i = pooled; i < config.poolAgents; i++) wanted.push("pool");
       const seats = Math.min(config.idleSeats - store.agents.idle("seat").filter((r) => !reserved(r)).length, seatRoom());
       for (let i = 0; i < seats; i++) wanted.push("seat");
       const seen = new Set<string>();

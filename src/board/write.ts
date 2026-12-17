@@ -1,6 +1,7 @@
+import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { shown } from "../hostile.ts";
-import type { MessagesApi } from "../model.ts";
+import { busyWait, type MessagesApi } from "../model.ts";
 import { boundedUsageOf, priceOf, STANDARD_REQUEST } from "../prices.ts";
 
 const REQUEST_BYTES = 24_576;
@@ -58,9 +59,18 @@ interface ReportRequest {
   model: string;
   api: MessagesApi;
   budgetNanos: bigint;
+  wait?: (seconds: number) => Promise<void>;
 }
 
-export async function writeReport({ brief, source, model, api, budgetNanos }: ReportRequest): Promise<{ text: string; costNanos: bigint }> {
+/** The model refused the request before it started, so nothing was charged. */
+export class ReportRefused extends Error {}
+
+/** How long a report request refused for load is tried again, in seconds of waiting. */
+const BUSY_FOR = 600;
+
+const sleep = (seconds: number) => new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000));
+
+export async function writeReport({ brief, source, model, api, budgetNanos, wait = sleep }: ReportRequest): Promise<{ text: string; costNanos: bigint }> {
   validateReportInput(brief, source);
   const reserve = reportReserve(model);
   if (typeof budgetNanos !== "bigint" || budgetNanos < reserve) throw new Error("Insufficient model budget for one report.");
@@ -75,10 +85,26 @@ export async function writeReport({ brief, source, model, api, budgetNanos }: Re
   };
   if (Buffer.byteLength(JSON.stringify(params)) > REQUEST_BYTES) throw new Error("The report request exceeds the reserved input size.");
 
+  // A request the provider refused with a status never started: tried again after a wait while it is refused for load.
+  let waited = 0;
+  const send = async () => {
+    for (let tries = 0; ; tries++) {
+      try {
+        return await api.stream(params, { maxRetries: 0, signal: AbortSignal.timeout(90_000) }).finalMessage();
+      } catch (error) {
+        if (!(error instanceof Anthropic.APIError) || typeof error.status !== "number") throw error;
+        const pause = busyWait(error, tries);
+        if (pause === null || waited + pause > BUSY_FOR) throw new ReportRefused("The model refused the report request. Nothing was charged; draft again later.");
+        waited += pause;
+        await wait(pause);
+      }
+    }
+  };
+
   let report: z.infer<typeof response>;
   let costNanos: bigint;
   try {
-    const message = await api.stream(params, { maxRetries: 0, signal: AbortSignal.timeout(90_000) }).finalMessage();
+    const message = await send();
     const used = boundedUsageOf(message, model, OUTPUT);
     costNanos = BigInt(used.costNanos);
     if (!used.input || !used.output || used.input > INPUT || used.cacheRead || used.write5m || costNanos > reserve) {
@@ -87,7 +113,8 @@ export async function writeReport({ brief, source, model, api, budgetNanos }: Re
     const parts = message.content.filter((part) => part.type !== "thinking" && part.type !== "redacted_thinking");
     if (message.stop_reason !== "end_turn" || parts.length !== 1 || parts[0]?.type !== "text") throw new Error("Incomplete report.");
     report = response.parse(JSON.parse(parts[0].text));
-  } catch {
+  } catch (error) {
+    if (error instanceof ReportRefused) throw error;
     // Provider, parser and metering errors can contain private job data. Keep the reservation on failure.
     throw new Error("The model failed to return one complete, metered report.");
   }

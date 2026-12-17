@@ -2,9 +2,9 @@ import { getAddress, isAddress, keccak256, stringToBytes, type Address, type Has
 import type { z } from "zod";
 import { canonical, COUNCIL_MIN_FEE, silenceSplit, usdgToUnits } from "@shippedcalls/sdk";
 import { plural } from "../plural.ts";
-import type { quoteRequest } from "../quote.ts";
+import type { quoteRequest } from "../quote-request.ts";
 import type { configSchema, QuoteView, TermsBill } from "../shapes.ts";
-import { privateFits, privateTermsSchema, termsV2Schema } from "../terms-shape.ts";
+import { bondOf, privateFits, privateTermsSchema, termsV2Schema } from "../terms-shape.ts";
 import { domainOf, engagementTypes, type EngagementMessage } from "../registry.ts";
 import { checksSeconds } from "../workroom/wording.ts";
 import { CheckFailed, QuoteExpired } from "./errors.ts";
@@ -102,6 +102,8 @@ export interface Words {
   caps?: { model: string; spend: string; allSeats: string | null };
   /** A seat's trading mandate, to show in words above the signature; undefined when the seat does not trade. */
   trading?: Mandate;
+  /** A job hire's parts, each its share in USDG units and its own title and brief, null where it takes the hire's. */
+  parts?: { amount: string; title: string | null; brief: string | null }[];
 }
 
 /**
@@ -116,7 +118,7 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const parsed = privateTermsSchema.safeParse(part);
   if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}) };
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}) };
 }
 
 /**
@@ -186,7 +188,17 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     if (fee !== (reviewer === "council" ? COUNCIL_MIN_FEE : 0n)) fail("review", `The quote sets a reviewer fee of ${usdg(fee)} USDG, which is not the published fee. Nothing was signed.`);
     const bond = units(review.workerBond, "review", "The worker bond");
     if (facts.config.workerBondBps > MAX_BOND_BPS) fail("review", `The desk publishes a bond of ${facts.config.workerBondBps / 100}% of the price, and this client takes at most ${MAX_BOND_BPS / 100}%. Nothing was signed.`);
-    if (bond !== (price * BigInt(facts.config.workerBondBps)) / 10_000n) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price. Nothing was signed.`);
+    // A hire signed before the desk set or changed its bond cap or minimum is held to the terms it signed: the bond is
+    // at most the published share of the price, and the minimum is not asked again.
+    const cap = facts.config.bondCap === undefined ? null : BigInt(facts.config.bondCap);
+    const share = bondOf(price, facts.config.workerBondBps);
+    if (signed ? bond <= 0n || bond > share : bond !== bondOf(price, facts.config.workerBondBps, cap)) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null || signed ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
+    const hire = facts.config.hire;
+    if (hire && !signed && price < BigInt(hire.min)) fail("price", `The quote's price (${usdg(price)} USDG) is under the desk's published minimum for a hire, ${usdg(BigInt(hire.min))} USDG. Nothing was signed.`);
+    // The quote holds each share in base units, the request in USDG.
+    const parts = (list: readonly { amount: string; title?: string | null; brief?: string | null }[] | undefined, toUnits: (amount: string) => bigint) => canonical((list ?? []).map((p) => ({ amount: toUnits(p.amount).toString(), title: p.title ?? null, brief: p.brief ?? null })));
+    const quoted = parts(words.parts, (amount) => units(amount, "request", "A part's share"));
+    if (quoted !== parts(request.parts, (amount) => usdgToUnits(amount, "parts.amount"))) fail("request", "The parts in the quote are not the ones you asked for. Nothing was signed.");
     // A workroom job's checks run between its work and its deadline, so it is funded that much earlier.
     const archiveMax = facts.config.workroomArchiveMax ?? ARCHIVE_MAX.most;
     if (request.workroom === true && !(Number.isSafeInteger(archiveMax) && archiveMax >= ARCHIVE_MAX.least && archiveMax <= ARCHIVE_MAX.most)) fail("review", `The desk publishes ${archiveMax} bytes as the most a delivery may be, and this client takes 1 to 256 MiB. Nothing was signed.`);

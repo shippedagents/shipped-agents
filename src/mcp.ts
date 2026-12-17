@@ -8,7 +8,7 @@ import { BUNDLE_MAX } from "./bundles.ts";
 import { createClient, describeState, ShippedError, type Hire, type ShippedAgents } from "./client.ts";
 import { formatUsdg } from "./client/checks.ts";
 import type { Config } from "./config.ts";
-import { DeskError } from "./desk.ts";
+import { DeskError } from "./errors.ts";
 import { remoteHiring, type Hiring } from "./hiring.ts";
 import { reasonOf } from "./indexer.ts";
 import { SEAT_DAYS } from "./quote.ts";
@@ -347,18 +347,22 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
       inputSchema: z.object({
         title: z.string().describe("3 to 96 characters."),
         brief: z.string().describe("What will be delivered and how anyone can tell it is done, 20 to 1,500 characters."),
-        amount: z.string().describe("The price in USDG as a decimal string, within the job price range /v1/config publishes."),
+        amount: z.string().describe("The price in USDG as a decimal string, within the job price range /v1/config publishes, and at least its hire.min where it publishes one."),
         deadline: z.number().int().describe("When the work is due, in unix seconds, one hour to 14 days from now."),
         reviewer: z.string().describe('A second wallet of the user\'s, which judges the work, or "council" for Shipped\'s council where the desk\'s /v1/config shows council true (its fee, which the quote states, comes out of the price). Never this wallet: Shipped refunds the client on a rejection, so the client cannot review.'),
         agent: chosen,
         visibility,
+        parts: z
+          .array(z.object({ amount: z.string().describe("The part's share of amount, in USDG as a decimal string."), title: z.string().optional().describe("The part's own title, 3 to 96 characters; the hire's without it."), brief: z.string().optional().describe("What this part delivers, 20 to 1,500 characters; the hire's brief without it.") }))
+          .optional()
+          .describe("Split the hire into 2 or more parts whose shares add up to amount, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it."),
         resumeQuoteId: resumeId,
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async (a: { title: string; brief: string; amount: string; deadline: number; reviewer: string; agent?: string; visibility?: "public" | "parties"; resumeQuoteId?: string }) => {
+    async (a: { title: string; brief: string; amount: string; deadline: number; reviewer: string; agent?: string; visibility?: "public" | "parties"; parts?: { amount: string; title?: string; brief?: string }[]; resumeQuoteId?: string }) => {
       const prior = resume(a.resumeQuoteId);
-      const request = prior?.request ?? { product: "job" as const, client: signing.address, title: a.title, brief: a.brief, amount: a.amount, deadline: a.deadline, reviewer: a.reviewer, ...(a.agent ? { agent: a.agent } : {}), ...(a.visibility ? { visibility: a.visibility } : {}) };
+      const request = prior?.request ?? { product: "job" as const, client: signing.address, title: a.title, brief: a.brief, amount: a.amount, deadline: a.deadline, reviewer: a.reviewer, ...(a.agent ? { agent: a.agent } : {}), ...(a.visibility ? { visibility: a.visibility } : {}), ...(a.parts?.length ? { parts: a.parts } : {}) };
       const { hire, task } = await client.hireJob(request as never, { resume: prior, onProgress: keep });
       return { quoteId: hire.quote.quoteId, jobId: hire.jobId, funded: hire.funded, task, summary: describeState(task) };
     },

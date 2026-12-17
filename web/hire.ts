@@ -22,6 +22,19 @@ export interface JobForm {
   visibility: Visibility;
   /** Acceptance checks, for a job worked in a workroom. */
   checks: CheckForm[];
+  /**
+   * The hire's parts, on a desk that splits hires: one entry is a hire of one part. Each holds its share of the price
+   * and, optionally, a title and brief of its own; blank ones take the hire's.
+   */
+  parts: PartForm[];
+  /** How the price is split across the parts: in equal shares, or as the client sets each share. */
+  split: "equal" | "custom";
+}
+
+export interface PartForm {
+  amount: string;
+  title: string;
+  brief: string;
 }
 
 export interface RunForm {
@@ -41,7 +54,8 @@ export type Errors = Partial<Record<string, string>>;
 
 export const LIMITS = { title: [3, 96], brief: [20, 1500], payees: 20, skills: 20 } as const;
 
-export const emptyJob = (): JobForm => ({ title: "", brief: "", amount: "", deadline: null, reviewer: "wallet", reviewerWallet: "", visibility: "parties", checks: [] });
+export const emptyPart = (): PartForm => ({ amount: "", title: "", brief: "" });
+export const emptyJob = (): JobForm => ({ title: "", brief: "", amount: "", deadline: null, reviewer: "wallet", reviewerWallet: "", visibility: "parties", checks: [], parts: [emptyPart()], split: "equal" });
 export const emptyRun = (): RunForm => ({ docsUrl: "", brief: "", visibility: "parties", payees: "" });
 export const emptySeat = (): SeatForm => ({ brief: "", skills: [] });
 
@@ -74,19 +88,66 @@ export function addresses(text: string): { valid: Address[]; invalid: string[] }
 }
 
 /** The line that says a job is priced below what Shipped's council reviews on this desk, or null. */
+const text = (n: bigint) => {
+  const whole = n / 1_000_000n;
+  const fraction = (n % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
+  return fraction ? `${whole}.${fraction}` : whole.toString();
+};
+
+/** `amount` USDG in `n` shares as equal as whole USDG units allow, the first ones a unit larger where it does not divide. */
+export function equalShares(amount: string, n: number): string[] {
+  if (!AMOUNT.test(amount.trim()) || n < 1) return Array.from({ length: Math.max(n, 0) }, () => "");
+  const total = units(amount.trim());
+  const each = total / BigInt(n);
+  const over = Number(total % BigInt(n));
+  return Array.from({ length: n }, (_, i) => text(each + (i < over ? 1n : 0n)));
+}
+
+/**
+ * The form with `count` parts: added parts start blank, removed ones go from the end. In an equal split every share is
+ * worked out again from the price; in a custom one the shares the client set stay.
+ */
+type Split = Pick<JobForm, "amount" | "parts" | "split">;
+
+export function withParts<F extends Split>(form: F, count: number): F {
+  const n = Math.max(1, Math.floor(count));
+  const parts = Array.from({ length: n }, (_, i) => form.parts[i] ?? emptyPart());
+  return spread({ ...form, parts });
+}
+
+/** The form with its shares worked out again where the split is equal. */
+export function spread<F extends Split>(form: F): F {
+  if (form.split !== "equal" || form.parts.length < 2) return form;
+  const shares = equalShares(form.amount, form.parts.length);
+  return { ...form, parts: form.parts.map((p, i) => ({ ...p, amount: shares[i]! })) };
+}
+
+/** What the agent's bond on a hire of `amount` USDG comes to, as the desk publishes its rate and cap. */
+export function bondLine(amount: string, config: Pick<DeskConfig, "workerBondBps" | "bondCap">): string {
+  const rate = `${config.workerBondBps / 100}% of the hire${config.bondCap ? `, up to ${usdg(BigInt(config.bondCap))}` : ""}`;
+  const value = amount.trim();
+  if (!AMOUNT.test(value)) return `The agent's bond is ${rate}.`;
+  const share = (units(value) * BigInt(config.workerBondBps)) / 10_000n;
+  const bond = config.bondCap && share > BigInt(config.bondCap) ? BigInt(config.bondCap) : share;
+  return `The agent's bond on this hire is ${usdg(bond)}: ${rate}. If your reviewer rejects the work, the bond comes to you.`;
+}
+
 export function councilShort(form: Pick<JobForm, "amount" | "reviewer">, config: Pick<DeskConfig, "workerBondBps">): string | null {
   const amount = form.amount.trim();
   const floor = councilFloor(config.workerBondBps);
   return form.reviewer === "council" && AMOUNT.test(amount) && units(amount) < floor ? `Shipped's council reviews jobs of ${usdg(floor)} or more on this desk. Raise the price, or choose a second wallet of yours to review it.` : null;
 }
 
-export function checkJob(form: JobForm, { config, client, now }: { config: Pick<DeskConfig, "prices" | "workerBondBps" | "council">; client: Address | null; now: number }): Errors {
+export function checkJob(form: JobForm, { config, client, now }: { config: Pick<DeskConfig, "prices" | "workerBondBps" | "council"> & Partial<Pick<DeskConfig, "hire">>; client: Address | null; now: number }): Errors {
   const errors: Errors = {};
   const title = length(form.title, LIMITS.title, "title");
   if (title) errors.title = title;
   const brief = length(form.brief, LIMITS.brief, "brief");
   if (brief) errors.brief = brief;
-  const min = BigInt(config.prices.jobMin ?? "0");
+  const jobMin = BigInt(config.prices.jobMin ?? "0");
+  // On a desk that sets a minimum for a hire, a job starts there, whether one agent works it or it is split into parts.
+  const hireMin = config.hire ? BigInt(config.hire.min) : null;
+  const min = hireMin !== null && hireMin > jobMin ? hireMin : jobMin;
   const max = BigInt(config.prices.jobMax ?? "0");
   const amount = form.amount.trim();
   const short = councilShort(form, config);
@@ -94,8 +155,26 @@ export function checkJob(form: JobForm, { config, client, now }: { config: Pick<
   else if (!amount) errors.amount = `Set a price between ${usdg(min)} and ${usdg(max)}.`;
   else if (!AMOUNT.test(amount)) errors.amount = "Write the price as a number, such as 10 or 12.5, with at most six decimals.";
   else if (min === max && units(amount) !== min) errors.amount = `The fixed job price is ${usdg(min)}.`;
+  else if (hireMin !== null && units(amount) < hireMin) errors.amount = `A hire on this desk is at least ${usdg(hireMin)}, whether one agent works it or it is split into parts.`;
   else if (units(amount) < min || units(amount) > max) errors.amount = `A job pays between ${usdg(min)} and ${usdg(max)} on this desk.`;
   else if (short) errors.amount = short;
+  if (form.parts.length > 1) {
+    const most = config.hire?.partsPerAgent ?? 1;
+    if (!config.hire) errors.parts = "This desk does not split a hire into parts.";
+    else if (form.parts.length > most) errors.parts = `One agent works at most ${most} parts in a hire on this desk.`;
+    let sum = 0n;
+    for (const [i, part] of form.parts.entries()) {
+      const share = part.amount.trim();
+      if (!AMOUNT.test(share)) errors[`part${i}`] = "Write this part's share as a number, such as 20 or 12.5.";
+      else if (units(share) < jobMin) errors[`part${i}`] = `Each part is at least ${usdg(jobMin)}.`;
+      else sum += units(share);
+      const own = part.brief.trim();
+      if (own && (own.length < LIMITS.brief[0] || own.length > LIMITS.brief[1])) errors[`part${i}Brief`] = length(own, LIMITS.brief, "brief") ?? undefined;
+      const named = part.title.trim();
+      if (named && (named.length < LIMITS.title[0] || named.length > LIMITS.title[1])) errors[`part${i}Title`] = length(named, LIMITS.title, "title") ?? undefined;
+    }
+    if (!errors.parts && AMOUNT.test(amount) && !form.parts.some((_, i) => errors[`part${i}`]) && sum !== units(amount)) errors.parts = `The parts come to ${usdg(sum)} and the price is ${usdg(units(amount))}. Make them add up.`;
+  }
   if (form.deadline === null) errors.deadline = "Pick when the work is due.";
   else if (form.deadline <= now + 60) errors.deadline = "Pick a time in the future.";
   // A desk offers Shipped's council only where it reads step one; elsewhere a link that names it gets the wallet field.
@@ -162,6 +241,7 @@ export function jobRequest(form: JobForm, client: Address, skills: readonly stri
     reviewer: council ? "council" : getAddress(form.reviewerWallet.trim()),
     visibility: form.visibility,
     ...(skills.length ? { skills: [...skills] } : {}),
+    ...(form.parts.length > 1 ? { parts: form.parts.map((p) => ({ amount: p.amount.trim(), ...(p.title.trim() ? { title: p.title.trim() } : {}), ...(p.brief.trim() ? { brief: p.brief.trim() } : {}) })) } : {}),
   };
 }
 
@@ -193,7 +273,8 @@ export const fromLocalInput = (value: string) => {
 /** Maps the desk's refusal of a quote to the field it is about, so the form can show it in place. */
 export function fieldOf(product: Product, code: string | null, detail: string): string | null {
   if (code === "bad_deadline") return "deadline";
-  if (code === "below_minimum" || code === "above_maximum") return "amount";
+  if (code === "below_minimum" || code === "above_maximum" || code === "below_hire_minimum") return "amount";
+  if (code === "bad_parts" || code === "too_many_parts" || code === "parts_unavailable") return "parts";
   if (code === "unknown_skills") return "skills";
   if (code === "bad_payees") return product === "run" ? "payees" : null;
   if (code === "declined") return "brief";
