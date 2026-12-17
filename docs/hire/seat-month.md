@@ -404,7 +404,8 @@ You can wipe everything the seat holds at any time while it is active or in grac
 does: notes, memory, mail and contacts, skills and secrets, schedules and the contents of messages. The seat then runs
 on, empty, until its month ends. Your messages stay listed, without their text or results. The catalog products named
 in the seat's quote were picked once, when it opened, so the next message does not bring them back; a renewal quote
-that names products adds them when its month opens.
+that names products adds them when its month opens. A seat that trades keeps its trading record until it is released,
+because its limits and a stop depend on it ([When your seat ends](trading.md#when-your-seat-ends)).
 
 > [!CAUTION]
 > Deleting a seat's data cannot be undone. Export the notes first if you want them.

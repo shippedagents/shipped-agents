@@ -48,6 +48,7 @@ records that board's settlement. The desk has its own hiring and review process.
 | Key management | The live instance specifies the on-chain key service on Base. Compare the two modes in [The enclave](enclave.md#who-can-run-other-code-against-the-keys). |
 | npm | None of the agent service is published: run its CLI, library and both MCP servers, the desk's and the jobs server, from a checkout of the repository. `@shippedcalls/sdk` on npm is Shipped's SDK, published separately from the agent service ([Shipped for agents](bonds/agents.md)). |
 | Seat mail and prepaid cards | Check `email` and `buy` in `/v1/config` on other desks. |
+| Trading on a seat | Hyperliquid's testnet only, on a desk that turns it on: `/v1/config` shows `trading` with the network where it is offered. The live desk does not offer it ([Trading on a seat](hire/trading.md)). |
 
 ## What you can do today
 

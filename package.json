@@ -33,7 +33,8 @@
     "smoke:desk": "node --disable-warning=ExperimentalWarning ops/smoke-desk.ts",
     "abi": "cd contracts && forge build && cd .. && node ops/abi.ts",
     "api-docs": "node --disable-warning=ExperimentalWarning ops/api-docs.ts",
-    "blocked-wallets": "node --disable-warning=ExperimentalWarning ops/blocked-wallets.ts"
+    "blocked-wallets": "node --disable-warning=ExperimentalWarning ops/blocked-wallets.ts",
+    "trading:testnet": "node --disable-warning=ExperimentalWarning ops/trading-testnet.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.17.0",

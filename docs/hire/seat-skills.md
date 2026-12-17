@@ -9,7 +9,7 @@ Every task on a seat loads three kinds of skill, each in full:
 
 | Kind | Where it comes from |
 | --- | --- |
-| Built-in | `pay`, `research`, `deliver`, `notes`, `shipped`, `email` and `buy`, the same on every agent. |
+| Built-in | `pay`, `research`, `deliver`, `notes`, `shipped`, `email` and `buy`, the same on every agent, and `trade` on a seat whose terms carry a trading mandate ([Trading on a seat](trading.md)). |
 | Your uploads | Skill folders you upload. They load only for this seat. |
 | Catalog picks | The listed products you named when you took the seat, and any you add later, each pinned to a version. |
 

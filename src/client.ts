@@ -25,6 +25,7 @@ import { endingLine } from "./client/endings.ts";
 import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
 import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
+import { mandateLines, RESUME_TRADING, STOP_TRADING, venueName } from "./trading/mandate.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, RunCheck, Verdict } from "./client/report.ts";
@@ -448,6 +449,10 @@ export function createClient(options: ClientOptions = {}) {
       lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
       if (usage) lines.push(`Of that, ${usdgText(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
       if (words.caps) lines.push(capLine(words.caps, f));
+      if (words.trading) {
+        lines.push(`Trading mandate: the agent trades your own account on ${venueName(words.trading.venue)} within these limits, and the desk signs nothing outside them.`);
+        for (const line of mandateLines(words.trading)) lines.push(`${line.label}: ${line.text}`);
+      }
     }
     if (words.parts?.length) {
       lines.push(`The hire is one job in ${words.parts.length} parts: you sign once and fund once. The agent is asked for one report with a section for each part, and your reviewer checks that each is there and rules on the hire as a whole.`);
@@ -1557,6 +1562,22 @@ export function createClient(options: ClientOptions = {}) {
       const proof = await seatAction(agentId, hashJson({ action: "caps.lower", ...asked }), { title: `Lower caps on seat ${agentId}`, lines });
       const body = Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== null));
       return api.post<{ seat: Record<string, unknown> }>(`/v1/seats/${agentId}/caps`, { ...body, ...proof });
+    },
+    /** The seat's trading: its mandate, every order, cancel and refusal, the agent's fills, and the account read now. */
+    trading: (agentId: string) => seatGet<Record<string, unknown>>(agentId, "/trading"),
+    /**
+     * Stops the seat's trading until you resume it, renewals included: the desk cancels the orders the agent placed and
+     * closes every position in the mandate's markets, and after that the agent can only cancel its own orders.
+     * Answers what it did.
+     */
+    async stopTrading(agentId: string) {
+      const proof = await seatAction(agentId, hashJson(STOP_TRADING), { title: `Stop trading on seat ${agentId}`, lines: [`Sign to stop seat ${agentId}'s trading. The desk cancels the orders the agent placed and closes every position in the mandate's markets with immediate orders, yours there as well. Spot balances stay as they are. From then on the agent can only cancel its own orders, until you resume. To end the key's access on the venue as well, revoke it there.`] });
+      return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/trading/stop`, proof);
+    },
+    /** Lifts a stop: the agent may trade again within the mandate. Nothing else lifts one. */
+    async resumeTrading(agentId: string) {
+      const proof = await seatAction(agentId, hashJson(RESUME_TRADING), { title: `Resume trading on seat ${agentId}`, lines: [`Sign to let seat ${agentId}'s agent trade again within its mandate.`] });
+      return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/trading/resume`, proof);
     },
     /** Takes back a paid renewal whose month has not started; its fee is refunded. Nothing renews by itself. */
     async cancelRenewal(agentId: string) {

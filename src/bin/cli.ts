@@ -21,6 +21,7 @@ import type { WorkroomPart } from "../envelope.ts";
 import type { CheckResult } from "../lines.ts";
 import type { RunPart } from "../runreport.ts";
 import { sizeText } from "../workroom/wording.ts";
+import { mandateRequest, type MandateRequest } from "../trading/mandate.ts";
 
 /** Exit codes, as `--help` lists them. */
 export const EXIT = { ok: 0, refused: 1, usage: 2, check: 3, declined: 4, waiting: 5 } as const;
@@ -356,9 +357,26 @@ function checksOf(values: Values) {
   return commands.map((command) => ({ command, timeoutSeconds: seconds }));
 }
 
+/**
+ * A trading mandate from a JSON file: the fields of the quote request's `trading`, with `ends` as unix seconds or a
+ * date such as 2027-01-10.
+ */
+function mandateFile(path: string): MandateRequest {
+  let raw: Record<string, unknown>;
+  try {
+    raw = JSON.parse(readFileSync(path === "-" ? 0 : path, "utf8")) as Record<string, unknown>;
+  } catch (error) {
+    throw new Usage(`--trade is a JSON file holding the mandate; ${path} could not be read as one (${(error as Error).message}).`);
+  }
+  const ends = typeof raw.ends === "string" ? deadlineOf(raw.ends) : raw.ends;
+  const parsed = mandateRequest.safeParse({ venue: "hyperliquid", ...raw, ends });
+  if (!parsed.success) throw new Usage(`--trade: ${parsed.error.issues.map((i) => `${i.path.join(".") || "mandate"}: ${i.message}`).join("; ")}`);
+  return parsed.data;
+}
+
 async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" } });
+  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" }, trade: { type: "string" } });
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
   if (product !== "job" && (values.parts !== undefined || values["parts-file"] !== undefined)) throw new Usage(`--parts goes with hire job. A ${product === "run" ? "run" : "seat"} is not split into parts.`);
@@ -436,8 +454,11 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       skills: list(values, "skill"),
       ...(values.renew ? { agentId: values.renew } : {}),
       ...(Object.keys(caps).length ? { caps } : {}),
+      ...(values.trade ? { trading: mandateFile(values.trade) } : {}),
     };
   }
+  if (values.trade && product !== "seat") throw new Usage("--trade goes with hire seat: a trading mandate is part of a seat's terms.");
+  if (values.trade && values.seats !== undefined) throw new Usage("--trade goes with one seat at a time: each mandate names the key of its own agent.");
   const follow = (task: TaskView) => client.waitFor(task.id, {
     ...(product === "seat" ? { until: (t: TaskView) => t.state !== "paying" && t.state !== "opening" } : {}),
     onProgress: (p) => p.step === "state" && io.err(values.seats ? `Seat ${task.agentId}: ${p.detail}` : p.detail),
@@ -486,6 +507,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
     io.out(`\n${wordsOf(result.hire.quote).title}: agent ${task.agentId}, ${usdgText(BigInt(result.hire.quote.terms.price.amount))} USDG.`);
     if (result.hire.funded && funding) io.out(`Funded job ${result.hire.jobId}: ${result.hire.funded}`);
     printTask(io, task, { quoteId: result.hire.quote.quoteId, funded });
+    if (request.product === "seat" && request.trading) io.out(`The desk makes the seat's trading key once the seat opens. Read it with ${CLI} seat trading ${task.agentId}, then approve it on Hyperliquid's API page.`);
   }
   return EXIT.ok;
 }
@@ -855,6 +877,15 @@ async function seat(argv: string[], ctx: Context): Promise<number> {
     case "cancel-renewal":
       show(await client.seat.cancelRenewal(agentId));
       return EXIT.ok;
+    case "trading":
+      show(await client.seat.trading(agentId));
+      return EXIT.ok;
+    case "stop-trading":
+      show(await client.seat.stopTrading(agentId));
+      return EXIT.ok;
+    case "resume-trading":
+      show(await client.seat.resumeTrading(agentId));
+      return EXIT.ok;
     case "delete-data":
       show(await client.seat.deleteData(agentId));
       return EXIT.ok;
@@ -1091,7 +1122,7 @@ Example:
   },
   "hire seat": {
     summary: "Take a monthly seat: an agent that works only for you for 30 days.",
-    usage: `Usage: ${CLI} hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>] [--agent <id>] [--seats <n>] [--model-cap <usdg>] [--spend-cap <usdg>] [--all-seats-cap <usdg>]
+    usage: `Usage: ${CLI} hire seat --brief <text> [--max <ceiling>] [--skill <name>]... [--renew <agentId>] [--agent <id>] [--seats <n>] [--model-cap <usdg>] [--spend-cap <usdg>] [--all-seats-cap <usdg>] [--trade <file>]
 
 Quotes a seat, checks it, shows what will be signed and paid, signs, and pays the month in advance over x402 into
 the desk's till. The till releases the month's fee to the desk in steps as the month passes; if the seat ends early,
@@ -1111,6 +1142,12 @@ the unused part comes back to you. Then run the seat with ${CLI} seat.
                         The most every seat this wallet holds may use together, each over its current month. It is
                         the wallet's: it replaces the one you set before. A renewal keeps the seat's caps unless you
                         pass new ones. With --visibility public, anyone with the terms' hash reads the caps.
+  --trade <file>        Attach the trade skill with a trading mandate, from a JSON file: account (your Hyperliquid
+                        account), markets, maxPosition, maxTotal, maxLossDay and maxLossMonth in USDC, maxLeverage,
+                        maxOrdersHour, and ends (a date such as 2027-01-10). The agent trades your own account within
+                        it through a key the desk makes for the seat once it opens, which you approve on Hyperliquid.
+                        The mandate is shown in words before you sign.
+                        A seat that trades stays private to you.
   --visibility <who>    parties, the default: you read the brief and the seat's reports, which the desk holds.
                         public: anyone with the link reads them.
   --payee <0x..>        An address your own products are paid at; the agent's payments to it are labelled
@@ -1232,7 +1269,7 @@ Example:
     run: invite,
   },
   seat: {
-    summary: "Run a seat you hold: messages, results, usage, notes, skills, secrets.",
+    summary: "Run a seat you hold: messages, results, usage, notes, skills, secrets, trading.",
     usage: `Usage: ${CLI} seat <command> <agentId> [arguments]
 
   status <agentId>                      The seat's month, renewal, inbox and limits.
@@ -1251,6 +1288,14 @@ Example:
                                         for this seat, --all-seats-cap for every seat your wallet holds. A cap only
                                         goes lower here; a top-up raises one.
   cancel-renewal <agentId>              Take back a paid renewal before its month starts.
+  trading <agentId>                     The seat's trading: its mandate, the key to approve, every order, cancel
+                                        and refusal, the agent's fills, and the account read now.
+  stop-trading <agentId>                Stop the seat's trading until you resume: cancel the agent's orders and
+                                        close every position in the mandate's markets, then say whether any is
+                                        still open. After that the agent can only cancel its own orders. Another
+                                        seat on the same account keeps trading. Revoke the key on the venue to end
+                                        its access too.
+  resume-trading <agentId>              Let the agent trade again within its mandate after a stop.
   delete-data <agentId>                 Wipe what the seat holds now: notes, memory, mail and mail contacts,
                                         skills, secrets, schedules, and the text and results of its messages.
                                         The seat keeps running, empty, until its month ends.

@@ -42,6 +42,7 @@ export const SETTINGS: ReadonlySet<string> = new Set(
    SA_SCREEN_MODEL SA_SCREEN_MODEL_CAP SA_SCREEN_TIMEOUT_MS SA_SCREEN_PER_CLIENT_HOUR SA_SCREEN_PER_CLIENT_DAY SA_SCREEN_PER_HOUR
    SA_SCREEN_CACHE_DAYS SA_SCREEN_MIN_WORK_MINUTES
    SA_NET_MAX_BYTES SA_NET_TIMEOUT_MS SA_NET_IDLE_MS SA_NET_REQUESTS SA_SIGN_DOMAINS
+   SA_TRADING SA_TRADING_NETWORK
    SA_EMAIL_PROVIDER SA_EMAIL_DOMAIN SA_EMAIL_API_BASE SA_EMAIL_PER_DAY SA_EMAIL_PER_HOUR SA_EMAIL_PER_RECIPIENT_DAY
    SA_EMAIL_DOMAIN_PER_DAY SA_EMAIL_WAKES_PER_DAY SA_EMAIL_WAKES_PER_HOUR SA_EMAIL_RETENTION_DAYS
    SA_CARD_SELLER SA_CARD_LASO_URL SA_CARD_LASO_PAY_TO SA_CARD_MAX SA_CARD_PER_JOB SA_CARD_PER_DAY
@@ -72,6 +73,8 @@ export function renderCompose(template: string, release: Release): string {
     if (name === "SA_DEV") throw new Error("SA_DEV has no place in a release.");
     // A workroom never runs beside the desk in its CVM, so a release names none of the shell's settings, off included.
     if (name.startsWith("SA_SHELL")) throw new Error(`${name} has no place in a release: a release never runs workrooms.`);
+    // Mainnet trading waits on its own review, so no release file can turn it on.
+    if (name === "SA_TRADING_MAINNET") throw new Error("SA_TRADING_MAINNET has no place in a release: a release trades on Hyperliquid's testnet at most.");
     if (!SETTINGS.has(name)) throw new Error(`${name} is not a setting the desk reads.`);
     if (!VALUE.test(value)) throw new Error(`${name} has a value with a single quote, a dollar sign, a backslash or a character outside printable ASCII.`);
   }

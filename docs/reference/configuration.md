@@ -198,6 +198,14 @@ dollars.
 | --- | --- | --- | --- | --- |
 | `SA_SIGN_DOMAINS` | Desk, measured | none | The EIP-712 domains agents may sign typed data under with sign_typed_data, as a JSON array: [{"name":"Example Record","version":"1","salt":"0x…","types":{"Mail":"Mail(address to,string body)"}}]. Each has exactly a name, a version, a 32-byte salt and types, which maps each message type the domain signs to its EIP-712 type string. A task signs under a domain only when one of its active skills declares it too, and only those types, with exactly those fields. A domain with chainId or verifyingContract is refused, here and at signing, so no contract that binds its domain to a chain or an address accepts the signature. Unset or empty, agents are not offered the tool. | `src/config.ts` |
 
+### Trading
+
+| Setting | Kind | Default | What it does | Read in |
+| --- | --- | --- | --- | --- |
+| `SA_TRADING` | Desk, measured | `0` | 1 lets a seat take a trading mandate: the agent trades the client's own Hyperliquid account, through a key the client approves there, within the limits the client signs. Every order goes through the desk's guard before the key signs. Off by default. | `src/config.ts` |
+| `SA_TRADING_NETWORK` | Desk, measured | `testnet` | The Hyperliquid network seats trade on: testnet or mainnet. | `src/config.ts` |
+| `SA_TRADING_MAINNET` | Desk, measured | `0` | 1 with SA_TRADING_NETWORK=mainnet lets the desk sign orders on Hyperliquid's mainnet. Trading is not ready for mainnet: it takes both settings, and a release refuses this one. | `src/config.ts`, `ops/release-compose.ts` |
+
 ### Seats
 
 | Setting | Kind | Default | What it does | Read in |
