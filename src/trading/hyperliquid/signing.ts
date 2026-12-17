@@ -131,7 +131,7 @@ function orderWire(o: OrderIntent) {
 }
 
 function refuse(action: never): never {
-  const kind = (action as { kind?: unknown }).kind;
+  const kind = (action as { kind?: unknown } | null)?.kind;
   throw new VenueError("action_not_allowed", `${JSON.stringify(kind ?? null)} is not an action the desk signs: it signs orders, cancels and leverage changes only.`);
 }
 
@@ -141,7 +141,7 @@ function refuse(action: never): never {
  * a client order id, a vault) can reach a signature.
  */
 export function wireAction(action: Action): Packable {
-  switch (action.kind) {
+  switch (action?.kind) {
     case "order":
       if (!Array.isArray(action.orders) || action.orders.length === 0) throw new VenueError("bad_order", "An order action carries at least one order.");
       return { type: "order", orders: action.orders.map(orderWire), grouping: "na" };

@@ -170,13 +170,13 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
       for (const side of [0, 1]) {
         const encoding = 10 * o.outcome + side;
         const name = `#${encoding}`;
-        // Outcome size decimals are not documented: whole contracts, priced as spot.
+        // Hyperliquid's docs give neither: whole contracts and five decimals are what third-party integrations report.
         markets.push({
           name,
           kind: "outcome",
           asset: OUTCOME_BASE + encoding,
           szDecimals: 0,
-          pxDecimals: 8,
+          pxDecimals: 5,
           maxLeverage: 1,
           isolated: false,
           mark: marks[name] ?? null,
@@ -416,10 +416,16 @@ function roundTo(v: bigint, unit: bigint): bigint {
   return (twice > unit || (twice === unit && q % 2n === 1n) ? q + 1n : q) * unit;
 }
 
-/** The SDK's _slippage_price: the mark moved by `slippage`, to 5 significant figures, then to the market's decimals. */
+/**
+ * The SDK's _slippage_price: the mark moved by `slippage`, to 5 significant figures, then to the market's decimals.
+ * The mark is the venue's own reading, such as a mid of 97123.5, so it is read as any positive decimal: only the price
+ * this returns has to meet the order rules.
+ */
 function slipped(market: Market, mark: string, buy: boolean, slippage: number): string {
   if (!(slippage >= 0 && slippage < 1)) throw new VenueError("bad_order", "Slippage is a fraction from 0 up to 1, such as 0.05.");
-  const at = fixed(price({ ...market, kind: "perp", pxDecimals: 18 }, mark));
+  const read = typeof mark === "string" ? POSITIVE.exec(mark.trim()) : null;
+  if (!read || fixed(mark.trim()) === 0n) throw new VenueError("bad_order", `${market.name} has no price above 0 to move from: ${JSON.stringify(mark)}.`);
+  const at = fixed(mark.trim());
   const s = BigInt(Math.round(slippage * 1e8)) * 10n ** 10n;
   let px = times(at, buy ? ONE + s : ONE - s);
   const drop = px.toString().length - 5;

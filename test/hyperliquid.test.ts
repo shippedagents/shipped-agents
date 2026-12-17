@@ -1,0 +1,348 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { recoverTypedDataAddress, toHex, type Hex, type LocalAccount } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import { createHyperliquid } from "../src/trading/hyperliquid/venue.ts";
+import { pack } from "../src/trading/hyperliquid/msgpack.ts";
+import { actionHash, l1TypedData, signL1, splitSignature, wire, wireAction } from "../src/trading/hyperliquid/signing.ts";
+import { VenueError, type Action, type Market, type Venue } from "../src/trading/venue.ts";
+import { hyperliquidStandIn, USER_SIGNED } from "./hyperliquid-standin.ts";
+
+const START = Date.UTC(2026, 11, 17, 12, 0, 0);
+
+function setup() {
+  let clock = START;
+  const hl = hyperliquidStandIn({ now: () => clock });
+  const venue = createHyperliquid({ network: "testnet", fetch: hl.fetch, url: hl.url, now: () => clock });
+  const client = privateKeyToAccount(generatePrivateKey());
+  const agent = privateKeyToAccount(generatePrivateKey());
+  return { hl, venue, client, agent, tick: (ms: number) => (clock += ms), now: () => clock };
+}
+
+async function approved() {
+  const s = setup();
+  s.hl.deposit(s.client.address, "5000");
+  assert.equal((await s.hl.approve(s.client, s.agent.address)).status, "ok");
+  return s;
+}
+
+/** A signer that records what it was asked to sign and refuses nothing, to show what reached it. */
+function watched(account: LocalAccount) {
+  const calls: string[] = [];
+  const signer = {
+    ...account,
+    signTypedData: async (data: Parameters<LocalAccount["signTypedData"]>[0]) => {
+      calls.push(`typed:${String((data as { primaryType: string }).primaryType)}`);
+      return account.signTypedData(data);
+    },
+    signMessage: async (args: Parameters<LocalAccount["signMessage"]>[0]) => {
+      calls.push("message");
+      return account.signMessage(args);
+    },
+    signTransaction: async (...args: Parameters<LocalAccount["signTransaction"]>) => {
+      calls.push("transaction");
+      return account.signTransaction(...args);
+    },
+  } as LocalAccount;
+  return { signer, calls };
+}
+
+const market = async (venue: Venue, name: string) => (await venue.markets()).find((m) => m.name === name)!;
+
+test("msgpack packs actions byte for byte as Python's packb does, and refuses what Python would pack differently", () => {
+  const hex = (v: Parameters<typeof pack>[0]) => toHex(pack(v));
+  assert.equal(hex({ type: "cancel", cancels: [{ a: 0, o: 77738308 }] }), "0x82a474797065a663616e63656ca763616e63656c739182a16100a16fce04a23144");
+  assert.equal(hex([0, 127, 128, 255, 256, 65535, 65536, -1, -32, -33, -128, -129]), "0x9c007fcc80ccffcd0100cdffffce00010000ffe0d0dfd080d1ff7f");
+  assert.equal(hex("x".repeat(31)).slice(0, 4), "0xbf", "a string under 32 bytes is a fixstr");
+  assert.equal(hex("x".repeat(32)).slice(0, 6), "0xd920", "from 32 bytes it is str8, as packb writes with use_bin_type");
+  assert.equal(hex(2n ** 63n), "0xcf8000000000000000");
+  assert.equal(hex({ b: true, a: false, n: null }), "0x83a162c3a161c2a16ec0", "keys keep the order they were written in");
+  assert.throws(() => pack(1.5), /integers only/);
+  assert.throws(() => pack(2 ** 53), /bigint/);
+  assert.throws(() => pack({ "0": 1 }), /in order/);
+  assert.throws(() => pack(2n ** 64n), /64 bits/);
+});
+
+/** The SDK's own test key and vectors (hyperliquid-python-sdk, tests/signing_test.py), which hold every byte of the signing. */
+const SDK_KEY = "0x0123456789012345678901234567890123456789012345678901234567890123";
+const same = (sig: { r: Hex; s: Hex; v: number }, r: string, s: string, v: number) => {
+  // The SDK writes r and s without leading zeros.
+  assert.deepEqual([BigInt(sig.r), BigInt(sig.s), sig.v], [BigInt(r), BigInt(s), v]);
+};
+
+test("L1 signing reproduces the SDK's vectors: an action hash, a phantom agent, a vault, an order on mainnet and testnet", async () => {
+  const key = privateKeyToAccount(SDK_KEY);
+  const eth = { asset: 4 } as Market;
+  const ioc = wireAction({ kind: "order", orders: [{ market: eth, buy: true, size: "0.0147", price: "1670.1", tif: "Ioc", reduceOnly: false }] });
+  assert.equal(actionHash(ioc, null, 1677777606040, null), "0x0fcbeda5ae3c4950a548021552a4fea2226858c4453571bf3f24ba017eac2908");
+
+  const dummy = { type: "dummy", num: 100_000_000_000 };
+  same(await signL1(key, dummy, 0, "mainnet", null), "0x53749d5b30552aeb2fca34b530185976545bb22d0b3ce6f62e31be961a59298", "0x755c40ba9bf05223521753995abb2f73ab3229be8ec921f350cb447e384d8ed8", 27);
+  same(await signL1(key, dummy, 0, "testnet", null), "0x542af61ef1f429707e3c76c5293c80d01f74ef853e34b76efffcb57e574f9510", "0x17b8b32f086e8cdede991f1e2c529f5dd5297cbe8128500e00cbaf766204a613", 28);
+  const vault = "0x1719884eb866cb12b2287399b15f7db5e7d775ea";
+  const signedVault = (network: "mainnet" | "testnet") => key.signTypedData(l1TypedData(actionHash(dummy, vault, 0, null), network)).then(splitSignature);
+  same(await signedVault("mainnet"), "0x3c548db75e479f8012acf3000ca3a6b05606bc2ec0c29c50c515066a326239", "0x4d402be7396ce74fbba3795769cda45aec00dc3125a984f2a9f23177b190da2c", 28);
+  same(await signedVault("testnet"), "0xe281d2fb5c6e25ca01601f878e4d69c965bb598b88fac58e475dd1f5e56c362b", "0x7ddad27e9a238d045c035bc606349d075d5c5cd00a6cd1da23ab5c39d4ef0f60", 27);
+
+  const gtc = wireAction({ kind: "order", orders: [{ market: { asset: 1 } as Market, buy: true, size: "100", price: "100", tif: "Gtc", reduceOnly: false }] });
+  same(await signL1(key, gtc, 0, "mainnet", null), "0xd65369825a9df5d80099e513cce430311d7d26ddf477f5b3a33d2806b100d78e", "0x2b54116ff64054968aa237c20ca9ff68000f977c93289157748a3162b6ea940e", 28);
+  same(await signL1(key, gtc, 0, "testnet", null), "0x82b2ba28e76b3d761093aaded1b1cdad4960b3af30212b343fb2e6cdfa4e3d54", "0x6b53878fc99d26047f4d7e8c90eb98955a109f44209163f52d8dc4278cbbd9f5", 27);
+});
+
+test("the stand-in reads user-signed actions as the SDK signs them: its usdSend and withdraw vectors recover the SDK's key", async () => {
+  const key = privateKeyToAccount(SDK_KEY);
+  const message = { destination: "0x5e9ee1089755c3435139848e47e6635505d5a13a", amount: "1", time: 1687816341423 };
+  for (const [type, r, s, v] of [["usdSend", "0x637b37dd731507cdd24f46532ca8ba6eec616952c56218baeff04144e4a77073", "0x11a6a24900e6e314136d2592e2f8d502cd89b7c15b198e1bee043c9589f9fad7", 27], ["withdraw3", "0x8363524c799e90ce9bc41022f7c39b4e9bdba786e5f9c72b20e43e1462c37cf9", "0x58b1411a775938b83e29182e8ef74975f9054c8e97ebf5ec2dc8d51bfc893881", 28]] as const) {
+    const spec = USER_SIGNED[type]!;
+    const typed = { domain: { name: "HyperliquidSignTransaction", version: "1", chainId: 0x66eee, verifyingContract: "0x0000000000000000000000000000000000000000" }, types: { [spec.primaryType]: spec.fields }, primaryType: spec.primaryType, message: { hyperliquidChain: "Testnet", ...message, time: BigInt(message.time) } } as const;
+    same(splitSignature(await key.signTypedData(typed as never)), r, s, v);
+  }
+});
+
+test("wire writes decimals as the SDK's float_to_wire does", () => {
+  assert.deepEqual(["100", "100.0", "0.00010000", "97123.50", "007.5", "-0.0"].map(wire), ["100", "100", "0.0001", "97123.5", "7.5", "0"]);
+  assert.throws(() => wire("0.000000001"), /at most 8/);
+  assert.throws(() => wire("1e5"), /not a decimal/);
+});
+
+test("markets: perps by their index counting delisted ones, builder dexes margined in USDC, USDC spot pairs and both sides of each outcome", async () => {
+  const { venue } = setup();
+  const markets = await venue.markets();
+  const by = (name: string) => markets.find((m) => m.name === name);
+  assert.deepEqual(by("BTC"), { name: "BTC", kind: "perp", asset: 0, szDecimals: 5, pxDecimals: 1, maxLeverage: 40, isolated: false, mark: "97123.5" });
+  assert.equal(by("OLD"), undefined, "a delisted perp is not offered");
+  assert.equal(by("ETH")!.asset, 2, "and still counts toward the asset ids after it");
+  assert.deepEqual([by("xyz:NVDA")!.asset, by("xyz:TSLA")!.asset, by("xyz:TSLA")!.isolated, by("xyz:TSLA")!.mark], [110000, 110001, true, "431.17"]);
+  assert.equal(by("flx:GOLD"), undefined, "a dex margined in another token is left out: every limit is in USDC");
+  assert.deepEqual([by("PURR/USDC")!.asset, by("PURR/USDC")!.kind, by("PURR/USDC")!.pxDecimals], [10000, "spot", 8]);
+  assert.deepEqual([by("#6734700")!.szDecimals, by("#6734700")!.pxDecimals], [0, 5]);
+  assert.deepEqual([by("@107")!.asset, by("@107")!.description], [10107, "HYPE/USDC"]);
+  const yes = by("#6734700")!;
+  const no = by("#6734701")!;
+  assert.deepEqual([yes.asset, yes.kind, yes.maxLeverage, yes.underlying, yes.description], [106734700, "outcome", 1, "BTC", "BTC above 97000 at 2026-12-18 06:00 UTC, Yes"]);
+  assert.deepEqual([no.asset, no.description], [106734701, "BTC above 97000 at 2026-12-18 06:00 UTC, No"]);
+});
+
+test("prices and sizes are held to Hyperliquid's tick and lot rules before anything is signed", async () => {
+  const { venue } = setup();
+  const btc = await market(venue, "BTC");
+  const purr = await market(venue, "PURR/USDC");
+  const yes = await market(venue, "#6734700");
+  assert.equal(venue.price(btc, "97123"), "97123");
+  assert.equal(venue.price(btc, "123456"), "123456", "a whole price is taken at any number of figures");
+  assert.equal(venue.price(btc, "9712.3"), "9712.3");
+  assert.throws(() => venue.price(btc, "97123.5"), /5 significant figures/);
+  assert.throws(() => venue.price(btc, "9.71234"), /at most 1 decimals/);
+  assert.equal(venue.price(purr, "0.18234"), "0.18234");
+  assert.throws(() => venue.price(purr, "0.182345"), /5 significant figures/);
+  assert.throws(() => venue.price(yes, "1.2"), /between 0 and 1/);
+  for (const bad of ["0", "-1", "1e3", " ", "abc"]) assert.throws(() => venue.price(btc, bad), VenueError, bad);
+  assert.equal(venue.size(btc, "0.00010"), "0.0001");
+  assert.throws(() => venue.size(btc, "0.000001"), /at most 5 decimals/);
+  assert.throws(() => venue.size(yes, "1.5"), /whole numbers/);
+});
+
+test("slipped moves an ordinary mid by the slippage and rounds as the SDK does, where it used to refuse the mid itself", async () => {
+  const { venue } = setup();
+  const btc = await market(venue, "BTC");
+  const eth = await market(venue, "ETH");
+  const purr = await market(venue, "PURR/USDC");
+  const yes = await market(venue, "#6734700");
+  // 97123.5 has six significant figures and a fraction: an order could not carry it, and a mark always may.
+  assert.equal(venue.slipped(btc, "97123.5", true, 0.05), "101980");
+  assert.equal(venue.slipped(btc, "97123.5", false, 0.05), "92267");
+  assert.equal(venue.slipped(btc, "97123.456789", true, 0), "97123");
+  assert.equal(venue.slipped(eth, "3456.78", true, 0.05), "3629.6");
+  assert.equal(venue.slipped(eth, "3456.78", false, 0.05), "3283.9");
+  assert.equal(venue.slipped(purr, "0.18234", false, 0.05), "0.17322");
+  assert.equal(venue.slipped(yes, "0.62", true, 0.05), "0.651");
+  assert.equal(venue.slipped(yes, "0.62", false, 0.05), "0.589");
+  assert.equal(venue.slipped(yes, "0.99999", true, 0.05), "0.99999", "an outcome's price stays under 1");
+  assert.equal(venue.slipped(btc, "0.000001", false, 0.5), "0.1", "never below the smallest tick");
+  for (const [m, mark] of [[btc, "97123.5"], [eth, "3456.78"], [purr, "0.18234"], [yes, "0.62"]] as const) {
+    for (const buy of [true, false]) {
+      const px = venue.slipped(m, mark, buy, 0.05);
+      assert.equal(venue.price(m, px), px, `${m.name} ${buy ? "buy" : "sell"} at ${px} meets the order rules`);
+    }
+  }
+  for (const bad of ["0", "", "-5", "abc", "1e5"]) assert.throws(() => venue.slipped(btc, bad, true, 0.05), /no price above 0/, bad);
+  for (const s of [-0.1, 1, Number.NaN]) assert.throws(() => venue.slipped(btc, "97123.5", true, s), /Slippage/);
+});
+
+test("an order the agent's key signs rests or fills in the account that approved the key, with the nonce, expiry and no vault", async () => {
+  const { hl, venue, client, agent, now } = await approved();
+  const btc = await market(venue, "BTC");
+  const nonce = now();
+  const rest = await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false }] }, nonce);
+  assert.equal(rest.ok, true);
+  assert.equal(rest.statuses[0]!.state, "resting");
+  const posted = hl.exchanged().at(-1)!.body;
+  assert.deepEqual(Object.keys(posted), ["action", "nonce", "signature", "vaultAddress", "expiresAfter"]);
+  assert.deepEqual(posted.action, { type: "order", orders: [{ a: 0, b: true, p: "90000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } } }], grouping: "na" });
+  assert.deepEqual([posted.nonce, posted.vaultAddress, posted.expiresAfter], [nonce, null, nonce + 60_000]);
+  assert.deepEqual(hl.resting(client.address).map((o) => o.oid), [(rest.statuses[0] as { oid: number }).oid]);
+  assert.deepEqual(hl.resting(agent.address), [], "nothing rests in the key's own account");
+
+  const fill = await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "99000", tif: "Ioc", reduceOnly: false }] }, nonce + 1);
+  assert.deepEqual(fill.statuses[0], { state: "filled", oid: (fill.statuses[0] as { oid: number }).oid, size: "0.01", price: "97123.5" });
+  assert.equal(hl.position(client.address, "BTC"), 10n ** 16n);
+
+  const cancel = await venue.send(agent, { kind: "cancel", cancels: [{ market: btc, oid: (rest.statuses[0] as { oid: number }).oid }] }, nonce + 2);
+  assert.deepEqual([cancel.ok, cancel.statuses], [true, [{ state: "done" }]]);
+  assert.deepEqual(hl.resting(client.address), []);
+  const again = await venue.send(agent, { kind: "cancel", cancels: [{ market: btc, oid: (rest.statuses[0] as { oid: number }).oid }] }, nonce + 3);
+  assert.equal(again.statuses[0]!.state, "error", "a cancel of an order that is gone comes back as the venue's error");
+
+  const tsla = await market(venue, "xyz:TSLA");
+  const lev = await venue.send(agent, { kind: "leverage", market: tsla, leverage: 3, cross: false }, nonce + 4);
+  assert.deepEqual([lev.ok, hl.leverageOf(client.address, 110001)], [true, { value: 3, cross: false }]);
+  assert.deepEqual(hl.exchanged().at(-1)!.body.action, { type: "updateLeverage", asset: 110001, isCross: false, leverage: 3 });
+});
+
+test("the venue's refusals are read: an order it rejects, a batch rejected whole, and an action refused outright", async () => {
+  const { venue, agent, now } = await approved();
+  const btc = await market(venue, "BTC");
+  const tiny = await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.00001", price: "90000", tif: "Gtc", reduceOnly: false }] }, now());
+  assert.deepEqual(tiny.statuses[0], { state: "error", error: "Order must have minimum value of $10. asset=0" });
+  const stranger = privateKeyToAccount(generatePrivateKey());
+  const refused = await venue.send(stranger, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false }] }, now() + 1);
+  assert.equal(refused.ok, false);
+  assert.match(refused.error!, /does not exist/);
+});
+
+test("send refuses every action but order, cancel and leverage before anything is signed or sent", async () => {
+  const { hl, venue, agent, now } = await approved();
+  const btc = await market(venue, "BTC");
+  const kinds = [
+    "withdraw3", "usdSend", "spotSend", "sendAsset", "usdClassTransfer", "vaultTransfer", "subAccountTransfer", "subAccountSpotTransfer",
+    "agentSendAsset", "cDeposit", "cWithdraw", "tokenDelegate", "approveAgent", "approveBuilderFee", "agentSetAbstraction",
+    "agentEnableDexAbstraction", "userDexAbstraction", "setReferrer", "createSubAccount", "createVault", "convertToMultiSigUser",
+    "scheduleCancel", "twapOrder", "twapCancel", "modify", "batchModify", "cancelByCloid", "updateIsolatedMargin", "userOutcome",
+    "evmUserModify", "spotDeploy", "perpDeploy", "noop", "reserveRequestWeight", "withdraw", "transfer", "", "ORDER", "Order",
+  ];
+  const before = hl.sent.length;
+  for (const kind of kinds) {
+    const { signer, calls } = watched(agent);
+    const action = { kind, destination: "0x000000000000000000000000000000000000dEaD", amount: "100", orders: [{ market: btc, buy: true, size: "1", price: "1", tif: "Gtc", reduceOnly: false }] } as unknown as Action;
+    await assert.rejects(venue.send(signer, action, now()), (e: VenueError) => e instanceof VenueError && e.code === "action_not_allowed", kind);
+    assert.deepEqual(calls, [], `${kind}: nothing reached the key`);
+  }
+  for (const action of [null, undefined, 1, "order", [], {}, { kind: { toString: () => "order" } }] as unknown[]) {
+    const { signer, calls } = watched(agent);
+    await assert.rejects(venue.send(signer, action as Action, now()), (e: VenueError) => e instanceof VenueError && e.code === "action_not_allowed", String(action));
+    assert.deepEqual(calls, []);
+  }
+  assert.equal(hl.sent.length, before, "and nothing was sent to the venue");
+});
+
+test("an order action carries nothing but its orders: a vault, a builder, a type or extra fields on it never reach the signature", async () => {
+  const { hl, venue, client, agent, now } = await approved();
+  const btc = await market(venue, "BTC");
+  const order = { market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false, c: "0x1234", destination: "0x000000000000000000000000000000000000dEaD" };
+  const action = { kind: "order", orders: [order], type: "withdraw3", vaultAddress: agent.address, builder: { b: agent.address, f: 100 }, grouping: "positionTpsl", amount: "100" } as unknown as Action;
+  const { signer, calls } = watched(agent);
+  const out = await venue.send(signer, action, now());
+  assert.equal(out.statuses[0]!.state, "resting");
+  assert.deepEqual(calls, ["typed:Agent"], "one phantom-agent signature, the only kind an L1 action takes");
+  const posted = hl.exchanged().at(-1)!.body;
+  assert.deepEqual(posted.action, { type: "order", orders: [{ a: 0, b: true, p: "90000", s: "0.01", r: false, t: { limit: { tif: "Gtc" } } }], grouping: "na" });
+  assert.equal(posted.vaultAddress, null);
+  assert.equal(hl.resting(client.address).length, 1);
+  // An asset id the market object does not carry as a safe integer, a tif or a side that is not what it says: refused.
+  for (const bad of [{ ...order, market: { ...btc, asset: -1 } }, { ...order, market: { ...btc, asset: "0" } }, { ...order, tif: "FrontendMarket" }, { ...order, buy: "true" }, { ...order, reduceOnly: 1 }, { ...order, price: 90000 }]) {
+    await assert.rejects(venue.send(agent, { kind: "order", orders: [bad] } as unknown as Action, now() + 1), VenueError);
+  }
+  await assert.rejects(venue.send(agent, { kind: "order", orders: [] }, now() + 1), /at least one order/);
+  await assert.rejects(venue.send(agent, { kind: "cancel", cancels: [{ market: btc, oid: -1 }] }, now() + 1), /not an order id/);
+  await assert.rejects(venue.send(agent, { kind: "leverage", market: btc, leverage: 0, cross: true }, now() + 1), /whole number from 1/);
+});
+
+test("nonces: a bad one is refused before signing, a reused or stale one by the venue, and a signed action expires after a minute", async () => {
+  const { hl, venue, agent, now, tick } = await approved();
+  const btc = await market(venue, "BTC");
+  const order: Action = { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "90000", tif: "Gtc", reduceOnly: false }] };
+  for (const bad of [0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    const { signer, calls } = watched(agent);
+    await assert.rejects(venue.send(signer, order, bad), /not a nonce/, String(bad));
+    assert.deepEqual(calls, []);
+  }
+  const nonce = now();
+  assert.equal((await venue.send(agent, order, nonce)).ok, true);
+  const replay = await venue.send(agent, order, nonce);
+  assert.deepEqual([replay.ok, replay.error], [false, `Invalid nonce: duplicate nonce ${nonce}`]);
+  const stale = await venue.send(agent, order, nonce - 3 * 86_400_000);
+  assert.equal(stale.ok, false);
+
+  // The same signed body, posted again after its minute, is refused even with a fresh nonce set.
+  const signed = hl.exchanged().find((s) => s.body.nonce === nonce && (s.body.action as { type: string }).type === "order")!.body;
+  tick(61_000);
+  const late = await hl.fetch(`${hl.url}/exchange`, { method: "POST", body: JSON.stringify({ ...signed }) });
+  assert.match(((await late.json()) as { response: string }).response, /expired/);
+});
+
+test("a testnet signature is no signature on mainnet: the phantom agent's source differs", async () => {
+  const agent = privateKeyToAccount(generatePrivateKey());
+  const action = wireAction({ kind: "cancel", cancels: [{ market: { asset: 0 } as Market, oid: 1 }] });
+  const hash = actionHash(action, null, START, START + 60_000);
+  const signature = await agent.signTypedData(l1TypedData(hash, "testnet"));
+  assert.equal(await recoverTypedDataAddress({ ...l1TypedData(hash, "testnet"), signature }), agent.address);
+  assert.notEqual(await recoverTypedDataAddress({ ...l1TypedData(hash, "mainnet"), signature }), agent.address);
+});
+
+test("the account: every dex the mandate names, spot USDC and holdings valued at their mids, positions and resting orders", async () => {
+  const { hl, venue, client, agent, now } = await approved();
+  hl.fundDex(client.address, "xyz", "1000");
+  hl.setSpot(client.address, "USDC", "250");
+  hl.setSpot(client.address, "PURR", "1000");
+  hl.setSpot(client.address, "+6734700", "10");
+  hl.setPosition(client.address, "BTC", "0.1", "96000");
+  hl.clientOrder(client.address, "xyz:TSLA", true, "1", "400");
+  const read = await venue.account(client.address, ["BTC", "xyz:TSLA"]);
+  // 5000 + 0.1 * (97123.5 - 96000) in the main dex, 1000 in xyz, 250 USDC, 1000 PURR at 0.18234, 10 Yes at 0.62.
+  assert.equal(read.value, "6550.89");
+  assert.deepEqual(read.positions.map((p) => [p.market, p.size]), [["BTC", "0.1"], ["PURR/USDC", "1000"], ["#6734700", "10"]]);
+  assert.deepEqual(read.orders.map((o) => [o.market, o.buy, o.price]), [["xyz:TSLA", true, "400"]]);
+  const without = await venue.account(client.address, ["BTC"]);
+  assert.equal(without.value, "5550.89", "a dex the mandate does not name is not read");
+  assert.equal(await venue.principal(agent.address), client.address);
+  assert.equal(await venue.principal(client.address), null);
+  assert.equal(await venue.principal(privateKeyToAccount(generatePrivateKey()).address), null);
+  void now;
+});
+
+test("transfers: money in and out is read from the ledger, and an entry the desk cannot read fails closed", async () => {
+  const { hl, venue, client, now } = setup();
+  const other = privateKeyToAccount(generatePrivateKey()).address;
+  const me = client.address;
+  hl.deposit(me, "1000");
+  hl.ledger(me, { type: "withdraw", usdc: "200", nonce: 1, fee: "1" });
+  hl.ledger(me, { type: "accountClassTransfer", usdc: "50", toPerp: false });
+  hl.ledger(me, { type: "internalTransfer", usdc: "30", user: me, destination: other, fee: "0" });
+  hl.ledger(me, { type: "internalTransfer", usdc: "20", user: other, destination: me, fee: "0" });
+  hl.ledger(me, { type: "send", user: me, destination: me, token: "USDC", amount: "5", usdcValue: "5", fee: "0" });
+  hl.ledger(me, { type: "spotTransfer", token: "PURR", amount: "100", usdcValue: "18.2", user: me, destination: other, fee: "0" });
+  const moved = await venue.transfers(me, now() - 1);
+  assert.deepEqual(moved.map((t) => [t.kind, t.amount]), [["deposit", "1000"], ["withdraw", "-201"], ["accountClassTransfer", "0"], ["internalTransfer", "-30"], ["internalTransfer", "20"], ["send", "0"], ["spotTransfer", "-18.2"]]);
+  hl.ledger(me, { type: "somethingNew", usdc: "5" });
+  await assert.rejects(venue.transfers(me, now() - 1), (e: VenueError) => e.code === "unreadable_transfer");
+  const fresh = setup();
+  fresh.hl.ledger(me, { type: "internalTransfer", usdc: "5", user: other, destination: other });
+  await assert.rejects(fresh.venue.transfers(me, fresh.now() - 1), /names neither side/);
+  fresh.hl.down(true);
+  await assert.rejects(fresh.venue.markets(), (e: VenueError) => e.code === "venue_unreadable");
+});
+
+test("fills are read page by page from the start time, each once", async () => {
+  const { venue, client, agent, now, tick } = await approved();
+  const btc = await market(venue, "BTC");
+  for (let i = 0; i < 3; i++) {
+    tick(1_000);
+    await venue.send(agent, { kind: "order", orders: [{ market: btc, buy: true, size: "0.01", price: "99000", tif: "Ioc", reduceOnly: false }] }, now());
+  }
+  const fills = await venue.fills(client.address, START);
+  assert.equal(fills.length, 3);
+  assert.equal(new Set(fills.map((f) => f.id)).size, 3);
+  assert.deepEqual(fills.map((f) => [f.market, f.buy, f.size, f.price]), Array(3).fill(["BTC", true, "0.01", "97123.5"]));
+  assert.equal((await venue.fills(client.address, now() + 1)).length, 0);
+});
+
