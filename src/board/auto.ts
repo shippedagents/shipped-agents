@@ -13,11 +13,11 @@ import type { Pause } from "../pause.ts";
 import type { Store } from "../store.ts";
 import { board, boardIdentity, boardWallet, requireBoard, type BoardWallet, type Call } from "./chain.ts";
 import { boardGateway, type BoardGateway, type BoardJob } from "./gateway.ts";
-import { bondOf, chainMatches, inputsOf, lengthProblem, scopeOf, screenTerms, screenText, statedLimits, type Refusal, type Rule, type Snapshot } from "./rules.ts";
+import { bondOf, chainMatches, inputsOf, lengthProblem, scopeOf, screenRule, screenTerms, screenText, screenWithin, statedLimits, type Refusal, type Rule, type Snapshot } from "./rules.ts";
 import { mayLand, refusedSend, SETTLED, takeStep, type Step, type StepResult, type StepTx } from "./settle.ts";
 import { readersOf, witness, type Witness } from "./witness.ts";
 import { poolJournals } from "./worker.ts";
-import { checkReport, checkReserve, ReportRefused, reportReserve, writeReport } from "./write.ts";
+import { checkReport, checkReserve, ReportRefused, reportReserve, screenBrief, screenReserve, writeReport } from "./write.ts";
 
 const positive = z.int().positive();
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((v) => getAddress(v)).refine((v) => v !== zeroAddress);
@@ -91,7 +91,9 @@ interface JobRow {
   report: string | null;
   model_nanos: number;
   /** The model call under way for the job, so a restart counts it at its reserve and never repeats it. */
-  calling: "draft" | "check" | null;
+  calling: "screen" | "draft" | "check" | null;
+  /** What the model screen cost once it passed the job, or 0 before it has. */
+  screened: number;
   gas: string;
   uploaded: string | null;
   exposed: number;
@@ -117,7 +119,7 @@ create table if not exists board_auto_jobs (
   updated_at integer not null, poster text not null, house integer not null, reward integer not null, bond integer not null,
   deadline integer not null, created integer not null, params text not null, params_hash text not null, ticket text, report text,
   model_nanos integer not null, calling text, gas text not null default '[]', uploaded text, exposed integer not null default 0, note text,
-  delivered_at integer, settled_at integer, settled_block text, held_from text
+  delivered_at integer, settled_at integer, settled_block text, held_from text, screened integer not null default 0
 );
 create index if not exists board_auto_jobs_agent on board_auto_jobs(agent_id, state);
 create table if not exists board_auto_refusals (
@@ -167,6 +169,8 @@ export interface AutoDeps {
   /** Wallets the desk runs: a job they post is never taken. */
   own: () => Address[];
   now?: () => number;
+  /** The text rules, held to a time bound in the scan. Tests stand in a slow one. */
+  screen?: (job: Pick<BoardJob, "params">) => Refusal | null;
 }
 
 export type BoardAlert = { kind: "board_stopped" | "board_cap" | "board_job"; key: string; detail: string; since: number };
@@ -211,20 +215,25 @@ export function openBoardAuto({ config, enclave, pool, store, pause, log }: { co
 }
 
 export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
-  const { config, enclave, pool, store, pause, log, gateway, witness, api, now = () => Math.floor(Date.now() / 1000) } = deps;
+  const { config, enclave, pool, store, pause, log, gateway, witness, api, now = () => Math.floor(Date.now() / 1000), screen = screenText } = deps;
   const { db } = store;
   const model = config.model.name;
+  const screenCost = screenReserve();
   const draftReserve = reportReserve(model);
   const checkCost = checkReserve(model);
-  const reserve = draftReserve + checkCost;
+  const reserve = screenCost + draftReserve + checkCost;
   requireBoard(!config.dev && config.chainId === CHAIN_ID && enclave.mode === "tdx" && enclave.composeHash !== zeroHash,
     "Automatic board work needs a measured desk on Robinhood Chain.");
-  requireBoard(config.model.apiKey && reserve <= BigInt(settings.jobModelNanos), "jobModelNanos must cover one metered draft and one check.");
+  requireBoard(config.model.apiKey && reserve <= BigInt(settings.jobModelNanos), "jobModelNanos must cover one metered screen, draft and check.");
   for (const seat of settings.agents) {
     requireBoard(!pool.dedicated || (pool.dedicated.agentId !== String(seat.agentId) && !isAddressEqual(pool.dedicated.wallet, seat.wallet)),
       "The dedicated board agent cannot also take jobs automatically.");
   }
   db.exec(SCHEMA);
+  // A store from before the model screen has no column for it.
+  if (!(db.prepare("pragma table_info(board_auto_jobs)").all() as { name: string }[]).some((c) => c.name === "screened")) {
+    db.exec("alter table board_auto_jobs add column screened integer not null default 0");
+  }
   /** Every job is read on two chain hosts. With fewer, nothing runs and an alert says why. */
   const readable = witness.readers >= 2;
   const seats = new Map(settings.agents.map((a) => [String(a.agentId), a]));
@@ -264,7 +273,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     if (fresh) log.info("board-auto: refused a job", { job, agent: agentId || null, rule, reason });
   }
   /** The job's model spend, with a call that never returned counted at its full reserve. */
-  const spent = (row: JobRow) => row.model_nanos + Number(row.calling === "draft" ? draftReserve : row.calling === "check" ? checkCost : 0n);
+  const spent = (row: JobRow) => row.model_nanos + Number(row.calling === "screen" ? screenCost : row.calling === "draft" ? draftReserve : row.calling === "check" ? checkCost : 0n);
   function drop(row: JobRow, rule: Rule, reason: string) {
     move(row, "dropped", { exposed: 0, model_nanos: spent(get(row.job)!), calling: null, note: `${rule}: ${reason}` });
     refuse(row.job, row.agent_id, rule, reason);
@@ -420,7 +429,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
    * in between counts it at its reserve instead of calling again. A failed call counts at its reserve too, apart from one
    * the provider refused for load, which never started and cost nothing.
    */
-  async function metered<T extends { costNanos: bigint }>(row: JobRow, calling: "draft" | "check", reserveNanos: bigint, call: () => Promise<T>) {
+  async function metered<T extends { costNanos: bigint }>(row: JobRow, calling: "screen" | "draft" | "check", reserveNanos: bigint, call: () => Promise<T>) {
     update(row.job, { calling });
     const result = await call().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
     db.prepare("update board_auto_jobs set model_nanos = model_nanos + ?, calling = null, updated_at = ? where job = ?")
@@ -467,11 +476,18 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       }
 
       case "ticketed": {
-        // Spend on a job still here comes from a step a restart or an error cut off after a model call: never paid twice.
-        if (row.calling || row.model_nanos > 0) return drop(row, "draft", "The desk stopped during the model work on this job. Its spend counts, and the job is not drafted again.");
+        // Spend beyond a passed screen comes from a step a restart or an error cut off after a model call: never paid twice.
+        if (row.calling || row.model_nanos > row.screened) return drop(row, "draft", "The desk stopped during the model work on this job. Its spend counts, and the job is not drafted again.");
         if (stopped()) return drop(row, "stopped", "Automatic taking was stopped before the draft.");
         if (ticketOf(row).deadline <= BigInt(now() + DRAFT_MIN)) return drop(row, "time", "Too little of the ticket was left to draft.");
         const { brief, source } = inputsOf(row);
+        if (!row.screened) {
+          const verdict = await metered(row, "screen", screenCost, () => screenBrief({ brief, api, budgetNanos: screenCost, busyFor: BUSY_FOR }));
+          if (verdict instanceof ReportRefused) return void update(row.job, { note: verdict.message });
+          if (verdict instanceof Error) return drop(row, "screen", "The model screen did not return one clear, metered verdict.");
+          if (!verdict.allowed) return drop(row, screenRule(verdict.asks), `The model screen found the job asks for more than writing (${verdict.asks}).`);
+          update(row.job, { screened: Number(verdict.costNanos) });
+        }
         const draft = await metered(row, "draft", draftReserve, () => writeReport({ brief, source, model, api, budgetNanos: draftReserve, busyFor: BUSY_FOR }));
         // Nothing was spent, so a later pass may draft it while the ticket lasts.
         if (draft instanceof ReportRefused) return void update(row.job, { note: draft.message });
@@ -690,7 +706,8 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         refuse(job.id, "", "reserved", `The poster holds the job for ${shown(job.reservedFor).slice(0, 40)}.`);
         continue;
       }
-      const text = screenText(job);
+      const text = screenWithin(job, undefined, screen);
+      if (text?.rule === "slow") log.warn("board-auto: a job's text took too long to screen", { job: job.id });
       if (text) refuse(job.id, "", text.rule, text.reason);
       else candidates.push(job);
     }
@@ -784,6 +801,9 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       const mine = usage(id);
       if (mine.modelNanos + Number(reserve) > settings.agentModelNanos) out.push({ kind: "board_cap", key: `board-cap:model:${id}`, detail: `Agent ${id} reached its daily model cap for board work. It takes no new board job until 00:00 UTC.`, since: t });
       if (mine.bondMicro + largestBond > settings.agentBondMicro) out.push({ kind: "board_cap", key: `board-cap:bond:${id}`, detail: `Agent ${id}'s outstanding board bonds reached agentBondMicro. It takes no new board job until a bond comes back.`, since: t });
+    }
+    for (const slow of all<{ job: number; at: number }>("select job, at from board_auto_refusals where rule = 'slow' and agent_id = '' and at > ? order by job", t - 86_400)) {
+      out.push({ kind: "board_job", key: `board-slow:${slow.job}`, detail: `Board job ${slow.job} was skipped: its text took longer than a quarter of a second to screen. The text rules should never take that long, so report it with the job number.`, since: slow.at });
     }
     for (const row of all<JobRow>(`select * from board_auto_jobs where state in ('held', 'bonding', 'accepted', 'delivering', 'delivered') order by job`)) {
       if (row.state === "held") out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) needs the operator: ${row.note}`, since: row.entered });
