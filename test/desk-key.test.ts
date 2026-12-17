@@ -234,9 +234,17 @@ test("a key is marked only on a second word: no answer makes the work wait, and 
   const passing = keysWith([(probe) => (probe ? OK() : refusals-- > 0 ? NO_CREDIT() : DONE()), DONE]);
   await ask(passing.keys);
   assert.deepEqual([passing.calls(), passing.probes(), passing.refused()], [[1, 1], [1], []], "the key can pay, so the call is sent on it once more");
+  // It pays for one token, and refuses the same call for credit again: it cannot pay for the desk's work, so the call
+  // moves on, and the desk with it, rather than waiting on it for good.
   const stubborn = keysWith([(probe) => (probe ? OK() : NO_CREDIT()), DONE]);
-  await assert.rejects(ask(stubborn.keys), (error: unknown) => keysOut(error));
-  assert.deepEqual([stubborn.calls(), stubborn.refused()], [[1, 1], []]);
+  await ask(stubborn.keys);
+  assert.deepEqual([stubborn.calls(), stubborn.probes(), stubborn.refused(), stubborn.keys.view().using], [[1, 1, 2], [1], [1], 2]);
+  assert.match(stubborn.keys.view().keys[0]!.refused!.why, /refused the call for credit twice, though a one-token call went through/);
+  assert.deepEqual(stubborn.keys.alerts().map((a) => a.kind), ["model_key_last"]);
+  // The same refused for its access, which the models endpoint denies again: that one waits, as before.
+  const silent = keysWith([(probe) => (probe ? BUSY() : NO_CREDIT()), DONE]);
+  await assert.rejects(ask(silent.keys), (error: unknown) => keysOut(error));
+  assert.match(silent.keys.alerts()[0]!.detail, / The work waits and is tried again every 30 seconds\. /);
 });
 
 test("a call refused on a key that another call has settled meanwhile moves on without asking about it again", async () => {

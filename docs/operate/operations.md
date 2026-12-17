@@ -436,8 +436,8 @@ credit is confirmed with the smallest call there is, one token on the same key, 
 | The confirming call | What the desk does |
 | --- | --- |
 | is refused for credit too | marks the key, and sends the first call once more on the next key |
-| goes through | sends the first call once more on the same key |
-| gets no answer (a rate limit, an overload, an error, no connection) | marks nothing. The work waits, loses no try, and is tried again a minute later; `model_key_refused` is raised meanwhile |
+| goes through | sends the first call once more on the same key. If that is refused for credit again, the key cannot pay for the desk's work: it is marked, and the call goes on to the next key |
+| gets no answer (a rate limit, an overload, an error, no connection) | marks nothing. The work waits, loses no try, and is tried again 30 seconds later; `model_key_refused` is raised meanwhile |
 
 A rate limit, an overload or a bad request moves nothing, since another key would not change those. Anthropic does no
 work for a call it refuses, so the call is answered and metered once: a run's model allowance holds it once and settles

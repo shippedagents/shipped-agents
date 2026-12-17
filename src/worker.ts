@@ -9,7 +9,7 @@ import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, 
 import { spending, type GasPurpose } from "./gas.ts";
 import { MIN_JOB_LEAD, signingInput, taskModelNanos, type Config } from "./config.ts";
 import type { SignDomain } from "./typed-data.ts";
-import { keysOut, type DeskKeys } from "./deskkey.ts";
+import { KEYS_RETRY, keysOut, type DeskKeys } from "./deskkey.ts";
 import type { Enclave } from "./enclave.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Authorized, Books, Ledger } from "./ledger.ts";
@@ -2119,7 +2119,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         if (keysOut(error)) {
           const state = runs.load(task.id);
           if (state && state.heldAt === undefined) runs.save(task.id, { ...state, heldAt: now() });
-          return backoff(task, 1);
+          return void retryAt.set(task.id, Date.now() + KEYS_RETRY * 1000);
         }
         if (kind === "revise") return revisionMissed(task, message);
         if (kind !== "work") return backoff(task, 1);

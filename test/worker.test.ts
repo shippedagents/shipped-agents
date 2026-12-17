@@ -14,7 +14,7 @@ import { chainOf, DEEDS, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { openEnclave, type Enclave } from "../src/enclave.ts";
 import { books as openBooks, type Books } from "../src/ledger.ts";
-import { ModelKeysOut } from "../src/deskkey.ts";
+import { KEYS_RETRY, ModelKeysOut } from "../src/deskkey.ts";
 import { inputBound, invoke, loopDriver, toolsFor, type Driver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { guard } from "../src/net.ts";
 import { bondRule, policyOf } from "../src/policy.ts";
@@ -1845,6 +1845,22 @@ test("a run waits while the desk's model keys are out of credit, loses no try to
   };
   for (let i = 0; i < 4; i++) await workerIn(w, dry, { modelKeys: keys }).worker.tick();
   assert.equal(tried, 1, "no run starts while no key has credit");
+  // An answer that never came holds the run too, and it is tried again as the operator's alert says.
+  const unsure: Driver = { run: async () => (tried++, Promise.reject(new ModelKeysOut("unconfirmed"))) };
+  const real = Date.now;
+  try {
+    const { worker } = workerIn(w, unsure, { modelKeys: { out: () => false } });
+    await worker.tick();
+    const at = real();
+    Date.now = () => at + (KEYS_RETRY - 1) * 1000;
+    await worker.tick();
+    assert.equal(tried, 2, "not before");
+    Date.now = () => at + KEYS_RETRY * 1000;
+    await worker.tick();
+    assert.equal(tried, 3, "and on time");
+  } finally {
+    Date.now = real;
+  }
   assert.equal(w.store.tasks.get(id)!.state, "working");
   // Two ordinary failures after it: had the wait counted, the second would have been the run's third and last try.
   out = false;

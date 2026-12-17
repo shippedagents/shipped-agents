@@ -37,6 +37,8 @@ export interface KeyAlert {
 
 /** How many keys `SA_ANTHROPIC_API_KEY_BACKUP` may hold. */
 export const MAX_BACKUPS = 4;
+/** How long work held for the desk's keys waits before it is tried again, in seconds. */
+export const KEYS_RETRY = 30;
 /** How often every key is checked against Anthropic's models endpoint, which is free, in seconds. */
 const CHECK_EVERY = 600;
 /** How often a key out of credit is tried again with a one-token call, in seconds. */
@@ -186,17 +188,21 @@ export function deskKeys({ primary, backups = [], model, fetch, now = () => Math
         return response;
       }
       // Another call may have settled it while this one was out: a key is asked about once.
-      const verdict: Verdict = on.refused ?? (credit ? await pays(on, request.signal ?? undefined) : await taken(on));
+      // A call sent again after a check that went through is not checked a second time.
+      const verdict: Verdict = on.refused ?? (credit && resent ? true : credit ? await pays(on, request.signal ?? undefined) : await taken(on));
       // The key is fine and the request is not, such as one that names a model or a feature it may not use.
       if (verdict === true && !credit && response.status !== 401) return response;
-      if (verdict === null || (verdict === true && (resent || !again))) {
+      // A key that pays for one token and still refuses the same call for credit twice cannot pay for the desk's work:
+      // it is marked, and the call goes on to the next key.
+      const stubborn = verdict === true && credit !== null && resent;
+      if (verdict === null || (verdict === true && !stubborn && (resent || !again))) {
         unsure ??= { position: on.position, at: now() };
         await response.body?.cancel().catch(() => {});
         throw new ModelKeysOut(`Anthropic refused the desk's API key ${on.position} and did not confirm it, so the model call was not answered. The work waits and is tried again.`);
       }
-      if (verdict === true) resent = true;
+      if (verdict === true && !stubborn) resent = true;
       else {
-        refuse(on, verdict);
+        refuse(on, stubborn ? { kind: "credit", why: "it refused the call for credit twice, though a one-token call went through" } : (verdict as Omit<Refusal, "at">));
         if (!again && !out()) return response;
         resent = false;
         key = usable().find((k) => k.position > on.position) ?? null;
@@ -262,7 +268,7 @@ export function deskKeys({ primary, backups = [], model, fetch, now = () => Math
         if (earlier.length) alerts.push({ kind: "model_key_moved", key: `model-key:${key.position}`, detail: `The desk's model calls go out on its Anthropic API key ${key.position}${of}: ${said(earlier)}. ${next}`, since: since(earlier) });
         for (const k of later) alerts.push({ kind: "model_key_refused", key: `model-key-refused:${k.position}`, detail: `The desk cannot move to its Anthropic API key ${k.position}${of}: ${said([k])}. Its other keys are not affected.`, since: k.refused.at });
       }
-      if (unsure) alerts.push({ kind: "model_key_refused", key: "model-key-unsure", detail: `Anthropic refused a call on the desk's API key ${unsure.position}${of} at ${formatTime(unsure.at)} and has not confirmed whether the key can still be used. The work waits and is tried again every minute. Check the key's credit in the Anthropic Console.`, since: unsure.at });
+      if (unsure) alerts.push({ kind: "model_key_refused", key: "model-key-unsure", detail: `Anthropic refused a call on the desk's API key ${unsure.position}${of} at ${formatTime(unsure.at)} and has not confirmed whether the key can still be used. The work waits and is tried again every ${KEYS_RETRY} seconds. Check the key's credit in the Anthropic Console.`, since: unsure.at });
       return alerts;
     },
   };
