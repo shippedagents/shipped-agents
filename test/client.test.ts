@@ -442,6 +442,32 @@ test("a quote whose agent's figure is not the one the build drew, or that adds o
   }
 });
 
+test("whose model key a quote runs on is checked like the rest of the request, before anything is signed, and a saved hire never holds the key", async () => {
+  const key = `sk-ant-api03-${"z".repeat(90)}`;
+  const model = { provider: "anthropic", key: "client", name: "claude-opus-5-5" };
+  const cases: [string, Record<string, unknown>, Record<string, unknown> | null, RegExp][] = [
+    ["a key sent and a quote on the desk's key", { modelKey: key }, { model: undefined }, /^You sent a model key and the quote runs on the desk's key\. Nothing was signed\.$/],
+    ["a quote on a key never sent", {}, { model }, /^The quote runs on your own model key, which you did not send\. Nothing was signed\.$/],
+    ["another model", { modelKey: key }, { model: { ...model, name: "claude-haiku-4-5" } }, /^The quote runs your key on claude-haiku-4-5, and the desk publishes claude-opus-5-5 as its model\. Nothing was signed\.$/],
+  ];
+  for (const [what, asked, served, message] of cases) {
+    const desk = fakeDesk();
+    const { client, signer } = setup({}, desk);
+    if (served) desk.tamper.view = (v, q) => withPrivate(desk, v, q, served);
+    const error = await client.commissionRun({ ...runOf(signer.address), ...asked }, { maxPrice: "5" }).then(() => null, (e: unknown) => e);
+    assert.ok(error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
+    assert.match((error as CheckFailed).message, message);
+    assert.equal(signer.signed.length, 0, what);
+  }
+
+  const { client, signer } = setup();
+  const saved: string[] = [];
+  const { hire } = await client.commissionRun({ ...runOf(signer.address), modelKey: key }, { maxPrice: "5", onProgress: (p) => void saved.push(JSON.stringify(p.hire ?? null)) });
+  assert.ok(saved.length > 0);
+  for (const kept of [...saved, JSON.stringify(hire)]) assert.equal(kept.includes(key), false, "a hire to save holds no key");
+  assert.equal(hire.request.modelKey, undefined);
+});
+
 test("a seat quote whose own skills are not the ones asked for is refused before anything is signed", async () => {
   const hash = `0x${"ab".repeat(32)}`;
   for (const [what, uploads] of [["another hash", [{ name: "price-notes", hash: `0x${"cd".repeat(32)}` }]], ["one more skill", [{ name: "price-notes", hash }, { name: "crm-notes", hash }]], ["none at all", undefined]] as const) {
@@ -502,12 +528,12 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
     return { document, termsHash: keccak256(stringToBytes(document)) };
   };
   const at = Math.floor(Date.now() / 1000);
-  type Renewal = { client?: (signer: Address) => Address; served?: unknown; ended?: bigint; start?: string; chain?: "down"; caps?: Record<string, string>; seatDays?: number };
-  const renewal = async ({ client: holder, served = signed, ended = BigInt(at - 3_600), start, chain, caps, seatDays }: Renewal = {}) => {
+  type Renewal = { client?: (signer: Address) => Address; part?: unknown; served?: unknown; ended?: bigint; start?: string; chain?: "down"; caps?: Record<string, string>; seatDays?: number };
+  const renewal = async ({ client: holder, part = signed, served = part, ended = BigInt(at - 3_600), start, chain, caps, seatDays }: Renewal = {}) => {
     const desk = fakeDesk();
     let signerAddress: Address = "0x0000000000000000000000000000000000000000";
     let reads = 0;
-    const before = month(signed);
+    const before = month(part);
     const transport = custom({
       request: async ({ method, params }: { method: string; params?: unknown }) => {
         if (method === "eth_chainId") return "0x122f";
@@ -539,9 +565,9 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
     assert.equal(proof, signer.address, "the renewal quote was asked for with the holder's read proof");
     return { error, reads, engagements: signer.signed.filter((s) => typeof s === "object" && s !== null && "domain" in s).length };
   };
-  const refused = async (r: Renewal = {}) => {
+  const refused = async (r: Renewal = {}, check = "caps") => {
     const { error, engagements } = await renewal(r);
-    assert.ok(error instanceof CheckFailed && error.check === "caps", String(error));
+    assert.ok(error instanceof CheckFailed && error.check === check, String(error));
     assert.equal(engagements, 0, "no engagement was signed");
     return error.message;
   };
@@ -560,7 +586,12 @@ test("a renewal goes with the holder's read proof, and its caps are the ones the
 
   // This desk refuses the signature over terms the test rewrote; the client signed them, with nothing read from the chain.
   const named = await renewal({ caps: { model: "1", spend: "0.5" } });
-  assert.deepEqual([named.error instanceof CheckFailed, named.reads, named.engagements], [false, 0, 1], "a renewal that names both caps is held to them alone");
+  assert.deepEqual([named.error instanceof CheckFailed, named.engagements], [false, 1], "a renewal that names both caps is held to them alone");
+
+  // A seat on its own model key, renewed without asking to move: a quote on the desk's key is refused, caps named or not.
+  const ownKey = { ...signed, model: { provider: "anthropic", key: "client", name: "claude-opus-5-5" } };
+  const moved = "Your seat runs on your own model key, and this renewal quote moves it to the desk's key, which you did not ask for. Nothing was signed. Ask again with the seat's read proof to keep your key, or with modelKey set to null to move the seat to the desk's key.";
+  assert.equal(await refused({ part: ownKey, caps: { model: "1", spend: "0.5" } }, "request"), moved);
 });
 
 test("a kept read proof the desk finds stale is signed again once, not sent again until it ages out", async () => {

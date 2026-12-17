@@ -7,12 +7,14 @@ import { holderOf, READ_WINDOW, verifier } from "./access.ts";
 import type { Config } from "./config.ts";
 import { wakeBrief, type Mail, type Wake } from "./email.ts";
 import { DeskError } from "./errors.ts";
-import type { Holdings, Wiper } from "./lifecycle.ts";
+import { ownKeyMonth, type Holdings, type Wiper } from "./lifecycle.ts";
 import { silent, type Logger } from "./log.ts";
+import type { Limiter } from "./limits.ts";
+import { keyProblem, modelKeyBody, takeKeyCheck, type KeyCheck, type ModelKeys } from "./modelkeys.ts";
 import type { Notebook } from "./notes.ts";
 import { plural } from "./plural.ts";
 import { usdgText } from "./client/checks.ts";
-import { seatBill } from "./quote.ts";
+import { seatBill, termsOf as termsOfRow } from "./quote.ts";
 import { runBegun, type Holding } from "./runs.ts";
 import { HttpError, signatures, signedKey } from "./skills/signed.ts";
 import { CLIENT_SESSION_HEADER, clientSessions, seatSessions, SESSION_HEADER, SESSION_HOURS, SESSION_KEY, sessionHash, sessionOf } from "./sessions.ts";
@@ -175,11 +177,15 @@ export interface SeatsDeps {
   mail?: Pick<Mail, "enabled" | "address" | "allow" | "contacts"> | null;
   /** Seat trading (src/trading/seat.ts): the record its holder reads, and Stop trading. */
   trading?: Pick<Trading, "record" | "guard" | "lastOf" | "trades"> | null;
+  /** Clients' own model keys, for the seats whose months run on one, and the check Anthropic answers on a key. */
+  modelKeys?: { keys: ModelKeys; check: KeyCheck } | null;
+  /** Limits each check of a client's key with Anthropic (src/limits.ts). */
+  limits?: Limiter | null;
   log?: Logger;
   now?: () => number;
 }
 
-export function createSeats({ config, store, reads, holdings, usage, notebook, mail = null, trading = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
+export function createSeats({ config, store, reads, holdings, usage, notebook, mail = null, trading = null, modelKeys = null, limits = null, log = silent, now = () => Math.floor(Date.now() / 1000) }: SeatsDeps) {
   const { db } = store;
   db.exec(`
     create table if not exists seat_schedules (
@@ -228,8 +234,25 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     }
   }
 
+  /** A month on the client's own key with no key stored: nothing can run until the client stores one. */
+  const keyMissing = (h: HoldingRow, period: PeriodRow) => ownKeyMonth(store, period) && !modelKeys?.keys.reveal({ kind: "seat", id: h.agent_id });
+  const KEY_MISSING = (agentId: string) => `Seat ${agentId} runs on your own model key this month, and it holds none now. Store a key with PUT ${config.publicUrl}/v1/seats/${agentId}/model-key, then send the message again.`;
+
+  /** The month, current or paid ahead, that runs on the client's own key, and its model; refused when there is none. */
+  function keyedMonth(h: HoldingRow): { model: string } {
+    if (!modelKeys) throw new DeskError(409, "not_on_own_key", "This desk does not run hires on clients' own model keys.");
+    const at = now();
+    const months = store.seats.periods(h.id).filter((p) => p.end_at > at && p.ended_at === null);
+    for (const p of months) {
+      const model = termsOfRow(store.quotes.get(store.tasks.get(p.task_id)!.quote_id)!).model;
+      if (model) return { model: model.name };
+    }
+    throw new DeskError(409, "not_on_own_key", `Seat ${h.agent_id} runs on the desk's key. A seat moves to your own key with a renewal that sends modelKey.`);
+  }
+
   /** Refuses new work at a usage cap, with what to do about it; otherwise returns the warnings to pass on. */
   function admit(h: HoldingRow, period: PeriodRow): string[] {
+    if (keyMissing(h, period)) throw new DeskError(409, "model_key_missing", KEY_MISSING(h.agent_id));
     const caps = usage.caps(h, period, undefined, { queue: true });
     if (caps.reached) throw new DeskError(409, "usage_cap", `${caps.refusal ?? "This seat reached its allowance for the month."} Top up with POST ${config.publicUrl}/v1/seats/${h.agent_id}/topups.`);
     return caps.warnings;
@@ -589,6 +612,38 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       return c.json({ seat: holdings.view(h, inboxOf(h)) });
     });
 
+    /**
+     * The client's own Anthropic API key for the seat, replaced: checked with Anthropic first, sealed, and used from the
+     * agent's next model call. Taken while this month or one paid ahead runs on the client's key.
+     */
+    app.put("/:agentId/model-key", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(modelKeyBody, await bodyOf(c), "{ key, at, signature }");
+      const h = holding(agentId);
+      const month = keyedMonth(h);
+      const problem = keyProblem(body.key);
+      if (problem) throw new DeskError(400, "model_key_refused", `${problem} The seat's key was not changed.`);
+      await act(agentId, h, body, hashJson({ action: "model-key.put", key: body.key }));
+      if (limits) takeKeyCheck(limits, config.limits, { wallet: h.client }, "The seat's key was not changed.");
+      const verdict = await modelKeys!.check(body.key, month.model);
+      if (!verdict.ok) throw new DeskError(verdict.code === "model_key_unchecked" ? 503 : 400, verdict.code, `${verdict.detail} The seat's key was not changed.`, verdict.retryAfter);
+      const stored = modelKeys!.keys.put({ kind: "seat", id: agentId }, body.key);
+      log.info("seats: a client stored its model key", { seat: agentId });
+      return c.json({ modelKey: stored });
+    });
+
+    /** The client's key, removed: a run under way stops at its next model call, and nothing more runs until a key is stored. */
+    app.post("/:agentId/model-key/delete", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
+      const h = holding(agentId);
+      keyedMonth(h);
+      await act(agentId, h, body, hashJson({ action: "model-key.delete" }));
+      if (!modelKeys!.keys.remove({ kind: "seat", id: agentId })) throw new DeskError(404, "no_model_key", `Seat ${agentId} holds no model key.`);
+      log.info("seats: a client removed its model key", { seat: agentId });
+      return c.json({ removed: true as const, detail: `The key is deleted. A message under way stops at the agent's next model call, and seat ${agentId} takes no message until you store a key again.` });
+    });
+
     app.post("/:agentId/renewal/cancel", async (c) => {
       const agentId = c.req.param("agentId");
       const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
@@ -678,6 +733,7 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
     if (!h || !period) return { spend: () => 0n, stop: () => null, release: () => {} };
     const hash = sessionOf(task);
     if (hash && !started && !clients.live(hash)) return { refused: SESSION_STOPPED };
+    if (!started && keyMissing(h, period)) return { refused: `${KEY_MISSING(h.agent_id)} This message did not run, and nothing was charged for it.` };
     const begun = usage.begin(h, period, task.id, { started });
     if (!("spend" in begun)) return begun;
     const session = hash ? clients.byHash(hash) : undefined;
@@ -757,12 +813,22 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const used = usage.meter(h.agent_id, p.start_at, Math.max(p.start_at, to));
       const caps = usage.caps(h, p, Math.max(p.start_at, Math.min(at, p.end_at - 1)), { all: false });
       const measured = usage.charge(used.cost.model);
+      const own = usage.onClientKey(h.agent_id, p.start_at, Math.max(p.start_at, to));
       return {
         taskId: p.task_id,
         start: p.start_at,
         end: p.end_at,
         endedAt: p.ended_at,
-        model: { turns: used.model.turns, inputTokens: used.model.input + used.model.cacheRead + used.model.cacheWrite, outputTokens: used.model.output, cost: used.cost.model.toString(), charge: measured.toString(), cap: caps.model.cap.toString(), percent: usage.percent(measured, caps.model.cap) },
+        model: {
+          turns: used.model.turns,
+          inputTokens: used.model.input + used.model.cacheRead + used.model.cacheWrite,
+          outputTokens: used.model.output,
+          cost: used.cost.model.toString(),
+          charge: measured.toString(),
+          cap: caps.model.cap.toString(),
+          percent: usage.percent(measured + usage.charge(own.cost), caps.model.cap),
+          ...(own.turns ? { ownKey: { turns: own.turns, cost: own.cost.toString() } } : {}),
+        },
         spend: { items: used.spend.map((s) => ({ ...s, amount: s.amount.toString(), cost: s.cost === null ? null : s.cost.toString() })), cost: used.cost.spend.toString(), charge: caps.spend.used.toString(), cap: caps.spend.cap.toString(), percent: caps.spend.percent },
       };
     });

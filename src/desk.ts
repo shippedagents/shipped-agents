@@ -19,7 +19,8 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
-import { buildQuote, COUNCIL_UNAVAILABLE, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, type ClientModel, COUNCIL_UNAVAILABLE, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { keyProblem, MODEL_PROVIDER, takeKeyCheck, type KeyCheck, type KeyVerdict, type ModelKeys } from "./modelkeys.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, freshNonce, type Engagement, type EngagementMessage } from "./registry.ts";
@@ -40,6 +41,8 @@ import type { SeatUsage } from "./usage.ts";
 export { DeskError };
 
 /** Why a renewal quote asked for without the holder's read proof carries the desk's caps, or those the request sent. */
+/** The same on a desk that takes clients' keys: said on every unsigned renewal, so it tells nobody which seats have one. */
+export const RENEWAL_KEEPS = "This renewal quote carries the caps the request sent, or the desk's, and runs on the desk's model key unless the request sent one: a seat's own caps, and its own model key when it has one, travel only with the read proof of the wallet that holds it, in X-Wallet headers. Send them, or ask again with the proof.";
 export const RENEWAL_CAPS = "This renewal quote carries the caps the request sent, or the desk's: your seat's own caps travel only with the read proof of the wallet that holds it, in X-Wallet headers. Send them in caps, or ask again with the proof.";
 
 /** Why a team seat's renewal is not quoted to a client that cannot check it: `outdated` says which those are. */
@@ -47,6 +50,9 @@ export const CLIENT_OUTDATED = "This seat was hired in a team, and version 0.1.0
 
 /** Whether x402 reports a settlement whose transaction was sent and has no receipt yet: it can still land. */
 export const pendingSettlement = (reason: string | undefined) => /^settlement_pending\b/.test(reason ?? "");
+
+/** How a quote was asked: with the seat holder's read proof, by a client that reads team terms, admitted already, and when. */
+type QuoteOptions = { holder?: boolean; readsTeams?: boolean; admitted?: boolean; at?: number };
 
 /** What a bundle's client signed: one signature over the team's engagement, or one over each seat's own. */
 export type Consent = Hex | Hex[];
@@ -73,6 +79,13 @@ const FUND_MARGIN = 120;
  * the agent keeps the job from its bond, so past this it is failed and refunded and the agent moves on to the job.
  */
 export const OPENING_HOLD = 600;
+
+/** What a quote on the client's own key says, beside its terms, so nobody signs it thinking the desk pays the model. */
+export const OWN_KEY = "Model use is on your own key: the agent's model calls go to Anthropic on the key you sent, and Anthropic bills them to your account.";
+export const OWN_KEY_SEAT = `${OWN_KEY} Your renewals bill no model use. The seat's model cap still holds, as a limit on that use.`;
+export const OWN_KEY_TASK = `${OWN_KEY} The price is the same as on the desk's key.`;
+/** The same on a desk that caps a task's model use. The cap's figure stays the desk's, as everywhere a client reads. */
+export const OWN_KEY_CAPPED = `${OWN_KEY_TASK} The desk limits the model use of each hire, on your key as on its own.`;
 const backoff = (attempts: number) => Math.min(30 * 2 ** attempts, 600);
 /**
  * How long a pass waits for the engagements and jobs it opens or ends. A transaction can wait minutes for its receipt,
@@ -144,9 +157,14 @@ export interface DeskDeps {
   skillsPrompt?: (terms: Terms) => string;
   /** Trading (src/trading/seat.ts): the mandate a seat quote carries. Without it, a quote with a mandate is refused. */
   trading?: Pick<Trading, "mandateFor"> | null;
+  /** Clients' own model keys, sealed (src/modelkeys.ts), and the check Anthropic answers on one. */
+  modelKeys?: { keys: ModelKeys; check: KeyCheck };
 }
 
-export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt }: DeskDeps) {
+/** How long Anthropic's last acceptance of a seat's key holds for its renewal's payment, in seconds. */
+const KEY_FRESH = 600;
+
+export function createDesk({ config, chains, store, pool, books, policy, provider, till, limits, holdings, usage, catalog, screen, log = silent, needsFunds = () => {}, run = workerSettings(config.env), unstaged = () => [], inputsUnsent = () => null, pause = { refuse: () => {} }, invited = () => {}, trading = null, skillsPrompt, modelKeys }: DeskDeps) {
   const reads = chains.reads as PublicClient;
   const termsURI = (quote: Pick<QuoteRow, "terms_hash">) => `${config.publicUrl}/v1/terms/${quote.terms_hash}`;
   const baseOf = (task: TaskRow) => (task.parent ? (store.tasks.get(task.parent) ?? task) : task);
@@ -304,14 +322,24 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * proof of the wallet that holds the seat: the caps say what that client budgets, and the answer holds the private
    * part for whoever asked.
    */
-  function quote(input: unknown, caller: string, { holder = false, readsTeams = true, admitted = false, at = now() }: { holder?: boolean; readsTeams?: boolean; admitted?: boolean; at?: number } = {}): Quote {
+  async function quote(input: unknown, caller: string, options: QuoteOptions = {}): Promise<Quote> {
+    const request = parseQuote(input);
+    refuseQuote(request, caller, options);
+    return quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true));
+  }
+
+  function parseQuote(input: unknown): QuoteRequest {
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) {
       const caps = parsed.error.issues.some((i) => i.path[0] === "caps");
       const mandate = parsed.error.issues.some((i) => i.path[0] === "trading");
       throw new DeskError(400, caps ? "bad_caps" : mandate ? "bad_mandate" : "bad_request", parsed.error.issues.map((i) => `${i.path.join(".") || "request"}: ${i.message}`).join("; "));
     }
-    const request = parsed.data;
+    return parsed.data;
+  }
+
+  /** What refuses a quote before anything is looked up for it, the client's key included. */
+  function refuseQuote(request: QuoteRequest, caller: string, { admitted = false }: { admitted?: boolean }) {
     // The holder of a seat renews it while the desk is paused: the pause stops new work, not a month already held.
     const renewing = request.product === "seat" && Boolean(request.agentId);
     if (!renewing) pause.refuse();
@@ -320,6 +348,70 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     // Invite only gates the client, after the blocked list; the reviewer is not gated, and a seat's holder renews.
     if (!renewing) invited(request.client);
     if (!admitted) admitQuote(request.client, caller);
+  }
+
+  /**
+   * The model a quote runs on when it is the client's own key, checked with Anthropic first: null for the desk's key.
+   * `key` is the key sent, or null when a renewal keeps the key its seat holds.
+   *
+   * A quote request names its client without a signature, so what Anthropic says of a key reaches only a signed holder,
+   * and so does whether a seat runs on its own: a renewal that leaves modelKey out keeps the seat's key only with the
+   * holder's read proof, and without it is quoted on the desk's, as for any seat. A key a request brings is checked
+   * within the key-check limits, and an unsigned request hears only that it was not taken.
+   */
+  async function clientModel(request: QuoteRequest, caller: string, holder: boolean): Promise<{ model: ClientModel; key: string | null } | null> {
+    const renewal = request.product === "seat" && request.agentId ? request.agentId : null;
+    const keeps = holder && renewal !== null && request.modelKey === undefined && latestTerms(renewal)?.model !== undefined;
+    if (typeof request.modelKey !== "string" && !keeps) return null;
+    if (renewal !== null) renewable(renewal, request.client);
+    if (!config.clientKeys || !modelKeys) throw new DeskError(400, "model_keys_off", keeps ? `Seat ${renewal} runs on your own model key, and this desk no longer takes clients' keys. Renew with modelKey set to null to run the next month on the desk's key.` : "This desk does not take clients' own model keys now. Ask again without modelKey, or for a seat renewal with modelKey set to null: the hire runs on the desk's key.");
+    const model: ClientModel = { provider: MODEL_PROVIDER, key: "client", name: config.model.name };
+    const key = typeof request.modelKey === "string" ? request.modelKey : modelKeys.keys.reveal({ kind: "seat", id: renewal! });
+    if (key === null) throw new DeskError(409, "model_key_missing", `Seat ${renewal} runs on your own model key, and it holds none now. Send a key in modelKey, or set modelKey to null to renew on the desk's key.`);
+    const problem = keyProblem(key);
+    if (problem) throw new DeskError(400, "model_key_refused", `${problem} Nothing was quoted.`);
+    takeKeyCheck(limits, config.limits, holder ? { wallet: request.client } : { address: caller }, "Nothing was quoted.");
+    const verdict = await modelKeys.check(key, config.model.name);
+    if (!verdict.ok) throw keyRefusal(verdict, holder, "Nothing was quoted.");
+    if (keeps) modelKeys.keys.checked({ kind: "seat", id: renewal! });
+    return { model, key: keeps ? null : key };
+  }
+
+  /** Anthropic's verdict on a key, said in full to a signed holder and as no more than not taken to anyone else. */
+  function keyRefusal(verdict: Exclude<KeyVerdict, { ok: true }>, signed: boolean, after: string) {
+    const status = verdict.code === "model_key_unchecked" ? 503 : 400;
+    if (signed) return new DeskError(status, verdict.code, `${verdict.detail} ${after}`, verdict.retryAfter);
+    return verdict.code === "model_key_unchecked"
+      ? new DeskError(503, verdict.code, `The desk could not check this model key just now. ${after} Try again in a minute.`, verdict.retryAfter ?? 60)
+      : new DeskError(400, verdict.code, `The desk did not take this model key. ${after} Check the key in the Claude Console: it must be an active API key whose organization has credit and can use ${config.model.name}.`);
+  }
+
+  /** A hire quoted on the client's key is taken only while the desk holds that key: a restore leaves it behind. */
+  function keyHeld(row: QuoteRow) {
+    const terms = termsOfRow(row);
+    if (!terms.model || terms.renews || modelKeys?.keys.info({ kind: "quote", id: row.id })) return;
+    throw new DeskError(409, "model_key_missing", "The desk no longer holds the model key this quote was asked with. Nothing was charged. Ask for a new quote with modelKey.");
+  }
+
+  /**
+   * At a renewal's payment, signed by the seat's holder: the seat's own key, which the quote kept, is checked again when
+   * Anthropic last took it a while ago, and what Anthropic says is told in full.
+   */
+  async function keptKeyPayable(row: QuoteRow) {
+    const terms = termsOfRow(row);
+    if (!terms.renews || !terms.model || !modelKeys || modelKeys.keys.info({ kind: "quote", id: row.id })) return;
+    if (!config.clientKeys) throw new DeskError(400, "model_keys_off", `Seat ${row.agent_id} runs on your own model key, and this desk no longer takes clients' keys. Nothing was charged. Ask for a renewal quote with modelKey set to null to run the next month on the desk's key.`);
+    const scope = { kind: "seat" as const, id: row.agent_id };
+    const key = modelKeys.keys.reveal(scope);
+    if (key === null) throw new DeskError(409, "model_key_missing", `Seat ${row.agent_id} runs on your own model key, and it holds none now. Nothing was charged. Store a key for the seat, or ask for a renewal quote with modelKey set to null.`);
+    if (now() - (modelKeys.keys.info(scope)?.checkedAt ?? 0) < KEY_FRESH) return;
+    takeKeyCheck(limits, config.limits, { wallet: row.client }, "Nothing was charged.");
+    const verdict = await modelKeys.check(key, config.model.name);
+    if (!verdict.ok) throw keyRefusal(verdict, true, "Nothing was charged.");
+    modelKeys.keys.checked(scope);
+  }
+
+  function quoteChecked(request: QuoteRequest, caller: string, { holder = false, readsTeams = true, at = now() }: QuoteOptions, own: { model: ClientModel; key: string | null } | null): Quote {
     store.quotes.expire();
     const pins: CatalogPin[] = [];
     if (request.product !== "run" && request.skills.length > 0) {
@@ -334,19 +426,31 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     try {
       const agent = agentFor(request);
       const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
-      const own = seat ? seatFigure(agent.row.agent_id) : null;
+      const figure = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       if (request.product === "seat" && seat && holder && !readsTeams && outdated(request, seat.renews!, agent.row.agent_id, caps)) throw new DeskError(409, "client_outdated", CLIENT_OUTDATED);
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, ...(own ? { figure: own } : {}) });
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, model: own?.model ?? null, ...(figure ? { figure } : {}) });
       if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }));
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
-      if (seat && !holder) return { ...q, notices: [RENEWAL_CAPS] };
-      const hire = request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id) : [];
-      if (hire.length) return { ...q, notices: hire };
-      return q;
+      // The key is sealed under the quote, never with it: the seat takes it when its month is recorded, a job or a run
+      // reads it from here, and it is shredded once the hire can make no more model calls.
+      if (own?.key) {
+        try {
+          modelKeys!.keys.put({ kind: "quote", id: q.terms.quoteId }, own.key);
+        } catch (error) {
+          store.quotes.drop(q.terms.quoteId);
+          throw error;
+        }
+      }
+      const notices = [
+        ...(seat && !holder ? [config.clientKeys ? RENEWAL_KEEPS : RENEWAL_CAPS] : []),
+        ...(own ? [request.product === "seat" ? OWN_KEY_SEAT : config.taskCostNanos === null ? OWN_KEY_TASK : OWN_KEY_CAPPED] : []),
+        ...(request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id) : []),
+      ];
+      return notices.length ? { ...q, notices } : q;
     } catch (error) {
       if (error instanceof QuoteError) throw new DeskError(400, error.code, error.message);
       throw error;
@@ -376,6 +480,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const model = modelSettings(config.env);
     const input = quotedInput(terms, skillsPrompt(terms), { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
     if (budget >= leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), input)) return;
+    if (terms.model) throw new DeskError(400, "brief_over_price", terms.product === "job" ? "This job's brief and the skills it names are more than this desk lets one hire use on your own model key. Shorten the brief or name fewer skills. Nothing was quoted." : "This run's brief is more than this desk lets one hire use on your own model key. Shorten the brief. Nothing was quoted.");
     if (terms.product === "job") throw new DeskError(400, "brief_over_price", "This job's brief and the skills it names are more than its price covers. Raise the price, or shorten the brief or name fewer skills. Nothing was quoted.");
     throw new DeskError(400, "brief_over_price", "This run's brief is more than the run price covers. Shorten the brief. Nothing was quoted.");
   }
@@ -647,6 +752,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     if (prior) return prior;
     const agent = usable(row.agent_id);
     const terms = termsOfRow(row);
+    keyHeld(row);
     await screened(terms);
     const bond = BigInt(terms.review!.workerBond);
     const [held, wallet] = await Promise.all([balances(agent.account.address, bond), reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [getAddress(row.client)] })]);
@@ -718,6 +824,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const stale = renewalFits(row);
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
     } else if (row.product === "seat" && agent.row.status !== "idle") throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
+    keyHeld(row);
+    await keptKeyPayable(row);
     // The terms name exactly the files the seat loads, so it is never paid for with some of them missing.
     const unsent = row.product === "seat" ? unstaged(row.id) : [];
     if (unsent.length) {
@@ -794,14 +902,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * payment of exactly their total, and one engagement for the client to sign for all of them. At most as many seats as
    * the desk has free, and at most BUNDLE_MAX.
    */
-  function quoteBundle(input: unknown, caller: string) {
-    const { request, seats, free } = bundleAsked(input);
+  async function quoteBundle(input: unknown, caller: string) {
+    const { request, seats } = bundleAsked(input);
     admitQuote(request.client, caller);
-    const seat = { request };
+    refuseQuote(request, caller, { admitted: true });
+    // The key is checked once for the bundle, and each seat seals its own copy. The free agents are read after it.
+    const own = await clientModel(request, caller, false);
+    const { free } = bundleAsked(input);
     const quotes: Quote[] = [];
     try {
       const at = now();
-      for (const row of free.slice(0, seats)) quotes.push(quote({ ...seat.request, agent: row.agent_id }, caller, { admitted: true, at }));
+      for (const row of free.slice(0, seats)) quotes.push(quoteChecked(parseQuote({ ...request, agent: row.agent_id }), caller, { at }, own));
     } catch (error) {
       // A seat that cannot be quoted leaves none of the bundle's quotes open behind it.
       for (const q of quotes) store.quotes.drop(q.terms.quoteId);
@@ -810,7 +921,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const id = randomUUID();
     const { terms, document, termsHash } = teamDocument(quotes, id);
     const message: EngagementMessage = { ...quotes[0]!.message, termsHash, nonce: freshNonce(), deadline: BigInt(terms.validUntil) };
-    const bundle = bundles.add({ id, client: seat.request.client.toLowerCase(), quotes: JSON.stringify(terms.seats.map((s) => s.quoteId)), total: terms.total, expires_at: terms.validUntil, terms: document, terms_hash: termsHash, message: messageToJson(message) });
+    const bundle = bundles.add({ id, client: request.client.toLowerCase(), quotes: JSON.stringify(terms.seats.map((s) => s.quoteId)), total: terms.total, expires_at: terms.validUntil, terms: document, terms_hash: termsHash, message: messageToJson(message) });
     return { bundle, quotes, team: teamOf(bundle)! };
   }
 

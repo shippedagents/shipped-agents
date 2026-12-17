@@ -12,7 +12,7 @@ import { createClient } from "../src/client.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { DeskError, type Desk } from "../src/desk.ts";
 import { deskHiring, quoteView, remoteHiring, type Hiring } from "../src/hiring.ts";
-import { createMcpServer, mountMcp, MCP_VERSION, type McpOptions, type Verify } from "../src/mcp.ts";
+import { createMcpServer, mountMcp, MCP_VERSION, NO_KEYS, type McpOptions, type Verify } from "../src/mcp.ts";
 import { buildQuote, quoteRequest, type Quote } from "../src/quote.ts";
 import type { QuoteRow, Store, TaskRow } from "../src/store.ts";
 import { fakeDesk, recording } from "./fake-desk.ts";
@@ -47,7 +47,7 @@ function stubDesk(): Hiring {
     quotes: { get: (id: string) => (quotes.has(id) ? ({ terms: quotes.get(id)!.document } as QuoteRow) : undefined) },
     tasks: { get: (id: string) => tasks.get(id) },
   } as unknown as Pick<Store, "quotes" | "tasks">;
-  return { ...deskHiring({ config, store, desk }), quote: async (input) => quoteView(desk.quote(input), config) };
+  return { ...deskHiring({ config, store, desk }), quote: async (input) => quoteView(await desk.quote(input), config) };
 }
 
 async function connected(options: Partial<McpOptions> = {}) {
@@ -111,6 +111,21 @@ test("a run quote points at the x402 route", async () => {
   const quote = body(await call(await connected(), "quote", { product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call from the docs." }));
   assert.equal(quote.terms.payment, "x402");
   assert.equal(quote.next.pay, `https://desk.shippedagents.com/v1/quotes/${quote.quoteId}/pay`);
+});
+
+test("no tool takes a model key: a hiring tool refuses one with where to send it, and quotes nothing", async () => {
+  const mcp = await connected();
+  const key = `sk-ant-api03-${"k".repeat(90)}`;
+  for (const args of [{ ...job, modelKey: key }, { product: "run", client, docsUrl: "https://docs.example.com", brief: "Sign up and make a first paid call from the docs.", modelKey: key }]) {
+    const refused = await call(mcp, "quote", args);
+    assert.equal(refused.isError, true);
+    assert.equal(text(refused), `model_key_refused: ${NO_KEYS}`);
+    assert.equal(text(refused).includes(key), false);
+  }
+  const { tools } = await mcp.listTools();
+  const quote = tools.find((t) => t.name === "quote")!;
+  assert.match(JSON.stringify(quote.inputSchema), /Not taken here/);
+  assert.equal(JSON.stringify(tools.find((t) => t.name === "task_status")!.inputSchema).includes("modelKey"), false);
 });
 
 test("desk refusals come back as tool errors, and internal errors say nothing", async () => {

@@ -151,6 +151,15 @@ export const seatViewSchema = z.strictObject({
   usage: nullable(z.strictObject({ model: usageCap, spend: usageCap, allSeats: nullable(usageCap).describe("Every seat this wallet holds together, each over its current month, against the cap across them its terms carry; null when none carries one."), reached: nullable(z.enum(["model", "spend", "allSeats"])) })),
   credit: units,
   caps: nullable(z.strictObject({ model: units, spend: units, allSeats: nullable(units) })).describe("The caps the seat's month runs under before top-ups: its terms', held to the desk's own, and the cap across every seat this wallet holds, the one it set last; a renewal that names none keeps them."),
+  modelKey: z
+    .strictObject({
+      month: z.enum(["own", "desk"]).describe("Whose key this month runs on: own, your Anthropic API key; desk, the desk's, when only a month paid ahead runs on yours."),
+      storedAt: nullable(at).describe("When the key the seat holds was stored; null when it holds none, and takes no message until you store one."),
+      checkedAt: nullable(at).describe("When Anthropic last accepted the key."),
+      waitsUntil: nullable(at).describe("After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."),
+    })
+    .optional()
+    .describe("Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself."),
   notices: z.array(z.strictObject({ at, text })),
   next: nullable(text).describe("What to do next, when there is something to do."),
 });
@@ -210,7 +219,16 @@ const meteredMonth = z.strictObject({
   start: at,
   end: at,
   endedAt: nullable(at),
-  model: z.strictObject({ turns: z.number().int(), inputTokens: z.number().int(), outputTokens: z.number().int(), cost: units, charge: units, cap: units, percent: z.number() }),
+  model: z.strictObject({
+    turns: z.number().int(),
+    inputTokens: z.number().int(),
+    outputTokens: z.number().int(),
+    cost: units,
+    charge: units,
+    cap: units,
+    percent: z.number(),
+    ownKey: z.strictObject({ turns: z.number().int(), cost: units }).optional().describe("Model use on your own key this month: Anthropic bills it to your account, so it is not in cost or charge. It counts against the cap at the same rate as billed use, and is in percent. Absent when there was none."),
+  }),
   spend: z.strictObject({ items: z.array(z.strictObject({ label: text, chainId: z.number().int(), asset: text, symbol: text, amount: units, cost: nullable(units) })), cost: units, charge: units, cap: units, percent: z.number() }),
 });
 
@@ -258,6 +276,7 @@ export const configSchema = z.strictObject({
   council: z.boolean().optional().describe("Whether a job may name Shipped's council as its reviewer. False until the council reads step one with its members' keys: name a reviewer wallet instead."),
   caps: z.array(capSchema).describe("Per asset, on each chain the agents pay on: the most one payment, one task and one day may spend, in the asset's smallest unit."),
   model: text,
+  modelKeys: z.boolean().optional().describe("Whether a hire can run on the client's own Anthropic API key, sent as modelKey in the quote request. Its model use is then billed by Anthropic to the client: a seat's renewals bill none, and a job's or a run's price is the same. The agent runs on `model`."),
   paused: z.boolean().optional().describe("True while the desk's operator has paused it: it takes no new quote, accept or paid hire, and answers 503 paused. Work already accepted goes on, and a seat's holder keeps its messages, top-ups and renewal."),
   inviteOnly: z.boolean().optional().describe("True while the desk is in private beta: only an invited client wallet gets a quote, an accept or a paid hire, and a run's or a seat's payer has to be invited too; any other answers 403 not_invited. A seat's holder keeps its renewal."),
   requestAccessUrl: z.url().optional().describe("Where a wallet that is not invited asks for access."),

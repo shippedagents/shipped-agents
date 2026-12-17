@@ -16,6 +16,7 @@ import type { Authorized, Books, Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
 import { modelSettings, startInput, workNanos, type Driver, type MessagesApi, type ModelSettings, type RunLimits } from "./model.ts";
+import { ClientKeyError, ClientKeyWait, KEY_STOPPED, keyInUse, keyWait, STOP_LEAD, type KeyCheck, type KeyScope, type ModelKeys } from "./modelkeys.ts";
 import { guard, type Net } from "./net.ts";
 import { labelled, notebook } from "./notes.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
@@ -343,6 +344,37 @@ const RECONCILE_EVERY = 60_000;
 const SWEEP_EVERY = 60_000;
 /** How often the background loop looks at a job waiting for funds or for its reviewer. */
 const POLL_EVERY = 20_000;
+/** What a run's record and answers go through: a seat's secrets and a hire's model key scrubbed, and the key read. */
+interface Scrubber {
+  redact: (value: unknown) => unknown;
+  resolve: (skill: string, name: string) => string | null;
+  /** The client's model key now, for a hire on its own key. */
+  key?: () => string | null;
+}
+
+const STOPPED = "The agent stopped before the work was finished.";
+
+/**
+ * The delivery the runtime writes when a job on the client's key stops for its key, for the reviewer to rule on. The
+ * summary and the stuck point go on the public registry with the job's evidence, so they say only that it stopped; why
+ * the key could not be used is the client's alone, and is not said anywhere.
+ */
+export const stoppedDelivery = (why: ClientKeyError["why"]): Delivery => ({
+  summary: STOPPED,
+  body: `${why === "missing" ? KEY_LOST : "The agent could no longer use the model access the client provides for this job, so it stopped at its next step."} This delivery is the runtime's, written when the agent stopped, and the record shows the work done until then.`,
+  stuck: [why === "missing" ? "The desk lost the model key for this job and no new one was stored in time." : STOPPED],
+});
+/** The latest a hire's work can wait for a lost key: a job's fund-by time before its bond, and a stop's lead before it ends. */
+export const keyLatest = (terms: Pick<Terms, "product" | "deadline" | "review">, state: TaskRow["state"], margin: number) =>
+  terms.product !== "job" ? Infinity : state === "awaiting_funds" ? (terms.review?.fundBy ?? terms.deadline! - margin) : terms.deadline! - margin - STOP_LEAD;
+
+/** What a hire says when it stopped because a restore left the client's key behind and no other came in time. */
+export const KEY_LOST = "The desk lost the model key the client gave this hire when it was restored from a backup, and no new key was stored in time, so the agent stopped.";
+/** How long Anthropic's word on a client's key holds before a job bonds on it. */
+const KEY_RECHECK = 600;
+/** How long a quote's key outlives the quote, so an accept or a payment made at its last moment still finds it. */
+const KEY_GRACE = 3_600;
+const CREDITED = "Your whole payment is credited back to you on Shipped's registry; withdraw it from there.";
 const UNSCRUBBED = "The task stopped. Its reason is not shown because the seat's secrets could not be read to remove them from it.";
 /**
  * Of one agent's waiting jobs, how many one pass looks at, one after another. Each look can send one transaction, so a
@@ -361,8 +393,9 @@ export const FUNDING_PER_PASS = 4;
  * where each product says it: the desk adds a paid run's refund line, a failed job's notice says where giving it up
  * stands, and a seat's holder is not billed for the request that stopped the run.
  */
-export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unmetered" | "overrun" | "unreadable"): string {
+export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unmetered" | "overrun" | "unreadable", ownKey = false): string {
   const stopped = { unmetered: "The run stopped because the model service reported usage the desk could not measure.", overrun: "The run stopped because a model request used more than the desk had allowed for it.", unreadable: "The run stopped because the desk could not read its own record of what the run had used." }[stop];
+  if (stop !== "unreadable" && ownKey) return `${stopped} Nothing was delivered. Anthropic bills that request to your account${task.product === "seat" ? ", and your seat is billed nothing for it" : ""}.`;
   if (stop !== "unreadable" && task.product === "seat" && task.parent) return `${stopped} Nothing was delivered, and ${stop === "unmetered" ? "the usage it could not measure" : "that request"} is not billed to your seat.`;
   return `${stopped} Nothing was delivered.`;
 }
@@ -410,8 +443,9 @@ export function quotedInput(terms: Terms, skills: string, settings: ModelSetting
 }
 
 /** Why a job or a run did no work: its first request needs more than its model budget holds to work and deliver. */
-export const tooLarge = (terms: Pick<Terms, "product">) =>
-  terms.product === "job" ? "The job's brief and the skills it names are more than its price covers, so the agent did no work and gave the job up." : "The run's brief is more than its price covers, so the agent did no work.";
+export const tooLarge = (terms: Pick<Terms, "product" | "model">) =>
+  terms.model ? (terms.product === "job" ? "The job's brief and the skills it names are more than the desk lets one hire use on your model key, so the agent did no work and gave the job up." : "The run's brief is more than the desk lets one hire use on your model key, so the agent did no work.")
+  : terms.product === "job" ? "The job's brief and the skills it names are more than its price covers, so the agent did no work and gave the job up." : "The run's brief is more than its price covers, so the agent did no work.";
 
 /**
  * How a seat message's run may go as it starts or resumes, decided in one synchronous step as the worker launches it:
@@ -423,10 +457,33 @@ export const tooLarge = (terms: Pick<Terms, "product">) =>
 export type SeatStart = { refused: string } | { wait: string } | { left: () => bigint; model?: () => bigint; why?: () => string | null; stop: () => string | null; release: () => void };
 export type SeatGate = (task: TaskRow, started: boolean) => SeatStart;
 
-export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, modelKeys = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; modelKeys?: Pick<DeskKeys, "out"> | null; clock?: () => number }) {
+export function createWorker({ config, chains, store, pool, books, policy, enclave, driver, skills, skillsGone, products, hooks = {}, log = () => {}, settings = workerSettings(config.env), net = () => guard({ env: config.env }), vault, cards = null, seatGate, gas, payer, checkReports = true, reportReadings, reader = null, workrooms: rooms = null, shell = shellSettings(config.env), files = null, modelKeys = null, clientKeys = null, keyed, keyCheck = null, clock = () => Math.floor(Date.now() / 1000) }: { config: Config; chains: Chains; store: Store; pool: Pick<AgentPool, "get" | "all"> & Partial<Pick<AgentPool, "dedicated">>; books: Books; policy: Policy; enclave: Enclave; driver: Driver; skills: SkillSource; skillsGone?: (terms: Terms) => string | null; products: () => readonly Product[]; hooks?: TaskHooks; log?: Note; settings?: ReturnType<typeof workerSettings>; net?: () => Net; vault?: Vault; cards?: CardDesk | null; seatGate: SeatGate; gas?: Pick<GasBook, "settled"> & Partial<Pick<GasBook, "versions">>; payer?: Payer; checkReports?: boolean; reportReadings?: number; reader?: MessagesApi | null; workrooms?: Workrooms | null; shell?: ShellSettings; files?: WorkroomFiles | null; modelKeys?: Pick<DeskKeys, "out"> | null; clientKeys?: ModelKeys | null; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck | null; clock?: () => number }) {
   const now = clock;
-  /** None of the desk's model keys can be used: no model run starts until an operator restores one. */
-  const held = () => modelKeys?.out() === true;
+  if (clientKeys && !keyed) throw new Error("A worker that runs hires on clients' own keys needs the driver for them.");
+  /** Tasks on a client's own key whose report waits for a desk key to read it. */
+  const unread = new Set<string>();
+  /**
+   * The desk's model keys are all out of credit: no run on them starts until an operator restores one. A hire on its
+   * client's own key runs on, unless its report waits to be read, which the desk pays for.
+   */
+  const held = (task: TaskRow) => modelKeys?.out() === true && (clientModelOf(task) === null || unread.has(task.id));
+  /**
+   * Until when a hire waits for its client to give the desk a new key, because the desk lost the one it had (`keyWait`).
+   * Its client reads why, and until when, on its own signed reads; the wait is not time the run had.
+   */
+  function awaitsKey(task: TaskRow): number | null {
+    const terms = termsOf(task);
+    if (!terms.model || !clientKeys) return null;
+    const until = keyWait(clientKeys.gone(keyScope(task)), latestFor(task, terms), now());
+    if (until !== null) hold(task.id);
+    return until;
+  }
+  const latestFor = (task: TaskRow, terms: Terms) => keyLatest(terms, task.state, settings.margin);
+  /** Notes when a run that has started began to wait, so the wait is not counted as its time. */
+  function hold(taskId: string) {
+    const state = runs.load(taskId);
+    if (state && state.heldAt === undefined) runs.save(taskId, { ...state, heldAt: now() });
+  }
   const runs = openRuns(store.db, enclave.sealer, { publicUrl: config.publicUrl });
   const usage = openUsage(store.db);
   const model = modelSettings(config.env);
@@ -435,8 +492,38 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const termsOf = (task: TaskRow): Terms => termsOfRow(store.quotes.get(baseOf(task).quote_id)!);
   const holdingOf = (task: TaskRow): Holding => ({ agentId: task.agent_id, client: task.client });
   const sends = <T>(purpose: GasPurpose, task: TaskRow, work: () => Promise<T>) => spending({ purpose, taskId: task.id, agentId: task.agent_id }, work);
-  // Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now.
-  const scrubberOf = (task: TaskRow) => (task.product === "seat" ? secretsOf(task.agent_id) : null);
+  /** The client's own model for a hire on its key, from the terms of the task or of its seat month; null on the desk's. */
+  const clientModelOf = (task: TaskRow) => termsOf(task).model ?? null;
+  /** Where a hire's key is sealed: a seat's under the seat, a job's or a run's under its quote. */
+  const keyScope = (task: TaskRow): KeyScope => (task.product === "seat" ? { kind: "seat", id: task.agent_id } : { kind: "quote", id: baseOf(task).quote_id });
+  /**
+   * Built for each run, so a seat that changed hands or gained a secret is scrubbed with what its vault holds now. A
+   * hire on the client's key reads the key through it, so every key the run used, one replaced mid-run too, is scrubbed.
+   */
+  const scrubberOf = (task: TaskRow): Scrubber | null => {
+    const secrets = task.product === "seat" ? secretsOf(task.agent_id) : null;
+    if (!clientModelOf(task)) return secrets;
+    const scope = keyScope(task);
+    const known = new Set<string>();
+    let keys = (value: unknown) => value;
+    const key = () => {
+      const value = clientKeys?.reveal(scope) ?? null;
+      if (value !== null && !known.has(value)) {
+        known.add(value);
+        keys = redactor([...known].map((v) => ({ name: "MODEL_KEY", value: v })));
+      }
+      return value;
+    };
+    key();
+    return { redact: (value) => keys(secrets ? secrets.redact(value) : value), resolve: secrets?.resolve ?? (() => null), key };
+  };
+  /** The loop a hire runs on: the desk's, or one on the client's own key read through `scrubber`. */
+  const driverOf = (task: TaskRow, scrubber: Scrubber | null): Driver => {
+    const model = clientModelOf(task);
+    if (!model) return driver;
+    if (!keyed || !scrubber?.key) throw new Error("This hire runs on the client's own model key, and this desk runs none.");
+    return keyed(scrubber.key, model.name);
+  };
   const cardScrubOf = (task: TaskRow) => cards?.scrubber({ agentId: task.agent_id, client: getAddress(task.client) }) ?? identity;
   /**
    * Everything a task records or shows goes through this: a seat's secrets, then the details of every card its agent
@@ -585,9 +672,34 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (escrow >= price + bond) return startUnseen(task, agent, book);
     // A bond the chain refused, or the agent could not cover, is not tried again: the job is given up.
     if (book.payments((e) => e.scope === `task:${task.id}` && e.kind === "bond").some((e) => e.status === "failed" && book.status(e.seq).reason !== DID_NOT_LAND)) return cannotBond(task, agent);
+    const keyless = await keyBeforeBond(task);
+    if (keyless === "wait") return;
+    if (keyless) return giveUp(task, agent, "The agent could not start the work.", { outcome: "conceded", error: keyless });
     // With no model key the work could not start, so the bond waits too. A job that runs out of time is given up unbonded.
-    if (held()) return;
+    if (held(task)) return;
     await inTurn(agent, () => postBond(store.tasks.get(task.id)!, agent, book, bond));
+  }
+
+  /**
+   * Before the agent bonds a job on the client's own key: the key is there and Anthropic still takes it, asked at most
+   * every ten minutes. Gone or refused, the job is given up with no bond at stake, and the client is credited its whole
+   * payment. While Anthropic cannot be reached, the bond waits.
+   */
+  async function keyBeforeBond(task: TaskRow): Promise<string | "wait" | null> {
+    const model = clientModelOf(task);
+    if (!model) return null;
+    const scope = keyScope(task);
+    const key = clientKeys?.reveal(scope) ?? null;
+    const unusable = `The agent could not use the model key you gave this job, so it posted no bond and gave the job up. ${CREDITED}`;
+    if (key === null) return awaitsKey(task) === null ? unusable : "wait";
+    if (!keyCheck || now() - (clientKeys!.info(scope)?.checkedAt ?? 0) < KEY_RECHECK) return null;
+    const verdict = await keyCheck(key, model.name);
+    if (verdict.ok) {
+      clientKeys!.checked(scope);
+      return null;
+    }
+    if (verdict.code === "model_key_unchecked") return "wait";
+    return unusable;
   }
 
   /**
@@ -858,7 +970,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       reserve(cost: number) {
         const at = now();
         if (remaining() < cost) return null;
-        const settle = usage.reserve(task.id, task.agent_id, cost, at);
+        const settle = usage.reserve(task.id, task.agent_id, cost, at, clientModelOf(task) !== null);
         return Object.assign((turn: number, used: TurnUsage) => store.tx(() => settle(turn, used)), { release: () => store.tx(() => settle.release()) });
       },
     };
@@ -1368,36 +1480,52 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const research = terms.product !== "run" && !roomy;
     const mcp = set.mcp?.length && !roomy ? { connectors: set.mcp, resolve: secrets?.resolve ?? (() => null) } : undefined;
     const system = `${RULES}\n\n${set.prompt}`;
-    if (!saved && limits.budget?.total !== undefined && priceOf(config.model.name)) {
-      const input = startInput({ system, prompt, tools: guarded, research, mcp, limits }, { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt, meter: model.meter });
-      if (limits.budget.remaining() < leastBudget(config.model.name, Math.min(128_000, model.maxTokens, limits.outputTokens), input)) return tooLarge(terms);
+    const modelName = terms.model?.name ?? config.model.name;
+    if (!saved && limits.budget?.total !== undefined && priceOf(modelName)) {
+      const input = startInput({ system, prompt, tools: guarded, research, mcp, limits }, { model: modelName, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt, meter: model.meter });
+      if (limits.budget.remaining() < leastBudget(modelName, Math.min(128_000, model.maxTokens, limits.outputTokens), input)) return tooLarge(terms);
     }
     if (tx.lines().length === 0) tx.add({ type: "brief", text: prompt });
 
-    const outcome = await driver.run({
-      system,
-      prompt,
-      tools: guarded,
-      transcript: tx,
-      // A commissioned run reads the product only through http_request, so its record holds what each page said and
-      // every claim in its report can be checked; the model's own web search and fetch keep only the address.
-      // A workroom hire has no server-side tool from its first request: the API runs those, so they could not be
-      // closed when the run is sealed, and taking them out mid-run would drop the cache.
-      research,
-      mcp,
-      redact,
-      checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, round ? { ...next, revision: round.n } : next) },
-      limits: gate && "stop" in gate ? { ...limits, stop: gate.stop } : limits,
-      signal: AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : [])]),
-      onTurn: limits.budget ? undefined : (turn, _message, used) => usage.record(task.id, agent.row.agent_id, turn, used, now()),
-      log: (line, level) => log(`task ${task.id}: ${line}`, level),
-      onState: (next) => {
-        state = next;
-        stopped();
-      },
-      delivered: () => slot.get() !== null,
-      ...(findings ? { asks: RUN_ASKS } : {}),
-    });
+    const own = clientModelOf(task) !== null;
+    const runner = driverOf(task, secrets);
+    let outcome: Awaited<ReturnType<Driver["run"]>>;
+    try {
+      outcome = await runner.run({
+        system,
+        prompt,
+        tools: guarded,
+        transcript: tx,
+        // A commissioned run reads the product only through http_request, so its record holds what each page said and
+        // every claim in its report can be checked; the model's own web search and fetch keep only the address.
+        // A workroom hire has no server-side tool from its first request: the API runs those, so they could not be
+        // closed when the run is sealed, and taking them out mid-run would drop the cache.
+        research,
+        mcp,
+        redact,
+        checkpoint: { load: () => runs.load(task.id), save: (next) => runs.save(task.id, round ? { ...next, revision: round.n } : next) },
+        limits: gate && "stop" in gate ? { ...limits, stop: gate.stop } : limits,
+        signal: AbortSignal.any([shutdown.signal, halt.signal, ...(round ? [round.signal] : [])]),
+        onTurn: limits.budget ? undefined : (turn, _message, used) => usage.record(task.id, agent.row.agent_id, turn, used, now(), own),
+        log: (line, level) => log(`task ${task.id}: ${String(redact(line))}`, level),
+        onState: (next) => {
+          state = next;
+          stopped();
+        },
+        delivered: () => slot.get() !== null,
+        ...(findings ? { asks: RUN_ASKS } : {}),
+      });
+    } catch (error) {
+      if (!(error instanceof ClientKeyError)) throw error;
+      const gone = clientKeys?.gone(keyScope(task));
+      const why = error.why === "removed" && gone !== "removed" ? "missing" : error.why;
+      log(`task ${task.id}: stopped: ${{ removed: "the client removed its model key", refused: "Anthropic refused the client's model key", limited: "Anthropic kept limiting the client's model key", missing: "the desk lost the client's model key and no other was stored in time" }[why]}`, "warn");
+      // A job's first delivery is the runtime's own account of the stop, for its reviewer to rule on: conceding instead
+      // would credit the client the agent's bond for a stop the client caused. A revision ends, and the delivery in
+      // force stands. A run or a seat's message fails, as any run that cannot go on.
+      if (task.product === "job" && !round && !slot.get()) slot.put(stoppedDelivery(why));
+      return why === "missing" ? KEY_LOST : error.message;
+    }
     if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
     if (outcome.refusal) return `The model declined the brief (${outcome.refusal}).`;
@@ -1407,8 +1535,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       allowance: "The next model request could not fit safely within the remaining allowance. Some allowance may remain; no further model request was made.",
       end_turn: "The model stopped without delivering.",
       delivered: "The run ended without a delivery.",
-      unmetered: unmeasured(task, "unmetered"),
-      overrun: unmeasured(task, "overrun"),
+      unmetered: unmeasured(task, "unmetered", own),
+      overrun: unmeasured(task, "overrun", own),
       unreadable: unmeasured(task, "unreadable"),
     };
     return reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
@@ -1605,7 +1733,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       // A round with a model budget starts only with room to work on the note, one request at the least output, and to
       // deliver after it in two. With less it would rewrite the delivery in force blind, so it never starts.
       const budget = limits.budget?.total === undefined ? null : limits.budget;
-      const need = !budget ? 0 : noted ? workNanos(noted, { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt }, limits.outputTokens) : leastBudget(config.model.name, Math.min(128_000, model.maxTokens, limits.outputTokens));
+      const modelName = terms.model?.name ?? config.model.name;
+      const need = !budget ? 0 : noted ? workNanos(noted, { model: modelName, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt }, limits.outputTokens) : leastBudget(modelName, Math.min(128_000, model.maxTokens, limits.outputTokens));
       if (budget && budget.remaining() < need) return lapse(task, rev, NO_BUDGET);
       if (rev.state === "asked") {
         const tx = transcriptOf(task);
@@ -1750,6 +1879,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   /** What a seat message asked and what came of it goes into the seat's memory for its next run. */
   async function remember(task: TaskRow, outcome: "delivered" | "failed", reason = "") {
     const done = runs.delivery(task.id);
+    // A seat on the client's key folds its memory on that key too; with no key left, the memory is trimmed instead.
+    const model = clientModelOf(task);
+    const scrubber = model ? scrubberOf(task) : null;
+    const summarize = !model ? undefined : scrubber?.key && config.taskCostNanos === null ? (keyed!(scrubber.key, model.name).summarize ?? null) : null;
     await memory.record(holdingOf(task), {
       taskId: task.id,
       at: done?.at ?? now(),
@@ -1758,7 +1891,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       outcome,
       summary: done?.delivery.summary ?? reason,
       stuck: done?.delivery.stuck ?? [],
-    });
+    }, summarize);
   }
 
   /** A job the agent cannot finish is conceded at once: the client gets everything the job holds. */
@@ -1827,7 +1960,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     stuck.delete(task.id);
     if (pending > mined) return missed(task, await waitingOn(task, agent, mined), { job, open });
     try {
-      await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, (task.error ?? "The agent could not finish the job.").slice(0, 200)));
+      await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, (clientModelOf(task) ? "The agent could not finish the job." : (task.error ?? "The agent could not finish the job.")).slice(0, 200)));
     } catch (error) {
       return missed(task, (error as Error).message.slice(0, 200), { job, open });
     }
@@ -2099,12 +2232,37 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (roomyOf(task)) files?.drop(baseOf(task).quote_id);
   }
 
+  /**
+   * Shreds every client key no hire can use any more: a quote's once it lapsed unpaid or its hire ended, a seat's once
+   * no month of it, current, paid ahead or in grace, runs on the client's key.
+   */
+  function sweepKeys() {
+    if (!clientKeys) return;
+    const at = now();
+    for (const id of clientKeys.known("quote")) {
+      const task = store.tasks.forQuote(id);
+      const quote = store.quotes.get(id);
+      if (task ? !keyInUse(task) : !quote || quote.expires_at + KEY_GRACE < at) clientKeys.drop({ kind: "quote", id });
+    }
+    for (const agentId of clientKeys.known("seat")) {
+      // A message still at work keeps its key until it ends, though its month is over.
+      if (running.has(agentId)) continue;
+      const h = store.seats.live(agentId);
+      const live = h && (h.state === "active" || h.state === "grace");
+      const keyed = live && store.seats.periods(h.id).some((p) => p.ended_at === null && (p.end_at > at || h.state === "grace") && termsOfRow(store.quotes.get(store.tasks.get(p.task_id)!.quote_id)!).model);
+      if (!keyed) clientKeys.drop({ kind: "seat", id: agentId });
+    }
+  }
+
   function launch(task: TaskRow, kind: "fund" | "work" | "after" | "revise", fn: (task: TaskRow, agent: Agent) => Promise<unknown>): Promise<void> | null {
     if (inflight.has(task.id)) return null;
     const agent = pool.get(task.agent_id);
     if (!agent || (pool.dedicated && (String(agent.id) === pool.dedicated.agentId || isAddressEqual(agent.account.address, pool.dedicated.wallet)))) return null;
     const model = kind === "work" || kind === "revise";
-    if (model) running.set(agent.row.agent_id, task.id);
+    if (model) {
+      running.set(agent.row.agent_id, task.id);
+      unread.delete(task.id);
+    }
     const gate = kind === "work" ? gates.get(task.id) : undefined;
     if (gate && !("refused" in gate)) runs.begin(task.id);
     const step = (async () => {
@@ -2115,10 +2273,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       } catch (error) {
         const message = (error as Error).message.slice(0, 300);
         log(`task ${task.id}: ${message}`, "warn");
+        // Anthropic limits the client's key: the run gives its worker up and goes on when the wait is over.
+        if (error instanceof ClientKeyWait) return void retryAt.set(task.id, Date.now() + error.seconds * 1000);
         // No model key the desk can use: the work waits for one and loses no try or time, as nothing it did failed.
         if (keysOut(error)) {
-          const state = runs.load(task.id);
-          if (state && state.heldAt === undefined) runs.save(task.id, { ...state, heldAt: now() });
+          hold(task.id);
+          // A run on its client's own key got here with a report the desk has to read: it waits for a desk key too.
+          if (clientModelOf(task)) unread.add(task.id);
           return void retryAt.set(task.id, Date.now() + KEYS_RETRY * 1000);
         }
         if (kind === "revise") return revisionMissed(task, message);
@@ -2212,7 +2373,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       revising.add(task.agent_id);
       // Posting a delivery made, or ending a revision whose job moved on, takes no model.
       const model = rev.state !== "posting" && task.state === "delivered";
-      if (inflight.has(task.id) || !due(task) || (model && (held() || running.size >= settings.workers || running.has(task.agent_id) || atWork.has(task.agent_id)))) continue;
+      if (inflight.has(task.id) || !due(task) || (model && (held(task) || awaitsKey(task) !== null || running.size >= settings.workers || running.has(task.agent_id) || atWork.has(task.agent_id)))) continue;
       const step = launch(task, model ? "revise" : "after", revise);
       if (step) started.push(step);
     }
@@ -2241,7 +2402,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (running.size >= settings.workers) break;
       // With no model key a run waits, and only what needs no model goes on: a delivery made is finished, and a job whose
       // time is up is given up rather than held past its deadline.
-      const waits = held() && !runs.delivery(task.id);
+      const waits = !runs.delivery(task.id) && (held(task) || awaitsKey(task) !== null);
       const late = waits && task.product === "job" && now() >= termsOf(task).deadline! - settings.margin;
       if (waits && !late) continue;
       if (task.product !== "job" && (bonded.has(task.agent_id) || bonding.has(task.agent_id))) continue;
@@ -2259,13 +2420,19 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (step) started.push(step);
       else ended(task.id);
     }
-    // A quote's files go when it lapses unaccepted, and an archive when its report does.
-    if (files && Date.now() - lastSweep >= SWEEP_EVERY) {
+    // A quote's files go when it lapses unaccepted, and an archive when its report does; a model key when nothing can
+    // use it any more.
+    if ((files || clientKeys) && Date.now() - lastSweep >= SWEEP_EVERY) {
       lastSweep = Date.now();
       try {
-        files.sweep();
+        files?.sweep();
       } catch (error) {
         log(`workroom files: ${(error as Error).message.slice(0, 200)}`, "error");
+      }
+      try {
+        sweepKeys();
+      } catch (error) {
+        log(`model keys: ${(error as Error).message.slice(0, 200)}`, "error");
       }
     }
     if (Date.now() - lastReconcile >= RECONCILE_EVERY) {

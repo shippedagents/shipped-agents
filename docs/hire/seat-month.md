@@ -192,7 +192,9 @@ npm run -s cli -- seat usage 26705 | jq '{months: [.months[] | {start, end, mode
 The full statement gives, for each month, the model's `turns`, `inputTokens`, `outputTokens`, `cost`, `charge`, `cap`
 and `percent`, and the spending `items`, `cost`, `charge`, `cap` and `percent`; then the `bills` paid with each month,
 each with its itemised `usage`; what is `unbilled` since the last bill, the `credit` left from top-ups, every top-up,
-and the `notices`. Only the seat's holder reads it. Amounts are USDG units: 1 USDG is `1000000`.
+and the `notices`. Only the seat's holder reads it. Amounts are USDG units: 1 USDG is `1000000`. A month on your own
+Anthropic API key adds `model.ownKey`: the turns on your key and their cost at list prices, which Anthropic bills you
+and no bill here includes ([Run a hire on your own model key](model-key.md#what-you-pay)).
 
 #### Library
 

@@ -26,7 +26,7 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { EDITOR } from "../src/reportedit.ts";
-import { CONCEDING, conceded, createWorker, DESK_TOOLS, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, quotedInput, runPrompt, runReportPrompt, SENT, sent, STEP_ONE_NOTE, tooLarge, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
+import { CONCEDING, KEY_LOST, conceded, createWorker, DESK_TOOLS, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, quotedInput, runPrompt, runReportPrompt, SENT, sent, STEP_ONE_NOTE, tooLarge, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
 import { DELIVERY_V2 } from "../src/delivery.ts";
 import { SESSION_STOPPED } from "../src/seats.ts";
 import { deliveryHash, openRuns, openUsage, runBegun, type RunState } from "../src/runs.ts";
@@ -41,6 +41,8 @@ import { REPORT_LIMITS } from "../src/runcheck.ts";
 import { FRAMING, leastBudget, promptBytes, requestBound, START_INPUT } from "../src/prices.ts";
 import { shellTool } from "../src/workroom/tool.ts";
 import type { Terms } from "../src/quote.ts";
+import { ClientKeyError, KEY_STOPPED, modelKeys as openModelKeys, type KeyCheck, type ModelKeys } from "../src/modelkeys.ts";
+import { keyedMessages } from "../src/model.ts";
 
 const seller: Address = "0x00000000000000000000000000000000000000b1";
 const client: Address = "0x00000000000000000000000000000000000000c1";
@@ -183,17 +185,17 @@ function agentIn(w: World, id: string, jobs: Record<string, unknown> = {}): Agen
   return agent;
 }
 
-function taskIn(w: World, agentId: string, { product = "run", format = "shipped-agents/terms/v1", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy, price = 10_000_000n, stepOne }: { format?: string; product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number; price?: bigint; stepOne?: string } = {}): string {
+function taskIn(w: World, agentId: string, { product = "run", format = "shipped-agents/terms/v1", brief = "Do the work for this brief.", state = "working", jobId = null, deadline = null, bond = null, fundBy, price = 10_000_000n, stepOne, ownKey = false }: { format?: string; product?: "run" | "job"; brief?: string; state?: TaskRow["state"]; jobId?: string | null; deadline?: number | null; bond?: bigint | null; fundBy?: number; price?: bigint; stepOne?: string; ownKey?: boolean } = {}): string {
   const id = randomUUID();
   const quoteId = randomUUID();
   const review = bond === null ? null : { reviewer: seller, reviewerFee: "0", window: 3_600, workerBond: bond.toString(), bondAfterFunding: true, silenceSplitBps: 909, ...(fundBy === undefined ? {} : { fundBy }) };
-  const terms = { format, quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: price.toString(), asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ...(stepOne ? { stepOne } : {}), ownPayees: [], issuedAt: 0, validUntil: 0 };
+  const terms = { format, quoteId, product, provider: zeroAddress, agentId, agentWallet: w.agents.get(agentId)!.account.address, client, price: { amount: price.toString(), asset: USDG, symbol: "USDG", decimals: 6 }, payment: product === "job" ? "shipped-job" : "x402", title: "Test job", brief, docsUrl: product === "run" ? "https://docs.product.test/start" : null, skills: [], deadline, seatDays: null, review, ...(stepOne ? { stepOne } : {}), ...(ownKey ? { model: { provider: "anthropic", key: "client", name: "claude-opus-5-5" } } : {}), ownPayees: [], issuedAt: 0, validUntil: 0 };
   w.store.quotes.add({ id: quoteId, product, agent_id: agentId, client, caller: null, terms: JSON.stringify(terms), terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: price.toString(), expires_at: 0 });
   w.store.tasks.add({ id, product, quote_id: quoteId, engagement_id: "1", agent_id: agentId, client, job_id: jobId, payment_key: null, signature: null, parent: null, brief: null, state });
   return id;
 }
 
-function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi; modelKeys?: { out: () => boolean } } = {}) {
+function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?: number; skills?: SkillSource; enclave?: Enclave; hooks?: Parameters<typeof createWorker>[0]["hooks"]; net?: () => ReturnType<typeof guard>; vault?: Parameters<typeof createWorker>[0]["vault"]; cards?: Parameters<typeof createWorker>[0]["cards"]; seatGate?: Parameters<typeof createWorker>[0]["seatGate"]; gas?: Parameters<typeof createWorker>[0]["gas"]; env?: Record<string, string>; checkReports?: boolean; reportReadings?: number; clock?: () => number; reader?: MessagesApi; modelKeys?: { out: () => boolean }; clientKeys?: ModelKeys; keyed?: (key: () => string | null, model: string) => Driver; keyCheck?: KeyCheck } = {}) {
   const config = loadConfig({ ...DEV_PRICES, SA_DATA_DIR: w.dir, SA_PUBLIC_URL: "https://desk.test", ...(extra.seenLate === undefined ? {} : { SA_FUND_BY_GRACE_SECONDS: String(extra.seenLate) }), ...extra.env });
   const logs: string[] = [];
   const worker = createWorker({
@@ -220,6 +222,7 @@ function workerIn(w: World, driver: Driver, extra: { workers?: number; seenLate?
     ...(extra.clock ? { clock: extra.clock } : {}),
     ...(extra.reader ? { reader: extra.reader } : {}),
     ...(extra.modelKeys ? { modelKeys: extra.modelKeys } : {}),
+    ...(extra.clientKeys ? { clientKeys: extra.clientKeys, keyed: extra.keyed, keyCheck: extra.keyCheck ?? null } : {}),
   });
   return { worker, logs };
 }
@@ -1871,6 +1874,205 @@ test("a run waits while the desk's model keys are out of credit, loses no try to
   assert.equal(w.store.tasks.get(id)!.state, "delivered");
 });
 
+test("while the desk's model keys are out of credit, a run on its client's own key goes on and one on the desk's waits", async () => {
+  const w = await world();
+  for (const n of ["1", "2", "3"]) agentIn(w, n);
+  const desk = taskIn(w, "1");
+  const own = taskIn(w, "2", { ownKey: true });
+  const keys = openModelKeys(w.dir, w.enclave.sealer);
+  keys.put(quoteKey(w, own), OWN_KEY);
+  const model = onClientKey(() => ({ ...deliverReply }));
+  let out = true;
+  const start = () => workerIn(w, keeping().driver, { modelKeys: { out: () => out }, clientKeys: keys, keyed: model.keyed }).worker.tick();
+  await start();
+  assert.deepEqual([w.store.tasks.get(own)!.state, w.store.tasks.get(desk)!.state], ["delivered", "working"]);
+  assert.deepEqual(model.seen, [OWN_KEY]);
+  assert.deepEqual([openUsage(w.store.db).usageFor(own, "client").turns, openUsage(w.store.db).usageFor(own, "desk").turns], [1, 0]);
+  out = false;
+  await start();
+  assert.equal(w.store.tasks.get(desk)!.state, "delivered");
+});
+
+test("a report written on its client's key waits for a desk key to read it, and the agent asks nothing more of the client's key meanwhile", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { brief: "Make a first paid call.", ownKey: true });
+  const keys = openModelKeys(w.dir, w.enclave.sealer);
+  keys.put(quoteKey(w, id), OWN_KEY);
+  let out = false;
+  const passing = readerOf(() => ({ statements: [], parts: [], result: { matches: true, why: null } }));
+  const reader: MessagesApi = {
+    stream(params, options) {
+      if (reads++ > 0) return passing.stream(params, options);
+      out = true;
+      return { finalMessage: async () => Promise.reject(new ModelKeysOut()) } as never;
+    },
+  };
+  let reads = 0;
+  const model = onClientKey((_key, turn) => ({ ...use(`toolu_${turn}`, "deliver", backed) }));
+  const keyed = (key: () => string | null): Driver => {
+    const driver = model.keyed(key);
+    return { run: (run) => (readStart(run), driver.run(run)) };
+  };
+  const start = () => workerIn(w, stub([]).driver, { env: { SA_RUN_REPORT: "1", SA_REPORT_READING: "1" }, reader, modelKeys: { out: () => out }, clientKeys: keys, keyed }).worker;
+  const worker = start();
+  for (let i = 0; i < 4; i++) await worker.tick();
+  assert.equal(model.seen.length, 1, "one request, however long the desk is out of keys");
+  assert.equal(w.store.tasks.get(id)!.state, "working", "not delivered unread, and not failed");
+  out = false;
+  await start().tick();
+  assert.equal(model.seen.length, 1, "once a key is back the same delivery goes on, at no cost to the client");
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  assert.equal((JSON.parse(w.store.tasks.get(id)!.report!) as { deliverable: Taken }).deliverable.run.check.reading!.outcome, "passed");
+});
+
+test("a client's limited key never holds a worker: the desk's other work starts while its run waits, and the run goes on after", async () => {
+  const w = await world();
+  for (const n of ["1", "2"]) agentIn(w, n);
+  const own = taskIn(w, "1", { ownKey: true });
+  const keys = openModelKeys(w.dir, w.enclave.sealer);
+  keys.put(quoteKey(w, own), OWN_KEY);
+  let busy = 1;
+  const model = onClientKey(() => {
+    if (busy-- > 0) throw Anthropic.APIError.generate(429, { type: "error", error: { type: "rate_limit_error", message: "busy" } }, "busy", new Headers({ "retry-after": "1" }));
+    return { ...deliverReply };
+  });
+  const { worker } = workerIn(w, keeping().driver, { workers: 1, clientKeys: keys, keyed: model.keyed });
+  await worker.tick();
+  const desk = taskIn(w, "2");
+  await worker.tick();
+  assert.deepEqual([w.store.tasks.get(own)!.state, w.store.tasks.get(desk)!.state], ["working", "delivered"], "with one worker in all");
+  assert.equal(model.seen.length, 1);
+  await new Promise((resolve) => setTimeout(resolve, 1_050));
+  await worker.tick();
+  await worker.stop();
+  assert.equal(w.store.tasks.get(own)!.state, "delivered");
+});
+
+test("a bonded job whose client's key runs out of credit is delivered as stopped, never conceded, and nothing that goes on the registry says why", async () => {
+  const LOW = "Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.";
+  for (const refusal of [[400, "invalid_request_error", LOW], [403, "permission_error", "No."], [404, "not_found_error", "model"]] as const) {
+    const w = await world();
+    const conceded: string[] = [];
+    agentIn(w, "1", { get: async () => ({ state: "in_review" }), evidence: async () => ({ tx: { hash: `0x${"22".repeat(32)}` } }), concede: async (jobId: string) => void conceded.push(jobId) });
+    const id = taskIn(w, "1", { product: "job", jobId: "46", deadline: Math.floor(Date.now() / 1000) + 86_400, ownKey: true });
+    const keys = openModelKeys(w.dir, w.enclave.sealer);
+    keys.put(quoteKey(w, id), OWN_KEY);
+    const model = onClientKey(() => {
+      throw Anthropic.APIError.generate(refusal[0], { type: "error", error: { type: refusal[1], message: refusal[2] } }, refusal[2], new Headers());
+    });
+    const { worker } = workerIn(w, stub([]).driver, { clientKeys: keys, keyed: model.keyed, env: { SA_TASK_MODEL_CAP: "9", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" } });
+    await worker.tick();
+    const task = w.store.tasks.get(id)!;
+    assert.deepEqual([task.state, conceded], ["delivered", []], String(refusal[0]));
+    const { deliverable } = JSON.parse(task.report!) as { deliverable: { summary: string; stuck: string[]; body: string } };
+    assert.deepEqual([deliverable.summary, deliverable.stuck], ["The agent stopped before the work was finished.", ["The agent stopped before the work was finished."]], "what the public evidence carries");
+    assert.doesNotMatch(task.report!, /credit|billing|Anthropic|API key|refused|limit(ed|ing)/i);
+    assert.equal(openUsage(w.store.db).consumedFor(id), 0, "its hold is let go");
+  }
+});
+
+test("a key the desk lost is not one the client removed: the hire waits a day for another, says so, and goes on with the time it had", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  let t = 1_800_000_000;
+  const id = taskIn(w, "1", { ownKey: true });
+  const keys = openModelKeys(w.dir, w.enclave.sealer, { now: () => t });
+  keys.put(quoteKey(w, id), OWN_KEY);
+  const left: number[] = [];
+  let work: (run: Run) => ReturnType<Driver["run"]> = async (run) => {
+    run.checkpoint!.save({ version: 1, messages: [], started: [], results: {}, turns: 1, input: 0, output: 0, notices: [], finalTurns: 0, startedAt: run.limits!.startedAt });
+    return { text: "", stop: "aborted", refusal: null };
+  };
+  const keyed = (): Driver => ({ run: (run) => (left.push(run.limits!.cutoff - t), work(run)) });
+  const start = () => workerIn(w, stub([]).driver, { clock: () => t, clientKeys: keys, keyed }).worker.tick();
+  await start();
+  // The desk is restored: the store comes back, and no client's key does.
+  rmSync(join(w.dir, "model-keys"), { recursive: true });
+  t += 600;
+  await start();
+  t += 80_000;
+  await start();
+  assert.equal(left.length, 1, "no run starts while it waits");
+  assert.equal(w.store.tasks.get(id)!.state, "working");
+  assert.equal(w.store.tasks.get(id)!.notice, null, "nothing about it on the task anyone can read");
+  keys.put(quoteKey(w, id), NEXT_KEY);
+  await start();
+  assert.deepEqual(left, [7_200, 6_600], "the wait is not the run's time");
+
+  // Lost again and never given: after a day the run ends, and the payment goes back.
+  rmSync(join(w.dir, "model-keys"), { recursive: true });
+  await start();
+  t += 86_401;
+  work = async () => Promise.reject(new ClientKeyError("removed"));
+  await start();
+  assert.deepEqual([w.store.tasks.get(id)!.state, w.store.tasks.get(id)!.error], ["failed", KEY_LOST], "the desk says it lost the key, never that the client's failed");
+});
+
+test("a job waits for a lost key no longer than its deadline lets it still be delivered as stopped", async () => {
+  const w = await world();
+  let t = Math.floor(Date.now() / 1000);
+  agentIn(w, "1", { get: async () => ({ state: "in_review" }), evidence: async () => ({ tx: { hash: `0x${"22".repeat(32)}` } }) });
+  const id = taskIn(w, "1", { product: "job", jobId: "47", deadline: t + 6_000, ownKey: true });
+  const keys = openModelKeys(w.dir, w.enclave.sealer, { now: () => t });
+  const model = onClientKey(() => assert.fail("no request without a key"));
+  const start = () => workerIn(w, stub([]).driver, { clock: () => t, clientKeys: keys, keyed: model.keyed }).worker.tick();
+  await start();
+  t += 4_400;
+  await start();
+  assert.equal(w.store.tasks.get(id)!.state, "working");
+  t += 200;
+  await start();
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  const { deliverable } = JSON.parse(w.store.tasks.get(id)!.report!) as { deliverable: { summary: string; body: string; stuck: string[] } };
+  assert.equal(deliverable.summary, "The agent stopped before the work was finished.");
+  assert.match(deliverable.body, /^The desk lost the model key the client gave this hire when it was restored from a backup, and no new key was stored in time, so the agent stopped\./);
+  assert.deepEqual(deliverable.stuck, ["The desk lost the model key for this job and no new one was stored in time."]);
+});
+
+test("a message at work keeps its seat's key until it ends, though nobody holds the seat any more", async () => {
+  const w = await world();
+  const agent = agentIn(w, "1");
+  const keys = openModelKeys(w.dir, w.enclave.sealer);
+  const id = taskIn(w, "1", { ownKey: true });
+  keys.put(quoteKey(w, id), OWN_KEY);
+  keys.put({ kind: "seat", id: agent.row.agent_id }, OWN_KEY);
+  let finish = () => {};
+  const gate = new Promise<void>((resolve) => (finish = resolve));
+  const keyed = (): Driver => ({ run: async () => (await gate, { text: "", stop: "aborted", refusal: null }) });
+  // A worker sweeps on its first pass.
+  const first = workerIn(w, stub([]).driver, { clientKeys: keys, keyed }).worker.tick();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.deepEqual(keys.held("seat"), ["1"]);
+  finish();
+  await first;
+  w.store.tasks.move(id, "working", "failed", { error: "Over." });
+  await workerIn(w, stub([]).driver, { clientKeys: keys, keyed }).worker.tick();
+  assert.deepEqual(keys.held("seat"), []);
+});
+
+test("a job on its client's own key works within the desk's cap whatever its price, counted as the client's use, and a request past its hold says who bills it", async () => {
+  // A share that leaves a 12 USDG job 4.80 of model use, under the cap of 9.
+  const env = { SA_TASK_MODEL_CAP: "9", SA_TASK_MODEL_SHARE_BPS: "4000", SA_PRICE_JOB_MIN: "12", SA_PRICE_JOB_MAX: "900", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" };
+  const w = await world();
+  agentIn(w, "1", { get: async () => ({ state: "in_review" }), evidence: async () => ({ tx: { hash: `0x${"22".repeat(32)}` } }) });
+  const id = taskIn(w, "1", { product: "job", jobId: "45", deadline: Math.floor(Date.now() / 1000) + 86_400, ownKey: true });
+  const keys = openModelKeys(w.dir, w.enclave.sealer);
+  keys.put(quoteKey(w, id), OWN_KEY);
+  const model = onClientKey(() => ({ ...deliverReply }));
+  const totals: (number | undefined)[] = [];
+  const keyed = (key: () => string | null): Driver => ({ run: (run) => (totals.push(run.limits!.budget!.total), model.keyed(key).run(run)) });
+  await workerIn(w, stub([]).driver, { clientKeys: keys, keyed, env }).worker.tick();
+  assert.deepEqual(totals, [9_000_000_000]);
+  assert.equal(w.store.tasks.get(id)!.state, "delivered");
+  const used = openUsage(w.store.db);
+  assert.deepEqual([used.usageFor(id, "client").turns, used.usageFor(id, "desk").turns], [1, 0]);
+  assert.equal(used.consumedFor(id), used.usageFor(id).costNanos, "nothing is left held");
+
+  assert.equal(unmeasured({ product: "seat", parent: "p" }, "overrun", true), "The run stopped because a model request used more than the desk had allowed for it. Nothing was delivered. Anthropic bills that request to your account, and your seat is billed nothing for it.");
+  assert.equal(unmeasured({ product: "run", parent: null }, "unmetered", true), "The run stopped because the model service reported usage the desk could not measure. Nothing was delivered. Anthropic bills that request to your account.");
+});
+
 test("a transcript whose last line a crash cut short is cut back to its last whole line, and the run resumes", async () => {
   const w = await world();
   agentIn(w, "1");
@@ -3111,4 +3313,153 @@ for (const revisionState of ["delivered", "lapsed"] as const) test(`a reorg afte
     await worker.stop();
     deeds.delete("77");
   }
+});
+
+const OWN_KEY = `sk-ant-api03-${"Wk7qR2mX9vLp4TnB8sYc3HdJ6fGa1ZeU".repeat(2)}-own_AA`;
+const NEXT_KEY = `sk-ant-api03-${"Pq5Lm8Xr2Vt7Nb4Kc9Hs6Jd3Fg1Wy0Za".repeat(2)}-own_BB`;
+/** The loop on a client's key, each request answered by `answer` with the key it went out on. */
+function onClientKey(answer: (apiKey: string, turn: number) => Record<string, unknown>) {
+  const seen: string[] = [];
+  const keyed = (key: () => string | null) =>
+    loopDriver(
+      keyedMessages(key, (apiKey) => ({
+        stream(params) {
+          const turn = params.messages.filter((m) => m.role === "assistant").length;
+          seen.push(apiKey);
+          return { finalMessage: async () => ({ id: `m${turn}`, type: "message", role: "assistant", model: "claude-opus-5-5", stop_reason: "tool_use", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 1_000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null }, ...answer(apiKey, turn) }) as unknown as BetaMessage };
+        },
+      })),
+      { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 },
+    );
+  return { keyed, seen };
+}
+const quoteKey = (w: World, taskId: string) => ({ kind: "quote" as const, id: w.store.tasks.get(taskId)!.quote_id });
+
+test("a job on the client's own key whose key is gone before the bond posts none: the agent gives the job up and the client is credited back", async () => {
+  const w = await world();
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  const posted: string[] = [];
+  const conceded: string[] = [];
+  agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"22".repeat(32)}` } }), concede: async (jobId: string, reason: string) => void conceded.push(`${jobId}: ${reason}`) });
+  const keys = openModelKeys(w.dir, w.enclave.sealer);
+  const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "41", deadline: now + 86_400, bond: 1_000_000n, ownKey: true });
+  keys.put(quoteKey(w, id), OWN_KEY);
+  keys.remove(quoteKey(w, id));
+  const { worker } = workerIn(w, { run: async () => assert.fail("no run starts") }, { clientKeys: keys, keyed: () => assert.fail("no run starts") });
+  await worker.tick();
+  assert.deepEqual(posted, [], "no bond is at stake");
+  assert.deepEqual(conceded, ["41: The agent could not start the work."], "the registry is told no more");
+  const task = w.store.tasks.get(id)!;
+  assert.deepEqual([task.state, task.outcome], ["refunded", "conceded"], "a job the agent gave up never counts against the client");
+  assert.match(task.error!, /^The agent could not use the model key you gave this job, so it posted no bond and gave the job up\. Your whole payment is credited back/);
+});
+
+test("before the bond, a key Anthropic last accepted over ten minutes ago is asked again: refused gives the job up, unreachable waits, accepted bonds", async () => {
+  const now = Math.floor(Date.now() / 1000);
+  usdgHeld = 5_000_000n;
+  const answers: Record<string, Awaited<ReturnType<KeyCheck>>> = {
+    refused: { ok: false, code: "model_key_refused", detail: "Anthropic did not accept this key." },
+    unreachable: { ok: false, code: "model_key_unchecked", detail: "Not reached.", retryAfter: 60 },
+    accepted: { ok: true },
+  };
+  for (const [answer, verdict] of Object.entries(answers)) {
+    const w = await world();
+    const posted: string[] = [];
+    const conceded: string[] = [];
+    agentIn(w, "1", { get: async () => ({ state: "awaiting_bond", escrow: "10000000", deadline: now + 86_400 }), postBond: async (id: string) => (posted.push(id), { id, amount: "1000000", tx: { hash: `0x${"22".repeat(32)}` } }), concede: async (jobId: string) => void conceded.push(jobId) });
+    const id = taskIn(w, "1", { product: "job", state: "awaiting_funds", jobId: "42", deadline: now + 86_400, bond: 1_000_000n, ownKey: true });
+    openModelKeys(w.dir, w.enclave.sealer, { now: () => now - 601 }).put(quoteKey(w, id), OWN_KEY);
+    const keys = openModelKeys(w.dir, w.enclave.sealer);
+    const asked: string[] = [];
+    const keyCheck: KeyCheck = async (key, model) => (asked.push(`${key === OWN_KEY}:${model}`), verdict);
+    const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { clientKeys: keys, keyed: () => ({ run: async () => ({ text: "", stop: "aborted", refusal: null }) }), keyCheck });
+    await worker.tick();
+    await worker.stop();
+    assert.deepEqual(asked, ["true:claude-opus-5-5"], answer);
+    const task = w.store.tasks.get(id)!;
+    if (answer === "refused") {
+      assert.deepEqual([posted, conceded, task.state], [[], ["42"], "refunded"]);
+      assert.match(task.error!, /^The agent could not use the model key you gave this job, so it posted no bond/);
+    } else if (answer === "unreachable") {
+      assert.deepEqual([posted, conceded, task.state], [[], [], "awaiting_funds"], "the bond waits while Anthropic cannot be reached");
+    } else {
+      assert.deepEqual(posted, ["42"]);
+      assert.ok(Math.abs(keys.info(quoteKey(w, id))!.checkedAt - now) < 60, "the new word is kept, so the next pass does not ask again");
+    }
+  }
+});
+
+test("a job on the client's key whose key is removed mid-run is delivered as stopped, for its reviewer to rule on, and never conceded", async () => {
+  const w = await world();
+  const conceded: string[] = [];
+  agentIn(w, "1", { get: async () => ({ state: "in_review" }), evidence: async () => ({ tx: { hash: `0x${"22".repeat(32)}` } }), concede: async (jobId: string) => void conceded.push(jobId) });
+  const id = taskIn(w, "1", { product: "job", jobId: "43", deadline: Math.floor(Date.now() / 1000) + 86_400, ownKey: true });
+  const keys = openModelKeys(w.dir, w.enclave.sealer);
+  keys.put(quoteKey(w, id), OWN_KEY);
+  // The first answer names the key, as an echoed error might: the record keeps it scrubbed. The client removes the key
+  // while the first turn's tool runs, so the second turn never goes out.
+  const model = onClientKey((apiKey, turn) => {
+    if (turn === 0) keys.remove(quoteKey(w, id));
+    return { content: [{ type: "text", text: `Working on ${apiKey}.`, citations: null }, { type: "tool_use", id: `toolu_${turn}`, name: "look_around", input: {} }] };
+  });
+  const { worker, logs } = workerIn(w, stub([]).driver, { clientKeys: keys, keyed: model.keyed });
+  await worker.tick();
+  assert.deepEqual(model.seen, [OWN_KEY], "one request on the client's key, none after it was removed");
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "delivered");
+  assert.deepEqual(conceded, []);
+  const report = task.report!;
+  assert.match(report, /The agent stopped before the work was finished\./);
+  assert.match(report, /\[secret:MODEL_KEY\]/, "the key the record would have held is scrubbed");
+  const transcript = readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8");
+  for (const text of [report, transcript, logs.join("\n")]) assert.equal(text.includes(OWN_KEY), false);
+  assert.ok(logs.some((l) => l.includes(`task ${id}: stopped: the client removed its model key`)));
+});
+
+test("a run on the client's key uses a replaced key from its next request, meters its turns as the client's, and fails on a key Anthropic refuses, with the key in no record", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const id = taskIn(w, "1", { product: "run", ownKey: true });
+  const keys = openModelKeys(w.dir, w.enclave.sealer);
+  keys.put(quoteKey(w, id), OWN_KEY);
+  const model = onClientKey((apiKey, turn) => {
+    if (turn === 0) keys.put(quoteKey(w, id), NEXT_KEY);
+    if (turn === 1) throw new Anthropic.AuthenticationError(401, { type: "error", error: { type: "authentication_error", message: `invalid x-api-key ${apiKey}` } }, `invalid x-api-key ${apiKey}`, new Headers());
+    return { content: [{ type: "tool_use", id: `toolu_${turn}`, name: "look_around", input: {} }] };
+  });
+  const failed: string[] = [];
+  const { worker, logs } = workerIn(w, stub([]).driver, { clientKeys: keys, keyed: model.keyed, checkReports: false, hooks: { failed: async (t, reason) => void failed.push(reason) } });
+  await worker.tick();
+  assert.deepEqual(model.seen, [OWN_KEY, NEXT_KEY], "the replaced key goes out on the very next request");
+  const task = w.store.tasks.get(id)!;
+  assert.equal(task.state, "failed");
+  assert.deepEqual(failed, [KEY_STOPPED]);
+  const usage = openUsage(w.store.db);
+  assert.deepEqual([usage.usageFor(id, "client").turns, usage.usageFor(id, "desk").turns], [1, 0], "the turn Anthropic answered is the client's, and nothing is on the desk's key");
+  const transcript = readFileSync(join(w.dir, "transcripts", `${id}.jsonl`), "utf8");
+  for (const key of [OWN_KEY, NEXT_KEY]) for (const text of [transcript, logs.join("\n"), JSON.stringify(task)]) assert.equal(text.includes(key), false);
+});
+
+test("the worker shreds every key no hire can use: a quote's once its hire ended or it lapsed unpaid, a seat's once nobody holds the seat", async () => {
+  const w = await world();
+  agentIn(w, "1");
+  const now = Math.floor(Date.now() / 1000);
+  const keys = openModelKeys(w.dir, w.enclave.sealer);
+  const ended = taskIn(w, "1", { product: "run", state: "failed", ownKey: true });
+  const working = taskIn(w, "1", { product: "run", ownKey: true });
+  const delivered = taskIn(w, "1", { product: "job", state: "delivered", jobId: "44", ownKey: true });
+  const unpaid = (expiresAt: number) => {
+    const id = randomUUID();
+    w.store.quotes.add({ id, product: "run", agent_id: "1", client, caller: null, terms: "{}", terms_hash: `0x${randomUUID().replace(/-/g, "").padEnd(64, "0")}`, message: "{}", price: "1", expires_at: expiresAt });
+    return { kind: "quote" as const, id };
+  };
+  const open = unpaid(now + 600);
+  const lapsed = unpaid(now - 3_601);
+  for (const scope of [quoteKey(w, ended), quoteKey(w, working), quoteKey(w, delivered), open, lapsed, { kind: "seat" as const, id: "9" }]) keys.put(scope, OWN_KEY);
+  const { worker } = workerIn(w, { run: async () => ({ text: "", stop: "aborted", refusal: null }) }, { clientKeys: keys, keyed: () => ({ run: async () => ({ text: "", stop: "aborted", refusal: null }) }) });
+  await worker.tick();
+  await worker.stop();
+  assert.deepEqual(keys.held("quote"), [quoteKey(w, working).id, quoteKey(w, delivered).id, open.id].sort(), "a working run, a job awaiting its ruling and a quote still open keep theirs");
+  assert.deepEqual(keys.held("seat"), []);
 });

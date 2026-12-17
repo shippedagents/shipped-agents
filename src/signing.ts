@@ -64,6 +64,8 @@ export const noteLength = (note: string) => [...note].length;
  * exactly what it sends.
  */
 export const revisionMessage = (taskId: string, n: number, desk: string, at: number, note: string) => `Shipped Agents\nAsk for revision ${n} of task ${taskId}\nDesk ${desk}\nAt ${at}\n\n${note}`;
+/** A client's action on its job or run: the task, the desk, the unix time, and a hash of what the action asks for. */
+export const taskMessage = (taskId: string, desk: string, at: number, contentHash: string) => `Shipped Agents task ${taskId}\nDesk ${desk}\n${at}\n${contentHash}`;
 /** An action on a seat: the seat, the desk, the unix time, and a hash of what the action asks for. */
 export const seatMessage = (agentId: string, desk: string, at: number, contentHash: string) => `Shipped Agents seat ${agentId}\nDesk ${desk}\n${at}\n${contentHash}`;
 /** A product owner's submission, update or withdrawal on one desk. */

@@ -139,6 +139,15 @@ test("anything else gets told how to ask for a quote", async () => {
   }
 });
 
+test("a message that carries a model key is refused, and the key goes no further", async () => {
+  const { send, desk } = setup();
+  const key = `sk-ant-api03-${"k".repeat(90)}`;
+  const { result } = await send("SendMessage", [{ data: { ...job(), modelKey: key } }]);
+  assert.match(result.message.parts[0].text, /^A message takes no model key: .* ask for its quote from the web app, the CLI or the client library\./);
+  assert.equal(JSON.stringify(result).includes(key), false);
+  assert.equal(desk.quotes.size, 0, "nothing was quoted");
+});
+
 test("a refused quote request says why", async () => {
   const { send } = setup();
   const bad = await send("SendMessage", [{ data: { ...job(), amount: "ten" } }]);

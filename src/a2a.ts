@@ -102,6 +102,8 @@ function stateOf(t: TaskView): { state: State; say: string } {
   }
 }
 
+const NO_KEYS = "A message takes no model key: it would pass through the context of the agent that sends it. To run a hire on your own Anthropic API key, ask for its quote from the web app, the CLI or the client library.";
+
 /**
  * A2A JSON-RPC. A quote request in a data part starts a task whose first artifact is the quote; a message on that
  * task with the client's signature accepts it (a job) or pays it (a run or seat, with an x402 payment in the same data
@@ -135,6 +137,8 @@ export function mountA2a(app: Hono, { hiring, publicUrl }: { hiring: Omit<Hiring
 
   async function start(request: Record<string, unknown>, contextId: string, fetcher: typeof fetch): Promise<Hire | Part[]> {
     try {
+      // As on the MCP servers: a key in a message passes through the calling agent's context, and stays in its history.
+      if (request.modelKey !== undefined) throw new DeskError(400, "model_key_refused", NO_KEYS);
       const quote = await remoteHiring(publicUrl, fetcher).quote(request);
       // Later reads of the task by its id return the terms alone: what the client wrote is for the answer to the asker.
       bounded(quotes, quote.quoteId, { quote: { ...quote, private: null }, contextId });

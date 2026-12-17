@@ -84,6 +84,11 @@ export interface Config {
   /** SA_TASK_MODEL_SHARE_BPS: a job part's model budget as a share of its price, at most taskCostNanos. Null: the cap alone. */
   taskModelShareBps: number | null;
   model: { apiKey: string | null; backupKeys: string[]; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
+  /**
+   * Whether a client may run its hire on its own Anthropic API key (SA_CLIENT_MODEL_KEYS). Off: a quote that brings a
+   * key is refused. Hires already quoted on their client's key keep running on it either way.
+   */
+  clientKeys: boolean;
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
   buy: boolean;
@@ -171,6 +176,9 @@ export interface Limits {
   /** Invite codes one network address may try to redeem, and one wallet may (src/invites.ts). */
   redeemIp: Bucket;
   redeemWallet: Bucket;
+  /** Clients' model keys checked with Anthropic for one network address, and for one client wallet. */
+  keyIp: Bucket;
+  keyClient: Bucket;
   /** Quotes for one client wallet that one network address may hold open at once. */
   openQuotes: number;
   /**
@@ -189,6 +197,8 @@ export const DEFAULT_LIMITS: Limits = {
   briefAll: { burst: 60, perMinute: 1 },
   redeemIp: { burst: 5, perMinute: 0.2 },
   redeemWallet: { burst: 3, perMinute: 0.1 },
+  keyIp: { burst: 5, perMinute: 0.1 },
+  keyClient: { burst: 5, perMinute: 0.1 },
   openQuotes: 5,
   silences: 2,
 };
@@ -289,9 +299,12 @@ export function jobModelBudget(config: Pick<Config, "taskCostNanos" | "taskModel
   return Number((sum < cap ? sum : cap) * 1000n);
 }
 
-/** A task's model budget in nanos: a job's from its parts, a run's or a seat's the cap. Null where the desk sets none. */
-export const taskModelNanos = (config: Pick<Config, "taskCostNanos" | "taskModelShareBps">, terms: { product: string; price: { amount: string }; parts?: readonly { amount: string }[] }) =>
-  terms.product === "job" ? jobModelBudget(config, BigInt(terms.price.amount), terms.parts) : config.taskCostNanos;
+/**
+ * A task's model budget in nanos: a job's from its parts, a run's or a seat's the cap. A hire on its client's own key has
+ * the cap alone, whatever its price, since the price pays for none of its model use. Null where the desk sets none.
+ */
+export const taskModelNanos = (config: Pick<Config, "taskCostNanos" | "taskModelShareBps">, terms: { product: string; price: { amount: string }; parts?: readonly { amount: string }[]; model?: object }) =>
+  terms.product === "job" && !terms.model ? jobModelBudget(config, BigInt(terms.price.amount), terms.parts) : config.taskCostNanos;
 
 /** SA_HIRE_BOND_CAP: the most an agent's bond on one job hire comes to, in USDG. Unset, the bond is its share of the price. */
 function bondCap(env: NodeJS.ProcessEnv): bigint | null {
@@ -361,11 +374,11 @@ function only(value: Record<string, unknown>, fields: readonly string[], where: 
 
 function limits(value: string | undefined): Limits {
   if (!value) return DEFAULT_LIMITS;
-  const shape = "an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient, briefAll, redeemIp and redeemWallet as { burst, perMinute }, openQuotes and silences";
+  const shape = "an object whose fields replace the defaults: ip, quoteIp, quoteClient, briefIp, briefClient, briefAll, redeemIp, redeemWallet, keyIp and keyClient as { burst, perMinute }, openQuotes and silences";
   const raw = json(value, "SA_LIMITS", shape);
   if (!isObject(raw)) throw new Error(`SA_LIMITS is ${shape}.`);
   only(raw, Object.keys(DEFAULT_LIMITS), "SA_LIMITS");
-  const bucket = (key: "ip" | "quoteIp" | "quoteClient" | "briefIp" | "briefClient" | "briefAll" | "redeemIp" | "redeemWallet"): Bucket => {
+  const bucket = (key: "ip" | "quoteIp" | "quoteClient" | "briefIp" | "briefClient" | "briefAll" | "redeemIp" | "redeemWallet" | "keyIp" | "keyClient"): Bucket => {
     const given = raw[key];
     if (given !== undefined && !isObject(given)) throw new Error(`SA_LIMITS.${key} is { burst, perMinute }.`);
     if (given) only(given, ["burst", "perMinute"], `SA_LIMITS.${key}`);
@@ -378,7 +391,7 @@ function limits(value: string | undefined): Limits {
     if (!Number.isInteger(n) || (n as number) < 1) throw new Error(`SA_LIMITS.${key} is a whole number of at least 1.`);
     return n as number;
   };
-  return { ip: bucket("ip"), quoteIp: bucket("quoteIp"), quoteClient: bucket("quoteClient"), briefIp: bucket("briefIp"), briefClient: bucket("briefClient"), briefAll: bucket("briefAll"), redeemIp: bucket("redeemIp"), redeemWallet: bucket("redeemWallet"), openQuotes: count("openQuotes"), silences: count("silences") };
+  return { ip: bucket("ip"), quoteIp: bucket("quoteIp"), quoteClient: bucket("quoteClient"), briefIp: bucket("briefIp"), briefClient: bucket("briefClient"), briefAll: bucket("briefAll"), redeemIp: bucket("redeemIp"), redeemWallet: bucket("redeemWallet"), keyIp: bucket("keyIp"), keyClient: bucket("keyClient"), openQuotes: count("openQuotes"), silences: count("silences") };
 }
 
 function address(env: NodeJS.ProcessEnv, key: string): Address | null {
@@ -513,6 +526,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const webhookSecret = env.SA_ALERT_WEBHOOK_SECRET || null;
   if (webhook !== null && !(URL.canParse(webhook) && (webhook.startsWith("https://") || (dev && webhook.startsWith("http://"))))) throw new Error("SA_ALERT_WEBHOOK_URL is an https URL.");
   if (webhook !== null && (webhookSecret === null || webhookSecret.length < 32)) throw new Error("SA_ALERT_WEBHOOK_URL needs SA_ALERT_WEBHOOK_SECRET, at least 32 characters: every event sent there is signed with it.");
+  const clientKeys = env.SA_CLIENT_MODEL_KEYS ?? "0";
+  if (clientKeys !== "0" && clientKeys !== "1") throw new Error("SA_CLIENT_MODEL_KEYS is 1 (a client may run its hire on its own Anthropic API key) or 0.");
   const restore = env.SA_RESTORE ?? "0";
   if (restore !== "0" && restore !== "1") throw new Error("SA_RESTORE is 1 or 0.");
   const publicUrl = deskName(env.SA_PUBLIC_URL ?? "http://localhost:8080");
@@ -566,6 +581,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_AGENTS),
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKeys: (env.SA_ANTHROPIC_API_KEY_BACKUP ?? "").split(",").map((key) => key.trim()).filter(Boolean), name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
+    clientKeys: clientKeys === "1",
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },
     buy: env.SA_CARD_SELLER !== undefined,
     pccsUrl: env.SA_PCCS_URL || undefined,
@@ -670,6 +686,7 @@ export function publicView(config: Config) {
     council: config.councilReadsStepOne,
     caps: config.caps.map((c) => ({ ...c, perPayment: c.perPayment.toString(), perJob: c.perJob.toString(), perDay: c.perDay.toString() })),
     model: config.model.name,
+    modelKeys: config.clientKeys,
     takesWork: config.model.apiKey !== null,
     // As src/email.ts's providerFrom: mail runs only with all four.
     email: Boolean(config.email.provider && config.email.apiKey && config.email.webhookSecret && config.email.domain),

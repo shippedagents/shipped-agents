@@ -871,6 +871,34 @@ it("seat console states: renew while the seat can continue, take back only a pai
   await context.close();
 });
 
+it("a renewal asked for in the web app carries the holder's read proof, so its quote keeps the seat's own caps and model key", async () => {
+  await world.addAgent("seat");
+  const client = await world.wallet({ usdgUnits: 10_000_000n });
+  const { page, context } = await world.open({ wallet: client });
+  await fillSeat(page);
+  await getQuote(page);
+  await reviewAndSign(page);
+  const id = await taskId(page);
+  await reaches(world, id, "working");
+  const seatId = world.store.tasks.get(id)!.agent_id;
+  const asked: Record<string, string>[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "POST" && request.url() === `${DESK}/v1/quotes`) asked.push(request.headers());
+  });
+  await page.goto(`${DESK}/hire?renew=${seatId}`);
+  await heading(page, `Renew seat ${seatId}`);
+  await openStep(page, "brief");
+  await page.getByLabel("Brief", { exact: true }).fill("Each week, find new x402 sellers on Base and keep notes on what each one charges.");
+  await openStep(page, "review");
+  await page.getByRole("button", { name: /^(Get a quote|Ask for a new quote)$/ }).click();
+  await until(() => asked.length > 0, "the renewal's quote request", 20_000);
+  assert.equal(asked[0]!["x-wallet"]?.toLowerCase(), client.account.address.toLowerCase(), "signed as the seat's holder");
+  assert.ok(asked[0]!["x-wallet-signature"], "with the holder's read proof");
+  // The month is not over yet, so the desk asks the holder to come back: the answer is the desk's, not a quote on its key.
+  await page.getByText(/Renewal opens 7 days before that\./).waitFor({ timeout: 20_000 });
+  await context.close();
+});
+
 it("seat skills: an upload and a catalog pick load and come off again, and folders the checker or the desk refuses install nothing", async () => {
   await listProduct(world, "seat-prices");
   const client = await world.wallet({ usdgUnits: 10_000_000n });
