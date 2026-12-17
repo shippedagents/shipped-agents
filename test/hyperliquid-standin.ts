@@ -32,7 +32,7 @@ export const USER_SIGNED: Record<string, { primaryType: string; fields: { name: 
 
 export interface PerpSpec { name: string; szDecimals: number; maxLeverage: number; onlyIsolated?: boolean; isDelisted?: boolean }
 export interface DexSpec { name: string; collateralToken: number; universe: PerpSpec[] }
-export interface OutcomeSpec { outcome: number; name: string; description: string; sides: [string, string]; quoteToken?: string }
+export interface OutcomeSpec { outcome: number; name: string; description: string; sides: [string, string]; quoteToken?: string; venue?: string }
 
 interface Position { szi: bigint; entry: bigint }
 interface Resting { user: string; coin: string; asset: number; oid: number; buy: boolean; sz: bigint; px: bigint; reduceOnly: boolean; tif: string; at: number }
@@ -71,7 +71,11 @@ export function hyperliquidStandIn({
 }: { network?: Network; now?: () => number; perps?: PerpSpec[]; dexes?: DexSpec[]; outcomes?: OutcomeSpec[]; outcomeMids?: boolean } = {}) {
   const tokens = [{ name: "USDC", szDecimals: 8, index: 0 }, { name: "PURR", szDecimals: 0, index: 1 }, { name: "HYPE", szDecimals: 2, index: 150 }];
   const pairs = [{ name: "PURR/USDC", tokens: [1, 0] as [number, number], index: 0 }, { name: "@107", tokens: [150, 0] as [number, number], index: 107 }];
+  // Each market's mid, which orders fill at. A perp's mark price is its mid unless a test sets it apart.
   const marks = new Map<string, string>([["BTC", "97123.5"], ["ETH", "3456.78"], ["xyz:NVDA", "181.25"], ["xyz:TSLA", "431.17"], ["flx:GOLD", "2650.4"], ["PURR/USDC", "0.18234"], ["@107", "38.123"]]);
+  const markPxs = new Map<string, string>();
+  /** Each account's mode, as userAbstraction names it; "default" keeps perp and spot balances apart. */
+  const modes = new Map<string, string>();
   for (const o of outcomes) {
     marks.set(`#${10 * o.outcome}`, "0.62");
     marks.set(`#${10 * o.outcome + 1}`, "0.38");
@@ -132,7 +136,16 @@ export function hyperliquidStandIn({
       case "spotMeta":
         return { tokens: tokens.map((t) => ({ ...t, weiDecimals: 8, tokenId: hashOf(t.index).slice(0, 34), isCanonical: true, evmContract: null, fullName: null })), universe: pairs.map((p) => ({ ...p, isCanonical: true })) };
       case "outcomeMeta":
-        return { outcomes: outcomes.map((o) => ({ outcome: o.outcome, name: o.name, description: o.description, sideSpecs: o.sides.map((name) => ({ name })), quoteToken: o.quoteToken ?? "USDC" })), questions: [], deployers: [] };
+        return { outcomes: outcomes.map((o) => ({ outcome: o.outcome, name: o.name, description: o.description, sideSpecs: o.sides.map((name) => ({ name })), quoteToken: o.quoteToken ?? "USDC", ...(o.venue ? { venue: o.venue, deployerFeeScale: "1.0" } : {}) })), questions: [], deployers: [] };
+      case "metaAndAssetCtxs": {
+        const universe = dex ? dexes.find((x) => x.name === dex)?.universe : perps;
+        if (!universe) return null;
+        return [{ universe: universe.map((p) => ({ ...p })), marginTables: [] }, universe.map((p) => ({ funding: "0.0", openInterest: "0.0", prevDayPx: "0.0", dayNtlVlm: "0.0", premium: null, oraclePx: marks.get(p.name) ?? null, markPx: markPxs.get(p.name) ?? marks.get(p.name) ?? null, midPx: marks.get(p.name) ?? null, impactPxs: null, dayBaseVlm: "0.0" }))];
+      }
+      case "userAbstraction":
+        return modes.get(user.toLowerCase()) ?? "default";
+      case "subAccounts":
+        return null;
       case "allMids": {
         const out: Record<string, string> = {};
         for (const [coin, px] of marks) {
@@ -283,7 +296,7 @@ export function hyperliquidStandIn({
       const amount = fixed(String(action.amount));
       if ((from.perp.get("") ?? 0n) < amount) return err("Insufficient balance for withdrawal.");
       from.perp.set("", from.perp.get("")! - amount);
-      from.ledger.push({ time: now(), hash: hashOf(tid++), delta: action.type === "withdraw3" ? { type: "withdraw", usdc: text(amount), nonce: action.time, fee: "1.0" } : { type: "send", user: getAddress(signer), destination: action.destination, token: "USDC", amount: text(amount), usdcValue: text(amount), fee: "0.0" } });
+      from.ledger.push({ time: now(), hash: hashOf(tid++), delta: action.type === "withdraw3" ? { type: "withdraw", usdc: text(amount), nonce: action.time, fee: "1.0" } : { type: "internalTransfer", usdc: text(amount), user: getAddress(signer), destination: action.destination, fee: "1.0" } });
       return { status: "ok", response: { type: "default" } };
     }
     return err(`The stand-in does not apply ${action.type}.`);
@@ -390,6 +403,9 @@ export function hyperliquidStandIn({
       down = value;
     },
     setMark: (coin: string, px: string) => marks.set(coin, px),
+    /** A perp's mark price apart from its mid, as Hyperliquid's own price for it. */
+    setMarkPx: (coin: string, px: string) => markPxs.set(coin, px),
+    setMode: (user: Address, mode: string) => modes.set(user.toLowerCase(), mode),
     /** The market has no mid and an empty book. */
     clearMark: (coin: string) => marks.delete(coin),
     /** The client withdraws from its main perp balance, as withdraw3 does, with the venue's $1 fee. */

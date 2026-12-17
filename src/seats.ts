@@ -22,7 +22,7 @@ import { DOLLAR_DECIMALS } from "./policy.ts";
 import type { SeatStart, SeatUsage } from "./usage.ts";
 import type { SeatStart as RunStart } from "./worker.ts";
 import type { Trading } from "./trading/seat.ts";
-import { STOP_TRADING } from "./trading/mandate.ts";
+import { RESUME_TRADING, STOP_TRADING } from "./trading/mandate.ts";
 
 const FRESH = 600;
 export { SESSION_KEY, sessionOf };
@@ -174,7 +174,7 @@ export interface SeatsDeps {
   /** The seats' mail: addresses, contacts, and the mail that wakes a seat. */
   mail?: Pick<Mail, "enabled" | "address" | "allow" | "contacts"> | null;
   /** Seat trading (src/trading/seat.ts): the record its holder reads, and Stop trading. */
-  trading?: Pick<Trading, "record" | "guard" | "seatOf"> | null;
+  trading?: Pick<Trading, "record" | "guard" | "lastOf" | "trades"> | null;
   log?: Logger;
   now?: () => number;
 }
@@ -539,16 +539,31 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       return c.json(await trading.record(h), 200, { "cache-control": "private, no-store" });
     });
 
-    // Stop trading: from now on the guard signs only the agent's cancels for this month's mandate, then it cancels the
-    // agent's resting orders and closes the mandate's positions. Signed by the holder, like every action.
+    // Stop trading: from now until the holder resumes, the guard signs only the agent's cancels, then it cancels the
+    // agent's resting orders and closes the positions in the mandate's markets. It acts on the seat's latest mandate, so
+    // it works in grace and after a month without one. Signed by the holder, like every action.
     app.post("/:agentId/trading/stop", async (c) => {
       const agentId = c.req.param("agentId");
       const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
       const h = holding(agentId);
-      if (!trading || !trading.seatOf(agentId)) throw new DeskError(409, "no_mandate", "This seat's month carries no trading mandate, so there is nothing to stop.");
+      // The holder's signature first: whether a seat trades is the holder's to know.
       await act(agentId, h, body, hashJson(STOP_TRADING));
+      if (!trading || !trading.lastOf(agentId)) throw new DeskError(409, "no_mandate", "This seat has carried no trading mandate, so there is nothing to stop.");
       log.info("seats: the holder stopped trading", { seat: agentId });
       const result = await trading.guard.stop(agentId);
+      return c.json({ ...result, record: await trading.record(h) });
+    });
+
+    // The one way a stop is lifted: the holder's own signature. The mandate's limits apply again from then on.
+    app.post("/:agentId/trading/resume", async (c) => {
+      const agentId = c.req.param("agentId");
+      const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
+      const h = holding(agentId);
+      await act(agentId, h, body, hashJson(RESUME_TRADING));
+      if (!trading || !trading.lastOf(agentId)) throw new DeskError(409, "no_mandate", "This seat has carried no trading mandate, so there is nothing to resume.");
+      if (!trading.trades.stopped(h.id)) throw new DeskError(409, "not_stopped", "Trading on this seat is not stopped.");
+      log.info("seats: the holder resumed trading", { seat: agentId });
+      const result = trading.guard.resume(agentId);
       return c.json({ ...result, record: await trading.record(h) });
     });
 

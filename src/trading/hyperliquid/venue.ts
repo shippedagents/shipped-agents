@@ -1,13 +1,15 @@
 import { getAddress, type Address, type Hex } from "viem";
 import { z } from "zod";
 import { abs, fixed, ONE, text } from "../decimal.ts";
-import type { Network } from "../mandate.ts";
+import { allows, type Network } from "../mandate.ts";
 import { VenueError, type Account, type Action, type Fill, type Market, type OpenOrder, type Position, type Sent, type Status, type Transfer, type Venue } from "../venue.ts";
 import { signL1, wireAction } from "./signing.ts";
 
 const URLS: Record<Network, string> = { testnet: "https://api.hyperliquid-testnet.xyz", mainnet: "https://api.hyperliquid.xyz" };
 const APPS: Record<Network, string> = { testnet: "https://app.hyperliquid-testnet.xyz", mainnet: "https://app.hyperliquid.xyz" };
 const MARKETS_MS = 30_000;
+/** How long one request may take: a hung request fails rather than holds a check or a Stop open. */
+const TIMEOUT_MS = 10_000;
 /** How long a signed action stays valid: a minute, so it cannot be replayed later even if the agent's nonces are pruned. */
 const EXPIRES_MS = 60_000;
 /** Time-ranged answers stop at 500 entries (fills at 2000); a full page means read on from its last time. */
@@ -39,8 +41,10 @@ const spotMeta = z.object({
   universe: z.array(z.object({ name: z.string().min(1), tokens: z.tuple([z.number().int(), z.number().int()]), index: z.number().int().min(0) })),
 });
 const outcomeMeta = z.object({
-  outcomes: z.array(z.object({ outcome: z.number().int().min(0), name: z.string(), description: z.string(), sideSpecs: z.array(z.object({ name: z.string() })), quoteToken: z.string().optional() })),
+  // `venue` is present on outcomes a deployer lists, and absent on Hyperliquid's own recurring ones.
+  outcomes: z.array(z.object({ outcome: z.number().int().min(0), name: z.string(), description: z.string(), sideSpecs: z.array(z.object({ name: z.string() })), quoteToken: z.string().optional(), venue: z.string().optional() })),
 });
+const assetCtxs = z.tuple([z.object({ universe: z.array(z.object({ name: z.string() })) }), z.array(z.object({ markPx: dec.nullish() }))]);
 const mids = z.record(z.string(), dec);
 const clearinghouse = z.object({
   assetPositions: z.array(z.object({ position: z.object({ coin: z.string(), szi: dec, entryPx: dec.nullish(), positionValue: dec, unrealizedPnl: dec }) })),
@@ -62,12 +66,26 @@ type Delta = { type: string } & Record<string, unknown>;
 interface Catalog {
   /** Every market without its price, which is read fresh on each call. */
   markets: Market[];
-  /** The builder dexes listed, whose prices are read on their own. */
+  byName: Map<string, Market>;
+  /** The builder dexes margined in USDC, whose prices and balances are read on their own. */
   dexes: string[];
   /** The USDC pair each spot token trades in, by token index: where a spot balance is valued and named. */
   pairOf: Map<number, string>;
+  /** Each spot token's name, by index: how the ledger names it. */
+  tokenNames: Map<number, string>;
   usdc: number;
 }
+
+/** What the account reader counts for a mandate: these balances, and these tokens in them. */
+interface Counted {
+  /** Whether money on a side counts: "" is the main perp market, "spot" the spot balance, any other a builder dex. */
+  side: (name: string) => boolean;
+  tokens: Set<string>;
+}
+
+/** Account modes whose perp and spot balances are apart, so the perps' equity and the spot USDC add up. */
+const APART = new Set(["default", "disabled"]);
+const MODE_WORDS: Record<string, string> = { portfolioMargin: "portfolio margin", dexAbstraction: "DEX abstraction" };
 
 const unreadable = (message: string) => new VenueError("venue_unreadable", message);
 const hashOf = (h: string | undefined): Hex | null => (h && /^0x[0-9a-fA-F]{64}$/.test(h) ? (h as Hex) : null);
@@ -78,11 +96,11 @@ const times = (a: bigint, b: bigint) => (a * b) / ONE;
  * read from the info endpoint and traded through an API wallet the client approved. No request is made until a method
  * is called.
  */
-export function createHyperliquid({ network, fetch: send = (url, init) => fetch(url, init), url = URLS[network], now = () => Date.now() }: { network: Network; fetch?: Fetch; url?: string; now?: () => number }): Venue {
+export function createHyperliquid({ network, fetch: send = (url, init) => fetch(url, init), url = URLS[network], now = () => Date.now(), timeoutMs = TIMEOUT_MS }: { network: Network; fetch?: Fetch; url?: string; now?: () => number; timeoutMs?: number }): Venue {
   const base = url.replace(/\/+$/, "");
 
   async function post(path: "/info" | "/exchange", body: unknown, what: string): Promise<unknown> {
-    const res = await send(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }).catch((error: Error) => {
+    const res = await send(`${base}${path}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), redirect: "error", signal: AbortSignal.timeout(timeoutMs) }).catch((error: Error) => {
       throw unreadable(`Hyperliquid could not be reached for ${what} (${error.message}).`);
     });
     if (!res.ok) throw unreadable(`Hyperliquid answered ${res.status} to ${what}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
@@ -149,6 +167,7 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
       if (meta.collateralToken === usdc) markets.push(...perps(meta, DEX_BASE + i * 10_000));
     }
     const tokens = new Map(spot.tokens.map((t) => [t.index, t]));
+    const tokenNames = new Map(spot.tokens.map((t) => [t.index, t.name]));
     const pairOf = new Map<number, string>();
     for (const pair of spot.universe) {
       const [b, q] = pair.tokens;
@@ -187,24 +206,46 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
           isolated: false,
           mark: null,
           description: question(o.name, o.description, fields, o.sideSpecs[side]?.name ?? `Side ${side}`),
-          ...(fields.get("underlying") ? { underlying: fields.get("underlying") } : {}),
+          ...(o.venue === undefined && fields.get("underlying") ? { underlying: fields.get("underlying") } : {}),
         });
       }
     }
-    return { markets, dexes: [...new Set(markets.filter((m) => m.name.includes(":")).map((m) => m.name.slice(0, m.name.indexOf(":"))))], pairOf, usdc };
+    const usdcDexes = [...new Set(markets.filter((m) => m.name.includes(":")).map((m) => m.name.slice(0, m.name.indexOf(":"))))];
+    return { markets, byName: new Map(markets.map((m) => [m.name, m])), dexes: usdcDexes, pairOf, tokenNames, usdc };
   }
 
+  /** The builder dexes margined in USDC that `scope`'s names fall in, such as xyz for xyz:TSLA. */
+  const dexesOf = (cat: Catalog, scope: readonly string[]) => cat.dexes.filter((dex) => scope.some((m) => m.startsWith(`${dex}:`)));
+
   /**
-   * The markets with their prices read now: the list is kept for MARKETS_MS, a price never. Prices come for the main
-   * dex, spot and outcomes, and for the builder dexes `scope` names, such as xyz for xyz:TSLA; other dexes' markets
-   * are listed without a price.
+   * The markets with their prices read now: the list is kept for MARKETS_MS, a price never. A perp's price is
+   * Hyperliquid's mark price, which a thin book moves less than its mid; spot and outcomes have their mid. Perps get a
+   * price on the main dex and on the builder dexes `scope` names; other dexes' perps are listed without one.
    */
   async function markets(scope: readonly string[] = []): Promise<Market[]> {
-    const { markets, dexes } = await catalog();
-    const named = dexes.filter((dex) => scope.some((m) => m.startsWith(`${dex}:`)));
-    const read = await Promise.all(["", ...named].map((dex) => info({ type: "allMids", ...(dex ? { dex } : {}) }, mids)));
-    const marks: Record<string, string> = Object.assign({}, ...read);
-    return markets.map((m) => ({ ...m, mark: marks[m.name] ?? null }));
+    const cat = await catalog();
+    const [middles, ...perpCtxs] = await Promise.all([
+      info({ type: "allMids" }, mids),
+      ...["", ...dexesOf(cat, scope)].map((dex) => info({ type: "metaAndAssetCtxs", ...(dex ? { dex } : {}) }, assetCtxs)),
+    ]);
+    const marks = new Map<string, string>();
+    for (const [meta, ctxs] of perpCtxs) {
+      if (meta.universe.length !== ctxs.length) throw unreadable("Hyperliquid's perp markets and their prices do not line up.");
+      for (const [i, u] of meta.universe.entries()) if (ctxs[i]!.markPx) marks.set(u.name, ctxs[i]!.markPx!);
+    }
+    return cat.markets.map((m) => ({ ...m, mark: (m.kind === "perp" ? marks.get(m.name) : middles[m.name]) ?? null }));
+  }
+
+  /** What the reader counts for a mandate's markets. A unified account holds every dex's USDC in its spot balance, so every side counts. */
+  function countedOf(cat: Catalog, scope: readonly string[], mode: string): Counted {
+    const tokens = new Set(["USDC"]);
+    for (const [index, pair] of cat.pairOf) {
+      const market = cat.byName.get(pair);
+      if (market && allows(scope, market)) tokens.add(cat.tokenNames.get(index)!);
+    }
+    for (const m of cat.markets) if (m.kind === "outcome" && allows(scope, m)) tokens.add(`+${m.name.slice(1)}`);
+    const sides = new Set(["", "spot", ...dexesOf(cat, scope)]);
+    return { side: mode === "unifiedAccount" ? () => true : (name) => sides.has(name), tokens };
   }
 
   let cache: { at: number; load: Promise<Catalog> } | null = null;
@@ -225,44 +266,61 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     ]);
   }
 
+  /**
+   * The account read for a mandate's markets. Apart (standard) accounts hold each perp dex's USDC apart from spot, so
+   * the value is the perps' equity plus spot USDC. A unified account holds its perp margin inside its spot USDC (the
+   * spot hold is the perps' margin in use, read on testnet), so its value is spot USDC plus the perps' unrealized
+   * profit or loss: if the spot balance already held that profit or loss, losses would count twice, which refuses
+   * sooner and never later. Other modes are not valued. A holding counts only in a market the mandate allows, at no
+   * more than its best bid, so a token sent in or a lifted mid cannot cover a loss.
+   */
   async function account(user: Address, names: readonly string[]): Promise<Account> {
-    const dexes = [...new Set(names.filter((n) => n.includes(":")).map((n) => n.slice(0, n.indexOf(":"))))];
-    const [{ pairOf, usdc }, spot, marks, ...states] = await Promise.all([
-      catalog(),
+    const cat = await catalog();
+    const [mode, spot, marks, ...states] = await Promise.all([
+      info({ type: "userAbstraction", user }, z.string()),
       info({ type: "spotClearinghouseState", user }, spotState),
       info({ type: "allMids" }, mids),
       perpState(user, ""),
-      ...dexes.map((dex) => perpState(user, dex)),
+      ...dexesOf(cat, names).map((dex) => perpState(user, dex)),
     ]);
-    // Each perp dex holds its own USDC, apart from spot. Unverified: whether a unified account reports the same USDC in both.
-    let value = 0n;
+    let equity = 0n;
+    let unrealized = 0n;
     const positions: Position[] = [];
     const orders: OpenOrder[] = [];
     for (const [state, open] of states) {
-      value += fixed(state.marginSummary.accountValue);
+      equity += fixed(state.marginSummary.accountValue);
       for (const { position: p } of state.assetPositions) {
         if (fixed(p.szi) === 0n) continue;
+        unrealized += fixed(p.unrealizedPnl);
         positions.push({ market: p.coin, size: text(fixed(p.szi)), entry: p.entryPx ? text(fixed(p.entryPx)) : null, value: text(abs(fixed(p.positionValue))), unrealized: text(fixed(p.unrealizedPnl)) });
       }
       for (const o of open) orders.push({ market: o.coin, oid: o.oid, buy: o.side === "B", size: text(fixed(o.sz)), price: text(fixed(o.limitPx)), reduceOnly: o.reduceOnly, placedAt: o.timestamp });
     }
+    let usdc = 0n;
+    const held: { market: Market; total: bigint; cost: bigint | null }[] = [];
     for (const b of spot.balances) {
       const total = fixed(b.total);
-      if (total === 0n) continue;
-      if (b.token === usdc) {
-        value += total;
+      if (b.token === cat.usdc) {
+        usdc += total;
         continue;
       }
-      const market = b.coin.startsWith("+") ? `#${b.coin.slice(1)}` : b.token === undefined ? undefined : pairOf.get(b.token);
-      // A token with no USDC pair has no USDC price here: it counts as nothing, so the account is undervalued, never over.
-      if (!market) continue;
-      const mid = marks[market];
-      const worth = mid ? times(total, fixed(mid)) : 0n;
-      const cost = b.entryNtl ? fixed(b.entryNtl) : null;
-      value += worth;
-      positions.push({ market, size: text(total), entry: cost ? text((cost * ONE) / total) : null, value: text(worth), unrealized: text(mid && cost !== null ? worth - cost : 0n) });
+      const name = b.coin.startsWith("+") ? `#${b.coin.slice(1)}` : b.token === undefined ? undefined : cat.pairOf.get(b.token);
+      const market = name ? cat.byName.get(name) : undefined;
+      if (total <= 0n || !market || !allows(names, market)) continue;
+      held.push({ market, total, cost: b.entryNtl ? fixed(b.entryNtl) : null });
     }
-    return { value: text(value), positions, orders };
+    let holdings = 0n;
+    for (const h of held) {
+      const { bids } = await book(h.market, 1);
+      const bid = bids[0] ? fixed(bids[0].price) : 0n;
+      const mid = marks[h.market.name] ? fixed(marks[h.market.name]!) : bid;
+      const worth = times(h.total, mid < bid ? mid : bid);
+      holdings += worth;
+      positions.push({ market: h.market.name, size: text(h.total), entry: h.cost ? text((h.cost * ONE) / h.total) : null, value: text(worth), unrealized: text(h.cost !== null ? worth - h.cost : 0n) });
+    }
+    if (APART.has(mode)) return { value: text(equity + usdc + holdings), unvalued: null, positions, orders };
+    if (mode === "unifiedAccount") return { value: text(usdc + unrealized + holdings), unvalued: null, positions, orders };
+    return { value: null, unvalued: `The account uses ${MODE_WORDS[mode] ?? mode} on Hyperliquid, which the desk cannot value, so nothing new opens. Standard and unified accounts can trade.`, positions, orders };
   }
 
   async function fills(user: Address, fromMs: number): Promise<Fill[]> {
@@ -270,9 +328,11 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     return rows.map((f) => ({ market: f.coin, buy: f.side === "B", size: text(fixed(f.sz)), price: text(fixed(f.px)), fee: text(fixed(f.fee)), closedPnl: text(fixed(f.closedPnl)), time: f.time, oid: f.oid, hash: hashOf(f.hash), id: String(f.tid) }));
   }
 
-  async function transfers(user: Address, fromMs: number): Promise<Transfer[]> {
+  async function transfers(user: Address, fromMs: number, names: readonly string[]): Promise<Transfer[]> {
+    const [cat, mode] = await Promise.all([catalog(), info({ type: "userAbstraction", user }, z.string())]);
+    const counted = countedOf(cat, names, mode);
     const rows = await paged({ type: "userNonFundingLedgerUpdates", user, startTime: fromMs }, ledgerSchema, (e) => JSON.stringify(e), (e) => e.time);
-    return rows.map((e) => ({ time: e.time, amount: text(moved(e.delta, user.toLowerCase())), kind: e.delta.type, hash: hashOf(e.hash) }));
+    return rows.map((e) => ({ time: e.time, amount: text(moved(e.delta, user.toLowerCase(), counted)), kind: e.delta.type, hash: hashOf(e.hash) }));
   }
 
   async function principal(agent: Address): Promise<Address | null> {
@@ -366,37 +426,62 @@ function amount(delta: Delta, field: string): bigint {
   return abs(fixed(parsed.data));
 }
 
-/** In when the account is the destination, out when it is the sender, nothing when it is both (its own balances). */
-function direction(delta: Delta, user: string, value: bigint): bigint {
-  const from = typeof delta.user === "string" ? delta.user.toLowerCase() : null;
-  const to = typeof delta.destination === "string" ? delta.destination.toLowerCase() : null;
-  if (from === user && to === user) return 0n;
-  if (to === user) return value;
-  if (from === user) return -value;
-  throw new VenueError("unreadable_transfer", `A ${delta.type} entry in the account's ledger names neither side as the account.`);
+const unreadableEntry = (delta: Delta, why: string) => new VenueError("unreadable_transfer", `The account's ledger has a ${delta.type} entry ${why}, so nothing new is opened until it can be read.`);
+const side = (delta: Delta, field: string): string => {
+  if (typeof delta[field] !== "string") throw unreadableEntry(delta, `without a ${field}`);
+  return delta[field] as string;
+};
+
+/** What a token amount is worth in USDC: USDC itself, or the entry's own USDC value; nothing for a token not counted. */
+function worth(delta: Delta, counted: Counted, token: string, field = "amount"): bigint {
+  if (!counted.tokens.has(token)) return 0n;
+  if (token === "USDC") return amount(delta, field);
+  if (delta.usdcValue === undefined) throw unreadableEntry(delta, `of ${token} without a USDC value`);
+  return amount(delta, "usdcValue");
 }
 
-// Entry types as the docs' websocket WsLedgerUpdate lists them; which way each moves money, its fee and "send" are not documented, and are checked on testnet.
-const LEDGER: Record<string, (delta: Delta, user: string) => bigint> = {
+/**
+ * Money between two balances, either of them maybe the account's own: in when the account receives it on a counted
+ * side, out when it sends it from one, so a move between two counted balances, or two uncounted ones, is nothing. The
+ * sender pays the fee from where the money left.
+ */
+function between(delta: Delta, user: string, counted: Counted, value: bigint, from: { who: unknown; side: string }, to: { who: unknown; side: string }): bigint {
+  const sender = typeof from.who === "string" ? from.who.toLowerCase() : null;
+  const receiver = typeof to.who === "string" ? to.who.toLowerCase() : null;
+  if (sender !== user && receiver !== user) throw unreadableEntry(delta, "that names neither side as the account");
+  const feeToken = typeof delta.feeToken === "string" && delta.feeToken !== "" ? delta.feeToken : "USDC";
+  const fee = sender === user && counted.side(from.side) && delta.fee !== undefined && counted.tokens.has(feeToken) ? (feeToken === "USDC" ? amount(delta, "fee") : null) : 0n;
+  if (fee === null) throw unreadableEntry(delta, `with a fee in ${feeToken}`);
+  return (receiver === user && counted.side(to.side) ? value : 0n) - (sender === user && counted.side(from.side) ? value : 0n) - fee;
+}
+
+// Entry types as Hyperliquid's ledger names them, read from testnet accounts; any other type is refused.
+const LEDGER: Record<string, (delta: Delta, user: string, counted: Counted) => bigint> = {
   deposit: (d) => amount(d, "usdc"),
   withdraw: (d) => -(amount(d, "usdc") + (d.fee === undefined ? 0n : amount(d, "fee"))),
+  // Between spot and the main perp market, both counted.
   accountClassTransfer: () => 0n,
   liquidation: () => 0n,
   vaultCreate: (d) => -amount(d, "usdc"),
   vaultDeposit: (d) => -amount(d, "usdc"),
   vaultWithdraw: (d) => amount(d, d.netWithdrawnUsd === undefined ? "usdc" : "netWithdrawnUsd"),
-  internalTransfer: (d, user) => direction(d, user, amount(d, "usdc")),
-  subAccountTransfer: (d, user) => direction(d, user, amount(d, "usdc")),
-  send: (d, user) => direction(d, user, amount(d, d.usdc === undefined ? "usdcValue" : "usdc")),
-  spotTransfer: (d, user) => direction(d, user, amount(d, "usdcValue")),
+  // The main perp market to another account's.
+  internalTransfer: (d, user, c) => between(d, user, c, amount(d, "usdc"), { who: d.user, side: "" }, { who: d.destination, side: "" }),
+  // A sub-account is another account, whose balances are not read.
+  subAccountTransfer: (d, user, c) => between({ ...d, fee: undefined }, user, c, amount(d, "usdc"), { who: d.user, side: "" }, { who: d.destination, side: "" }),
+  send: (d, user, c) => between(d, user, c, worth(d, c, side(d, "token")), { who: d.user, side: side(d, "sourceDex") }, { who: d.destination, side: side(d, "destinationDex") }),
+  spotTransfer: (d, user, c) => between(d, user, c, worth(d, c, side(d, "token")), { who: d.user, side: "spot" }, { who: d.destination, side: "spot" }),
   rewardsClaim: (d) => amount(d, d.usdc === undefined ? "amount" : "usdc"),
+  accountActivationGas: (d, _user, c) => -worth(d, c, side(d, "token")),
+  gossipPriorityGasAuction: (d, _user, c) => -worth(d, c, side(d, "token")),
+  spotGenesis: (d, _user, c) => worth(d, c, side(d, "token")),
 };
 
-/** What a ledger entry moved into the account (positive) or out of it, in USDC. Throws on any entry it cannot read. */
-function moved(delta: Delta, user: string): bigint {
+/** What a ledger entry moved into what the account counts (positive) or out of it, in USDC. Throws on any entry it cannot read. */
+function moved(delta: Delta, user: string, counted: Counted): bigint {
   const rule = Object.hasOwn(LEDGER, delta.type) ? LEDGER[delta.type] : undefined;
   if (!rule) throw new VenueError("unreadable_transfer", `The account's ledger has a ${JSON.stringify(delta.type)} entry the desk cannot read as money in or out, so nothing new is opened until it can.`);
-  return rule(delta, user);
+  return rule(delta, user, counted);
 }
 
 const POSITIVE = /^(\d+)(?:\.(\d+))?$/;

@@ -28,7 +28,7 @@ import { jobError, watched, type JobStep } from "./client/shipped.ts";
 import { isProvider, signerOf, type Signer, type Wallet } from "./client/wallet.ts";
 import { BRIEF_WINDOW, briefsMessage, catalogMessage, clientSessionMessage, deskName, endClientSessionsMessage, hiresMessage, inviteMessage, isInviteCode, MAX_REVISIONS, noteLength, NOTE_MAX, payeeReleaseTypedData, payeeTypedData, readMessage, revisionMessage, seatMessage, seatReadMessage, SESSION_HOURS, sessionMessage } from "./signing.ts";
 import type { RosterEntry } from "./roster.ts";
-import { mandateLines, STOP_TRADING, venueName } from "./trading/mandate.ts";
+import { mandateLines, RESUME_TRADING, STOP_TRADING, venueName } from "./trading/mandate.ts";
 
 export { CheckFailed, Declined, DeskRefusal, OverLimit, QuoteExpired, RateLimited, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 export type { Check, QuoteVerifier, Report, RunCheck, Verdict } from "./client/report.ts";
@@ -1561,12 +1561,18 @@ export function createClient(options: ClientOptions = {}) {
     /** The seat's trading: its mandate, every order, cancel and refusal, the agent's fills, and the account read now. */
     trading: (agentId: string) => seatGet<Record<string, unknown>>(agentId, "/trading"),
     /**
-     * Stops the seat's trading for the rest of its mandate: the desk cancels the orders the agent placed and closes the
-     * mandate's positions, and after that the agent can only cancel its own orders. Answers what it did.
+     * Stops the seat's trading until you resume it, renewals included: the desk cancels the orders the agent placed and
+     * closes every position in the mandate's markets, and after that the agent can only cancel its own orders.
+     * Answers what it did.
      */
     async stopTrading(agentId: string) {
-      const proof = await seatAction(agentId, hashJson(STOP_TRADING), { title: `Stop trading on seat ${agentId}`, lines: [`Sign to stop seat ${agentId}'s trading. The desk cancels the orders the agent placed and closes the positions in the mandate's markets with immediate orders. Spot balances stay as they are. From then on the agent can only cancel its own orders. To end the key's access on the venue as well, revoke it there.`] });
+      const proof = await seatAction(agentId, hashJson(STOP_TRADING), { title: `Stop trading on seat ${agentId}`, lines: [`Sign to stop seat ${agentId}'s trading. The desk cancels the orders the agent placed and closes every position in the mandate's markets with immediate orders, yours there as well. Spot balances stay as they are. From then on the agent can only cancel its own orders, until you resume. To end the key's access on the venue as well, revoke it there.`] });
       return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/trading/stop`, proof);
+    },
+    /** Lifts a stop: the agent may trade again within the mandate. Nothing else lifts one. */
+    async resumeTrading(agentId: string) {
+      const proof = await seatAction(agentId, hashJson(RESUME_TRADING), { title: `Resume trading on seat ${agentId}`, lines: [`Sign to let seat ${agentId}'s agent trade again within its mandate.`] });
+      return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/trading/resume`, proof);
     },
     /** Takes back a paid renewal whose month has not started; its fee is refunded. Nothing renews by itself. */
     async cancelRenewal(agentId: string) {

@@ -5,6 +5,7 @@ const text = z.string();
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
 const at = z.number().int();
 const usdc = text.describe("USDC as a decimal amount, such as 1,250.5.");
+const by = z.enum(["agent", "client", "desk"]);
 
 const position = z.strictObject({ market: text, size: text.describe("Signed: negative is short."), entry: nullable(text), value: text, unrealized: text });
 const order = z.strictObject({ market: text, oid: z.number().int(), buy: z.boolean(), size: text, price: text, reduceOnly: z.boolean(), placedAt: z.number().int() });
@@ -12,7 +13,7 @@ const pnl = nullable(z.strictObject({ from: at.describe("When the period's value
 
 export const roomSchema = z.strictObject({
   value: usdc,
-  exposure: usdc.describe("Every position and resting opening order, at the larger of the mark and its price."),
+  exposure: usdc.describe("Every position and resting opening order in the mandate's markets, at the larger of the price now and its own."),
   exposureLeft: usdc,
   leverageLeft: usdc,
   lossToday: usdc,
@@ -22,13 +23,13 @@ export const roomSchema = z.strictObject({
   ordersThisHour: z.number().int(),
   ordersLeft: z.number().int(),
   endsAt: at,
-  stopped: nullable(z.strictObject({ at, by: z.enum(["agent", "client"]) })),
+  stopped: nullable(z.strictObject({ at, by })),
   ended: z.boolean(),
 });
 
 export const actionSchema = z.strictObject({
   at,
-  by: z.enum(["agent", "client"]).describe("agent: the agent's own tools; client: Stop trading."),
+  by: by.describe("agent: the agent's own tools; client: Stop trading; desk: the agent's resting orders cancelled when the mandate stopped being live."),
   kind: z.enum(["order", "cancel", "margin"]).describe("margin: the market's margin setting, set to the mandate's multiple of the account's value before the agent's first position there."),
   market: nullable(text),
   side: nullable(z.enum(["buy", "sell"])),
@@ -48,18 +49,20 @@ export const fillSchema = z.strictObject({ at, market: text, side: z.enum(["buy"
 
 export const tradingRecordSchema = z
   .strictObject({
-    mandate: nullable(mandateSchema.extend({ words: z.array(z.strictObject({ label: text, text })) })),
-    stopped: nullable(z.strictObject({ at, by: z.enum(["agent", "client"]) })),
+    mandate: nullable(mandateSchema.extend({ words: z.array(z.strictObject({ label: text, text })) })).describe("The month's mandate now, or the seat's latest one once no month carries it."),
+    key: nullable(text).describe("The key the desk signs with for this mandate's account: the address to approve on the venue's API page, and to revoke there when the seat ends."),
+    stopped: nullable(z.strictObject({ at, by })).describe("Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."),
     actions: z.array(actionSchema),
     fills: z.array(fillSchema).describe("Fills of the orders the agent placed."),
     links: nullable(z.strictObject({ account: text })),
     live: nullable(
       z.strictObject({
         approved: z.boolean().describe("Whether the agent's key is still approved for the account on the venue."),
-        value: text,
+        value: nullable(text).describe("What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued."),
+        unvalued: nullable(text).describe("Why the account could not be valued, when it could not."),
         positions: z.array(position),
         orders: z.array(order),
-        room: roomSchema,
+        room: nullable(roomSchema),
         pnl: z.strictObject({ day: pnl, month: pnl, closedOnAgentFills: usdc.describe("Profit or loss the venue booked on the agent's fills this month, less their fees.") }),
       }),
     ),

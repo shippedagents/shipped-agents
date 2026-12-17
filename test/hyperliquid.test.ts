@@ -10,10 +10,10 @@ import { hyperliquidStandIn, USER_SIGNED, type OutcomeSpec } from "./hyperliquid
 
 const START = Date.UTC(2026, 11, 17, 12, 0, 0);
 
-function setup({ fetch, outcomes }: { fetch?: (inner: Fetch) => Fetch; outcomes?: OutcomeSpec[] } = {}) {
+function setup({ fetch, outcomes, timeoutMs }: { fetch?: (inner: Fetch) => Fetch; outcomes?: OutcomeSpec[]; timeoutMs?: number } = {}) {
   let clock = START;
   const hl = hyperliquidStandIn({ now: () => clock, ...(outcomes ? { outcomes } : {}) });
-  const venue = createHyperliquid({ network: "testnet", fetch: fetch ? fetch(hl.fetch) : hl.fetch, url: hl.url, now: () => clock });
+  const venue = createHyperliquid({ network: "testnet", fetch: fetch ? fetch(hl.fetch) : hl.fetch, url: hl.url, now: () => clock, ...(timeoutMs ? { timeoutMs } : {}) });
   const client = privateKeyToAccount(generatePrivateKey());
   const agent = privateKeyToAccount(generatePrivateKey());
   return { hl, venue, client, agent, tick: (ms: number) => (clock += ms), now: () => clock };
@@ -109,7 +109,7 @@ test("markets: perps by their index counting delisted ones, builder dexes margin
   const { venue, hl } = setup();
   const before = hl.sent.length;
   const markets = await venue.markets(["BTC", "xyz:TSLA"]);
-  assert.deepEqual(hl.sent.slice(before).map((s) => `${s.body.type}${s.body.dex ? `:${s.body.dex}` : ""}`).sort(), ["allMids", "allMids:xyz", "allPerpMetas", "outcomeMeta", "perpDexs", "spotMeta"], "one read of every dex's markets, and prices only for the dexes the mandate names");
+  assert.deepEqual(hl.sent.slice(before).map((s) => `${s.body.type}${s.body.dex ? `:${s.body.dex}` : ""}`).sort(), ["allMids", "allPerpMetas", "metaAndAssetCtxs", "metaAndAssetCtxs:xyz", "outcomeMeta", "perpDexs", "spotMeta"], "one read of every dex's markets, and perp prices only for the dexes the mandate names");
   assert.equal((await venue.markets()).find((m) => m.name === "xyz:TSLA")!.mark, null, "a dex no market names gets no price read");
   const by = (name: string) => markets.find((m) => m.name === name);
   assert.deepEqual(by("BTC"), { name: "BTC", kind: "perp", asset: 0, szDecimals: 5, pxDecimals: 1, maxLeverage: 40, isolated: false, mark: "97123.5" });
@@ -124,6 +124,33 @@ test("markets: perps by their index counting delisted ones, builder dexes margin
   const no = by("#6734701")!;
   assert.deepEqual([yes.asset, yes.kind, yes.maxLeverage, yes.underlying, yes.description], [106734700, "outcome", 1, "BTC", "BTC above 97000 at 2026-12-18 06:00 UTC, Yes"]);
   assert.deepEqual([no.asset, no.description], [106734701, "BTC above 97000 at 2026-12-18 06:00 UTC, No"]);
+});
+
+test("a perp's price is Hyperliquid's mark price, apart from its mid; spot pairs and outcomes take the mid", async () => {
+  const { venue, hl } = setup();
+  hl.setMarkPx("BTC", "96500");
+  hl.setMarkPx("xyz:TSLA", "380.96");
+  const markets = await venue.markets(["BTC", "xyz:TSLA", "PURR/USDC", "outcomes:BTC"]);
+  const mark = (name: string) => markets.find((m) => m.name === name)!.mark;
+  assert.deepEqual([mark("BTC"), mark("xyz:TSLA"), mark("PURR/USDC"), mark("#6734700")], ["96500", "380.96", "0.18234", "0.62"]);
+});
+
+test("an outcome a deployer lists carries no underlying, so outcomes:BTC covers only Hyperliquid's own BTC outcomes", async () => {
+  const description = "class:priceBinary|underlying:BTC|expiry:20261218-0600|targetPrice:97000";
+  const { venue } = setup({ outcomes: [{ outcome: 1, name: "BTC daily", description, sides: ["Yes", "No"] }, { outcome: 2, name: "Listed", description, sides: ["Yes", "No"], venue: "out" }] });
+  const outcomes = (await venue.markets()).filter((m) => m.kind === "outcome");
+  assert.deepEqual(outcomes.map((m) => [m.name, m.underlying ?? null]), [["#10", "BTC"], ["#11", "BTC"], ["#20", null], ["#21", null]]);
+});
+
+test("every request is bounded: no redirects, and one that hangs is given up after the timeout", async () => {
+  const inits: RequestInit[] = [];
+  const watchedFetch = setup({ fetch: (inner) => async (url, init) => (inits.push(init), inner(url, init)) });
+  await watchedFetch.venue.markets();
+  assert.ok(inits.length > 0 && inits.every((i) => i.redirect === "error" && i.signal instanceof AbortSignal));
+  const hung = setup({ timeoutMs: 50, fetch: () => (_url, init) => new Promise((_resolve, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason))) });
+  const started = Date.now();
+  await assert.rejects(hung.venue.markets(), (e: VenueError) => e.code === "venue_unreadable" && /could not be reached/.test(e.message));
+  assert.ok(Date.now() - started < 5_000);
 });
 
 test("markets refuse dex lists that do not line up, and leave out outcomes quoted in another token", async () => {
@@ -304,45 +331,78 @@ test("a testnet signature is no signature on mainnet: the phantom agent's source
   assert.notEqual(await recoverTypedDataAddress({ ...l1TypedData(hash, "mainnet"), signature }), agent.address);
 });
 
-test("the account: every dex the mandate names, spot USDC and holdings valued at their mids, positions and resting orders", async () => {
-  const { hl, venue, client, agent, now } = await approved();
+test("the account counts what the mandate trades: its dexes, spot USDC, and its own spot and outcome holdings at no more than the best bid", async () => {
+  const { hl, venue, client, agent } = await approved();
   hl.fundDex(client.address, "xyz", "1000");
   hl.setSpot(client.address, "USDC", "250");
   hl.setSpot(client.address, "PURR", "1000");
+  hl.setSpot(client.address, "HYPE", "500");
   hl.setSpot(client.address, "+6734700", "10");
   hl.setPosition(client.address, "BTC", "0.1", "96000");
   hl.clientOrder(client.address, "xyz:TSLA", true, "1", "400");
-  const read = await venue.account(client.address, ["BTC", "xyz:TSLA"]);
-  // 5000 + 0.1 * (97123.5 - 96000) in the main dex, 1000 in xyz, 250 USDC, 1000 PURR at 0.18234, 10 Yes at 0.62.
-  assert.equal(read.value, "6550.89");
-  assert.deepEqual(read.positions.map((p) => [p.market, p.size]), [["BTC", "0.1"], ["PURR/USDC", "1000"], ["#6734700", "10"]]);
-  assert.deepEqual(read.orders.map((o) => [o.market, o.buy, o.price]), [["xyz:TSLA", true, "400"]]);
-  const without = await venue.account(client.address, ["BTC"]);
-  assert.equal(without.value, "5550.89", "a dex the mandate does not name is not read");
+  // 5000 + 0.1 * (97123.5 - 96000) in the main dex, 1000 in xyz and 250 USDC.
+  const perps = await venue.account(client.address, ["BTC", "xyz:TSLA"]);
+  assert.deepEqual([perps.value, perps.unvalued], ["6362.35", null]);
+  assert.deepEqual(perps.positions.map((p) => [p.market, p.size]), [["BTC", "0.1"]], "a token in no market of the mandate is not counted, whatever it is worth");
+  assert.deepEqual(perps.orders.map((o) => [o.market, o.buy, o.price]), [["xyz:TSLA", true, "400"]]);
+  // 1000 PURR at the best bid 0.18215766 under the mid 0.18234, 10 Yes at 0.61938 under 0.62.
+  const all = await venue.account(client.address, ["BTC", "xyz:TSLA", "PURR/USDC", "outcomes:BTC"]);
+  assert.equal(all.value, "6550.70146");
+  assert.deepEqual(all.positions.map((p) => [p.market, p.value]), [["BTC", "9712.35"], ["PURR/USDC", "182.15766"], ["#6734700", "6.1938"]]);
+  assert.equal((await venue.account(client.address, ["BTC"])).value, "5362.35", "a dex the mandate does not name is not read");
   assert.equal(await venue.principal(agent.address), client.address);
   assert.equal(await venue.principal(client.address), null);
   assert.equal(await venue.principal(privateKeyToAccount(generatePrivateKey()).address), null);
-  void now;
 });
 
-test("transfers: money in and out is read from the ledger, and an entry the desk cannot read fails closed", async () => {
+test("a unified account is its spot USDC and the perps' unrealized result; portfolio margin is not valued", async () => {
+  const { hl, venue, client } = await approved();
+  hl.setSpot(client.address, "USDC", "4000");
+  hl.setPosition(client.address, "BTC", "0.1", "96000");
+  hl.setMode(client.address, "unifiedAccount");
+  assert.equal((await venue.account(client.address, ["BTC"])).value, "4112.35", "the perp balance is not added a second time");
+  for (const [mode, words] of [["portfolioMargin", /portfolio margin/], ["dexAbstraction", /DEX abstraction/], ["somethingNew", /somethingNew/]] as const) {
+    hl.setMode(client.address, mode);
+    const read = await venue.account(client.address, ["BTC"]);
+    assert.equal(read.value, null);
+    assert.match(read.unvalued!, words);
+    assert.deepEqual(read.positions.map((p) => p.market), ["BTC"], "positions are still read, so Stop can close them");
+  }
+});
+
+test("transfers count money into and out of what the account read counts, and an entry the desk cannot read fails closed", async () => {
   const { hl, venue, client, now } = setup();
   const other = privateKeyToAccount(generatePrivateKey()).address;
   const me = client.address;
   hl.deposit(me, "1000");
   hl.ledger(me, { type: "withdraw", usdc: "200", nonce: 1, fee: "1" });
   hl.ledger(me, { type: "accountClassTransfer", usdc: "50", toPerp: false });
-  hl.ledger(me, { type: "internalTransfer", usdc: "30", user: me, destination: other, fee: "0" });
-  hl.ledger(me, { type: "internalTransfer", usdc: "20", user: other, destination: me, fee: "0" });
-  hl.ledger(me, { type: "send", user: me, destination: me, token: "USDC", amount: "5", usdcValue: "5", fee: "0" });
+  hl.ledger(me, { type: "internalTransfer", usdc: "30", user: me, destination: other, fee: "1" });
+  hl.ledger(me, { type: "internalTransfer", usdc: "20", user: other, destination: me, fee: "1" });
+  hl.ledger(me, { type: "send", user: me, destination: me, sourceDex: "", destinationDex: "spot", token: "USDC", amount: "5", usdcValue: "5", fee: "0" });
+  hl.ledger(me, { type: "send", user: me, destination: me, sourceDex: "", destinationDex: "xyz", token: "USDC", amount: "40", usdcValue: "40", fee: "0" });
+  hl.ledger(me, { type: "send", user: me, destination: me, sourceDex: "flx", destinationDex: "spot", token: "PURR", amount: "100", usdcValue: "18.2", fee: "0" });
   hl.ledger(me, { type: "spotTransfer", token: "PURR", amount: "100", usdcValue: "18.2", user: me, destination: other, fee: "0" });
-  const moved = await venue.transfers(me, now() - 1);
-  assert.deepEqual(moved.map((t) => [t.kind, t.amount]), [["deposit", "1000"], ["withdraw", "-201"], ["accountClassTransfer", "0"], ["internalTransfer", "-30"], ["internalTransfer", "20"], ["send", "0"], ["spotTransfer", "-18.2"]]);
-  hl.ledger(me, { type: "somethingNew", usdc: "5" });
-  await assert.rejects(venue.transfers(me, now() - 1), (e: VenueError) => e.code === "unreadable_transfer");
+  hl.ledger(me, { type: "spotTransfer", token: "HYPE", amount: "10", usdcValue: "381", user: other, destination: me, fee: "0" });
+  hl.ledger(me, { type: "vaultDeposit", vault: other, usdc: "100" });
+  hl.ledger(me, { type: "subAccountTransfer", usdc: "60", user: me, destination: other });
+  const amounts = async (names: string[]) => (await venue.transfers(me, now() - 1, names)).map((t) => t.amount);
+  // The mandate trades BTC only: xyz is not read, and neither PURR nor HYPE is counted.
+  assert.deepEqual(await amounts(["BTC"]), ["1000", "-201", "0", "-31", "20", "0", "-40", "0", "0", "0", "-100", "-60"]);
+  // With xyz and PURR in the mandate, the move into xyz stays inside, and PURR counts at the entry's USDC value.
+  assert.deepEqual(await amounts(["BTC", "xyz:TSLA", "PURR/USDC"]), ["1000", "-201", "0", "-31", "20", "0", "0", "18.2", "-18.2", "0", "-100", "-60"]);
+  // A unified account holds every dex's USDC in its spot balance, so a move between dexes is nothing.
+  hl.setMode(me, "unifiedAccount");
+  assert.equal((await amounts(["BTC"]))[6], "0");
+
+  for (const delta of [{ type: "somethingNew", usdc: "5" }, { type: "borrowLend", token: "USDC", operation: "borrow", amount: "500", interestAmount: "0" }, { type: "send", user: me, destination: other, token: "USDC", amount: "5", usdcValue: "5", fee: "0" }, { type: "spotTransfer", token: "PURR", amount: "1", user: me, destination: other, fee: "0" }]) {
+    const fresh = setup();
+    fresh.hl.ledger(me, delta);
+    await assert.rejects(fresh.venue.transfers(me, fresh.now() - 1, ["BTC", "PURR/USDC"]), (e: VenueError) => e.code === "unreadable_transfer", JSON.stringify(delta));
+  }
   const fresh = setup();
   fresh.hl.ledger(me, { type: "internalTransfer", usdc: "5", user: other, destination: other });
-  await assert.rejects(fresh.venue.transfers(me, fresh.now() - 1), /names neither side/);
+  await assert.rejects(fresh.venue.transfers(me, fresh.now() - 1, ["BTC"]), /names neither side/);
   fresh.hl.down(true);
   await assert.rejects(fresh.venue.markets(), (e: VenueError) => e.code === "venue_unreadable");
 });

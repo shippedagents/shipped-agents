@@ -6,7 +6,7 @@ create table if not exists trade_actions (
   holding_id text not null, agent_id text not null, account text not null, network text not null,
   at integer not null, source text not null, task_id text, kind text not null,
   market text, buy integer, size text, price text, tif text, reduce_only integer, oid integer, leverage integer,
-  opening integer not null default 0, decision text not null, reason text, code text,
+  counted integer not null default 0, decision text not null, reason text, code text,
   signer text, nonce integer, state text, result text
 );
 create index if not exists trade_actions_holding on trade_actions(holding_id, at);
@@ -21,15 +21,21 @@ create table if not exists trade_marks (
   seen integer not null,
   primary key (holding_id, period)
 );
+-- A stop holds for the seat until the holder's signed resume lifts it: renewals and a wipe of the seat's data leave it.
 create table if not exists trade_stops (
-  holding_id text not null, terms_hash text not null, at integer not null, by text not null,
-  primary key (holding_id, terms_hash)
+  holding_id text not null, at integer not null, by text not null, lifted_at integer
+);
+create index if not exists trade_stops_holding on trade_stops(holding_id, lifted_at);
+-- A mandate that stopped being live, by its key: done once none of the agent's orders rest under it.
+create table if not exists trade_winddowns (
+  holding_id text not null, key text not null, done_at integer not null,
+  primary key (holding_id, key)
 );
 create table if not exists trade_nonces (signer text primary key, last integer not null);
 `;
 
-/** Who asked for an action: the agent through its tools, or the client through Stop trading. */
-export type Source = "agent" | "client";
+/** Who asked for an action: the agent through its tools, the client through Stop trading, or the desk winding down. */
+export type Source = "agent" | "client" | "desk";
 export type Decision = "refused" | "signed";
 export type ActionState = "resting" | "filled" | "done" | "error" | "unknown";
 
@@ -51,8 +57,8 @@ export interface ActionRow {
   reduce_only: number | null;
   oid: number | null;
   leverage: number | null;
-  /** 1 for an order that may open or grow a position: the ones the hourly limit counts. */
-  opening: number;
+  /** 1 for an order the hourly limit counts: one that may open or grow a position, and a spot sale. */
+  counted: number;
   decision: Decision;
   reason: string | null;
   code: string | null;
@@ -89,8 +95,8 @@ export function tradeStore(db: DatabaseSync) {
   return {
     add(a: NewAction): number {
       const r = run(
-        "insert into trade_actions (holding_id, agent_id, account, network, at, source, task_id, kind, market, buy, size, price, tif, reduce_only, oid, leverage, opening, decision, reason, code, signer, nonce) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        a.holding_id, a.agent_id, a.account, a.network, a.at, a.source, a.task_id, a.kind, a.market, a.buy, a.size, a.price, a.tif, a.reduce_only, a.oid, a.leverage, a.opening, a.decision, a.reason, a.code, a.signer ?? null, a.nonce ?? null,
+        "insert into trade_actions (holding_id, agent_id, account, network, at, source, task_id, kind, market, buy, size, price, tif, reduce_only, oid, leverage, counted, decision, reason, code, signer, nonce) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        a.holding_id, a.agent_id, a.account, a.network, a.at, a.source, a.task_id, a.kind, a.market, a.buy, a.size, a.price, a.tif, a.reduce_only, a.oid, a.leverage, a.counted, a.decision, a.reason, a.code, a.signer ?? null, a.nonce ?? null,
       );
       return Number(r.lastInsertRowid);
     },
@@ -98,8 +104,10 @@ export function tradeStore(db: DatabaseSync) {
       run("update trade_actions set state = ?, result = ?, oid = coalesce(?, oid) where id = ?", state, JSON.stringify(result), oid, id);
     },
     actions: (holdingId: string, since = 0) => all<ActionRow>("select * from trade_actions where holding_id = ? and at >= ? order by id", holdingId, since),
-    /** Opening orders signed for the holding since `since`, refused ones not counted. */
-    openings: (holdingId: string, since: number) => one<{ n: number }>("select count(*) as n from trade_actions where holding_id = ? and decision = 'signed' and opening = 1 and at >= ?", holdingId, since)!.n,
+    /** Orders the hourly limit counts, signed for the holding since `since`; refused ones are not. */
+    counted: (holdingId: string, since: number) => one<{ n: number }>("select count(*) as n from trade_actions where holding_id = ? and decision = 'signed' and counted = 1 and at >= ?", holdingId, since)!.n,
+    /** The agent's requests since `since`, refused ones included. */
+    attempts: (holdingId: string, since: number) => one<{ n: number }>("select count(*) as n from trade_actions where holding_id = ? and source = 'agent' and kind != 'margin' and at >= ?", holdingId, since)!.n,
     /** Venue order ids of the orders signed for the holding: the agent's own, as against the client's. */
     oids: (holdingId: string) => new Set(all<{ oid: number }>("select distinct oid from trade_actions where holding_id = ? and kind = 'order' and decision = 'signed' and oid is not null", holdingId).map((r) => r.oid)),
     unsettled: (holdingId: string) => all<ActionRow>("select * from trade_actions where holding_id = ? and decision = 'signed' and state is null order by id", holdingId),
@@ -120,10 +128,23 @@ export function tradeStore(db: DatabaseSync) {
     },
     markOf: (holdingId: string, period: string) => one<{ at: number; value: string; seen: number }>("select at, value, seen from trade_marks where holding_id = ? and period = ?", holdingId, period) ?? null,
 
-    stop(holdingId: string, termsHash: string, at: number, by: Source) {
-      run("insert or ignore into trade_stops (holding_id, terms_hash, at, by) values (?, ?, ?, ?)", holdingId, termsHash, at, by);
+    /** Stops the seat's trading; a second stop keeps the first. */
+    stop(holdingId: string, at: number, by: Source) {
+      run("insert into trade_stops (holding_id, at, by) select ?1, ?2, ?3 where not exists (select 1 from trade_stops where holding_id = ?1 and lifted_at is null)", holdingId, at, by);
     },
-    stopped: (holdingId: string, termsHash: string) => one<{ at: number; by: Source }>("select at, by from trade_stops where holding_id = ? and terms_hash = ?", holdingId, termsHash) ?? null,
+    stopped: (holdingId: string) => one<{ at: number; by: Source }>("select at, by from trade_stops where holding_id = ? and lifted_at is null order by at limit 1", holdingId) ?? null,
+    resume(holdingId: string, at: number) {
+      run("update trade_stops set lifted_at = ? where holding_id = ? and lifted_at is null", at, holdingId);
+    },
+    stops: (holdingId: string) => all<{ at: number; by: Source; lifted_at: number | null }>("select at, by, lifted_at from trade_stops where holding_id = ? order by at", holdingId),
+
+    wound: (holdingId: string, key: string) => one<{ done_at: number }>("select done_at from trade_winddowns where holding_id = ? and key = ?", holdingId, key) ?? null,
+    windDone(holdingId: string, key: string, at: number) {
+      run("insert or ignore into trade_winddowns (holding_id, key, done_at) values (?, ?, ?)", holdingId, key, at);
+    },
+    unwind(holdingId: string, key: string) {
+      run("delete from trade_winddowns where holding_id = ? and key = ?", holdingId, key);
+    },
 
     /** A venue nonce for `signer`: the time in milliseconds, and always above the last one it signed with. */
     nonce(signer: string, nowMs: number): number {
@@ -134,10 +155,10 @@ export function tradeStore(db: DatabaseSync) {
     },
 
     wipe(holdingId: string) {
-      for (const table of ["trade_actions", "trade_fills", "trade_marks", "trade_stops"]) run(`delete from ${table} where holding_id = ?`, holdingId);
+      for (const table of ["trade_actions", "trade_fills", "trade_marks", "trade_stops", "trade_winddowns"]) run(`delete from ${table} where holding_id = ?`, holdingId);
     },
     left: (holdingId: string) => {
-      const n = one<{ n: number }>("select (select count(*) from trade_actions where holding_id = ?1) + (select count(*) from trade_fills where holding_id = ?1) as n", holdingId)!.n;
+      const n = one<{ n: number }>("select (select count(*) from trade_actions where holding_id = ?1) + (select count(*) from trade_fills where holding_id = ?1) + (select count(*) from trade_marks where holding_id = ?1) + (select count(*) from trade_stops where holding_id = ?1) + (select count(*) from trade_winddowns where holding_id = ?1) as n", holdingId)!.n;
       return n ? [`${n} trading records`] : [];
     },
   };

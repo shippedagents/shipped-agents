@@ -371,7 +371,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     const options = { resume: prior, onProgress: keep, maxPrice: a.maxPrice };
     const { hire, task } = product === "run" ? await client.commissionRun(request as never, options) : await client.takeSeat(request as never, options);
     const mandate = (hire.quote as { private?: { trading?: Mandate } | null }).private?.trading;
-    return { quoteId: hire.quote.quoteId, price: formatUsdg(BigInt(hire.quote.terms.price.amount)), task, summary: describeState(task), ...(mandate ? { mandate: mandateLines(mandate) } : {}) };
+    return { quoteId: hire.quote.quoteId, price: formatUsdg(BigInt(hire.quote.terms.price.amount)), task, summary: describeState(task), ...(mandate ? { mandate: mandateLines(mandate), next: `Once the seat opens, seat_trading with agentId ${task.agentId} shows the key the desk made for it. The user approves that key on Hyperliquid's API page before the agent's first order.` } : {}) };
   };
 
   tool(
@@ -505,7 +505,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
 
   tool(
     "seat_trading",
-    { title: "Read a seat's trading", description: "A seat's trading: its mandate in words, every order, cancel and refusal, the agent's fills with links, and the account read now, with what the mandate leaves and the account's change over the day and the month.", inputSchema: z.object({ agentId }), annotations: { readOnlyHint: true, openWorldHint: true } },
+    { title: "Read a seat's trading", description: "A seat's trading: its mandate in words, the key the user approves on the venue's API page, every order, cancel and refusal, the agent's fills with links, and the account read now, with what the mandate leaves and the account's change over the day and the month.", inputSchema: z.object({ agentId }), annotations: { readOnlyHint: true, openWorldHint: true } },
     ({ agentId }: { agentId: string }) => client.seat.trading(agentId),
   );
 
@@ -513,11 +513,22 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "seat_stop_trading",
     {
       title: "Stop a seat's trading",
-      description: "Stop trading on a seat this wallet holds: the desk cancels the orders the agent placed, closes the positions in the mandate's markets with immediate orders and leaves spot balances as they are. From then on the agent can only cancel its own orders under this mandate. To end the key's access on the venue too, revoke it there.",
+      description: "Stop trading on a seat this wallet holds, until seat_resume_trading: the desk cancels the orders the agent placed, closes every position in the mandate's markets with immediate orders, the user's own there included, and leaves spot balances as they are. From then on the agent can only cancel its own orders, renewals included. Works until the seat is released. To end the key's access on the venue too, revoke it there.",
       inputSchema: z.object({ agentId }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },
     ({ agentId }: { agentId: string }) => client.seat.stopTrading(agentId),
+  );
+
+  tool(
+    "seat_resume_trading",
+    {
+      title: "Resume a seat's trading",
+      description: "Lift a stop on a seat this wallet holds: the agent may trade again within its mandate. Nothing else lifts a stop.",
+      inputSchema: z.object({ agentId }),
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    },
+    ({ agentId }: { agentId: string }) => client.seat.resumeTrading(agentId),
   );
 
   tool(

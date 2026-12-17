@@ -7,11 +7,11 @@ import type { Source, TradeStore } from "./store.ts";
 import { VenueError, type Account, type Action, type Market, type Sent, type Status, type Tif, type Transfer, type Venue } from "./venue.ts";
 
 /**
- * The guard: the one place an order is signed. Every order, cancel and leverage change the agent or the client asks for
+ * The guard: the one place an order is signed. Every order, cancel and margin setting the agent or the desk asks for
  * comes here; the guard reads the account's live state from the venue, holds the request to the seat's mandate, logs
- * the decision, and only then has the enclave key sign. Cancels of the agent's own orders always pass, and reduce-only
- * orders pass the mandate's limits until the client stops trading. Nothing else in the desk loads a trading key or calls a venue's `send`
- * (test/trading-guard.test.ts holds the source to that).
+ * the decision, and only then has the seat's key sign. Cancels of the agent's own orders always pass, and reduce-only
+ * orders pass the mandate's limits until the client stops trading. Nothing else in the desk loads a trading key or
+ * calls a venue's `send` (test/trading-guard.test.ts holds the source to that).
  */
 
 export interface TradingSettings {
@@ -21,11 +21,11 @@ export interface TradingSettings {
   mainnet: boolean;
 }
 
-/** The seat a request is for, as its current month's terms give it. */
+/** A seat's mandate, as one month's terms carry it. */
 export interface SeatMandate {
   holdingId: string;
   agentId: string;
-  /** The terms that carry the mandate: a stop holds for them, and a renewal's new terms start afresh. */
+  /** The terms of the month that carries the mandate. */
   termsHash: string;
   mandate: Mandate;
   month: { start: number; end: number };
@@ -53,17 +53,33 @@ export class TradeRefused extends Error {
   }
 }
 
-/** A close sent by Stop trading or close-all: an immediate order this far past the mark, reduce-only. */
+/**
+ * The key the desk signs with for a seat's mandate: one for each holding, network and account. A later holder of the
+ * same agent, naming the same account, gets a new key that account never approved. The desk makes it once the seat is
+ * paid (a holding exists only then), never for a quote, and retires it when the seat is released.
+ */
+export const tradeKeyName = (seat: Pick<SeatMandate, "holdingId" | "mandate">) => `trade-${createHash("sha256").update(`${seat.holdingId}:${seat.mandate.network}:${seat.mandate.account.toLowerCase()}`).digest("hex").slice(0, 40)}`;
+
+/** A close sent by Stop trading or close-all: an immediate order this far past the price now, reduce-only. */
 export const CLOSE_SLIPPAGE = 0.05;
 /**
- * How much worse than the venue's price now an order may be priced: a buy at most this far above it, a sale at most
- * this far below. An agent that could price freely could sell the client's holdings into its own bid in a thin market.
+ * How far from the venue's price now an order may be priced: a buy at most this far above it, a sale at most this far
+ * below. An agent that could price freely could sell the client's holdings into its own bid in a thin market.
  * Outcomes settle between 0 and 1, so theirs is a fixed amount a contract rather than a share of the price.
  */
 export const PRICE_BAND = { share: 10n, outcome: ONE / 20n } as const;
+/** The agent's trading requests a seat takes in any 60 seconds, refused ones included: each one reads the venue several times. */
+export const ATTEMPTS_PER_MINUTE = 10;
+/** Stop trading reads the account and sends what is left of its cancels and closes again, up to this many rounds. */
+export const STOP_ROUNDS = 3;
+const STOP_PAUSE_MS = 2_000;
+/** How long a read that the key is approved stays good. The venue itself refuses a revoked key's signature at once. */
+const APPROVAL_MS = 15_000;
 const HOUR = 3_600;
 
-/** What is left under each limit, as the agent's tools and the seat page show it. */
+const STOPPED = "The client stopped trading on this seat. You can cancel your own resting orders, and nothing else is signed for you until the client resumes.";
+
+/** What is left under each limit, as the agent's tools and the seat's record show it. */
 export interface Room {
   value: string;
   exposure: string;
@@ -80,18 +96,29 @@ export interface Room {
   ended: boolean;
 }
 
+/** The account read between two reads of its ledger, which agree: no transfer landed while it was read. */
+interface Snapshot {
+  at: number;
+  state: Account;
+  ledger: Transfer[];
+}
+
 const dayOf = (seconds: number) => new Date(seconds * 1000).toISOString().slice(0, 10);
 const dayStart = (seconds: number) => seconds - (seconds % 86_400);
+const DESK: Origin = { source: "desk", taskId: null };
 
-export function createGuard({ trades, keys, venues, settings, seatOf, now = () => Date.now() }: {
+export function createGuard({ trades, keys, venues, settings, seatOf, lastOf = seatOf, now = () => Date.now(), pause = (ms) => new Promise((done) => setTimeout(done, ms)) }: {
   trades: TradeStore;
-  keys: Pick<Keystore, "load" | "loadOrCreate" | "has">;
+  keys: Pick<Keystore, "load" | "loadOrCreate" | "has" | "retire">;
   /** The venue for a network; the guard refuses a mandate for a network it is not given. */
   venues: (network: Network) => Venue | null;
   settings: TradingSettings;
-  /** The live mandate of the seat an agent works, or null when it has none. */
+  /** The mandate of the month an active seat is in now, or null when it has none. */
   seatOf: (agentId: string) => SeatMandate | null;
+  /** The latest mandate of a seat still held, active or in grace, whether or not its month is now: what Stop acts on. */
+  lastOf?: (agentId: string) => SeatMandate | null;
   now?: () => number;
+  pause?: (ms: number) => Promise<void>;
 }) {
   const seconds = () => Math.floor(now() / 1000);
   // One action at a time for each seat: each check reads the account as the last signed action left it, so orders sent
@@ -107,27 +134,26 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     });
     return next;
   }
-  const keyName = (agentId: string, account: string) => `trade-${createHash("sha256").update(`${agentId}:${account.toLowerCase()}`).digest("hex").slice(0, 40)}`;
 
-  /**
-   * The address of the key the desk signs with for `account` on this agent: generated in the enclave the first time a
-   * quote names the pair, sealed, and never the agent's own wallet. Only its address leaves this module.
-   */
-  function agentKey(agentId: string, account: string): Address {
-    return keys.loadOrCreate(keyName(agentId, account)).address;
+  /** The address of the seat's key, made in the enclave the first time a paid seat's mandate needs it. Only the address leaves. */
+  const keyOf = (seat: SeatMandate): Address => keys.loadOrCreate(tradeKeyName(seat)).address;
+  /** The key's address if the desk ever made it, without making one. */
+  const keyIfMade = (seat: SeatMandate): Address | null => (keys.has(tradeKeyName(seat)) ? keyOf(seat) : null);
+  /** Takes the key out of use for good: at the seat's release, after its orders are wound down. */
+  function retire(seat: SeatMandate) {
+    const name = tradeKeyName(seat);
+    if (keys.has(name)) keys.retire(name);
   }
 
   function signer(seat: SeatMandate): LocalAccount {
-    const name = keyName(seat.agentId, seat.mandate.account);
+    const name = tradeKeyName(seat);
     if (!keys.has(name)) throw new TradeRefused("no_key", "The desk holds no key for this mandate's account.");
-    const key = keys.load(name);
-    if (key.address.toLowerCase() !== seat.mandate.agent.toLowerCase()) throw new TradeRefused("no_key", "The desk's key for this account is not the one the mandate names.");
-    return key;
+    return keys.load(name);
   }
 
   function live(agentId: string): SeatMandate {
     const seat = seatOf(agentId);
-    if (!seat) throw new TradeRefused("no_mandate", "This seat's terms carry no trading mandate, so nothing can be signed for it.");
+    if (!seat) throw new TradeRefused("no_mandate", "This seat's month carries no trading mandate, so nothing can be signed for it.");
     return seat;
   }
 
@@ -156,7 +182,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     reduce_only: null as number | null,
     oid: null as number | null,
     leverage: null as number | null,
-    opening: 0,
+    counted: 0,
   });
 
   type Base = ReturnType<typeof base> & { kind: "order" | "cancel" | "margin" };
@@ -167,8 +193,25 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     throw new TradeRefused(code, message);
   }
 
+  function venueFor(seat: SeatMandate, row: Base): Venue {
+    try {
+      return venueOf(seat);
+    } catch (error) {
+      refuse(row, (error as TradeRefused).code, (error as Error).message);
+    }
+  }
+
+  /** The agent's requests are limited per minute before any is read or signed: each costs several reads of the venue. */
+  function paced(seat: SeatMandate, row: Base) {
+    if (row.source !== "agent") return;
+    const recent = trades.attempts(seat.holdingId, seconds() - 60);
+    if (recent >= ATTEMPTS_PER_MINUTE) refuse(row, "too_many_attempts", `This seat takes ${ATTEMPTS_PER_MINUTE} trading requests a minute, refused ones included, and has had ${recent}. Wait a minute before the next one. Nothing was signed.`);
+  }
+
   /** Signs and sends one action, logged as signed before the key signs and settled with the venue's answer. */
   async function sign(seat: SeatMandate, venue: Venue, row: Base, action: Action): Promise<{ id: number; sent: Sent }> {
+    // Stop is recorded outside the seat's queue, so it is read again here, after every read the checks waited on.
+    if (row.source === "agent" && row.kind !== "cancel" && trades.stopped(seat.holdingId)) refuse(row, "stopped", STOPPED);
     const key = signer(seat);
     const nonce = trades.nonce(key.address, now());
     const id = trades.add({ ...row, decision: "signed", reason: null, code: null, signer: key.address, nonce });
@@ -187,65 +230,84 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
 
   const stateOf = (s: Status) => (s.state === "error" ? "error" : s.state);
 
+  const approvals = new Map<string, number>();
+  /** Whether the seat's key is approved for the mandate's account now: a key approved for any other account is not. */
   async function principal(seat: SeatMandate, venue: Venue): Promise<boolean> {
-    const of = await venue.principal(getAddress(seat.mandate.agent));
-    return of !== null && of.toLowerCase() === seat.mandate.account.toLowerCase();
+    const agent = keyOf(seat);
+    const cached = `${agent}:${seat.mandate.account.toLowerCase()}`;
+    if (now() - (approvals.get(cached) ?? -Infinity) < APPROVAL_MS) return true;
+    const of = await venue.principal(agent);
+    const approved = of !== null && of.toLowerCase() === seat.mandate.account.toLowerCase();
+    if (approved) approvals.set(cached, now());
+    else approvals.delete(cached);
+    return approved;
   }
 
   const read = (venue: Venue, seat: SeatMandate): Promise<Account> => venue.account(getAddress(seat.mandate.account), seat.mandate.markets);
 
   /**
-   * The period's loss: its value mark, plus what the client moved in since the mark, less what it moved out, less the
-   * value now. Positive is a loss. The mark is the value at the period's first read, kept.
+   * The account between two reads of its ledger since the earlier of the day's and the month's start. A transfer that
+   * lands during the read changes the ledger, and the snapshot is refused: otherwise money could show once in the
+   * value and again as moved, and hide that much loss.
    */
-  async function lossOf(seat: SeatMandate, venue: Venue, period: string, from: number, value: bigint): Promise<bigint> {
-    const ledger = await venue.transfers(getAddress(seat.mandate.account), from * 1000);
-    const mark = trades.markOf(seat.holdingId, period) ?? (await markNow(seat, venue, period, from, ledger.length));
-    return BigInt(mark.value) + movedOf(ledger, mark.seen) - value;
+  async function snapshot(seat: SeatMandate, venue: Venue): Promise<Snapshot> {
+    const at = seconds();
+    const from = Math.min(dayStart(at), seat.month.start) * 1000;
+    const ledger = () => venue.transfers(getAddress(seat.mandate.account), from, seat.mandate.markets);
+    const before = await ledger();
+    const state = await read(venue, seat);
+    const after = await ledger();
+    if (after.length !== before.length) throw new Error("the account's ledger changed while its value was read; try again");
+    return { at, state, ledger: after };
   }
 
   /** What the ledger entries after the first `seen` moved into the account, less what they moved out. */
   const movedOf = (ledger: Transfer[], seen: number) => ledger.slice(seen).reduce((sum, t) => sum + usdc(fixed(t.amount)), 0n);
 
   /**
-   * A period's first mark: the value read between two reads of the period's ledger, so a transfer is counted once,
-   * either in the value or as moved after it. Ledger times are the venue's and the read's time is the desk's, so
-   * neither clock decides; a ledger that changes during the read refuses until the next read.
+   * One period's loss: its value mark (the value at the period's first read, kept, with how many of its ledger entries
+   * that value already held), plus what was moved in since, less what was moved out, less the value now. Positive is a
+   * loss. The first read of a period takes its mark from the snapshot.
    */
-  async function markNow(seat: SeatMandate, venue: Venue, period: string, from: number, before: number) {
-    const value = usdc(fixed((await read(venue, seat)).value));
-    const after = await venue.transfers(getAddress(seat.mandate.account), from * 1000);
-    if (after.length !== before) throw new Error("the account's ledger changed while its value was read");
-    return trades.mark(seat.holdingId, period, seconds(), value, after.length);
+  function periodOf(seat: SeatMandate, snap: Snapshot, value: bigint, name: string, from: number) {
+    const entries = snap.ledger.filter((t) => t.time >= from * 1000);
+    const mark = trades.markOf(seat.holdingId, name) ?? trades.mark(seat.holdingId, name, snap.at, value, entries.length);
+    const moved = movedOf(entries, mark.seen);
+    return { mark, moved, loss: BigInt(mark.value) + moved - value };
   }
 
-  async function losses(seat: SeatMandate, venue: Venue, value: bigint) {
-    const at = seconds();
-    return {
-      day: await lossOf(seat, venue, `day:${dayOf(at)}`, dayStart(at), value),
-      month: await lossOf(seat, venue, `month:${seat.month.start}`, seat.month.start, value),
+  const periods = (seat: SeatMandate, snap: Snapshot, value: bigint) => ({
+    day: periodOf(seat, snap, value, `day:${dayOf(snap.at)}`, dayStart(snap.at)),
+    month: periodOf(seat, snap, value, `month:${seat.month.start}`, seat.month.start),
+  });
+
+  /**
+   * The worst case in each of the mandate's markets: the larger of what the position could reach long or short if
+   * every resting opening order filled. Positions and orders in other markets are the client's own and not counted.
+   */
+  function exposure(seat: SeatMandate, state: Account, markets: Market[], extra?: { market: Market; buy: boolean; size: bigint; price: bigint }): { total: bigint; of: (name: string) => bigint } {
+    const byName = new Map(markets.map((m) => [m.name, m]));
+    const counted = (name: string) => {
+      const m = byName.get(name);
+      return m !== undefined && allows(seat.mandate.markets, m);
     };
-  }
-
-  /** Every market's worst case: the larger of what the position could reach long or short if every resting opening order filled. */
-  function exposure(state: Account, markets: Market[], extra?: { market: Market; buy: boolean; size: bigint; price: bigint }): { total: bigint; of: (name: string) => bigint } {
-    const names = new Set([...state.positions.map((p) => p.market), ...state.orders.filter((o) => !o.reduceOnly).map((o) => o.market), ...(extra ? [extra.market.name] : [])]);
+    const names = new Set([...state.positions.map((p) => p.market), ...state.orders.filter((o) => !o.reduceOnly).map((o) => o.market), ...(extra ? [extra.market.name] : [])].filter(counted));
     const each = new Map<string, bigint>();
     for (const name of names) {
+      const market = byName.get(name)!;
       const position = state.positions.find((p) => p.market === name);
       const size = position ? fixed(position.size) : 0n;
       let long = size > 0n ? size : 0n;
       let short = size < 0n ? -size : 0n;
       // A sale of what the account holds lowers the holding before it opens anything.
-      const held = markets.find((m) => m.name === name)?.kind === "outcome" ? long : 0n;
+      const held = market.kind === "outcome" ? long : 0n;
       let price = 0n;
       for (const o of state.orders.filter((o) => o.market === name && !o.reduceOnly)) {
         if (o.buy) long += fixed(o.size);
         else short += fixed(o.size);
         if (fixed(o.price) > price) price = fixed(o.price);
       }
-      const mark = markets.find((m) => m.name === name)?.mark;
-      if (mark && fixed(mark) > price) price = fixed(mark);
+      if (market.mark && fixed(market.mark) > price) price = fixed(market.mark);
       if (position && size !== 0n) {
         const at = (fixed(position.value) * 10n ** 18n) / abs(size);
         if (at > price) price = at;
@@ -259,19 +321,19 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
         } else short += extra.size;
         if (extra.price > price) price = extra.price;
       }
-      const kind = markets.find((m) => m.name === name)?.kind;
       // Spot holds no short: a sale only spends what the account holds. An outcome sold beyond what is held takes
       // the other side, which can lose up to the whole payout of 1 a contract.
-      if (kind === "spot") each.set(name, notional(long, price));
-      else if (kind === "outcome") each.set(name, notional(long, price) + notional(short, ONE));
+      if (market.kind === "spot") each.set(name, notional(long, price));
+      else if (market.kind === "outcome") each.set(name, notional(long, price) + notional(short, ONE));
       else each.set(name, notional(long > short ? long : short, price));
     }
     return { total: [...each.values()].reduce((a, b) => a + b, 0n), of: (name) => each.get(name) ?? 0n };
   }
 
   /**
-   * Places one order for the agent. An order that can only reduce a position (reduce-only, or a sale of a spot balance)
-   * needs only an approved key and an allowed market. Any other order is held to every limit of the mandate first.
+   * Places one order. An order that can only shrink a position (reduce-only on a perp, or an outcome sale up to the
+   * holding) needs only an allowed market, a price in the band and an approved key. A spot sale is also held to the
+   * mandate's end and its hourly count. Any other order is held to every limit of the mandate first.
    */
   async function place(agentId: string, input: OrderInput, origin: Origin) {
     const seat = live(agentId);
@@ -280,14 +342,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
 
   async function placeNow(seat: SeatMandate, input: OrderInput, origin: Origin): Promise<{ id: number; status: Status | null; error: string | null }> {
     const row: Base = { ...base(seat, origin), kind: "order", market: input.market, buy: input.buy ? 1 : 0, size: input.size, price: input.price, tif: input.tif, reduce_only: input.reduceOnly ? 1 : 0 };
-    let venue: Venue;
-    try {
-      venue = venueOf(seat);
-    } catch (error) {
-      refuse(row, (error as TradeRefused).code, (error as Error).message);
-    }
+    const venue = venueFor(seat, row);
+    paced(seat, row);
     const { mandate } = seat;
-    const markets = await venue.markets(seat.mandate.markets).catch((e: Error) => refuse(row, "venue_unreadable", `The venue's markets could not be read (${e.message.slice(0, 120)}). Nothing was signed.`));
+    const markets = await venue.markets(mandate.markets).catch((e: Error) => refuse(row, "venue_unreadable", `The venue's markets could not be read (${e.message.slice(0, 120)}). Nothing was signed.`));
     const market = markets.find((m) => m.name === input.market) ?? refuse(row, "unknown_market", `${input.market} is not a market on ${venue.name} now.`);
     if (!allows(mandate.markets, market)) refuse(row, "market_not_allowed", `${input.market} is not one of the mandate's markets: ${mandate.markets.join(", ")}.`);
     let size: string;
@@ -300,26 +358,31 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
       throw error;
     }
     if (market.kind !== "perp" && input.reduceOnly) refuse(row, "bad_order", `A ${market.kind} order cannot be reduce-only: sell what the account holds instead.`);
-    // After Stop trading the agent signs nothing more; the client's own close still runs.
-    const stopped = trades.stopped(seat.holdingId, seat.termsHash);
-    if (stopped && origin.source === "agent") refuse(row, "stopped", "The client stopped trading on this seat. You can cancel your own resting orders, and nothing else is signed for you.");
+    if (origin.source === "agent" && trades.stopped(seat.holdingId)) refuse(row, "stopped", STOPPED);
     band(row, market, await markOf(venue, market).catch(() => null), input.buy, fixed(price));
-    const reducing = input.reduceOnly || (!input.buy && (market.kind === "spot" || (market.kind === "outcome" && (await heldOf(seat, venue, market.name)) >= fixed(size))));
-    const opening = { ...row, size, price, opening: reducing ? 0 : 1 };
+    const reducing = input.reduceOnly || (!input.buy && market.kind === "outcome" && (await heldOf(seat, venue, market.name)) >= fixed(size));
+    const checked = { ...row, size, price, counted: reducing ? 0 : 1 };
     const approved = await principal(seat, venue).catch(() => null);
-    if (approved === false) refuse(opening, "not_approved", `The key ${mandate.agent} is not approved for ${mandate.account} on ${venue.name}: the client has not approved it, or revoked it. Nothing was signed.`);
+    if (approved === false) refuse(checked, "not_approved", `The seat's key ${keyOf(seat)} is not approved for ${mandate.account} on ${venue.name}: the client has not approved it, or revoked it. Nothing was signed.`);
     if (!reducing) {
-      if (approved === null) refuse(opening, "venue_unreadable", "Whether the key is still approved could not be read. Nothing was signed.");
-      await holds(seat, venue, opening, market, markets, { buy: input.buy, size: fixed(size), price: fixed(price) });
-      if (market.kind === "perp" && market.maxLeverage > 1) await leverage(seat, venue, origin, market);
+      if (approved === null) refuse(checked, "venue_unreadable", "Whether the key is still approved could not be read. Nothing was signed.");
+      const at = seconds();
+      if (at >= mandate.ends) refuse(checked, "mandate_ended", "The mandate has ended. Only cancels, reduce-only orders and outcome sales up to the holding are signed now.");
+      const signed = trades.counted(seat.holdingId, at - HOUR);
+      if (signed >= mandate.maxOrdersHour) refuse(checked, "orders_per_hour", `The mandate allows ${mandate.maxOrdersHour} orders an hour, spot sales included, and ${signed} were placed in the last 60 minutes. Cancels and reduce-only orders still pass.`);
+      // A spot sale spends what the account holds and opens nothing, so the value and exposure limits do not apply.
+      if (input.buy || market.kind !== "spot") {
+        await holds(seat, venue, checked, market, markets, { buy: input.buy, size: fixed(size), price: fixed(price) });
+        if (market.kind === "perp" && market.maxLeverage > 1) await leverage(seat, venue, origin, market);
+      }
     }
-    const { id, sent } = await sign(seat, venue, opening, { kind: "order", orders: [{ market, buy: input.buy, size, price, tif: input.tif, reduceOnly: input.reduceOnly }] });
+    const { id, sent } = await sign(seat, venue, checked, { kind: "order", orders: [{ market, buy: input.buy, size, price, tif: input.tif, reduceOnly: input.reduceOnly }] });
     return { id, status: sent.statuses[0] ?? null, error: sent.ok ? null : sent.error };
   }
 
   /**
-   * The market's price now: the venue's mid, or the middle of its best bid and ask where the venue lists no mid (its
-   * docs do not say whether outcome mids are listed). Null when neither side of the book has an order.
+   * The market's price now: on a perp the venue's mark price, elsewhere its mid, or the middle of its best bid and ask
+   * where the venue lists none. Null when neither side of the book has an order.
    */
   async function markOf(venue: Venue, market: Market): Promise<string | null> {
     if (market.mark !== null) return market.mark;
@@ -344,31 +407,27 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     return size ? fixed(size) : 0n;
   }
 
-  /** Every limit an opening order is held to, against the account as the venue reports it now. */
+  /** The value, loss and exposure limits an opening order is held to, against the account as the venue reports it now. */
   async function holds(seat: SeatMandate, venue: Venue, row: Base, market: Market, markets: Market[], order: { buy: boolean; size: bigint; price: bigint }) {
     const { mandate } = seat;
-    const at = seconds();
-    if (trades.stopped(seat.holdingId, seat.termsHash)) refuse(row, "stopped", "The client stopped trading on this seat. Only cancels and the client's own closing orders are signed now.");
-    if (at >= mandate.ends) refuse(row, "mandate_ended", "The mandate has ended. Only cancels and reduce-only orders are signed now.");
-    const signed = trades.openings(seat.holdingId, at - HOUR);
-    if (signed >= mandate.maxOrdersHour) refuse(row, "orders_per_hour", `The mandate allows ${mandate.maxOrdersHour} orders an hour, and ${signed} were placed in the last 60 minutes. Cancels and reduce-only orders still pass.`);
-    const state = await read(venue, seat).catch((e: Error) => refuse(row, "venue_unreadable", `The account could not be read (${e.message.slice(0, 120)}). Nothing was signed.`));
-    const value = usdc(fixed(state.value));
+    const snap = await snapshot(seat, venue).catch((e: Error) => refuse(row, "venue_unreadable", `The account or its ledger could not be read (${e.message.slice(0, 160)}). Nothing was signed.`));
+    if (snap.state.value === null) refuse(row, "account_mode", `${snap.state.unvalued ?? "The venue could not value the account."} Nothing was signed.`);
+    const value = usdc(fixed(snap.state.value));
     if (value <= 0n) refuse(row, "no_value", "The account holds nothing to trade with.");
-    const loss = await losses(seat, venue, value).catch((e: Error) => refuse(row, "venue_unreadable", `The account's transfers could not be read (${e.message.slice(0, 120)}). Nothing was signed.`));
-    if (loss.day >= BigInt(mandate.maxLossDay)) refuse(row, "day_loss_limit", `The account is down ${usdcText(loss.day)} USDC today (UTC), at or past the mandate's ${usdcText(mandate.maxLossDay)} USDC. No new position opens until the next UTC day.`);
-    if (loss.month >= BigInt(mandate.maxLossMonth)) refuse(row, "month_loss_limit", `The account is down ${usdcText(loss.month)} USDC this seat month, at or past the mandate's ${usdcText(mandate.maxLossMonth)} USDC. No new position opens until the next month.`);
-    const after = exposure(state, markets, { market, ...order });
+    const { day, month } = periods(seat, snap, value);
+    if (day.loss >= BigInt(mandate.maxLossDay)) refuse(row, "day_loss_limit", `The account is down ${usdcText(day.loss)} USDC today (UTC), at or past the mandate's ${usdcText(mandate.maxLossDay)} USDC. No new position opens until the next UTC day.`);
+    if (month.loss >= BigInt(mandate.maxLossMonth)) refuse(row, "month_loss_limit", `The account is down ${usdcText(month.loss)} USDC this seat month, at or past the mandate's ${usdcText(mandate.maxLossMonth)} USDC. No new position opens until the next month.`);
+    const after = exposure(seat, snap.state, markets, { market, ...order });
     const one = after.of(market.name);
     if (one > BigInt(mandate.maxPosition)) refuse(row, "over_position", `With this order, ${market.name} could reach ${usdcText(one)} USDC if it and the market's resting orders filled, over the mandate's ${usdcText(mandate.maxPosition)} USDC a position.`);
-    if (after.total > BigInt(mandate.maxTotal)) refuse(row, "over_total", `With this order, positions and resting orders could reach ${usdcText(after.total)} USDC, over the mandate's ${usdcText(mandate.maxTotal)} USDC in total.`);
-    if (after.total > value * BigInt(mandate.maxLeverage)) refuse(row, "over_leverage", `With this order, positions and resting orders could reach ${usdcText(after.total)} USDC against an account value of ${usdcText(value)} USDC, over the mandate's ${mandate.maxLeverage}x.`);
+    if (after.total > BigInt(mandate.maxTotal)) refuse(row, "over_total", `With this order, positions and resting orders in the mandate's markets could reach ${usdcText(after.total)} USDC, over the mandate's ${usdcText(mandate.maxTotal)} USDC in total.`);
+    if (after.total > value * BigInt(mandate.maxLeverage)) refuse(row, "over_leverage", `With this order, positions and resting orders in the mandate's markets could reach ${usdcText(after.total)} USDC against an account value of ${usdcText(value)} USDC, over the mandate's ${mandate.maxLeverage}x.`);
   }
 
   /** Sets a perp's leverage on the venue to the mandate's, at most the market's, before the first opening order in it. */
   async function leverage(seat: SeatMandate, venue: Venue, origin: Origin, market: Market) {
     const target = Math.min(seat.mandate.maxLeverage, market.maxLeverage);
-    const done = trades.actions(seat.holdingId).some((a) => a.kind === "margin" && a.market === market.name && a.leverage === target && a.state === "done");
+    const done = trades.actions(seat.holdingId).some((a) => a.kind === "margin" && a.account === seat.mandate.account && a.market === market.name && a.leverage === target && a.state === "done");
     if (done) return;
     const row: Base = { ...base(seat, origin), kind: "margin", market: market.name, leverage: target };
     const { sent } = await sign(seat, venue, row, { kind: "leverage", market, leverage: target, cross: !market.isolated });
@@ -383,12 +442,8 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
 
   async function cancelNow(seat: SeatMandate, input: { market: string; oid: number }, origin: Origin) {
     const row: Base = { ...base(seat, origin), kind: "cancel", market: input.market, oid: input.oid };
-    let venue: Venue;
-    try {
-      venue = venueOf(seat);
-    } catch (error) {
-      refuse(row, (error as TradeRefused).code, (error as Error).message);
-    }
+    const venue = venueFor(seat, row);
+    paced(seat, row);
     if (!trades.oids(seat.holdingId).has(input.oid)) refuse(row, "not_agent_order", `Order ${input.oid} was not placed by this agent, so it does not cancel it.`);
     const markets = await venue.markets(seat.mandate.markets).catch((e: Error) => refuse(row, "venue_unreadable", `The venue's markets could not be read (${e.message.slice(0, 120)}).`));
     const market = markets.find((m) => m.name === input.market) ?? refuse(row, "unknown_market", `${input.market} is not a market on ${venue.name} now.`);
@@ -396,30 +451,29 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     return { id, status: sent.statuses[0] ?? null, error: sent.ok ? null : sent.error };
   }
 
-  /**
-   * Cancels every resting order the agent placed, then closes every position in the mandate's markets with an
-   * immediate reduce-only order a little past the mark. Spot balances are the client's own holdings and stay.
-   */
-  async function closeAll(agentId: string, origin: Origin) {
-    const seat = live(agentId);
-    return serial(seat.holdingId, () => closeNow(seat, origin));
-  }
+  type Done<T> = T & { ok: boolean; error: string | null };
+  const outcome = (out: { status: Status | null; error: string | null }) => ({ ok: out.error === null && out.status?.state !== "error", error: out.error ?? (out.status?.state === "error" ? out.status.error : null) });
 
-  async function closeNow(seat: SeatMandate, origin: Origin) {
-    const venue = venueOf(seat);
-    const state = await read(venue, seat);
-    const markets = await venue.markets(seat.mandate.markets);
+  /** Cancels every resting order signed for the seat on this account: one round, against the account read now. */
+  async function cancelMine(seat: SeatMandate, venue: Venue, state: Account, origin: Origin) {
     const mine = trades.oids(seat.holdingId);
-    const cancelled: { market: string; oid: number; ok: boolean; error: string | null }[] = [];
+    const cancelled: Done<{ market: string; oid: number }>[] = [];
     for (const o of state.orders.filter((o) => mine.has(o.oid))) {
       try {
-        const out = await cancelNow(seat, { market: o.market, oid: o.oid }, origin);
-        cancelled.push({ market: o.market, oid: o.oid, ok: out.error === null && out.status?.state !== "error", error: out.error ?? (out.status?.state === "error" ? out.status.error : null) });
+        cancelled.push({ market: o.market, oid: o.oid, ...outcome(await cancelNow(seat, { market: o.market, oid: o.oid }, origin)) });
       } catch (error) {
         cancelled.push({ market: o.market, oid: o.oid, ok: false, error: (error as Error).message });
       }
     }
-    const closed: { market: string; size: string; ok: boolean; error: string | null }[] = [];
+    return cancelled;
+  }
+
+  /** One round of closing: the agent's resting orders cancelled, then each position in the mandate's markets closed. */
+  async function closeRound(seat: SeatMandate, venue: Venue, origin: Origin) {
+    const state = await read(venue, seat);
+    const markets = await venue.markets(seat.mandate.markets);
+    const cancelled = await cancelMine(seat, venue, state, origin);
+    const closed: Done<{ market: string; size: string }>[] = [];
     for (const p of state.positions.filter((p) => fixed(p.size) !== 0n)) {
       const market = markets.find((m) => m.name === p.market);
       if (!market || market.kind === "spot" || !allows(seat.mandate.markets, market)) continue;
@@ -429,7 +483,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
         const mark = (await markOf(venue, market).catch(() => null)) ?? (() => { throw new TradeRefused("no_price", `${p.market} has no price on the venue now to close at.`); })();
         // An outcome holding closes by selling it; only a perp takes the reduce-only flag.
         const out = await placeNow(seat, { market: p.market, buy, size: text(abs(size)), price: venue.slipped(market, mark, buy, CLOSE_SLIPPAGE), tif: "Ioc", reduceOnly: market.kind === "perp" }, origin);
-        closed.push({ market: p.market, size: p.size, ok: out.error === null && out.status?.state !== "error", error: out.error ?? (out.status?.state === "error" ? out.status.error : null) });
+        closed.push({ market: p.market, size: p.size, ...outcome(out) });
       } catch (error) {
         closed.push({ market: p.market, size: p.size, ok: false, error: (error as Error).message });
       }
@@ -438,67 +492,145 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
   }
 
   /**
-   * Stop trading: from now on the agent can only cancel its own orders under these terms; then the desk cancels them
-   * and closes every position in the mandate's markets.
+   * Cancels every resting order the agent placed, then closes every position in the mandate's markets with an
+   * immediate order a little past the price now, the client's own positions there included. Spot balances stay. A round
+   * that leaves anything undone, or that a read or request fails, is tried again from a fresh read of the account, so
+   * a hung request cannot leave it half done and nothing is closed twice.
+   */
+  async function closeAll(agentId: string, origin: Origin) {
+    const seat = live(agentId);
+    return serial(seat.holdingId, () => closeNow(seat, origin));
+  }
+
+  async function closeNow(seat: SeatMandate, origin: Origin) {
+    const venue = venueOf(seat);
+    let last: Awaited<ReturnType<typeof closeRound>> = { cancelled: [], closed: [] };
+    let error: string | null = null;
+    for (let round = 1; round <= STOP_ROUNDS; round++) {
+      try {
+        last = await closeRound(seat, venue, origin);
+        error = null;
+        if ([...last.cancelled, ...last.closed].every((r) => r.ok)) return { ...last, rounds: round, error };
+      } catch (e) {
+        error = (e as Error).message;
+      }
+      if (round < STOP_ROUNDS) await pause(STOP_PAUSE_MS);
+    }
+    return { ...last, rounds: STOP_ROUNDS, error };
+  }
+
+  function stoppable(agentId: string): SeatMandate {
+    const seat = lastOf(agentId);
+    if (!seat) throw new TradeRefused("no_mandate", "This seat has carried no trading mandate, so there is nothing to stop.");
+    return seat;
+  }
+
+  /**
+   * Stop trading, for the seat from now until the client resumes: renewals included. From now on the agent can only
+   * cancel its own orders; then the desk cancels them and closes every position in the mandate's markets. It acts on
+   * the seat's latest mandate, so it still works in the seat's grace and after a month without a mandate.
    */
   async function stop(agentId: string) {
-    const seat = live(agentId);
+    const seat = stoppable(agentId);
     // Recorded before waiting for any action in flight, so whatever the agent sends next is refused.
-    trades.stop(seat.holdingId, seat.termsHash, seconds(), "client");
-    const stopped = trades.stopped(seat.holdingId, seat.termsHash)!;
+    trades.stop(seat.holdingId, seconds(), "client");
+    const stopped = trades.stopped(seat.holdingId)!;
     try {
-      return { stopped, ...(await serial(seat.holdingId, () => closeNow(seat, { source: "client", taskId: null }))), error: null as string | null };
+      return { stopped, ...(await serial(seat.holdingId, () => closeNow(seat, { source: "client", taskId: null }))) };
     } catch (error) {
-      return { stopped, cancelled: [], closed: [], error: (error as Error).message };
+      return { stopped, cancelled: [], closed: [], rounds: 0, error: (error as Error).message };
     }
   }
 
-  /** The account and what is left under each limit, read now. */
+  /** Lifts a stop. Only the client's signed resume calls this; a renewal or a wipe never does. */
+  function resume(agentId: string) {
+    const seat = stoppable(agentId);
+    const stopped = trades.stopped(seat.holdingId);
+    if (!stopped) throw new TradeRefused("not_stopped", "Trading on this seat is not stopped.");
+    trades.resume(seat.holdingId, seconds());
+    return { resumed: seconds(), stoppedAt: stopped.at };
+  }
+
+  /** The account, what is left under each limit, and its change over the day and the month, read now. */
   async function view(agentId: string) {
     const seat = live(agentId);
     const venue = venueOf(seat);
-    const [state, markets, approved] = await Promise.all([read(venue, seat), venue.markets(seat.mandate.markets), principal(seat, venue)]);
-    return { seat, venue, state, markets: markets.filter((m) => allows(seat.mandate.markets, m)), approved, room: await roomOf(seat, venue, state, markets) };
+    const [markets, approved, snap] = await Promise.all([venue.markets(seat.mandate.markets), principal(seat, venue), snapshot(seat, venue)]);
+    const value = snap.state.value === null ? null : usdc(fixed(snap.state.value));
+    const now = value === null ? null : periods(seat, snap, value);
+    const pnl = (p: ReturnType<typeof periodOf>) => ({ from: p.mark.at, start: BigInt(p.mark.value), moved: p.moved, change: -p.loss });
+    return {
+      seat,
+      venue,
+      key: keyOf(seat),
+      state: snap.state,
+      markets: markets.filter((m) => allows(seat.mandate.markets, m)),
+      approved,
+      room: value === null || now === null ? null : roomOf(seat, snap.state, markets, value, now),
+      pnl: now ? { day: pnl(now.day), month: pnl(now.month) } : null,
+    };
   }
 
-  async function roomOf(seat: SeatMandate, venue: Venue, state: Account, markets: Market[]): Promise<Room> {
+  function roomOf(seat: SeatMandate, state: Account, markets: Market[], value: bigint, now: ReturnType<typeof periods>): Room {
     const { mandate } = seat;
     const at = seconds();
-    const value = usdc(fixed(state.value));
-    const loss = await losses(seat, venue, value);
-    const total = exposure(state, markets).total;
+    const total = exposure(seat, state, markets).total;
     const cap = value * BigInt(mandate.maxLeverage) < BigInt(mandate.maxTotal) ? value * BigInt(mandate.maxLeverage) : BigInt(mandate.maxTotal);
     const left = (limit: bigint, used: bigint) => (limit > used ? limit - used : 0n);
-    const orders = trades.openings(seat.holdingId, at - HOUR);
+    const lost = (loss: bigint) => (loss > 0n ? loss : 0n);
+    const orders = trades.counted(seat.holdingId, at - HOUR);
     return {
       value: usdcText(value),
       exposure: usdcText(total),
       exposureLeft: usdcText(left(cap, total)),
       leverageLeft: usdcText(left(value * BigInt(mandate.maxLeverage), total)),
-      lossToday: usdcText(loss.day > 0n ? loss.day : 0n),
-      lossTodayLeft: usdcText(left(BigInt(mandate.maxLossDay), loss.day > 0n ? loss.day : 0n)),
-      lossMonth: usdcText(loss.month > 0n ? loss.month : 0n),
-      lossMonthLeft: usdcText(left(BigInt(mandate.maxLossMonth), loss.month > 0n ? loss.month : 0n)),
+      lossToday: usdcText(lost(now.day.loss)),
+      lossTodayLeft: usdcText(left(BigInt(mandate.maxLossDay), lost(now.day.loss))),
+      lossMonth: usdcText(lost(now.month.loss)),
+      lossMonthLeft: usdcText(left(BigInt(mandate.maxLossMonth), lost(now.month.loss))),
       ordersThisHour: orders,
       ordersLeft: Math.max(0, mandate.maxOrdersHour - orders),
       endsAt: mandate.ends,
-      stopped: trades.stopped(seat.holdingId, seat.termsHash),
+      stopped: trades.stopped(seat.holdingId),
       ended: at >= mandate.ends,
     };
   }
 
   /**
-   * Keeps the record current: the value marks of each period from its first minute, and the fills of the orders the
-   * guard signed. Runs on the desk's loop for every seat with a live mandate.
+   * Keeps a live mandate's record current: its key made, the value marks of each period from its first minute, and the
+   * fills of the orders the guard signed. Runs on the desk's loop for every seat with a live mandate.
    */
   async function tick(agentId: string) {
     const seat = seatOf(agentId);
     if (!seat || !settings.on) return;
     const venue = venueOf(seat);
-    const state = await read(venue, seat);
-    await losses(seat, venue, usdc(fixed(state.value)));
+    keyOf(seat);
+    const snap = await snapshot(seat, venue);
+    if (snap.state.value !== null) periods(seat, snap, usdc(fixed(snap.state.value)));
     await sync(seat, venue);
   }
+
+  /**
+   * Cancels the agent's resting orders under a mandate that is no longer live, or has ended: its month ended with no
+   * renewal carrying it, a renewal named another account, or its end passed. The desk's loop runs it until no such
+   * order rests; it runs again only after the mandate is live again (`revive`).
+   */
+  async function windDown(seat: SeatMandate) {
+    const name = tradeKeyName(seat);
+    if (trades.wound(seat.holdingId, name)) return null;
+    if (!keys.has(name)) {
+      trades.windDone(seat.holdingId, name, seconds());
+      return [];
+    }
+    return serial(seat.holdingId, async () => {
+      const venue = venueOf(seat);
+      const cancelled = await cancelMine(seat, venue, await read(venue, seat), DESK);
+      if (cancelled.every((c) => c.ok)) trades.windDone(seat.holdingId, name, seconds());
+      return cancelled;
+    });
+  }
+
+  const revive = (seat: SeatMandate) => trades.unwind(seat.holdingId, tradeKeyName(seat));
 
   async function sync(seat: SeatMandate, venue: Venue) {
     const mine = trades.oids(seat.holdingId);
@@ -512,18 +644,21 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     return added;
   }
 
-  /**
-   * The account's profit or loss over a period that starts at `from`: its value now, less its value at the period's
-   * mark, less what the client moved in since, plus what it moved out. Null before the period's first mark.
-   */
-  async function pnl(seat: SeatMandate, venue: Venue, value: bigint, period: string, from: number) {
-    const mark = trades.markOf(seat.holdingId, period);
-    if (!mark) return null;
-    const moved = movedOf(await venue.transfers(getAddress(seat.mandate.account), from * 1000), mark.seen);
-    return { from: mark.at, start: BigInt(mark.value), moved, change: value - BigInt(mark.value) - moved };
-  }
-
-  return { agentKey, place, cancel, closeAll, stop, view, tick, sync: (agentId: string) => { const seat = live(agentId); return sync(seat, venueOf(seat)); }, pnl };
+  return {
+    keyOf,
+    keyIfMade,
+    retire,
+    place,
+    cancel,
+    closeAll,
+    stop,
+    resume,
+    view,
+    tick,
+    windDown,
+    revive,
+    sync: (seat: SeatMandate) => sync(seat, venueOf(seat)),
+  };
 }
 
 export type Guard = ReturnType<typeof createGuard>;

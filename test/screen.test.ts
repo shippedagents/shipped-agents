@@ -442,7 +442,7 @@ test("a take whose caps fall short is a decline, and spend near the caps reads a
 });
 
 test("a seat whose terms carry the client's trading mandate may be asked to trade it, and the review reads what the mandate allows", async () => {
-  const mandate = { skill: { name: "trade", version: "1.0.0", hash: `0x${"ab".repeat(32)}` }, venue: "hyperliquid", network: "testnet", account: "0x00000000000000000000000000000000000000c1", agent: "0x00000000000000000000000000000000000000a9", markets: ["BTC", "xyz:TSLA"], maxPosition: "500000000", maxTotal: "1000000000", maxLeverage: 2, maxLossDay: "50000000", maxLossMonth: "200000000", maxOrdersHour: 10, ends: NOW + 30 * 86_400 } satisfies Terms["trading"];
+  const mandate = { skill: { name: "trade", version: "1.0.0", hash: `0x${"ab".repeat(32)}` }, venue: "hyperliquid", network: "testnet", account: "0x00000000000000000000000000000000000000c1", markets: ["BTC", "xyz:TSLA"], maxPosition: "500000000", maxTotal: "1000000000", maxLeverage: 2, maxLossDay: "50000000", maxLossMonth: "200000000", maxOrdersHour: 10, ends: NOW + 30 * 86_400 } satisfies Terms["trading"];
   const brief = "Trade BTC perps in my account: open a long when funding turns negative, close it at a 2% gain, and report each trade with its fill.";
   const seat: Partial<Terms> = { product: "seat", deadline: null, seatDays: 30 };
   const declined = (over: Partial<Terms>) => rules(terms({ brief, ...over }), ctx)?.code ?? null;

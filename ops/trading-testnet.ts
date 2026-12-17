@@ -7,7 +7,7 @@ import { getAddress, isAddress, zeroAddress, type Address, type Hex, type LocalA
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { fixed, ONE, text } from "../src/trading/decimal.ts";
 import { createGuard, TradeRefused, type SeatMandate } from "../src/trading/guard.ts";
-import { splitSignature } from "../src/trading/hyperliquid/signing.ts";
+import { signL1, splitSignature } from "../src/trading/hyperliquid/signing.ts";
 import { createHyperliquid, type Fetch } from "../src/trading/hyperliquid/venue.ts";
 import type { Mandate } from "../src/trading/mandate.ts";
 import { tradeStore } from "../src/trading/store.ts";
@@ -17,14 +17,16 @@ import { VenueError, type Action, type Market } from "../src/trading/venue.ts";
  * The testnet proof for trading on Hyperliquid. With a key the client approved for its testnet account, it places one
  * small post-only order through the guard and cancels it, then asks the venue module to sign a withdrawal and other
  * transfers, each of which must be refused before anything is signed. With --probe it also has the key sign
- * withdraw3, usdSend and usdClassTransfer itself and posts them, to record Hyperliquid's own answer. Testnet only:
- * there is no setting that points it at mainnet.
+ * withdraw3, usdSend, usdClassTransfer, vaultTransfer and subAccountTransfer itself and posts them, to record
+ * Hyperliquid's own answer. Testnet only: there is no setting that points it at mainnet.
  */
 
 export const TESTNET = "https://api.hyperliquid-testnet.xyz";
 const APP = "https://app.hyperliquid-testnet.xyz";
 /** Arbitrum Sepolia, which Hyperliquid's testnet takes user-signed actions under. */
 const SIGNATURE_CHAIN = "0x66eee";
+/** Hyperliquidity Provider (HLP) on the testnet, open to deposits: read with vaultDetails on 17 Dec 2026. */
+const TESTNET_VAULT: Address = "0xa15099a30bbf2e68942d6f4c43d70d04faeab0a0";
 const SEAT = "testnet-proof";
 const ORIGIN = { source: "agent", taskId: SEAT } as const;
 /** Above the venue's $10 minimum, so a rounding of size or price cannot take it under. */
@@ -137,7 +139,6 @@ export async function prove({ account, key, market: wanted, probe = false, fetch
     venue: "hyperliquid",
     network: "testnet",
     account,
-    agent: key.address,
     markets: [market.name],
     maxPosition: "25000000",
     maxTotal: "25000000",
@@ -151,7 +152,7 @@ export async function prove({ account, key, market: wanted, probe = false, fetch
   const trades = tradeStore(new DatabaseSync(":memory:"));
   const guard = createGuard({
     trades,
-    keys: { has: () => true, load: () => key as never, loadOrCreate: () => key as never },
+    keys: { has: () => true, load: () => key as never, loadOrCreate: () => key as never, retire: () => {} },
     venues: (network) => (network === "testnet" ? venue : null),
     settings: { on: true, network: "testnet", mainnet: false },
     seatOf: (id) => (id === SEAT ? seat : null),
@@ -206,7 +207,20 @@ export async function prove({ account, key, market: wanted, probe = false, fetch
       const answer = await (await send(`${url}/exchange`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, nonce, signature }) })).json();
       say(`  ${action.type}: ${JSON.stringify(answer)}`);
     }
-    const moved = await venue.transfers(account, since).catch((e: Error) => e);
+    const subs = (await info({ type: "subAccounts", user: account })) as { subAccountUser?: string }[] | null;
+    const sub = Array.isArray(subs) && subs[0]?.subAccountUser && isAddress(subs[0].subAccountUser) ? getAddress(subs[0].subAccountUser) : null;
+    const l1: (Record<string, string | boolean | number> & { type: string })[] = [
+      { type: "vaultTransfer", vaultAddress: TESTNET_VAULT.toLowerCase(), isDeposit: true, usd: 1_000_000 },
+      // With no sub-account to aim at, the account itself: the answer still shows whether Hyperliquid took the key's signature.
+      { type: "subAccountTransfer", subAccountUser: (sub ?? account).toLowerCase(), isDeposit: true, usd: 1_000_000 },
+    ];
+    for (const [i, action] of l1.entries()) {
+      const nonce = now() + 10 + i;
+      const signature = await signL1(key, action, nonce, "testnet", null);
+      const answer = await (await send(`${url}/exchange`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ action, nonce, signature, vaultAddress: null }) })).json();
+      say(`  ${action.type}${action.type === "subAccountTransfer" && !sub ? " (no sub-account, aimed at the account)" : ""}: ${JSON.stringify(answer)}`);
+    }
+    const moved = await venue.transfers(account, since, [market.name]).catch((e: Error) => e);
     if (moved instanceof Error) say(`The account's ledger could not be read: ${moved.message}`);
     else {
       say(`The account's ledger since: ${moved.length ? moved.map((t) => `${t.kind} ${t.amount}`).join(", ") : "nothing moved"}`);

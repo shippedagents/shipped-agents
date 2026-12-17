@@ -23,11 +23,14 @@ export interface Market {
   maxLeverage: number;
   /** Margin is isolated to each position only (many stock perps): leverage is set isolated, never cross. */
   isolated: boolean;
-  /** The venue's mark or mid price, or null when it has none now. */
+  /** The venue's mark price on a perp, its mid on anything else, or null when it has none now. */
   mark: string | null;
   /** What the market is, in the venue's words, when it says more than the name (an outcome's question). */
   description?: string;
-  /** An outcome's underlying asset, when the venue states one ("BTC" for a daily BTC price outcome). */
+  /**
+   * An outcome's underlying asset ("BTC" for a daily BTC price outcome), for the venue's own recurring outcomes only:
+   * one another deployer lists never has it, whatever its description says.
+   */
   underlying?: string;
 }
 
@@ -52,8 +55,14 @@ export interface OpenOrder {
 }
 
 export interface Account {
-  /** Everything the account holds, in USDC, as the venue values it. */
-  value: string;
+  /**
+   * What the mandate's limits count, in USDC: its USDC, its perps' equity on the main market and the builder dexes the
+   * markets named fall in, and its holdings in those markets at no more than their best bid. Tokens outside them count
+   * as nothing. Null when the account is in a mode the venue's reader cannot value; `unvalued` says why.
+   */
+  value: string | null;
+  unvalued: string | null;
+  /** Its perp positions on the dexes read, and its holdings in the markets named. */
   positions: Position[];
   orders: OpenOrder[];
 }
@@ -120,16 +129,17 @@ export interface Venue {
   /** Every market, with a price for those on the venue's main market and in the builder dexes `scope`'s names fall in. */
   markets(scope?: readonly string[]): Promise<Market[]>;
   book(market: Market, depth?: number): Promise<{ bids: { price: string; size: string }[]; asks: { price: string; size: string }[] }>;
-  /** The account as the venue reports it now: every position and resting order on its main market and on the markets named. */
+  /** The account as the venue reports it now, read for a mandate's `markets`: see Account. */
   account(user: Address, markets: readonly string[]): Promise<Account>;
   /** The account `agent` is approved to trade for now, or null when no account has approved it. */
   principal(agent: Address): Promise<Address | null>;
   fills(user: Address, fromMs: number): Promise<Fill[]>;
   /**
-   * Money moved in or out of the account since `fromMs`, which is not trading profit or loss. Throws a VenueError when
-   * an entry cannot be read as either, so the guard fails closed rather than miscount a loss.
+   * Money moved in or out of what `account` counts for `markets` since `fromMs`, which is not trading profit or loss:
+   * a move between two of the account's own balances counts only when one side is counted and the other is not.
+   * Throws a VenueError when an entry cannot be read, so the guard fails closed rather than miscount a loss.
    */
-  transfers(user: Address, fromMs: number): Promise<Transfer[]>;
+  transfers(user: Address, fromMs: number, markets: readonly string[]): Promise<Transfer[]>;
   /** A price the venue takes for `market`, as it will be sent; throws a VenueError naming the rule otherwise. */
   price(market: Market, price: string): string;
   /** A size the venue takes for `market`, as it will be sent; throws a VenueError naming the rule otherwise. */

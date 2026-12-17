@@ -307,7 +307,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const seat = request.product === "seat" && request.agentId ? renewalTerms(renewable(request.agentId, request.client)) : undefined;
       const own = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
-      const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading, agent.row.agent_id) : null;
+      const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
       const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, trading: mandate, ...(own ? { figure: own } : {}) });
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
@@ -322,14 +322,16 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
 
   /**
    * The mandate a seat quote carries for what the client asked: refused on a desk that does not trade, and for an
-   * account the desk or its agents hold, since an agent only ever trades the client's own funds.
+   * account the desk or its agents hold, since an agent only ever trades the client's own funds. A quote is unsigned,
+   * so it makes no key: the seat's key is made once it is paid, and only that account's own approval of it lets the
+   * agent trade there.
    */
-  function mandateOf(asked: MandateRequest, agentId: string): Mandate {
+  function mandateOf(asked: MandateRequest): Mandate {
     if (!trading) throw new DeskError(400, "trading_off", "This desk does not take trading mandates. Ask without trading.");
     const own = [provider, till.address, config.revenueWallet, config.treasury, ...store.agents.list().map((a) => a.wallet)].filter((a): a is string => typeof a === "string");
     if (own.some((a) => a.toLowerCase() === asked.account.toLowerCase())) throw new DeskError(400, "bad_mandate", "The account is a wallet of this desk or one of its agents. An agent only trades its client's own account.");
     try {
-      return trading.mandateFor(asked, agentId);
+      return trading.mandateFor(asked);
     } catch (error) {
       if (error instanceof MandateError) throw new DeskError(400, "bad_mandate", error.message);
       if (error instanceof TradingOff) throw new DeskError(400, "trading_off", error.message);

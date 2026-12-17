@@ -299,8 +299,9 @@ function checkCaps(caps: SeatCapsView | undefined, request: QuoteInput, facts: F
 
 /**
  * A seat's trading mandate, as its terms carry it: exactly the limits asked for, on a venue and network the desk
- * publishes, with the trade skill the desk publishes, and a key of the desk's own that is not the account itself.
- * Terms with a mandate nobody asked for are refused too: the client would sign for trading it did not want.
+ * publishes, with the trade skill the desk publishes. It names no key (the desk makes one for the seat once it is
+ * paid), and its schema refuses one. Terms with a mandate nobody asked for are refused too: the client would sign for
+ * trading it did not want.
  */
 function checkMandate(carried: Mandate | undefined, request: QuoteInput, facts: Facts) {
   const asked = request.product === "seat" ? request.trading : undefined;
@@ -316,7 +317,6 @@ function checkMandate(carried: Mandate | undefined, request: QuoteInput, facts: 
   if (differs) fail("trading", `The quote's mandate is not the one you set: ${differs}. Nothing was signed.`);
   if (!offered.venues.some((v) => v.name === carried!.venue && v.network === carried!.network)) fail("trading", `The quote's mandate trades on ${carried!.venue} ${carried!.network}, which this desk does not publish. Nothing was signed.`);
   if (carried!.skill.version !== offered.skill.version || carried!.skill.hash.toLowerCase() !== offered.skill.hash.toLowerCase()) fail("trading", "The quote attaches a trade skill other than the one this desk publishes. Nothing was signed; ask for a new quote.");
-  if (!isAddress(carried!.agent, { strict: false }) || same(carried!.agent, carried!.account)) fail("trading", "The quote's mandate names no key of the desk's own for the agent to sign with. Nothing was signed.");
 }
 
 /** One x402 payment option, as the desk's 402 states it. */
