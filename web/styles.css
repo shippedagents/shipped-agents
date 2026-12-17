@@ -197,6 +197,7 @@ dialog::backdrop { background: var(--veil); }
 /* A long unbroken value in running text (an address, a hash, an id) wraps instead of pushing the page past the screen:
    engines differ on where a URL or a UUID may break. */
 p, li, dd, dt, td, th, figcaption, blockquote { overflow-wrap: break-word; }
+.wraps > li { overflow-wrap: anywhere; }
 .split { display: grid; gap: 32px; align-items: start; }
 @media (min-width: 960px) { .split { grid-template-columns: minmax(0, 1fr) 400px; gap: 48px; } .split .aside { position: sticky; top: 96px; } }
 .section { margin-top: 48px; }

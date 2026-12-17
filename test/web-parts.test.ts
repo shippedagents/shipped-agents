@@ -71,11 +71,16 @@ test("a hire of a hundred parts is split with one tap on a phone, and its task p
     const outputs = [{ summary: "Acme, profiled.", body: "# Part 2: Globex\n\nGlobex is fine.\n\n```\nleft open", stuck: [] }, { summary: "Globex, profiled.", body: "Globex sells nothing.", stuck: [] }];
     const entries = await Promise.all(outputs.map((output, i) => revised(hireWork, { part: i + 1, tried: 1, key: "" }, output, [{ type: "model", text: "Looked.", stop: "end_turn", seq: 0, at: 0, prev: zeroHash, hash: zeroHash }])));
     await world.deliver(accepted.task.id, { parts: await reportOf(hireWork, entries, outputs) });
-    world.store.tasks.update(accepted.task.id, { released_at: Math.floor(Date.now() / 1000), state: "paid" });
+    await world.postDelivered(accepted.task.id);
     const reader = await world.open({ ...PHONES[1]!, wallet: buyer });
     await reader.page.goto(`${DESK}/tasks/${accepted.task.id}/report`);
     await reader.page.getByRole("button", { name: /^Connect/ }).first().click();
     await pickWallet(reader.page);
+    await reader.page.getByRole("button", { name: "Read step one" }).click();
+    await reader.page.getByRole("heading", { name: "The hire's 2 parts" }).waitFor();
+    assert.deepEqual(await measure(reader.page, "step one with a long part title"), []);
+    world.store.tasks.update(accepted.task.id, { released_at: Math.floor(Date.now() / 1000), state: "paid" });
+    await reader.page.reload();
     const sign = reader.page.getByRole("button", { name: /^Sign/ });
     await sign.or(reader.page.locator(".hire-part")).first().waitFor();
     if (await sign.count()) await sign.first().click();

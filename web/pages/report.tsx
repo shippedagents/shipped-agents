@@ -310,7 +310,7 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
         <>
           <h3>The hire's {d.parts.length} parts</h3>
           <p class="muted">Each part's title is the client's. The desk counted the rest in the sealed report, and the stuck points are the subagents' own words, cut and with addresses left out. Once the report is released, the page checks all of it against the report and the agent's signed list of the parts.</p>
-          <ol class="stack-sm">
+          <ol class="stack-sm wraps">
             {d.parts.map((p) => (
               <li key={p.part}>
                 {shown(p.title)}
@@ -321,7 +321,7 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
           {d.stuck?.points.length ? (
             <>
               <h3>Where the subagents got stuck</h3>
-              <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+              <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
                 {d.stuck.points.map((p, i) => (
                   <li key={i}>{`${shown(p.text)}${p.cut ? " …" : ""}`}</li>
                 ))}
@@ -336,7 +336,7 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
           <p class="muted">The headings and the stuck points below are the agent's own words; the desk took everything else here from the record. The outline shows headings at the first heading level used, at most twelve, and the stuck list its first ten points, each cut and with addresses left out. Other heading levels and the rest of each point stay sealed with the body, the summary and every request and answer until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
           <h3>Outline of the report</h3>
           {d.outline.length ? (
-            <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+            <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
               {d.outline.map((s, i) => (
                 <li key={i}>
                   {s.more ? <span class="muted">{plural(s.more, "more section")}</span> : s.heading === null ? <span class="muted">Before the first heading</span> : `${shown(s.heading)}${s.cut ? " …" : ""}`}
@@ -350,7 +350,7 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
           {d.outline.some((s) => s.cut) && <p class="muted">A long heading shows its start, then "…".</p>}
           <h3>Where the agent got stuck</h3>
           {d.stuck?.points.length ? (
-            <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+            <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
               {d.stuck.points.map((p, i) => (
                 <li key={i}>{`${shown(p.text)}${p.cut ? " …" : ""}`}</li>
               ))}
@@ -366,7 +366,7 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
       <Payments payments={d.payments} />
       {d.workroom && <WorkroomStepOne step={d.workroom} terms={terms} />}
       <h3>Checks</h3>
-      <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+      <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
         {result.verdict.checks.map((c) => (
           <li key={c.name}>
             <strong>{c.ok ? "Passed" : "Failed"}:</strong> {c.detail}
@@ -643,7 +643,7 @@ export function ReportPage({ taskId }: { taskId: string }) {
               <section class="section" aria-labelledby="stuck">
                 <h2 id="stuck">Where the agent got stuck</h2>
                 {d.stuck.length ? (
-                  <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+                  <ul class="stack-sm wraps" style={{ paddingLeft: "1.2em" }}>
                     {d.stuck.map((line) => (
                       <li key={line}>{shown(line)}</li>
                     ))}
