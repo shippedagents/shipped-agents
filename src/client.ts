@@ -9,7 +9,7 @@ import { DELIVERY_V1, DELIVERY_V2, type DeliveryDocument, type DeliveryFormat } 
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
 import { plural } from "./plural.ts";
-import type { AcceptedView, Advice, QuoteView, RevisionsView, RosterEntry, SkillState, TaskView } from "./shapes.ts";
+import type { AcceptedView, Advice, Capacity, QuoteView, RevisionsView, RosterEntry, SkillState, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
@@ -448,6 +448,10 @@ export function createClient(options: ClientOptions = {}) {
       lines.push(`Pay ${usdgText(price)} USDG over x402 into the desk's till ${till}. The till releases the month's fee to the desk in steps as the month passes${usage ? ", and the usage billed with it when the month opens" : ""}. If the seat does not open, all of it comes back to you; if it ends early, the unused part of the fee does.`);
       if (usage) lines.push(`Of that, ${usdgText(BigInt(usage.due))} USDG is usage since the last bill, after top-up credit. The seat's usage statement itemises it.`);
       if (words.caps) lines.push(capLine(words.caps, f));
+    }
+    if (words.parts?.length) {
+      lines.push(`The hire is one job in ${words.parts.length} parts: you sign once and fund once, and your reviewer rules on the whole report, which has a section for each part.`);
+      for (const [n, part] of words.parts.entries()) lines.push(`Part ${n + 1}: ${part.title ?? words.title}, ${usdgText(BigInt(part.amount))} USDG${part.brief ? "" : ", from the hire's brief"}.`);
     }
     for (const notice of view.notices ?? []) lines.push(notice);
     if (t.catalog?.length) lines.push(`Skills the agent loads: ${t.catalog.map((p) => `${p.id} at catalog version ${p.version} (skill ${p.skillVersion}, hash ${p.hash})`).join("; ")}. A later catalog update does not change them.`);
@@ -1199,9 +1203,11 @@ export function createClient(options: ClientOptions = {}) {
    * confirm step. The agent works on it before the deadline and delivers again; step one stays as it is until the new
    * one is on the job, and the reviewer can accept it meanwhile. Returns the job's notes, the new one last.
    */
-  async function revise(taskId: string, note: string): Promise<RevisionsView> {
+  async function revise(taskId: string, note: string, { part }: { part?: number } = {}): Promise<RevisionsView> {
     const s = await wallet();
-    const text = note.trim();
+    if (part !== undefined && (!Number.isInteger(part) || part < 1)) throw new ShippedError("bad_note", "Name the part by its number, 1 for the first.");
+    // A note on one part of a hire in parts says so first, so the agent revises that part's section.
+    const text = part !== undefined ? `Part ${part}: ${note.trim()}` : note.trim();
     if (!text || noteLength(text) > NOTE_MAX) throw new ShippedError("bad_note", `Write the note in 1 to ${NOTE_MAX.toLocaleString("en")} characters.`);
     const task = await getTask(taskId);
     const r = task.revisions;
@@ -1689,6 +1695,8 @@ export function createClient(options: ClientOptions = {}) {
   const agentRecord = (agentId: string) => api.get<Record<string, unknown>>(`/agents/${agent(agentId)}/data.json`);
   /** The agents a client can choose from when quoting: what each takes, whether it is free now, its skills and record. */
   const roster = () => api.get<{ agents: RosterEntry[] }>("/v1/agents");
+  /** How many agents can take a job hire of `amount` USDG now, and the agent's bond on it. The desk's minimum without it. */
+  const capacity = (amount?: string) => api.get<Capacity>(`/v1/capacity${amount ? `?amount=${encodeURIComponent(amount)}` : ""}`);
 
   async function verifyAgent(agentId: string, { allowUnattested = false } = {}): Promise<AgentCheck> {
     if (!options.verifyAgent) throw new ShippedError("needs_node", "Verifying an agent needs Node: run npm run cli -- verify in a checkout of the repository, or create the client with verifyAgent from src/client/node.ts.");
@@ -1738,6 +1746,7 @@ export function createClient(options: ClientOptions = {}) {
     catalog,
     agents,
     roster,
+    capacity,
     agent: agentRecord,
     verifyAgent,
   };

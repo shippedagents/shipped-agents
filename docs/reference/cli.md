@@ -164,7 +164,7 @@ Exit codes:
 
 ```text
 Usage: npm run cli -- hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]... [--agent <id>]
-         [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
+         [--parts <n> | --parts-file <path>] [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
@@ -194,6 +194,11 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
                         share /work, so name paths in full. Repeat for more, up to 5. The results are evidence for
                         your reviewer, whose ruling decides the payment.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
+  --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. The hire stays one
+                        job: you sign once, fund once, and your reviewer rules on one report with a section for each
+                        part. Only where the desk publishes hire in /v1/config, and at most its partsPerAgent.
+  --parts-file <path>   The same with parts of your own: a JSON list of { "amount", "title", "brief" }, the shares
+                        adding up to --amount, title and brief optional.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
                         each file the hire brings.
@@ -331,6 +336,8 @@ money.
 
   --file <path>         Read the note from a file, or - for standard input. At most 2,000 characters.
   --list                Print the job's notes and what came of each, read with your wallet when the job is private.
+  --part <n>            For a hire in parts: the part the note is about, by its number. The note then starts with
+                        "Part n:", and the agent revises that part's section.
 
 Example:
   npm run cli -- revise 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b "Give the source for each seller's monthly volume."

@@ -7,6 +7,7 @@ import type { Bucket, Config } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import type { Limiter } from "./limits.ts";
 import { draftRequest, type DraftRequest } from "./quote-request.ts";
+import { bondOf } from "./terms-shape.ts";
 import type { Advice, Draft, DraftAccess, Unreviewed } from "./screen.ts";
 import { BRIEF_WINDOW, briefsMessage } from "./signing.ts";
 
@@ -29,16 +30,16 @@ export const adviceSchema = z.strictObject({
 });
 
 /** What the desk prices a hire at, as `/v1/config` publishes it. */
-export type Pricing = Pick<Config, "prices" | "workerBondBps">;
+export type Pricing = Pick<Config, "prices" | "workerBondBps"> & Partial<Pick<Config, "bondCap">>;
 
 /**
  * The title each product's terms carry, so the review reads a draft as it would read the quote, and the hire's own
  * amounts: a job's price and bond when the draft names its price, the desk's price for a run or a seat.
  */
-export function draftOf(request: DraftRequest, { prices, workerBondBps }: Pricing): Draft {
+export function draftOf(request: DraftRequest, { prices, workerBondBps, bondCap = null }: Pricing): Draft {
   if (request.product === "job") {
     const price = request.amount === undefined ? null : usdgToUnits(request.amount, "amount");
-    return { product: "job", title: request.title, brief: request.brief, docsUrl: null, own: price === null ? [] : [price, (price * BigInt(workerBondBps)) / 10_000n] };
+    return { product: "job", title: request.title, brief: request.brief, docsUrl: null, own: price === null ? [] : [price, bondOf(price, workerBondBps, bondCap)] };
   }
   if (request.product === "run") return { product: "run", title: `Commissioned run of ${new URL(request.docsUrl).host}`, brief: request.brief, docsUrl: request.docsUrl, own: [prices.run] };
   return { product: "seat", title: "Monthly seat", brief: request.brief, docsUrl: null, own: [prices.seat] };

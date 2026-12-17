@@ -2,6 +2,7 @@ import { getAddress, isAddress, zeroAddress, type Address } from "viem";
 import { DEEDS, USDG } from "@shippedcalls/sdk";
 import { assetOf, chainRegistry, specOf, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
+import { bondOf } from "./terms-shape.ts";
 
 /** Native ETH is written as the zero address. */
 export const NATIVE: Address = zeroAddress;
@@ -58,15 +59,18 @@ export interface BondRule {
   day?: bigint | null;
 }
 
-/** The bond rule of a desk that quotes jobs up to `jobMax` and bonds `workerBondBps` of each price, as a quote does. */
-export const bondRule = ({ chainId, prices, workerBondBps, bondDay = null }: { chainId: number; prices: { jobMax: bigint }; workerBondBps: number; bondDay?: bigint | null }): BondRule => ({ chainId, asset: USDG, to: DEEDS, most: (prices.jobMax * BigInt(workerBondBps)) / 10_000n, day: bondDay });
+/**
+ * The bond rule of a desk that quotes jobs up to `jobMax` and bonds `workerBondBps` of each price, at most `bondCap`, as
+ * a quote does.
+ */
+export const bondRule = ({ chainId, prices, workerBondBps, bondDay = null, bondCap = null }: { chainId: number; prices: { jobMax: bigint }; workerBondBps: number; bondDay?: bigint | null; bondCap?: bigint | null }): BondRule => ({ chainId, asset: USDG, to: DEEDS, most: bondOf(prices.jobMax, workerBondBps, bondCap), day: bondDay });
 
 /**
  * A desk's spending policy, built from its config as the desk builds it: the asset rules and blocked payees, the bond
  * rule, and the dollar stablecoins its chain registry and `SA_DOLLAR_ASSETS` count, which seat allowances and the dollar
  * total are measured in.
  */
-export const deskPolicy = (config: Pick<Config, "caps" | "blocked" | "chainId" | "prices" | "workerBondBps" | "bondDay" | "env">, registry?: Registry): Policy =>
+export const deskPolicy = (config: Pick<Config, "caps" | "blocked" | "chainId" | "prices" | "workerBondBps" | "bondDay" | "env"> & Partial<Pick<Config, "bondCap">>, registry?: Registry): Policy =>
   policyOf(config.caps, config.blocked ?? [], { bond: bondRule(config), ...(registry ? { registry } : {}), ...capSettings(config.env) });
 
 /** A day of bonds: as set, or else the day cap of the bond's asset or one largest bond, whichever is more. */

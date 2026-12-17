@@ -7,7 +7,7 @@ import { adviceSchema, draftRequest } from "./briefs.ts";
 import { skillStateSchema } from "./skills/staged.ts";
 import { hiresQuery, hiresSchema } from "./hires.ts";
 import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
-import { acceptedSchema, bundleQuoteSchema, bundleViewSchema, configSchema, contactsSchema, errorSchema, featuredSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
+import { acceptedSchema, bundleQuoteSchema, capacitySchema, bundleViewSchema, configSchema, contactsSchema, errorSchema, featuredSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, sweepBody, taskQuery, usageQuery } from "./operator.ts";
 import { quoteRequest, seatQuoteRequest } from "./quote.ts";
 import { BUNDLE_MAX, bundleRequest } from "./bundles.ts";
@@ -86,6 +86,7 @@ export const ROUTES: Route[] = [
   { method: "get", path: "/ready", summary: "Readiness: each dependency the desk needs, as a named check.", tag: "operations", responses: { 200: { description: "Every check passes.", schema: readySchema }, 503: { description: "At least one check fails.", schema: readySchema } } },
   { method: "get", path: "/metrics", summary: "Prometheus metrics. An operator signature, or the scraper's bearer token whose sha256 is SA_METRICS_TOKEN_SHA256.", tag: "operator", auth: "operator", responses: { 200: { description: "Text exposition format.", media: "prometheus" }, 401: problem("Not signed by an operator, and no valid scraper token."), 403: problem("Not an operator wallet.") } },
   { method: "get", path: "/openapi.json", summary: "This document.", tag: "operations", responses: { 200: { description: "OpenAPI 3.1." } } },
+  { method: "get", path: "/v1/capacity", summary: "How many agents can take a job hire of a given price now, with the agent's bond on it. Read it before splitting a hire: a hire goes to one agent, which works every part.", tag: "hire", query: z.strictObject({ amount: z.string().regex(/^\d{1,12}(\.\d{1,6})?$/).optional().describe("The hire's price in USDG. The desk's minimum for a hire, or its job minimum, when left out.") }), responses: { 200: { description: "The agents that can take it now, and the desk's hire settings.", schema: capacitySchema }, 400: { description: "amount is not a USDG amount.", schema: errorSchema } } },
   { method: "get", path: "/v1/config", summary: "Prices, caps and addresses the desk works with, and the till x402 payments go to.", tag: "hire", responses: { 200: { description: "The public configuration.", schema: configSchema } } },
   {
     method: "post",

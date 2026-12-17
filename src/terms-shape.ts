@@ -6,6 +6,12 @@ import { CHECK_SECONDS_MAX, CHECKS_MAX, EVIDENCE, INPUT_BYTES_MAX, INPUT_FILES_M
  * only these. src/shapes.ts re-exports them.
  */
 
+/** An agent's bond on a job of `price`: `bps` of the price, at most `cap` when the desk sets one. */
+export const bondOf = (price: bigint, bps: number, cap: bigint | null = null) => {
+  const share = (price * BigInt(bps)) / 10_000n;
+  return cap !== null && share > cap ? cap : share;
+};
+
 /** The protocol limit per bundle. A desk may publish a smaller limit. */
 export const BUNDLE_MAX = 25;
 
@@ -116,6 +122,15 @@ export const privateTermsSchema = z
     inputs: inputsSchema.optional().describe("A workroom hire's files, each by name, size and sha256: the client uploads each before accepting, and the agent reads them in /in. Absent when it brings none."),
     checks: checksSchema.optional().describe("A workroom job's acceptance checks, each a command and its timeout: once the agent delivers, the desk runs each on the delivered files in a fresh workroom, and records whether it passed. Absent when the job names none."),
     evidence: z.literal(EVIDENCE).optional().describe("With checks, and only then: what they decide."),
+    parts: z
+      .array(z.strictObject({
+        amount: units.describe("The part's share of the price."),
+        title: nullable(z.string().min(3).max(96)).describe("The part's own title, or null for the hire's."),
+        brief: nullable(z.string().min(20).max(1_500)).describe("The part's own brief, or null for the hire's."),
+      }))
+      .min(2)
+      .optional()
+      .describe("A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part."),
     caps: z
       .strictObject({
         model: units.describe("The most the month's model use may come to, at cost plus the handling fee."),
@@ -125,14 +140,15 @@ export const privateTermsSchema = z
       .optional()
       .describe("A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire."),
   })
-  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, and a workroom hire's files and a job's acceptance checks. Its keccak256, as canonical JSON, is the terms' private.");
+  .describe("What the client wrote, kept off the public terms: the title, the brief, a run's docs address, a seat's own skills and caps, a workroom hire's files and a job's acceptance checks, and a job hire's parts. Its keccak256, as canonical JSON, is the terms' private.");
 
 /**
  * Whether a private part holds only what its hire takes: a docs address for a run alone, own skills and caps for a seat alone,
  * files for a workroom hire alone, and acceptance checks, with what they decide, for a workroom job alone.
  */
-export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown }, workroom = false) =>
+export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; parts?: unknown[] }, workroom = false) =>
   (product === "run") === (part.docsUrl !== null) &&
+  (product === "job" || part.parts === undefined) &&
   (product === "seat" || (part.uploads.length === 0 && part.caps === undefined)) &&
   (workroom || part.inputs === undefined) &&
   ((product === "job" && workroom) || part.checks === undefined) &&

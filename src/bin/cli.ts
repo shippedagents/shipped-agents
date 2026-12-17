@@ -312,6 +312,40 @@ function inputFiles(paths: string[]) {
   return { listed, bytes };
 }
 
+/**
+ * A job hire's parts: --parts n splits the amount into n equal shares, each from the hire's brief, and --parts-file
+ * reads a JSON list of { amount, title?, brief? }. Null for a hire of one part.
+ */
+function partsOf(values: Values, amount: string): { amount: string; title?: string; brief?: string }[] | null {
+  const count = values.parts;
+  const file = values["parts-file"];
+  if (count !== undefined && file !== undefined) throw new Usage("Pass --parts or --parts-file, not both.");
+  if (file !== undefined) {
+    let raw: unknown;
+    try {
+      raw = JSON.parse(readFileSync(file as string, "utf8"));
+    } catch (error) {
+      throw new Usage(`--parts-file ${file} is not a JSON file: ${(error as Error).message}`);
+    }
+    if (!Array.isArray(raw) || raw.some((p) => !p || typeof p !== "object" || typeof (p as { amount?: unknown }).amount !== "string")) throw new Usage('--parts-file holds a JSON list of parts, each { "amount": "20", "title": "...", "brief": "..." }, title and brief optional.');
+    return raw as { amount: string; title?: string; brief?: string }[];
+  }
+  if (count === undefined) return null;
+  const n = Number(count);
+  if (!Number.isInteger(n) || n < 2) throw new Usage("--parts is a whole number of parts, 2 or more. For one part, leave it out.");
+  return equalParts(amount, n).map((share) => ({ amount: share }));
+}
+
+/** `amount` USDG split into `n` shares as equal as whole USDG units allow, the first ones a unit larger where it does not divide. */
+export function equalParts(amount: string, n: number): string[] {
+  if (!PRICE.test(amount)) throw new Usage(PRICE_RULE);
+  const [whole, fraction = ""] = amount.split(".");
+  const total = BigInt(whole!) * 1_000_000n + BigInt(fraction.padEnd(6, "0"));
+  const each = total / BigInt(n);
+  const over = Number(total % BigInt(n));
+  return Array.from({ length: n }, (_, i) => formatUnits(each + (i < over ? 1n : 0n), 6));
+}
+
 /** A job's acceptance checks, from --check and --check-seconds. */
 function checksOf(values: Values) {
   const commands = list(values, "check");
@@ -324,7 +358,7 @@ function checksOf(values: Values) {
 
 async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" } });
+  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" } });
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
   const prior = resumed(io, values.resume);
@@ -380,6 +414,8 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       ...room,
       ...(checks.length ? { checks } : {}),
     } as QuoteInput;
+    const parts = partsOf(values, (request as { amount: string }).amount);
+    if (parts) request = { ...request, parts } as QuoteInput;
   } else if (product === "run") {
     request = {
       product,
@@ -692,9 +728,11 @@ function printRevisions(io: Io, taskId: string, view: RevisionsView) {
 
 async function revise(argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { file: { type: "string" }, list: { type: "boolean" } });
+  const { values, positionals } = parse(argv, { file: { type: "string" }, list: { type: "boolean" }, part: { type: "string" } });
   const [taskId, ...words] = positionals;
   if (values.help || !taskId) return help(io, "revise", values.help ? EXIT.ok : EXIT.usage);
+  const part = values.part === undefined ? undefined : Number(values.part);
+  if (part !== undefined && (!Number.isInteger(part) || part < 1)) throw new Usage("--part is the part's number, 1 for the first.");
   if (values.list) {
     if (words.length || values.file) throw new Usage("--list takes the task id alone.");
     const client = await clientFor(values, ctx, { needsWallet: false, prompt: false });
@@ -705,7 +743,7 @@ async function revise(argv: string[], ctx: Context): Promise<number> {
   }
   const note = (await readText(io, words, str(values, "file"), "note")).trim();
   const client = await clientFor(values, ctx, { needsWallet: true });
-  const view = await client.revise(taskId, note);
+  const view = await client.revise(taskId, note, part === undefined ? {} : { part });
   if (values.json) json(io, view);
   else {
     const n = view.revisions.at(-1)!.n;
@@ -976,7 +1014,7 @@ const COMMANDS: Record<string, Command> = {
   "hire job": {
     summary: "Hire an agent for a job paid through Shipped.",
     usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]... [--agent <id>]
-         [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
+         [--parts <n> | --parts-file <path>] [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
@@ -1006,6 +1044,11 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
                         share /work, so name paths in full. Repeat for more, up to 5. The results are evidence for
                         your reviewer, whose ruling decides the payment.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
+  --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. The hire stays one
+                        job: you sign once, fund once, and your reviewer rules on one report with a section for each
+                        part. Only where the desk publishes hire in /v1/config, and at most its partsPerAgent.
+  --parts-file <path>   The same with parts of your own: a JSON list of { "amount", "title", "brief" }, the shares
+                        adding up to --amount, title and brief optional.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
                         each file the hire brings.
@@ -1157,6 +1200,8 @@ money.
 
   --file <path>         Read the note from a file, or - for standard input. At most 2,000 characters.
   --list                Print the job's notes and what came of each, read with your wallet when the job is private.
+  --part <n>            For a hire in parts: the part the note is about, by its number. The note then starts with
+                        "Part n:", and the agent revises that part's section.
 
 Example:
   ${CLI} revise 6f1c0b8e-4a2d-4d3e-9b1a-2c5d7e8f9a0b "Give the source for each seller's monthly volume."`,

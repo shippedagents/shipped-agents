@@ -218,6 +218,8 @@ export function TaskPage({ taskId }: { taskId: string }) {
             </Notice>
           )}
 
+          {terms?.parts && terms.parts.length > 1 && <HireParts parts={terms.parts} title={title} total={BigInt(terms.price.amount)} />}
+
           {task.notice && (
             <Notice role="status" title="From the desk">
               <p>{task.notice}</p>
@@ -247,6 +249,29 @@ export function TaskPage({ taskId }: { taskId: string }) {
         </aside>
       </div>
     </div>
+  );
+}
+
+/** A hire in parts: each part's share and brief, in the order the agent's report takes them, one section each. */
+function HireParts({ parts, title, total }: { parts: NonNullable<Shown["parts"]>; title: string; total: bigint }) {
+  return (
+    <section class="stack-sm" aria-labelledby="hire-parts">
+      <h2 id="hire-parts">The hire's {parts.length} parts</h2>
+      <p class="muted">One job, one reviewer and one bond. The agent works each part and delivers one report with a section for each, in this order.</p>
+      <ol class="stack-sm">
+        {parts.map((part, i) => (
+          <li key={i}>
+            <strong>
+              Part {i + 1}: {part.title ?? title}
+            </strong>{" "}
+            <span class="mono">
+              {usdg(part.amount)}, {Number((BigInt(part.amount) * 1000n) / total) / 10}% of the hire
+            </span>
+            <p class="muted">{part.brief ?? "From the hire's brief."}</p>
+          </li>
+        ))}
+      </ol>
+    </section>
   );
 }
 

@@ -21,7 +21,7 @@ import { formatTime } from "./client/checks.ts";
 import { plural } from "./plural.ts";
 import { format, ruleFor, type Allowance, type Policy } from "./policy.ts";
 import { DELIVERY_V1, DELIVERY_V2, deliveryOf, HEADING_CUT, OUTLINE_SECTIONS, STUCK_CUT, STUCK_POINTS } from "./delivery.ts";
-import { privateHash, termsOf as termsOfRow, twoStep, type Check, type PrivateTerms, type Terms } from "./quote.ts";
+import { privateHash, termsOf as termsOfRow, twoStep, workBrief, type Check, type PrivateTerms, type Terms } from "./quote.ts";
 import { deliveryHash, memorySettings, openMemory, openRuns, openUsage, SESSION_NOTE, SESSION_SCOPE, type DeliverySlot, type Exchange, type Holding, type RunState } from "./runs.ts";
 import { MAX_REVISIONS, openRevisions, type RevisionRow } from "./revisions.ts";
 import { sessionOf } from "./sessions.ts";
@@ -1096,7 +1096,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const n = runs.readings(task.id);
       const ends = now() + limit;
       const once = async (only?: number[]) => {
-        const request = readerRequest({ model, brief: terms.brief, lines, delivery, inputCap: settings.reading.input, ...(only ? { only } : {}) });
+        const request = readerRequest({ model, brief: workBrief(terms), lines, delivery, inputCap: settings.reading.input, ...(only ? { only } : {}) });
         try {
           const out = await read(reader!, request, AbortSignal.any([shutdown.signal, AbortSignal.timeout(Math.max(1, ends - now()) * 1000)]));
           usage.recordCheck(task.id, hash, n, out.used, now());
@@ -1274,7 +1274,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
     // The memory and the brief vary per run, so they open the conversation; the system prompt before them stays the
     // same for every run of this agent and is what the cache keeps.
-    const brief = task.parent ? (task.brief ?? "") : terms.brief;
+    const brief = task.parent ? (task.brief ?? "") : workBrief(terms);
     const mail = task.parent !== null && sourceOf(task) === "mail";
     const session = task.parent !== null && sourceOf(task) === "session";
     const prompt = [

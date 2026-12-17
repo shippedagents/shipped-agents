@@ -249,14 +249,22 @@ code made with `ops invite --code`, before `ops resume`. The list is kept in the
 `SA_INVITE_ONLY=1` keeps it too; a release with `0` takes work from any wallet and leaves the list as it is for later
 ([Invite only](operate/operations.md#invite-only)).
 
-Three optional settings decide how a release opens and which jobs it takes:
+Five optional settings decide how a release opens and which jobs it takes:
 
 - `SA_PAUSED`: `1` starts the desk paused. It takes no new quote, accept or paid hire, and work already accepted runs
   to its end. This is how the first release starts closed: check it, then open it with `npm run cli -- ops resume`.
   Leave the setting out of the next release, because with it every start pauses the desk again
   ([Pause new work](operate/operations.md#pause-new-work)).
 - `SA_BOND_DAY`: the most an agent locks in bonds over a day, in USDG. When it is set, the desk does not start unless
-  it holds at least one bond on the largest job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`.
+  it holds at least one bond on the largest job the desk quotes, `SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`, up to
+  `SA_HIRE_BOND_CAP`.
+- `SA_HIRE_MIN`: the least a job hire comes to, in USDG, and with it a client may split a hire into parts, at most
+  `SA_HIRE_PARTS_PER_AGENT` (unset, 10, or as many parts at `SA_PRICE_JOB_MIN` as fit in `SA_PRICE_JOB_MAX` if fewer).
+  The desk does not start when it is above `SA_PRICE_JOB_MAX`, or when a set number of parts at `SA_PRICE_JOB_MIN`
+  would not fit in `SA_PRICE_JOB_MAX`. Each agent then needs the bond on such a hire
+  in USDG, and `SA_BOND_DAY` room for it.
+- `SA_HIRE_BOND_CAP`: the most the agent's bond on one job is, in USDG. With `SA_WORKER_BOND_BPS` at 1000 and this at
+  10, the agent's bond on a hire is 10% of the hire, up to 10 USDG.
 - `SA_COUNCIL_READS_STEP_ONE`: `1` offers Shipped's council as a job's reviewer, and `/v1/config` then shows
   `council: true`. Set it only once Shipped's council reads step one on this desk: a member signs its read for the
   desk's public address, the one `SA_PUBLIC_URL` names. A council that does not would rule on nothing, and the agent

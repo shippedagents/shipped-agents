@@ -1,6 +1,6 @@
 import type { Address, Hex } from "viem";
 import type { QuoteView } from "../src/client.ts";
-import type { Check, InputFile, SeatCaps } from "../src/quote.ts";
+import type { Check, HirePart, InputFile, SeatCaps } from "../src/quote.ts";
 
 /** A quote's terms, as the desk serves them at their hash. */
 export type Terms = QuoteView["terms"];
@@ -10,11 +10,11 @@ export type Terms = QuoteView["terms"];
  * (v1 terms hold them; for v2 terms, the private part of a hire it saved or of a public hire), and the product's own
  * title with no brief where it does not.
  */
-export type Shown = (Terms extends infer T ? (T extends unknown ? Omit<T, "title"> : never) : never) & { title: string; brief?: string; docsUrl?: string | null; uploads?: { name: string; hash: string }[]; inputs?: InputFile[]; checks?: Check[]; caps?: SeatCaps };
+export type Shown = (Terms extends infer T ? (T extends unknown ? Omit<T, "title"> : never) : never) & { title: string; brief?: string; docsUrl?: string | null; uploads?: { name: string; hash: string }[]; inputs?: InputFile[]; checks?: Check[]; caps?: SeatCaps; parts?: HirePart[] };
 
 export function shown(terms: Terms, part: QuoteView["private"] | null | undefined): Shown {
   if (terms.format === "shipped-agents/terms/v1" || !part) return terms;
-  return { ...terms, title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}) };
+  return { ...terms, title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, ...(part.inputs ? { inputs: part.inputs } : {}), ...(part.checks ? { checks: part.checks } : {}), ...(part.caps ? { caps: part.caps } : {}), ...(part.parts ? { parts: part.parts } : {}) };
 }
 
 /** A listed product, as `GET /v1/catalog` serves it. */

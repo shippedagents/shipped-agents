@@ -87,7 +87,8 @@ job on Shipped's job registry, and a client who rejects the work takes it. So th
 
 - **Payee:** Shipped's job registry, and nothing else.
 - **Asset:** USDG on the desk's chain.
-- **Size:** at most the bond on the largest job the desk quotes (`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`).
+- **Size:** at most the bond on the largest job the desk quotes (`SA_PRICE_JOB_MAX` times `SA_WORKER_BOND_BPS`, up to
+  `SA_HIRE_BOND_CAP` where the desk sets it).
 - **A day:** the bonds the agent locked in the last 24 hours, with those promised to its jobs accepted and not bonded
   yet, at most `SA_BOND_DAY`. Unset, that is the USDG day cap in `caps` or one bond on the largest job, whichever is
   more, and the operator sets it to let an agent take more large jobs a day without letting it buy more. A bond counts

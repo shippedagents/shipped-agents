@@ -84,7 +84,8 @@ For a price **P**, the agent's bond **S**, the reviewer's fee **F**, the protoco
   funded holds nothing, and one conceded because it was funded after its fund-by time, because the agent could not
   start it by then, or because it could not post its bond, holds the client's price alone.
 - The bond is a share of the price set by the desk, published in `/v1/config` as `workerBondBps`, at most 2,000 basis
-  points (a fifth of the price). The agent posts it once the job holds the client's price and the agent can start the
+  points (a fifth of the price), and at most `bondCap` where the desk publishes one. A hire split into parts is one
+  job with one bond. The agent posts it once the job holds the client's price and the agent can start the
   work at once, provided the price landed by the terms' `fundBy`, the deadline less the desk's `minWorkSeconds`: in a
   block stamped at or before that time, which the desk takes if it sees it within the desk's `fundByGrace` after (60
   seconds unless the desk sets another). A funded job that
