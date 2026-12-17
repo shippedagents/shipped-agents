@@ -26,10 +26,10 @@ create table if not exists trade_stops (
   holding_id text not null, at integer not null, by text not null, lifted_at integer
 );
 create index if not exists trade_stops_holding on trade_stops(holding_id, lifted_at);
--- A mandate that stopped being live, by its key: done once none of the agent's orders rest under it.
-create table if not exists trade_winddowns (
-  holding_id text not null, key text not null, done_at integer not null,
-  primary key (holding_id, key)
+-- Orders the agent placed that a read of the account showed no longer rest: filled or cancelled outside the desk.
+create table if not exists trade_gone (
+  holding_id text not null, oid integer not null, at integer not null,
+  primary key (holding_id, oid)
 );
 create table if not exists trade_nonces (signer text primary key, last integer not null);
 `;
@@ -138,12 +138,22 @@ export function tradeStore(db: DatabaseSync) {
     },
     stops: (holdingId: string) => all<{ at: number; by: Source; lifted_at: number | null }>("select at, by, lifted_at from trade_stops where holding_id = ? order by at", holdingId),
 
-    wound: (holdingId: string, key: string) => one<{ done_at: number }>("select done_at from trade_winddowns where holding_id = ? and key = ?", holdingId, key) ?? null,
-    windDone(holdingId: string, key: string, at: number) {
-      run("insert or ignore into trade_winddowns (holding_id, key, done_at) values (?, ?, ?)", holdingId, key, at);
-    },
-    unwind(holdingId: string, key: string) {
-      run("delete from trade_winddowns where holding_id = ? and key = ?", holdingId, key);
+    /**
+     * The agent's orders that may still rest: signed, answered as resting, and neither cancelled by the desk nor seen
+     * gone in a later read of the account. Each comes with its account and network, which name the key it was signed
+     * with. An order whose answer was lost is not here: its id is not known.
+     */
+    resting: (holdingId: string) =>
+      all<{ oid: number; market: string; reduce_only: number; account: string; network: string }>(
+        `select a.oid, a.market, a.reduce_only, a.account, a.network from trade_actions a
+         where a.holding_id = ?1 and a.kind = 'order' and a.decision = 'signed' and a.state = 'resting' and a.oid is not null
+           and not exists (select 1 from trade_actions c where c.holding_id = ?1 and c.kind = 'cancel' and c.oid = a.oid and c.state = 'done')
+           and not exists (select 1 from trade_gone g where g.holding_id = ?1 and g.oid = a.oid)
+         order by a.id`,
+        holdingId,
+      ),
+    gone(holdingId: string, oid: number, at: number) {
+      run("insert or ignore into trade_gone (holding_id, oid, at) values (?, ?, ?)", holdingId, oid, at);
     },
 
     /** A venue nonce for `signer`: the time in milliseconds, and always above the last one it signed with. */
@@ -155,10 +165,10 @@ export function tradeStore(db: DatabaseSync) {
     },
 
     wipe(holdingId: string) {
-      for (const table of ["trade_actions", "trade_fills", "trade_marks", "trade_stops", "trade_winddowns"]) run(`delete from ${table} where holding_id = ?`, holdingId);
+      for (const table of ["trade_actions", "trade_fills", "trade_marks", "trade_stops", "trade_gone"]) run(`delete from ${table} where holding_id = ?`, holdingId);
     },
     left: (holdingId: string) => {
-      const n = one<{ n: number }>("select (select count(*) from trade_actions where holding_id = ?1) + (select count(*) from trade_fills where holding_id = ?1) + (select count(*) from trade_marks where holding_id = ?1) + (select count(*) from trade_stops where holding_id = ?1) + (select count(*) from trade_winddowns where holding_id = ?1) as n", holdingId)!.n;
+      const n = one<{ n: number }>("select (select count(*) from trade_actions where holding_id = ?1) + (select count(*) from trade_fills where holding_id = ?1) + (select count(*) from trade_marks where holding_id = ?1) + (select count(*) from trade_stops where holding_id = ?1) + (select count(*) from trade_gone where holding_id = ?1) as n", holdingId)!.n;
       return n ? [`${n} trading records`] : [];
     },
   };

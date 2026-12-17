@@ -74,6 +74,8 @@ export function hyperliquidStandIn({
   // Each market's mid, which orders fill at. A perp's mark price is its mid unless a test sets it apart.
   const marks = new Map<string, string>([["BTC", "97123.5"], ["ETH", "3456.78"], ["xyz:NVDA", "181.25"], ["xyz:TSLA", "431.17"], ["flx:GOLD", "2650.4"], ["PURR/USDC", "0.18234"], ["@107", "38.123"]]);
   const markPxs = new Map<string, string>();
+  /** How much an immediate order fills in a market, where a test sets it; the rest is cancelled, as with a thin book. */
+  const depths = new Map<string, bigint>();
   /** Each account's mode, as userAbstraction names it; "default" keeps perp and spot balances apart. */
   const modes = new Map<string, string>();
   for (const o of outcomes) {
@@ -159,8 +161,19 @@ export function hyperliquidStandIn({
         return clearinghouse(user, dex);
       case "spotClearinghouseState": {
         const a = exists(user) ? accountOf(user) : null;
+        const spot = new Map(a?.spot ?? []);
+        let hold = 0n;
+        // A unified account's spot USDC is all of its USDC, the perps' profit and loss included, as testnet shows it;
+        // what the perps' margin uses is its hold.
+        if (a && modes.get(user.toLowerCase()) === "unifiedAccount") {
+          for (const dex of a.perp.keys()) {
+            const { value, margin } = perpTotals(user, dex);
+            spot.set("USDC", (spot.get("USDC") ?? 0n) + value);
+            hold += margin;
+          }
+        }
         // An outcome side's balance carries no token index.
-        return { balances: a ? [...a.spot].filter(([, v]) => v !== 0n).map(([coin, total]) => ({ coin, ...(coin.startsWith("+") ? {} : { token: tokens.find((t) => t.name === coin)!.index }), hold: "0.0", total: text(total), entryNtl: "0.0" })) : [] };
+        return { balances: [...spot].filter(([, v]) => v !== 0n).map(([coin, total]) => ({ coin, ...(coin.startsWith("+") ? {} : { token: tokens.find((t) => t.name === coin)!.index }), hold: coin === "USDC" ? text(hold) : "0.0", total: text(total), entryNtl: "0.0" })) };
       }
       case "frontendOpenOrders":
         return resting.filter((o) => o.user === user.toLowerCase() && dexOf(o.coin) === dex).map((o) => ({ coin: o.coin, side: o.buy ? "B" : "A", limitPx: text(o.px), sz: text(o.sz), oid: o.oid, timestamp: o.at, origSz: text(o.sz), triggerCondition: "N/A", isTrigger: false, triggerPx: "0.0", children: [], isPositionTpsl: false, reduceOnly: o.reduceOnly, orderType: "Limit", tif: o.tif, cloid: null }));
@@ -184,7 +197,13 @@ export function hyperliquidStandIn({
         if (!px) return assets.size && [...assets.values()].some((a) => a.coin === body.coin) ? { coin: body.coin, time: now(), levels: [[], []] } : null;
         const mid = fixed(px);
         const step = mid / 1000n;
-        return { coin: body.coin, time: now(), levels: [[1, 2].map((n) => ({ px: text(mid - step * BigInt(n)), sz: "1.5", n: 1 })), [1, 2].map((n) => ({ px: text(mid + step * BigInt(n)), sz: "1.5", n: 1 }))] };
+        // Two levels each side of the mid, with every resting order in the market at its price.
+        const side = (buy: boolean) => {
+          const at = new Map<bigint, bigint>([1n, 2n].map((n) => [buy ? mid - step * n : mid + step * n, fixed("1.5")]));
+          for (const o of resting.filter((o) => o.coin === body.coin && o.buy === buy)) at.set(o.px, (at.get(o.px) ?? 0n) + o.sz);
+          return [...at].sort(([a], [b]) => (buy ? (b > a ? 1 : -1) : a > b ? 1 : -1)).map(([p, sz]) => ({ px: text(p), sz: text(sz), n: 1 }));
+        };
+        return { coin: body.coin, time: now(), levels: [side(true), side(false)] };
       }
       default:
         return null;
@@ -193,7 +212,13 @@ export function hyperliquidStandIn({
 
   const dexOf = (coin: string) => (coin.includes(":") ? coin.slice(0, coin.indexOf(":")) : "");
 
-  function clearinghouse(user: string, dex: string) {
+  /** One dex's perp balance and positions: its value (USDC plus unrealized) and the margin its positions use. */
+  function perpTotals(user: string, dex: string) {
+    const summary = clearinghouse(user, dex, true).marginSummary;
+    return { value: fixed(summary.accountValue), margin: fixed(summary.totalMarginUsed) };
+  }
+
+  function clearinghouse(user: string, dex: string, apart = false) {
     const a = exists(user) ? accountOf(user) : null;
     let ntl = 0n;
     let upnl = 0n;
@@ -208,7 +233,9 @@ export function hyperliquidStandIn({
       assetPositions.push({ type: "oneWay", position: { coin, szi: text(p.szi), leverage: { type: "cross", value: 20 }, entryPx: text(p.entry), positionValue: text(value), unrealizedPnl: text(pnl), returnOnEquity: "0.0", liquidationPx: null, marginUsed: text(value / 20n), maxLeverage: 20, cumFunding: { allTime: "0.0", sinceOpen: "0.0", sinceChange: "0.0" } } });
     }
     const raw = a?.perp.get(dex) ?? 0n;
-    const summary = { accountValue: text(raw + upnl), totalNtlPos: text(ntl), totalRawUsd: text(raw), totalMarginUsed: text(ntl / 20n) };
+    // A unified account's perp state shows only the margin in use as its value, as testnet does.
+    const unified = !apart && modes.get(user.toLowerCase()) === "unifiedAccount";
+    const summary = { accountValue: text(unified ? ntl / 20n : raw + upnl), totalNtlPos: text(ntl), totalRawUsd: text(raw), totalMarginUsed: text(ntl / 20n) };
     return { marginSummary: summary, crossMarginSummary: summary, crossMaintenanceMarginUsed: "0.0", withdrawable: text(raw), assetPositions, time: now() };
   }
 
@@ -325,6 +352,11 @@ export function hyperliquidStandIn({
       const held = a.positions.get(asset.coin)?.szi ?? 0n;
       if (held === 0n || (held > 0n) === buy) return { error: `Reduce only order would increase position. ${label}` };
     }
+    const depth = depths.get(asset.coin);
+    if (tif === "Ioc" && crosses && depth !== undefined) {
+      if (depth === 0n) return { error: `Order could not immediately match against any resting orders. ${label}` };
+      return fill(user, asset, oid++, buy, sz < depth ? sz : depth, mark, reduceOnly, label);
+    }
     if (!crosses) {
       const placed: Resting = { user, coin: asset.coin, asset: o.a as number, oid: oid++, buy, sz, px, reduceOnly, tif, at: now() };
       resting.push(placed);
@@ -406,6 +438,8 @@ export function hyperliquidStandIn({
     /** A perp's mark price apart from its mid, as Hyperliquid's own price for it. */
     setMarkPx: (coin: string, px: string) => markPxs.set(coin, px),
     setMode: (user: Address, mode: string) => modes.set(user.toLowerCase(), mode),
+    /** An immediate order in `coin` fills at most `size` from now on; "0" fills nothing. */
+    setDepth: (coin: string, size: string) => depths.set(coin, fixed(size)),
     /** The market has no mid and an empty book. */
     clearMark: (coin: string) => marks.delete(coin),
     /** The client withdraws from its main perp balance, as withdraw3 does, with the venue's $1 fee. */
@@ -436,6 +470,11 @@ export function hyperliquidStandIn({
       accountOf(user).ledger.push({ time, hash: hashOf(tid++), delta });
     },
     /** Rests an order the client placed itself, outside the desk. */
+    /** The client cancels a resting order from its own wallet. */
+    clientCancel(oid: number) {
+      const at = resting.findIndex((o) => o.oid === oid);
+      if (at >= 0) resting.splice(at, 1);
+    },
     clientOrder(user: Address, coin: string, buy: boolean, sz: string, px: string) {
       const placed: Resting = { user: user.toLowerCase(), coin, asset: assetIdOf(coin), oid: oid++, buy, sz: fixed(sz), px: fixed(px), reduceOnly: false, tif: "Gtc", at: now() };
       resting.push(placed);

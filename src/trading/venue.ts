@@ -1,4 +1,5 @@
 import type { Address, Hex, LocalAccount } from "viem";
+import type { Lane } from "./budget.ts";
 import type { Network, VenueName } from "./mandate.ts";
 
 /**
@@ -57,8 +58,9 @@ export interface OpenOrder {
 export interface Account {
   /**
    * What the mandate's limits count, in USDC: its USDC, its perps' equity on the main market and the builder dexes the
-   * markets named fall in, and its holdings in those markets at no more than their best bid. Tokens outside them count
-   * as nothing. Null when the account is in a mode the venue's reader cannot value; `unvalued` says why.
+   * markets named fall in, and its holdings in those markets at the best bid other than the account's own. Tokens
+   * outside them count as nothing. Null when the account is in a mode the venue's reader cannot value; `unvalued`
+   * says why.
    */
   value: string | null;
   unvalued: string | null;
@@ -128,6 +130,8 @@ export interface Venue {
   links: { account: (address: Address) => string; tx: (hash: Hex) => string };
   /** Every market, with a price for those on the venue's main market and in the builder dexes `scope`'s names fall in. */
   markets(scope?: readonly string[]): Promise<Market[]>;
+  /** Every market without a price, from the venue's kept list: no request most of the time. */
+  catalog(): Promise<Market[]>;
   book(market: Market, depth?: number): Promise<{ bids: { price: string; size: string }[]; asks: { price: string; size: string }[] }>;
   /** The account as the venue reports it now, read for a mandate's `markets`: see Account. */
   account(user: Address, markets: readonly string[]): Promise<Account>;
@@ -151,6 +155,11 @@ export interface Venue {
    * guard calls this.
    */
   send(signer: LocalAccount, action: Action, nonce: number): Promise<Sent>;
+  /**
+   * Runs `work` in a lane of the venue's request budget (src/trading/budget.ts): a request with no room in its lane
+   * throws a VenueError `venue_busy` before it is sent.
+   */
+  run<T>(lane: Lane, seat: string | null, work: () => Promise<T>): Promise<T>;
 }
 
 export class VenueError extends Error {

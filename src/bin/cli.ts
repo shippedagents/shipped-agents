@@ -1246,8 +1246,10 @@ Example:
   trading <agentId>                     The seat's trading: its mandate, the key to approve, every order, cancel
                                         and refusal, the agent's fills, and the account read now.
   stop-trading <agentId>                Stop the seat's trading until you resume: cancel the agent's orders and
-                                        close every position in the mandate's markets. After that the agent can
-                                        only cancel its own orders. Revoke the key on the venue to end its access too.
+                                        close every position in the mandate's markets, then say whether any is
+                                        still open. After that the agent can only cancel its own orders. Another
+                                        seat on the same account keeps trading. Revoke the key on the venue to end
+                                        its access too.
   resume-trading <agentId>              Let the agent trade again within its mandate after a stop.
   delete-data <agentId>                 Wipe what the seat holds now: notes, memory, mail and mail contacts,
                                         skills, secrets, schedules, and the text and results of its messages.

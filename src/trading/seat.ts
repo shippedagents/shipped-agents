@@ -8,12 +8,13 @@ import { BUILTIN_DIR } from "../skills/load.ts";
 import type { HoldingRow, Store, TaskRow } from "../store.ts";
 import type { ToolSpec } from "../tools.ts";
 import type { Wiper } from "../lifecycle.ts";
+import { silent, type Logger } from "../log.ts";
 import { fixed, usdc } from "./decimal.ts";
-import { createGuard, tradeKeyName, type SeatMandate, type TradingSettings } from "./guard.ts";
-import { buildMandate, mandateLines, TRADE_SKILL, TradingOff, usdcText, venueName, type Mandate, type MandateRequest, type Network } from "./mandate.ts";
+import { createGuard, scopeOf, tradeKeyName, type Resting, type SeatMandate, type TradingSettings } from "./guard.ts";
+import { allows, buildMandate, mandateLines, TRADE_SKILL, TradingOff, usdcText, venueName, type Mandate, type MandateRequest, type Network } from "./mandate.ts";
 import { tradeStore, type ActionRow, type FillRow } from "./store.ts";
 import { tradeTools } from "./tools.ts";
-import type { Venue } from "./venue.ts";
+import type { Market, Venue } from "./venue.ts";
 import { createHyperliquid } from "./hyperliquid/venue.ts";
 import type { SkillSource } from "../worker.ts";
 
@@ -55,7 +56,7 @@ export function fillView(f: FillRow, link: (hash: `0x${string}`) => string) {
  * Trading on a desk: the guard, its record, the seat's mandate as its current month's terms carry it, the agent's tools,
  * and what the seat page and the statement show. Built once; the venue for each network comes from `venues`.
  */
-export function openTrading({ settings, store, keys, venues, builtinDir, now = () => Date.now(), pause }: {
+export function openTrading({ settings, store, keys, venues, builtinDir, now = () => Date.now(), pause, log = silent }: {
   settings: TradingSettings;
   store: Store;
   keys: Pick<Keystore, "load" | "loadOrCreate" | "has" | "retire">;
@@ -63,23 +64,47 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
   builtinDir?: string;
   now?: () => number;
   pause?: (ms: number) => Promise<void>;
+  log?: Logger;
 }) {
   const trades = tradeStore(store.db);
   const skill = settings.on ? tradeSkill(builtinDir) : null;
   const seconds = () => Math.floor(now() / 1000);
 
-  /** Every month of a holding that carries a mandate, earliest first, cut months included. */
+  /**
+   * Every month of a holding that carries a mandate, earliest first, cut months included. Each carries as its `reach`
+   * the markets that earlier started mandates on the same account and network named and it does not.
+   */
   function mandates(h: HoldingRow): (SeatMandate & { live: boolean })[] {
     const at = seconds();
-    return store.seats.periods(h.id).flatMap((period) => {
+    const all = store.seats.periods(h.id).flatMap((period) => {
       const task = store.tasks.get(period.task_id);
       const row = task ? store.quotes.get(task.quote_id) : undefined;
       const terms = row ? termsOf(row) : undefined;
       if (!row || !terms?.trading) return [];
       const live = h.state === "active" && period.ended_at === null && period.start_at <= at && at < period.end_at;
-      return [{ holdingId: h.id, agentId: h.agent_id, termsHash: row.terms_hash, mandate: terms.trading, month: { start: period.start_at, end: period.end_at }, live, started: period.start_at }];
-    }).sort((a, b) => a.started - b.started).map(({ started: _, ...m }) => m);
+      return [{ holdingId: h.id, agentId: h.agent_id, termsHash: row.terms_hash, mandate: terms.trading, month: { start: period.start_at, end: period.end_at }, live }];
+    }).sort((a, b) => a.month.start - b.month.start);
+    return all.map((m, i) => {
+      const earlier = all.slice(0, i).filter((e) => e.month.start <= at && tradeKeyName(e) === tradeKeyName(m));
+      const reach = [...new Set(earlier.flatMap((e) => e.mandate.markets))].filter((name) => !m.mandate.markets.includes(name));
+      return reach.length ? { ...m, reach } : m;
+    });
   }
+
+  /** One mandate for each key the seat has signed with: the live one for its key, otherwise the latest started. */
+  function byKey(list: (SeatMandate & { live: boolean })[]): (SeatMandate & { live: boolean })[] {
+    const out = new Map<string, SeatMandate & { live: boolean }>();
+    for (const m of list.filter((m) => m.month.start <= seconds())) if (!out.get(tradeKeyName(m))?.live) out.set(tradeKeyName(m), m);
+    return [...out.values()];
+  }
+
+  /**
+   * Which of the agent's resting orders a mandate keeps: under a live one, every order in its markets until it ends,
+   * and after that, or in a market only an earlier mandate named, reduce-only orders. Under a mandate no longer live,
+   * none.
+   */
+  const keeps = (m: SeatMandate & { live: boolean }) => (order: Resting, market: Market | undefined) =>
+    m.live && market !== undefined && allows(scopeOf(m), market) && (order.reduceOnly || (allows(m.mandate.markets, market) && seconds() < m.mandate.ends));
 
   const held = (agentId: string) => {
     const h = store.seats.live(agentId);
@@ -130,13 +155,14 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
       stopped: trades.stopped(h.id),
       actions: trades.actions(h.id).map(actionView),
       fills: trades.fills(h.id).map((f) => fillView(f, link)),
+      resting: trades.resting(h.id).map((r) => ({ market: r.market, oid: r.oid, reduceOnly: r.reduce_only === 1 })),
       links: seat && venue ? { account: venue.links.account(seat.mandate.account as Address) } : null,
     };
     if (!seat || !venue || !settings.on) return { ...base, live: null, error: seat && !settings.on ? "Trading is off on this desk." : null };
     if (!current) return { ...base, live: null, error: null };
     try {
       await guard.sync(current).catch(() => 0);
-      const view = await guard.view(h.agent_id);
+      const view = await guard.view(h.agent_id, "desk");
       const pnl = (p: { from: number; start: bigint; moved: bigint; change: bigint } | undefined) => (p ? { from: p.from, start: usdcText(p.start), movedIn: usdcText(p.moved), change: usdcText(p.change) } : null);
       const closed = trades.fills(h.id, current.month.start * 1000).reduce((sum, f) => sum + usdc(fixed(f.closed_pnl)) - usdc(fixed(f.fee)), 0n);
       return { ...base, live: { approved: view.approved, value: view.state.value, unvalued: view.state.unvalued, positions: view.state.positions, orders: view.state.orders, room: view.room, pnl: { day: pnl(view.pnl?.day), month: pnl(view.pnl?.month), closedOnAgentFills: usdcText(closed) } }, error: null };
@@ -147,8 +173,9 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
 
   /**
    * Every seat held, once a minute. A live mandate gets its key, its value marks from each period's first minute, and
-   * its fills. A mandate that is no longer live (its month ended with no renewal carrying it, the seat is in grace, or
-   * a renewal names another account), or that has ended, has the agent's resting orders cancelled.
+   * its fills. Under every key the seat has signed with, the agent's resting orders its mandate no longer keeps are
+   * cancelled: all of them once the mandate is not live (its month ended with no renewal carrying it, the seat is in
+   * grace, or a renewal names another account), opening ones once it has ended, and those in markets a renewal dropped.
    */
   let ticked = 0;
   async function tick() {
@@ -156,19 +183,8 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
     ticked = now();
     for (const h of store.seats.inState("active", "grace")) {
       const all = mandates(h);
-      const current = all.find((m) => m.live) ?? null;
-      if (current) {
-        if (seconds() >= current.mandate.ends) await guard.windDown(current).catch(() => null);
-        else guard.revive(current);
-        await guard.tick(h.agent_id).catch(() => {});
-      }
-      const done = new Set(current ? [tradeKeyName(current)] : []);
-      for (const past of all.filter((m) => m.month.start <= seconds()).reverse()) {
-        const name = tradeKeyName(past);
-        if (done.has(name)) continue;
-        done.add(name);
-        await guard.windDown(past).catch(() => null);
-      }
+      if (all.some((m) => m.live)) await guard.tick(h.agent_id).catch(() => {});
+      for (const m of byKey(all)) await guard.tidy(m, keeps(m)).catch(() => null);
     }
   }
 
@@ -188,20 +204,36 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
 
   /**
    * The trading record holds the seat's stop, its value marks, its hourly count and the agent's order ids, so a client's
-   * delete leaves it; the release wipes it. At release the desk cancels whatever the agent still has resting, as far
-   * as the venue lets it, then retires the seat's keys so nothing can sign with them again.
+   * delete leaves it; the release wipes it. At release the desk first cancels whatever the agent may still have
+   * resting. Until the venue confirms that, the record and the keys stay and the release is tried again, as for any
+   * part not yet wiped. Only when the client has revoked the key, so the desk can cancel nothing, does the release go
+   * on, with the orders left in the client's account logged for the operator. Then the keys are retired.
    */
   const wiper: Wiper = {
     name: "trading",
     wipe: async ({ holding }) => {
       if (holding.state !== "releasing") return;
-      for (const m of mandates(holding)) {
-        if (settings.on) await guard.windDown(m).catch(() => null);
-        guard.retire(m);
+      const keyed = byKey(mandates(holding).map((m) => ({ ...m, live: false })));
+      for (const m of keyed) {
+        if (!settings.on) break;
+        const done = await guard.tidy(m, () => false).catch(() => ({ left: -1, revoked: false }));
+        if (done.revoked) log.warn("trading: the client revoked the seat's key with the agent's orders resting; they stay for the client to cancel", { seat: holding.agent_id, orders: done.left });
+        else if (done.left !== 0) return;
       }
+      const resting = trades.resting(holding.id).length;
+      if (resting && !settings.on) log.warn("trading: trading is off, so the agent's resting orders were not cancelled at release", { seat: holding.agent_id, orders: resting });
+      for (const m of mandates(holding)) guard.retire(m);
       trades.wipe(holding.id);
     },
-    left: ({ holding }) => (holding.state !== "releasing" ? [] : [...trades.left(holding.id), ...mandates(holding).filter((m) => guard.keyIfMade(m) !== null).map(() => "a trading key not retired")]),
+    left: ({ holding }) => {
+      if (holding.state !== "releasing") return [];
+      const resting = trades.resting(holding.id).length;
+      return [
+        ...(resting ? [`${resting} of the agent's orders may still rest on the venue; the desk cancels them before the seat is released`] : []),
+        ...trades.left(holding.id),
+        ...mandates(holding).filter((m) => guard.keyIfMade(m) !== null).map(() => "a trading key not retired"),
+      ];
+    },
   };
 
   return { settings, skill, trades, guard, seatOf, lastOf, mandateFor, toolsFor, prompt, record, tick, wiper };

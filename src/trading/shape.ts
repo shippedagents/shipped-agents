@@ -54,11 +54,14 @@ export const tradingRecordSchema = z
     stopped: nullable(z.strictObject({ at, by })).describe("Since when the client has stopped the seat's trading. It holds through renewals until the client resumes."),
     actions: z.array(actionSchema),
     fills: z.array(fillSchema).describe("Fills of the orders the agent placed."),
+    resting: z
+      .array(z.strictObject({ market: text, oid: z.number().int(), reduceOnly: z.boolean() }))
+      .describe("The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."),
     links: nullable(z.strictObject({ account: text })),
     live: nullable(
       z.strictObject({
         approved: z.boolean().describe("Whether the agent's key is still approved for the account on the venue."),
-        value: nullable(text).describe("What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued."),
+        value: nullable(text).describe("What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued."),
         unvalued: nullable(text).describe("Why the account could not be valued, when it could not."),
         positions: z.array(position),
         orders: z.array(order),

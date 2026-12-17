@@ -513,7 +513,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "seat_stop_trading",
     {
       title: "Stop a seat's trading",
-      description: "Stop trading on a seat this wallet holds, until seat_resume_trading: the desk cancels the orders the agent placed, closes every position in the mandate's markets with immediate orders, the user's own there included, and leaves spot balances as they are. From then on the agent can only cancel its own orders, renewals included. Works until the seat is released. To end the key's access on the venue too, revoke it there.",
+      description: "Stop trading on a seat this wallet holds, until seat_resume_trading: the desk cancels the orders the agent placed, closes every position in the mandate's markets with immediate orders, the user's own there included, and leaves spot balances as they are. It answers whether the account is flat in those markets, and what is still open when it is not. From then on the agent can only cancel its own orders, renewals included. Works until the seat is released. It stops this seat only: another seat trading the same account carries on. To end the key's access on the venue too, revoke it there.",
       inputSchema: z.object({ agentId }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: true },
     },

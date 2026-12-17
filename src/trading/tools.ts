@@ -3,7 +3,7 @@ import { ToolError, type ToolSpec } from "../tools.ts";
 import { TradeRefused, type Guard, type Origin } from "./guard.ts";
 import { marketWords, usdcText, venueName } from "./mandate.ts";
 import type { TradeStore } from "./store.ts";
-import type { Status, Tif } from "./venue.ts";
+import { VenueError, type Status, type Tif } from "./venue.ts";
 
 /** The agent's trading tools. Each order, cancel and close goes through the guard; none of them can sign anything itself. */
 export const TRADE_TOOLS = ["trade_markets", "trade_account", "trade_order", "trade_cancel", "trade_close_all"] as const;
@@ -19,7 +19,7 @@ async function guarded<T>(work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (error) {
-    if (error instanceof TradeRefused) throw new ToolError(error.code, error.message);
+    if (error instanceof TradeRefused || (error instanceof VenueError && error.code === "venue_busy")) throw new ToolError(error.code, error.message);
     throw new ToolError("venue_unreadable", `The venue did not answer: ${(error as Error).message.slice(0, 200)}. Nothing new was signed unless the record says so; read trade_account before trying again.`);
   }
 }
@@ -40,7 +40,7 @@ export function tradeTools({ guard, trades, agentId, taskId }: { guard: Guard; t
       input: z.object({ market: market.optional() }),
       run: ({ market: name }) =>
         guarded(async () => {
-          const { seat, venue, markets } = await guard.view(agentId);
+          const { seat, markets } = await guard.markets(agentId);
           const book = name ? markets.find((m) => m.name === name) : undefined;
           if (name && !book) throw new TradeRefused("market_not_allowed", `${name} is not one of the mandate's markets now.`);
           return {
@@ -48,17 +48,17 @@ export function tradeTools({ guard, trades, agentId, taskId }: { guard: Guard; t
             network: seat.mandate.network,
             allowed: seat.mandate.markets.map(marketWords),
             markets: markets.map((m) => ({ name: m.name, kind: m.kind, price: m.mark, sizeDecimals: m.szDecimals, priceDecimals: m.pxDecimals, maxLeverage: m.maxLeverage, isolatedOnly: m.isolated, ...(m.description ? { description: m.description } : {}) })),
-            ...(book ? { book: await venue.book(book, 5) } : {}),
+            ...(book ? { book: await guard.book(agentId, book) } : {}),
           };
         }),
     }),
     tool({
       name: "trade_account",
-      description: "The client's account as the venue reports it now: its value, positions and resting orders (yours marked), whether your key is still approved, and what the mandate leaves: exposure, loss today and this month, orders this hour, and when it ends.",
+      description: "The client's account as the venue reports it, read at most 10 seconds ago and again after each order you place: its value, positions and resting orders (yours marked), whether your key is still approved, and what the mandate leaves: exposure, loss today and this month, orders this hour, and when it ends.",
       input: z.object({}),
       run: () =>
         guarded(async () => {
-          const { seat, state, approved, room } = await guard.view(agentId);
+          const { seat, state, approved, room } = await guard.view(agentId, "agent");
           const mine = trades.oids(seat.holdingId);
           return {
             account: seat.mandate.account,
