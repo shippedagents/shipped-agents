@@ -490,13 +490,15 @@ export function pages(options: PagesOptions) {
 
   /**
    * The agent's hires: the engagements that name it, and those of the teams it was a seat of, which name the team's
-   * first seat and list the others in their terms. A seat that ended early is out of its team from then.
+   * first seat and list the others in their terms. A seat that ended early is out of its team from then, and one that
+   * failed was refunded before it started, so it is no hire of this agent's, the team's first seat included.
    */
   function hiresOf(agentId: string): (IndexedEngagement & { team?: number })[] {
     const own = index.engagements(agentId);
     const teams = new Map(bundles.hiresOf(agentId).map((t) => [t.engagementId, t]));
-    const others = [...teams.keys()].filter((id) => !own.some((e) => e.id.toString() === id)).map((id) => index.engagement(id)).filter((e) => e !== null);
-    return [...own, ...others].sort((a, b) => (a.id < b.id ? -1 : 1)).map((e) => {
+    const named = new Set(own.map((e) => e.id.toString()));
+    const others = [...teams.keys()].filter((id) => !named.has(id)).map((id) => index.engagement(id)).filter((e) => e !== null);
+    return [...own, ...others].filter((e) => !teams.get(e.id.toString())?.failed).sort((a, b) => (a.id < b.id ? -1 : 1)).map((e) => {
       const team = teams.get(e.id.toString());
       if (!team) return e;
       const cut = team.endedAt !== null && (e.end === 0n || BigInt(team.endedAt) < e.end) ? team.endedAt : null;
@@ -815,8 +817,7 @@ ${ledgerSection(d)}
     return { total, page: current, pages, pageSize: PAGE_SIZE, sort: order, provider: provider ?? null, providers: index.providers(), agents };
   }
 
-  async function agentsIndex(query: { page?: number; provider?: string; sort?: string } = {}): Promise<string> {
-    const d = agentsData(query);
+  async function agentsIndex(query: { page?: number; provider?: string; sort?: string } = {}, d = agentsData(query)): Promise<string> {
     if (!d) return notFoundPage("That provider filter is not an address.");
     const runtimeCell = (r: (typeof d.agents)[number]["runtime"]) =>
       r.recordedAt === null ? "None" : r.voidSince !== null ? `Void since ${dateOf(r.voidSince)}` : `Recorded ${dateOf(r.recordedAt)}${r.checked ? `. ${STATE_LABELS[r.checked]}` : ""}`;
@@ -1052,7 +1053,8 @@ export function mountRecord(app: Hono, { site, record }: { site: Site; record?: 
 
   app.get("/agents", async (c) => {
     const q = query(c);
-    return site.agentsData(q) ? send(c, await site.agentsIndex(q), HTML, 60) : missing(c, false, "That provider filter is not an address.");
+    const data = site.agentsData(q);
+    return data ? send(c, await site.agentsIndex(q, data), HTML, 60) : missing(c, false, "That provider filter is not an address.");
   });
   app.get("/agents.json", (c) => {
     const data = site.agentsData(query(c));

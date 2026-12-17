@@ -11,6 +11,7 @@ import { chainOf, IDENTITY_REGISTRY, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import { openEnclave } from "../src/enclave.ts";
 import { evidenceHashOf, serialize, type EvidenceDocument } from "../src/evidence.ts";
+import { fundingNeeds } from "../src/funding.ts";
 import { keystore } from "../src/keystore.ts";
 import { logger } from "../src/log.ts";
 import { readRegistry } from "../src/registry.ts";
@@ -22,6 +23,7 @@ let w: World;
 let dir: string;
 let store: Store;
 let pool: AgentPool;
+let chains: Chains;
 let config: Config;
 let registry: Address;
 const lines: { level: string; msg: string; agent?: string }[] = [];
@@ -40,7 +42,7 @@ before(async () => {
   config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: dir, SA_CHAIN_ID: "31337", SA_RPC_URL: w.url, SA_ENGAGEMENT_REGISTRY: registry, SA_PUBLIC_URL: "http://desk.test", SA_IDLE_SEATS: "1" });
   const enclave = await openEnclave({ dataDir: dir, dev: true });
   store = openStore(dir);
-  const chains: Chains = { chain, urls: [w.url], reads: w.reads, writer };
+  chains = { chain, urls: [w.url], reads: w.reads, writer };
   pool = agentPool({ config, chains, keys: keystore(dir, enclave.sealer), enclave, store, desk: w.accounts.desk, log: logger({ write: (line) => void lines.push(JSON.parse(line)) }) });
 });
 
@@ -187,7 +189,12 @@ test("a hundred idle seats register on the gas they are sent, several at a time,
     assert.deepEqual(pool.waiting().map((p) => p.wallet), [waiting.at(-1)!.wallet], "and the one without gas waits");
     assert.ok(most > 1 && most <= 8, `${most} at a time`);
     const fee = await gasFee(w.reads);
-    for (const address of funded) assert.ok((await w.reads.getBalance({ address })) >= seatGas("idle", fee), "what registering leaves is enough for an idle seat");
+    for (const address of funded) assert.ok((await w.reads.getBalance({ address })) >= seatGas("registered", fee), "what registering leaves is enough for an idle seat");
+
+    const seats = funded.map((address) => ({ id: 1n, row: { ...store.agents.byWallet(address)!, status: "active" as const }, account: { address } }));
+    const fleet = { waiting: () => [], all: () => seats } as never;
+    const needs = await fundingNeeds({ config, chains, pool: fleet, desk: w.accounts.desk.address });
+    assert.deepEqual(needs.filter((n) => n.agent === "seat"), [], "nor does any of them need a top-up once all are hired");
 
     for (const row of store.agents.idle("seat")) store.agents.setEvidence(row.agent_id, JSON.stringify({ ...JSON.parse(row.evidence!), composeHash: `0x${"99".repeat(32)}` }));
     assert.equal(ready(), 0, "evidence from other code offers no seat");

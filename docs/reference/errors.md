@@ -229,6 +229,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bundle_changed` | The bundle's total is … USDG units and its seats come to …. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `busy` | Another restore check is in progress. (and 6 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
 | `changed` | The stored bundle does not match its hash. (and 1 more) | `/v1/catalog`; `/v1/ops` |
+| `client_outdated` | This seat was hired in a team, and version 0.1.0 of the Shipped Agents packages on npm cannot check its renewal. Update yours and ask again, or set the seat's caps yourself, with both caps.model and caps.spend in the request. Nothing was signed. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `hash_mismatch` | The files staged are not the ones the terms name. Nothing was installed. Send the files the terms name. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |

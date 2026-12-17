@@ -168,7 +168,8 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `release_stuck` | A seat's release failed 3 times or more | `seat:<agentId>` |
 | `movement_stuck` | A release or refund the till decided has not reached the chain 30 minutes later | `payment:<id>` |
 | `mail_paused` | A seat's outgoing mail is paused ([Seat mail](#seat-mail)) | `mail:<agentId>` |
-| `funding` | `ops funding` lists a need, one alert per need | `funding:<chain>:<token>:<address>` |
+| `funding` | `ops funding` lists a need of the desk's wallet or the card wallet, one alert per need | `funding:<chain>:<token>:<address>` |
+| `funding` | `ops funding` lists agents' wallets short of one token on one chain: one alert for all the seat agents and one for all the pool agents. `wallets` counts them and the detail gives their total | `funding:<chain>:<token>:<seats or pool>` |
 | `funding` | A job's agent holds too little ETH for the job's next step (posting its bond, giving the job up, paying a client back). It sends and books nothing until the ETH arrives; the detail names the least to send | `funding:job-gas:<address>` |
 | `indexer_lag` | The indexer's readiness check fails | `indexer` |
 | `attestation_failing` | An agent's evidence renewal has failed on every pass for 10 minutes | `agent:<agentId>` |
@@ -188,7 +189,8 @@ While one is open it checks on every pass, and a met need clears within about 15
 top-up that settles make the desk read the needs again and run a pass at once, so their `funding` alert does not wait
 for the next check.
 
-Each condition is raised once and cleared once. The desk logs `alert: <kind>` at warn when it starts, with `key`,
+Each condition is raised once and cleared once. An alert for several wallets is raised again when more of them fall
+short, at most every 10 minutes. The desk logs `alert: <kind>` at warn when it starts, with `key`,
 `detail` and `since`, and `alert cleared: <kind>` at info when it ends. `/ready` fails `attention` while any is open.
 `ops alerts` lists them with their details, here on a development desk whose agents were not funded yet:
 
@@ -253,8 +255,9 @@ The desk follows no redirect and waits 10 seconds for an answer; anything but a 
 not delivered is sent again on the next pass, oldest first, with a fresh `t`. Waiting events are kept in the desk's
 store, so a restart sends them at its first pass; a restored backup's are dropped. The desk also keeps which alerts
 it last raised, so after a restart a condition that ended meanwhile is sent as `cleared`, and one that still holds is
-not raised again. Up to 100 events wait; past that the
-oldest are dropped and the desk logs how many. `ops alerts` always has the current state.
+not raised again. Waiting events are kept in three sorts, each with room of its own: 1,000 about a client's money
+(`movement_stuck`, `job_made_good`, `concede_failing`), 100 about `funding` and 100 about everything else. When a sort
+is full, its oldest are dropped and the desk logs how many. `ops alerts` always has the current state.
 
 ## Fund the desk and its agents
 
@@ -287,16 +290,17 @@ Here the pool agent had just posted its bond on a job its client had funded:
 ```
 
 `amount` is the shortfall in the token, and `units` is the same in its smallest unit. `floor` is what the wallet should
-hold, also in the smallest unit; a need never asks for more. `asset` is `null` for ETH.
+hold, also in the smallest unit; a need never asks for more. `asset` is `null` for ETH. An agent's wallet carries
+`agent`, its kind: `pool` or `seat`.
 
 What each wallet needs:
 
 | Wallet | Needs |
 | --- | --- |
-| The desk | At least 0.0001 ETH and the current cost of 5,000,000 gas, or more when recording new agents and opening one bundle needs it. The estimate allows 200,000 gas per new agent's evidence, up to 101 agents at a time, 375,000 for an engagement and 200,000 for a payment. A team hired with one signature takes one engagement; the estimate holds ten, for clients that sign seat by seat. It also covers recording every agent's evidence again after a release, at 110,000 gas each. |
+| The desk | At least 0.0001 ETH and the current cost of 5,000,000 gas, or more when recording new agents and opening one bundle needs it. The estimate allows 200,000 gas per new agent's evidence, up to 101 agents at a time, 375,000 for an engagement and 200,000 for a payment. A team hired with one signature takes one engagement; the estimate holds ten, the most a client can sign seat by seat. It also covers recording every agent's evidence again after a release, at 110,000 gas each. |
 | A new pool agent's wallet | The current cost of 400,000 gas for registration, the URI and the provider, with a floor of 0.00005 ETH. Until registration it waits under `waiting` in `ops agents` |
-| A new seat agent's wallet | The current cost of 600,000 gas, with a floor of 0.000005 ETH. Registering takes about 336,000 gas, and what is left covers the idle seat |
-| A seat agent | Idle, the current cost of 200,000 gas. Hired, 600,000: a few payments it sends itself |
+| A new seat agent's wallet | The current cost of 600,000 gas, reckoned at 0.01 gwei or more. Registering takes about 336,000 gas, and what is left covers the seat, idle or hired, so a hire asks for no gas |
+| A seat agent | The current cost of 200,000 gas, reckoned the same way: three payments it sends itself, at about 57,000 gas for a USDG transfer |
 | Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. A pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it with the longest brief the registry holds, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
 | Each pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as it may bond in a day (`SA_BOND_DAY`; unset, its USDG day cap or one such bond, whichever is more), and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
@@ -317,7 +321,7 @@ settles](../concepts/bond-registry.md#what-the-agent-keeps)).
 
 An empty list, `{"needs": []}`, means every wallet holds enough. The till needs nothing: the desk submits its payments
 and pays their gas. A need whose `amount` is `null` names a wallet whose balance could not be read just then; the
-other needs still show. Ask again, and if it stays `null`, check the RPC for that chain. Each need is also a `funding`
+other needs still show. Ask again, and if it stays `null`, check the RPC for that chain. A need stays in a `funding`
 alert until it is met.
 
 ### Fund from the Safe
@@ -1863,9 +1867,10 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `task <id>: owes the client … for job <jobId> and holds …` | warn | The same, and the agent cannot pay the client back yet: it holds too little USDG, or too little ETH for the transfer. It pays on the first pass that it can; the client's task says so, and `job_made_good` stays raised until it has paid. | `ops funding`, or send the ETH the `funding:job-gas` alert names. |
 | `task <id>: job <jobId> was ruled with a split before the agent posted its bond, …` | error | Before the agent posted its bond, a ruling credited it part of the client's payment that was neither an acceptance, a default split nor a ruling that the job cannot be judged, the cases the agent settles on its own. The agent collected its share and paid nothing back. | `ops task <id>`. |
 | `desk: advance failed` | error | An opening step stopped outside its own retries; the desk loop runs it again. | If it repeats, `ops task`. |
-| `desk: opening step failed`, `desk: task failed while opening` | warn | An engagement or job could not be opened on this try, or at all. A paid run still opening ten minutes after its payment fails at once when a funded job waits for the same agent, so the job can get its bond. | `ops task`. A failed task is final; whatever its client paid goes back. |
+| `desk: opening step failed`, `desk: task failed while opening` | warn | An engagement or job could not be opened on this try, or at all. A team hired with one signature is tried as one: `seats` counts its seats, and they wait and try again together. A paid run still opening ten minutes after its payment fails at once when a funded job waits for the same agent, so the job can get its bond. | `ops task`. A failed task is final; whatever its client paid goes back. |
 | `desk: engagement not ended yet`, `desk: job outcome not read` | warn | A chain write or read for a finished task did not happen this pass; the next pass tries again. | The RPC, or the desk's gas. |
-| `desk: settlement not confirmed; the chain decides`, `desk: the payment's request ended before settlement` | warn | An x402 settlement is unconfirmed, or its request ended early; the till decides from the chain. | None. A payment that arrives late is refunded. |
+| `desk: settlement not confirmed; the chain decides` | warn | An x402 settlement was sent and its receipt has not come; the till decides from the chain, and the agents stay held until it does. | None. |
+| `desk: a payment did not settle, so its work is called off`, `desk: the payment's request ended before settlement` | warn | A payment could not settle, or its request ended early. The agents it held are free again at once. | None. A payment that arrives late is refunded. |
 | `task <id>: job <jobId> not given up yet (try <n>): …` | warn, error from the third try | A failed job's concede did not go through: the registry could not be read, the transaction failed, or a transaction from the agent was still unmined. One concede is in flight at a time, so it waits on the agent's lowest unmined nonce, named in the line with what it is and how long it has waited. Once that transaction's newest version has waited 10 minutes, the desk replaces it at the same nonce with a quarter more in fees, as a sender does while it waits on its own receipt (`confirm` in `src/chain.ts`), at most 3 times. The desk tries again on its worker's passes, a restart included, after 30 seconds, then twice as long each time up to 15 minutes, until a block no reorganisation can change shows the job settled. | Nothing at first. From the third try the `concede_failing` alert is raised: act on its detail, and fund the agent's ETH if that is the reason. |
 | `task <id>: job <jobId> given up; the registry credits the client once the block is final` | info | A failed job's concede was mined. The client is told the amount once the safe block shows it. | Nothing. |
 | `task <id>: job <jobId> given up; … credited to the client` | info | The safe block shows the concede, and what the registry credited the client. | Nothing. |
@@ -1882,7 +1887,7 @@ levels sees them all, and the conditions that last also raise an [alert](#alerts
 | `restore: backup refused` | warn | A sent archive was refused; `error` says why. | Send a whole archive of this app. |
 | `restore: request failed` | error | A request ended in a 500 while the desk waited for a backup. | Read `error`. |
 | `alerts: webhook not delivered` | warn | The alert webhook could not be reached; `pending` events wait, 100 at most. | Check the receiver. |
-| `alerts: webhook events dropped while it was down` | warn | More than 100 events waited, and the oldest were dropped. | `ops alerts` has the current state. |
+| `alerts: webhook events dropped while it was down` | warn | More events of one sort waited than the desk keeps, and its oldest were dropped. | `ops alerts` has the current state. |
 | `alerts: funding needs not read` | warn | The funding check failed; the last known needs stand. | Check the RPC. |
 | `ops: rotating an agent's wallet` | warn | An operator started a rotation, with the reason. | None. |
 | `no trusted proxy is set (SA_TRUSTED_PROXIES)…` | warn, at boot | Outside development mode, a release setting is missing: without trusted proxies every client counts as the ingress's address. | Set it in the release file, or release from the template, and release again. |

@@ -76,7 +76,7 @@ export function TakeSeats({ target, opening, onPaid }: { target: number; opening
       const own = { model: amount(model), spend: amount(spend), ...(across !== null ? { allSeats: amount(across) } : {}) };
       const { bundleId, tasks } = await session.client.takeSeats({ ...request, caps: own }, n, { maxPrice: amount(total), skillPins });
       onPaid(bundleId, n);
-      for (const task of tasks) saved.note({ kind: "seat", id: task.agentId, product: "seat", title: `Seat ${task.agentId}`, at: Math.floor(Date.now() / 1000) });
+      saved.note({ kind: "team", id: bundleId, product: "seat", title: `Team of ${tasks.length} seats`, at: Math.floor(Date.now() / 1000), seats: tasks.map((t) => t.agentId) });
       setTaken(tasks.map((t) => ({ id: t.id, agentId: t.agentId })));
       setBrief("");
     } catch (e) {

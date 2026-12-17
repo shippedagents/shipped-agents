@@ -1,7 +1,9 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { keccak256, stringToBytes, type Address, type Hash, type Hex, type PrivateKeyAccount } from "viem";
+import { signSeatRead } from "../src/access.ts";
 import { createClient } from "../src/client.ts";
+import { CLIENT_OUTDATED } from "../src/desk.ts";
 import { chainChecks, type Report } from "../src/client/report.ts";
 import { indexer, type Indexer } from "../src/indexer.ts";
 import { bundleQuoteSchema, bundleViewSchema } from "../src/hiring.ts";
@@ -49,6 +51,28 @@ async function hired(client: PrivateKeyAccount, seats: number) {
   const tasks = ((await res.json()) as { tasks: { id: string; agentId: string }[] }).tasks;
   await until(() => tasks.every((t) => d.store.tasks.get(t.id)!.state === "working"), "the team to start", 30_000);
   return { b, tasks, engagement: BigInt(d.store.tasks.get(tasks[0]!.id)!.engagement_id!) };
+}
+
+/** The public record as it stands on chain now. */
+async function record() {
+  await index.sync();
+  return pages({ config: d.config, reads: d.w.reads, store: d.store, index, recordOf: async () => null, books: d.books, desk: d.w.accounts.desk.address, products: [], agentReady: () => true } as never);
+}
+/** An agent's hires on its public page, as [client, engagement, active]. */
+const hiresOn = async (agentId: string) => (await (await record()).agentData(agentId))!.hirers.flatMap((h) => h.engagements.map((e) => [h.client, e.id, e.active] as const));
+const exported = () => storeHires({ config: d.config, store: d.store, till: d.till as never, index, desk: d.w.accounts.desk.address })().hires;
+
+/** What `verify numbers` says about a hires export against the chain. */
+async function complete(list: Hire[]) {
+  const doc = { format: "x", asOf: now(), chainId: 31337, registry: d.w.registry, fromBlock: "0", providers: [d.w.accounts.desk.address], till: d.tillAddress, figures: [], excluded: [], ledgers: [], hires: "/numbers/hires.json" };
+  const fetcher = (async (url: string | URL | Request) => {
+    const path = new URL(url instanceof Request ? url.url : url).pathname;
+    if (path === "/numbers.json") return Response.json(doc);
+    if (path === "/numbers/hires.json") return Response.json({ hires: list });
+    return d.request(path, {}, "198.51.100.9");
+  }) as typeof fetch;
+  const v = await verifyNumbers({ registry: d.w.registry, reads: d.w.reads, desk: "http://desk.test", allowUnattested: true, fetch: fetcher });
+  return v.checks.find((c) => c.name === "hires_complete")!;
 }
 
 test("a hundred seats take two signatures, one payment and one engagement, well inside the desk's own rate limits", { timeout: 180_000 }, async () => {
@@ -186,12 +210,29 @@ test("a seat of a team renews on its own, with its caps read from the month it w
   assert.deepEqual([own.agentId.toString(), own.start], [seat, BigInt(h.ends_at)], "in an engagement of its own");
 });
 
+test("a client that cannot read a team's terms is told to update when it renews a team's seat, or may name the caps itself", async () => {
+  const account = await d.client(30_000_000n);
+  const { tasks } = await hired(account, 2);
+  const [first, second] = tasks.map((t) => t.agentId);
+  await d.travel(d.store.seats.live(first!)!.ends_at - now() - 6 * DAY);
+  /** A renewal quote asked for as version 0.1.0 of the client does: with the holder's read proof, and no word on team terms. */
+  const renewal = async (agentId: string, extra: object = {}, headers: Record<string, string> = {}) => {
+    const res = await d.post("/v1/quotes", { ...seatOf(account.address), agentId, ...extra }, { ...(await signSeatRead(account, agentId, d.config.publicUrl, now())), ...headers });
+    return { status: res.status, body: (await res.json()) as { error?: string; detail?: string } };
+  };
+  const refused = await renewal(second!);
+  assert.deepEqual([refused.status, refused.body.error, refused.body.detail], [409, "client_outdated", CLIENT_OUTDATED]);
+  assert.equal((await renewal(second!, { caps: { model: "20", spend: "20" } })).status, 201, "the caps it names are all it checks");
+  assert.equal((await renewal(first!)).status, 201, "it reads the first seat's month right");
+  assert.equal((await renewal(second!, {}, { "x-team-terms": "shipped-agents/team-terms/v1" })).status, 201, "a client that reads team terms says so");
+  assert.equal((await d.post("/v1/quotes", { ...seatOf(account.address), agentId: second })).status, 201, "and a quote asked for without the holder's proof is as before");
+});
+
 test("the public record lists a team's hire on every seat's agent, and verify numbers holds the export to the team's terms", async () => {
   const account = await d.client(20_000_000n);
   const { b, tasks, engagement } = await hired(account, 3);
   await d.holdings.end(tasks[2]!.agentId, { reason: "The client asked to stop.", grace: true });
-  await index.sync();
-  const views = pages({ config: d.config, reads: d.w.reads, store: d.store, index, recordOf: async () => null, books: d.books, desk: d.w.accounts.desk.address, products: [] } as never);
+  const views = await record();
   for (const [n, t] of tasks.entries()) {
     const data = (await views.agentData(t.agentId))!;
     const hire = data.hirers.flatMap((h) => (h.client === account.address ? h.engagements : [])).find((e) => e.id === engagement.toString())!;
@@ -200,20 +241,9 @@ test("the public record lists a team's hire on every seat's agent, and verify nu
   }
   assert.match((await views.agentPage(tasks[1]!.agentId))!, /One of 3 seats hired together\. Their one engagement's terms name every agent\./);
 
-  const hires = storeHires({ config: d.config, store: d.store, till: d.till as never, index, desk: d.w.accounts.desk.address })();
+  const hires = exported();
   const mine = hires.filter((h) => h.engagementId === engagement.toString());
   assert.deepEqual(mine.map((h) => h.agentId).sort(), b.quotes.map((q) => q.terms.agentId).sort(), "one hire for each seat");
-  const complete = async (list: Hire[]) => {
-    const doc = { format: "x", asOf: now(), chainId: 31337, registry: d.w.registry, fromBlock: "0", providers: [d.w.accounts.desk.address], till: d.tillAddress, figures: [], excluded: [], ledgers: [], hires: "/numbers/hires.json" };
-    const fetcher = (async (url: string | URL | Request) => {
-      const path = new URL(url instanceof Request ? url.url : url).pathname;
-      if (path === "/numbers.json") return Response.json(doc);
-      if (path === "/numbers/hires.json") return Response.json({ hires: list });
-      return d.request(path, {}, "198.51.100.9");
-    }) as typeof fetch;
-    const v = await verifyNumbers({ registry: d.w.registry, reads: d.w.reads, desk: "http://desk.test", allowUnattested: true, fetch: fetcher });
-    return v.checks.find((c) => c.name === "hires_complete")!;
-  };
   const honest = await complete(hires);
   assert.ok(honest.ok, honest.detail);
   assert.match(honest.detail, /^The \d+ hires are exactly the ones in the \d+ engagements these providers opened on chain, each seat of a team counted\.$/);
@@ -231,4 +261,124 @@ test("a bundle quoted by an earlier release has no team terms, and says to ask a
   const res = await pay(account, b.bundleId, { signature: await d.sign(account, b.team) });
   assert.deepEqual([res.status, ((await res.json()) as { error: string }).error], [409, "no_team_terms"]);
   assert.equal(await d.balance(account.address), 20_000_000n);
+});
+
+test("a team's engagement that fails is tried once for all its seats, which wait together, and holds up no other client", { timeout: 60_000 }, async () => {
+  while (d.store.agents.idle("seat").length < 6) await d.addAgent("seat");
+  const account = await d.client(20_000_000n);
+  const other = await d.client(20_000_000n);
+  const b = await quoted(account, 5);
+  const open = d.w.deskWrites.openEngagement;
+  const chain = { stuck: null as Promise<void> | null, team: 0, other: 0 };
+  d.w.deskWrites.openEngagement = async (message, ...rest) => {
+    if (message.client !== account.address) return chain.other++ === 0 ? Promise.reject(new Error("the connection closed")) : open(message, ...rest);
+    chain.team++;
+    await chain.stuck;
+    throw new Error("the connection closed");
+  };
+  let release = () => {};
+  try {
+    const res = await pay(account, b.bundleId, { signature: await d.sign(account, b.team) });
+    const seats = ((await res.json()) as { tasks: { id: string }[] }).tasks.map((t) => t.id);
+    const rows = () => seats.map((id) => d.store.tasks.get(id)!);
+    await until(() => rows().every((t) => t.attempts === 1), "the first try to fail");
+    await d.desk.idle();
+    assert.equal(chain.team, 1);
+    assert.equal(new Set(rows().map((t) => t.next_at)).size, 1, "every seat waits for the same try");
+
+    const q = await d.quote(seatOf(other.address));
+    const paid = await d.payer(other)(`http://desk.test/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(other, q) }) });
+    const single = ((await paid.json()) as { task: { id: string } }).task.id;
+    await until(() => d.store.tasks.get(single)!.attempts === 1, "the other client's first try to fail");
+    await d.desk.idle();
+
+    // Both are due. The team's transaction now waits for a receipt that does not come.
+    chain.stuck = new Promise((resolve) => (release = resolve));
+    d.store.db.prepare("update tasks set next_at = 0 where state = 'opening'").run();
+    const pass = d.desk.tick();
+    await until(() => d.store.tasks.get(single)!.state === "working", "the other client's seat to open meanwhile", 5_000);
+    await pass;
+    await d.desk.tick();
+    assert.deepEqual([chain.team, rows().every((t) => t.state === "opening" && t.attempts === 1)], [2, true], "passes end while the one try for the team goes on");
+    release();
+    await d.desk.idle();
+    assert.ok(rows().every((t) => t.attempts === 2 && t.next_at > now()), "and its failure counts once for each seat");
+
+    d.w.deskWrites.openEngagement = open;
+    const { did } = await d.desk.retry(seats[3]!);
+    assert.equal(did, "ran the opening step");
+    assert.ok(rows().every((t) => t.state === "working"), "an operator's retry of one seat opens the team");
+  } finally {
+    release();
+    d.w.deskWrites.openEngagement = open;
+  }
+});
+
+test("a seat that failed and was refunded is no hire on its agent's page, though its team's engagement is open", async () => {
+  while (d.store.agents.idle("seat").length < 3) await d.addAgent("seat");
+  const account = await d.client(20_000_000n);
+  const b = await quoted(account, 3);
+  const open = d.w.deskWrites.openEngagement;
+  let release = () => {};
+  const stuck = new Promise<void>((resolve) => (release = resolve));
+  d.w.deskWrites.openEngagement = async (...args) => {
+    await stuck;
+    return open(...args);
+  };
+  let tasks: { id: string; agentId: string }[];
+  try {
+    const res = await pay(account, b.bundleId, { signature: await d.sign(account, b.team) });
+    tasks = ((await res.json()) as { tasks: typeof tasks }).tasks;
+    await until(() => tasks.every((t) => d.store.tasks.get(t.id)!.state === "opening"), "the payment to settle");
+    // The first seat names the engagement on chain; the second is named by its terms alone.
+    for (const t of tasks.slice(0, 2)) await d.desk.fail(t.id, "Its agent has to be repaired.");
+  } finally {
+    release();
+    d.w.deskWrites.openEngagement = open;
+  }
+  await until(() => d.store.tasks.get(tasks[2]!.id)!.state === "working", "the third seat to open");
+  await d.desk.tick();
+  const engagement = d.store.tasks.get(tasks[2]!.id)!.engagement_id!;
+  assert.equal((await d.w.reader.engagement(BigInt(engagement))).agentId.toString(), tasks[0]!.agentId);
+  assert.deepEqual((await hiresOn(tasks[0]!.agentId)).filter(([client]) => client === account.address), []);
+  assert.deepEqual((await hiresOn(tasks[1]!.agentId)).filter(([client]) => client === account.address), []);
+  assert.deepEqual((await hiresOn(tasks[2]!.agentId)).filter(([client]) => client === account.address), [[account.address, engagement, true]]);
+  const listed = (await record()).agentsData()!.agents;
+  for (const [n, t] of tasks.entries()) assert.equal(listed.find((a) => a.agentId === t.agentId)!.activeHires, n === 2 ? 1 : 0);
+  const check = await complete(exported());
+  assert.ok(check.ok, `the export still lists every seat the terms name, the refunded ones with their refund: ${check.detail}`);
+});
+
+test("the first agent of a team whose own seat ended early works for a new client while the team's engagement still names it", async () => {
+  const account = await d.client(20_000_000n);
+  const { tasks, engagement } = await hired(account, 3);
+  const first = tasks[0]!.agentId;
+  await d.holdings.end(first, { reason: "The client asked to stop.", grace: false });
+  await until(async () => (await d.holdings.tick(), d.store.agents.get(first)!.status === "idle"), "the seat to be wiped and offered again");
+
+  const next = await d.client(20_000_000n);
+  const q = await d.quote({ ...seatOf(next.address), agent: first });
+  const paid = await d.payer(next)(`http://desk.test/v1/quotes/${q.quoteId}/pay`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ signature: await d.sign(next, q) }) });
+  assert.equal(paid.status, 202, await paid.clone().text());
+  const task = ((await paid.json()) as { task: { id: string } }).task.id;
+  await until(() => d.store.tasks.get(task)!.state === "working", "the new client's seat to open");
+  const own = d.store.tasks.get(task)!.engagement_id!;
+  assert.equal(d.store.seats.live(first)!.client, next.address.toLowerCase());
+
+  const at = BigInt(now());
+  assert.deepEqual([await d.w.reader.isEngaged(BigInt(first), account.address, at), await d.w.reader.isEngaged(BigInt(first), next.address, at)], [true, true], "the registry shows both, until the team's month ends");
+  const shown = await hiresOn(first);
+  assert.deepEqual(shown.find(([, id]) => id === engagement.toString()), [account.address, engagement.toString(), false], "its page says the team's seat ended");
+  assert.deepEqual(shown.filter(([, , active]) => active), [[next.address, own, true]], "and shows the new client as its one active hire");
+  assert.match((await (await record()).agentPage(first))!, /until it was ended on [^.]+\.[^]*One of 3 seats hired together\./);
+
+  const deliverable = { product: "seat", agentId: first, agentWallet: d.store.agents.get(first)!.wallet, client: next.address, engagementId: own, jobId: null, termsHash: q.termsHash, payments: [] };
+  const [check] = (await chainChecks("", "", { deliverable } as unknown as Report, "parties", { reads: d.w.reads, chainId: 31337, registry: d.w.registry, terms: async (hash: Hash) => (await d.request(`/v1/terms/${hash}`)).text() })).checks;
+  assert.ok(check!.ok, check!.detail);
+  const numbers = await complete(exported());
+  assert.ok(numbers.ok, numbers.detail);
+
+  await d.holdings.end(first, { reason: "The client asked to stop.", grace: false });
+  assert.deepEqual([(await d.w.reader.engagement(engagement)).end > at, (await d.w.reader.engagement(BigInt(own))).end <= BigInt(now() + 1)], [true, true], "ending the new seat leaves the team's engagement alone");
+  assert.equal(d.store.tasks.get(tasks[1]!.id)!.state, "working");
 });

@@ -178,8 +178,9 @@ The desk checks availability when you ask for a quote and again at payment.
   early. A seat that ends early leaves the team's engagement open for the others. `GET /v1/bundles/{id}` shows the
   engagement and each seat's task.
 - **One signature for each seat instead.** A client that wants a separate engagement on the registry for every agent
-  signs each quote's own `typedData` and pays with `{ signatures }`, in the bundle's order. The wallet then asks once
-  for each seat, and a seat whose engagement cannot be recorded gets its own part of the payment back.
+  signs each quote's own `typedData` and pays with `{ signatures }`, in the bundle's order. This covers bundles of up to
+  10 seats; a larger one is signed once, for the team. The wallet then asks once for each seat, and a seat whose
+  engagement cannot be recorded gets its own part of the payment back.
 - **Limits.** A bundle is quoted, paid and refunded as one: it counts once against the open-quote limit, and as one
   hire against the wallet's own limit when it is paid. Against the per-address quote limit it counts once for
   every ten seats, and only once the desk has checked it, so a request it refuses spends nothing. In the public numbers, each

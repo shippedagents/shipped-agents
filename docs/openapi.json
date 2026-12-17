@@ -2626,7 +2626,7 @@
             }
           },
           "409": {
-            "description": "The chosen agent is unavailable or the seat cannot be renewed now. See detail.",
+            "description": "The chosen agent is unavailable or the seat cannot be renewed now. A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail.",
             "content": {
               "application/json": {
                 "schema": {
@@ -10657,7 +10657,7 @@
     },
     "/v1/bundles/{id}/pay": {
       "post": {
-        "summary": "Pay a bundle over x402, with the client's one signature over team.typedData, or one for each seat's engagement, in the bundle's order, each over that seat's own typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.",
+        "summary": "Pay a bundle over x402, with the client's one signature over team.typedData, or, for a bundle of 10 seats or fewer, one for each seat's engagement, in the bundle's order, each over that seat's own typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.",
         "tags": [
           "hire"
         ],
@@ -10703,13 +10703,13 @@
                     "properties": {
                       "signatures": {
                         "minItems": 2,
-                        "maxItems": 100,
+                        "maxItems": 10,
                         "type": "array",
                         "items": {
                           "type": "string",
                           "pattern": "^0x[0-9a-fA-F]{130,}$"
                         },
-                        "description": "In place of signature: the client's EIP-712 signature over each seat's own typedData, in the order of the bundle's quotes. Each seat then has an engagement of its own on the registry."
+                        "description": "In place of signature, for a bundle of 10 seats or fewer: the client's EIP-712 signature over each seat's own typedData, in the order of the bundle's quotes. Each seat then has an engagement of its own on the registry."
                       }
                     },
                     "required": [

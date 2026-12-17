@@ -2,7 +2,7 @@ import { useEffect, useState } from "preact/hooks";
 import { SESSION_HOURS } from "../../src/signing.ts";
 import { BUNDLE_MAX } from "../../src/terms-shape.ts";
 import { A, useApp, usePage } from "../app.tsx";
-import { date } from "../format.ts";
+import { KeptSeats } from "../kept.tsx";
 import { href } from "../routes.ts";
 import { Button, Field } from "../ui.tsx";
 import { deferred, type ModuleFile } from "./later.tsx";
@@ -70,19 +70,8 @@ export function SeatsPage() {
     };
   }, [bundle, origin]);
   const [id, setId] = useState("");
-  const seats = saved.work().filter((w) => w.kind === "seat");
-  const opened = (
-    <ul class="work-list">
-      {seats.map((s) => (
-        <li key={s.id}>
-          <A href={href.seat(s.id)} class="title">
-            Seat {s.id}
-          </A>
-          <span class="meta">Opened in this browser {date(s.at)}</span>
-        </li>
-      ))}
-    </ul>
-  );
+  const seats = saved.work().filter((w) => w.kind === "seat" || w.kind === "team");
+  const opened = <KeptSeats items={seats} />;
   return (
     <div class="wrap page">
       <header class="page-head">
@@ -130,7 +119,7 @@ export function SeatsPage() {
           <h2 id="seats-here">Opened in this browser</h2>
           {seats.length > LISTED ? (
             <details class="fold">
-              <summary>{seats.length} seats</summary>
+              <summary>{seats.reduce((n, s) => n + (s.seats?.length ?? 1), 0)} seats</summary>
               {opened}
             </details>
           ) : (

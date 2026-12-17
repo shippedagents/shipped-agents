@@ -46,6 +46,7 @@ import { formatTime } from "./client/checks.ts";
 import { LIVE } from "./store.ts";
 import { IllegalMove, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { roster } from "./roster.ts";
+import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { STATEMENT_HEADERS, statementPage, type SeatUsage } from "./usage.ts";
 import { networkOf, resourceServer } from "./x402.ts";
 import type { Trading } from "./trading/seat.ts";
@@ -258,7 +259,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const allowed = cors({
     origin: config.corsOrigins.includes("*") ? "*" : config.corsOrigins,
     allowMethods: ["GET", "POST", "PUT", "OPTIONS"],
-    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-engagement-signature", "x-wallet", "x-wallet-at", "x-wallet-nonce", "x-wallet-signature", "x-seat-session", "x-client-session", "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
+    allowHeaders: ["content-type", "payment-signature", "x-payment", "x-engagement-signature", "x-wallet", "x-wallet-at", "x-wallet-nonce", "x-wallet-signature", "x-seat-session", "x-client-session", TEAM_TERMS_HEADER, "x-request-id", "mcp-protocol-version", "mcp-session-id", "mcp-method", "mcp-name"],
     exposeHeaders: ["payment-required", "payment-response", "x-payment-response", "x-request-id", "retry-after"],
     maxAge: 600,
   });
@@ -476,7 +477,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const body = await c.req.json().catch(() => {
       throw new DeskError(400, "bad_request", "The body is not JSON.");
     });
-    return c.json(quoteView(desk.quote(body, callerOf(c), { holder: await renewalHolder(c, body) }), config), 201);
+    return c.json(quoteView(desk.quote(body, callerOf(c), { holder: await renewalHolder(c, body), readsTeams: c.req.header(TEAM_TERMS_HEADER) === TEAM_TERMS }), config), 201);
   });
 
   /**

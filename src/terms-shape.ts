@@ -15,6 +15,10 @@ export const bondOf = (price: bigint, bps: number, cap: bigint | null = null) =>
 
 /** The protocol limit per bundle. A desk may publish a smaller limit. */
 export const BUNDLE_MAX = 100;
+/** The request header by which a client says it reads a team's terms, sent with a renewal quote: its value is TEAM_TERMS. */
+export const TEAM_TERMS_HEADER = "x-team-terms";
+/** The most seats of a bundle signed seat by seat. Each has an engagement of its own, whose gas the desk pays. */
+export const SEAT_BY_SEAT_MAX = 10;
 
 const text = z.string();
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();

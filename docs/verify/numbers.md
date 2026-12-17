@@ -140,7 +140,8 @@ curl -s $DESK/numbers.json | jq '.figures[] | select(.id == "accepted_jobs") | {
 }
 ```
 
-The hires export is `{format: "shipped-agents/hires/v1", asOf, hires}`, one hire per engagement the desk opened, or one per seat of a team hired with one signature:
+The hires export is `{format: "shipped-agents/hires/v2", asOf, bundles, hires}`. `hires` has one hire per engagement the
+desk opened, or one per seat of a team hired with one signature:
 
 | Field | Meaning |
 | --- | --- |
@@ -148,9 +149,13 @@ The hires export is `{format: "shipped-agents/hires/v1", asOf, hires}`, one hire
 | `product` | `job`, `run` or `seat` |
 | `openedAt` | Unix seconds |
 | `price` | `{chainId, asset, amount}`, the quoted price in base units |
-| `payment` | For a run or seat paid over x402: `{payer, amount, tx}`, the payment into the till. Otherwise `null` |
+| `payment` | For a run or seat paid over x402: `{payer, amount, tx}`, the payment into the till. Otherwise `null`. A seat of a bundle adds `bundle: {id, part}`: `amount` is its own part of the bundle's payment, and `part` its place among the parts |
 | `moves` | What the till sent on from that payment: `{kind, to, amount, tx}`, with `kind` `release` (to the revenue wallet) or `refund` (to the payer) |
 | `job` | For a job: `{id, outcome}`, the job on Shipped's job registry. Otherwise `null` |
+
+`bundles` lists each bundle's payment once, as `{id, amount, parts}`: what it came to, and every seat's part in order. In
+`shipped-agents/hires/v1` every seat repeated all of it, so a verifier from before v2 cannot read a bundle here: update
+it.
 
 The first commissioned run from the example, without its amounts:
 

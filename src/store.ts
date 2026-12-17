@@ -267,6 +267,7 @@ create table if not exists seat_periods (
   created_at integer not null
 );
 create index if not exists seat_periods_holding on seat_periods(holding_id, start_at);
+create index if not exists seat_periods_agent on seat_periods(agent_id);
 create table if not exists seat_notices (holding_id text not null, key text not null, at integer not null, text text not null, primary key (holding_id, key));
 `;
 

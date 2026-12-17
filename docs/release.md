@@ -364,6 +364,15 @@ it raise the `attestation_failing` alert. `npm run cli -- ops attest <agentId>` 
 npm run -s cli -- verify agent <agentId> --pins pins.json     # Measurement shows the new compose hash
 ```
 
+### Publish the npm packages
+
+Release the desk first, then the packages on npm. A package can rely on what the desk of its release answers, such as
+the one signature a team of seats is hired with, and it refuses to sign on an older desk. The desk keeps answering
+packages published before it, and tells one that can no longer check an answer to update.
+
+Once every agent verifies, run the `Publish` workflow on `main` with `publish` on. It builds and checks the four
+packages, then waits for a reviewer before it publishes them.
+
 ### Retire the old hash
 
 Once every agent verifies, the Safe may call `removeComposeHashAtEpoch(N, 0x<old hash>)` to revoke approval

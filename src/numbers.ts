@@ -12,6 +12,8 @@ import { format } from "./policy.ts";
 import type { Outcome, Store } from "./store.ts";
 
 export const NUMBERS_FORMAT = "shipped-agents/numbers/v1";
+/** In v1 every seat of a bundle repeated the whole payment; in v2 the export lists each bundle's payment once. */
+export const HIRES_FORMAT = "shipped-agents/hires/v2";
 
 /** A wallet Shipped Agents runs, and why it is on the list. None of them counts toward any demand figure. */
 export interface ShippedWallet {
@@ -41,14 +43,26 @@ export interface Hire {
   price: { chainId: number; asset: Address; amount: string };
   /**
    * The x402 payment into the till for a run or a seat: its settlement transaction. For a seat of a bundle, `amount` is
-   * its own part, and `bundle` names the one payment for the whole bundle: its id, its amount and every seat's part, in
-   * order, which add up to it, and `part`, this seat's place among them. One transfer backs all of them.
+   * its own part, and `bundle` names the bundle's one payment by its id in `bundles`, with this seat's place among its
+   * parts. One transfer backs all of them.
    */
-  payment: { payer: Address; amount: string; tx: Hash; bundle?: { id: string; amount: string; parts: string[]; part: number } } | null;
+  payment: { payer: Address; amount: string; tx: Hash; bundle?: { id: string; part: number } } | null;
   /** What the till sent on from that payment: to the revenue wallet, or back to the payer. */
   moves: { kind: "release" | "refund"; to: Address; amount: string; tx: Hash }[];
   /** The Shipped job a job was paid through; its outcome is read from Shipped's job registry. */
   job: { id: string; outcome: Outcome | null } | null;
+}
+
+/** One payment for a bundle of seats: what it came to, and every seat's part in order, which add up to it. */
+export interface BundlePayment {
+  id: string;
+  amount: string;
+  parts: string[];
+}
+
+export interface HireList {
+  bundles: BundlePayment[];
+  hires: Hire[];
 }
 
 /** What Shipped's job registry says about a job. */
@@ -266,14 +280,20 @@ interface TillView {
   bundle?: (id: string) => { id: string; amount: string }[];
 }
 
-/** Every hire the desk opened, from its own store and the till: the published hires export. */
-export function storeHires({ config, store, till, index, desk }: { config: Config; store: Store; till?: TillView | null; index: Indexer; desk: Address }): () => Hire[] {
-  const bundleOf = (id: string, payment: string) => {
-    const rows = till?.bundle?.(id) ?? [];
-    const parts = rows.map((p) => p.amount);
-    return { id, amount: parts.reduce((sum, a) => sum + BigInt(a), 0n).toString(), parts, part: rows.findIndex((p) => p.id === payment) };
-  };
+/** Every hire the desk opened, with each bundle's payment once, from its own store and the till: the published export. */
+export function storeHires({ config, store, till, index, desk }: { config: Config; store: Store; till?: TillView | null; index: Indexer; desk: Address }): () => HireList {
   return () => {
+    const bundles = new Map<string, { payment: BundlePayment; places: Map<string, number> }>();
+    const placeIn = (id: string, payment: string) => {
+      let bundle = bundles.get(id);
+      if (!bundle) {
+        const rows = till?.bundle?.(id) ?? [];
+        const parts = rows.map((p) => p.amount);
+        bundle = { payment: { id, amount: parts.reduce((sum, a) => sum + BigInt(a), 0n).toString(), parts }, places: new Map(rows.map((p, n) => [p.id, n])) };
+        bundles.set(id, bundle);
+      }
+      return { id, part: bundle.places.get(payment) ?? -1 };
+    };
     const opened = new Map(index.allEngagements(desk).map((e) => [e.id.toString(), e]));
     const tasks = store.tasks.inState("paying", "opening", "awaiting_funds", "working", "delivered", "paid", "refunded", "ended", "failed");
     const out: Hire[] = [];
@@ -292,12 +312,13 @@ export function storeHires({ config, store, till, index, desk }: { config: Confi
         product: task.product,
         openedAt: engagement?.openedAt ?? task.created_at,
         price: { chainId: config.chainId, asset: USDG, amount: quote?.price ?? "0" },
-        payment: payment ? { payer: getAddress(payment.payer!), amount: payment.amount, tx: payment.settle_tx as Hash, ...(payment.bundle ? { bundle: bundleOf(payment.bundle, payment.id) } : {}) } : null,
+        payment: payment ? { payer: getAddress(payment.payer!), amount: payment.amount, tx: payment.settle_tx as Hash, ...(payment.bundle ? { bundle: placeIn(payment.bundle, payment.id) } : {}) } : null,
         moves: payment ? till!.moves(payment.id).filter((m) => m.state === "done" && m.tx).map((m) => ({ kind: m.kind, to: getAddress(m.to_address), amount: m.value, tx: m.tx as Hash })) : [],
         job: task.job_id ? { id: task.job_id, outcome: task.outcome } : null,
       });
     }
-    return out.sort((a, b) => a.openedAt - b.openedAt || a.engagementId.localeCompare(b.engagementId, "en", { numeric: true }));
+    const hires = out.sort((a, b) => a.openedAt - b.openedAt || a.engagementId.localeCompare(b.engagementId, "en", { numeric: true }));
+    return { bundles: [...bundles.values()].map((b) => b.payment), hires };
   };
 }
 
@@ -324,7 +345,7 @@ export interface NumbersDocument {
  */
 export function numbers({ config, hires, record, excluded, jobOf, agents, desk, till, now = () => Math.floor(Date.now() / 1000), ttl = 60 }: {
   config: Config;
-  hires: () => Hire[];
+  hires: () => HireList;
   record: Pick<PublicRecord, "syncAll" | "allPayments">;
   excluded: () => ShippedWallet[];
   jobOf: JobOf;
@@ -334,13 +355,13 @@ export function numbers({ config, hires, record, excluded, jobOf, agents, desk, 
   now?: () => number;
   ttl?: number;
 }) {
-  let cached: { at: number; value: Promise<{ doc: NumbersDocument; hires: Hire[] }> } | null = null;
+  let cached: { at: number; value: Promise<{ doc: NumbersDocument; list: HireList }> } | null = null;
 
   async function compute() {
     record.syncAll();
     const list = hires();
     const jobs = new Map<string, JobFacts | null>();
-    for (const hire of list) if (hire.job && !jobs.has(hire.job.id)) jobs.set(hire.job.id, await jobOf(hire.job.id));
+    for (const hire of list.hires) if (hire.job && !jobs.has(hire.job.id)) jobs.set(hire.job.id, await jobOf(hire.job.id));
     const wallets = excluded();
     const doc: NumbersDocument = {
       format: NUMBERS_FORMAT,
@@ -350,12 +371,12 @@ export function numbers({ config, hires, record, excluded, jobOf, agents, desk, 
       fromBlock: config.registryFromBlock.toString(),
       providers: [desk],
       till,
-      figures: figures({ hires: list, jobs, payments: record.allPayments(), excluded: wallets }),
+      figures: figures({ hires: list.hires, jobs, payments: record.allPayments(), excluded: wallets }),
       excluded: wallets,
       ledgers: agents().map((agentId) => ({ agentId, export: `/agents/${agentId}/ledger.jsonl`, checkpoints: `/agents/${agentId}/checkpoints.json` })),
       hires: "/numbers/hires.json",
     };
-    return { doc, hires: list };
+    return { doc, list };
   }
 
   const current = () => {
@@ -371,7 +392,10 @@ export function numbers({ config, hires, record, excluded, jobOf, agents, desk, 
 
   return {
     document: async () => (await current()).doc,
-    hires: async () => ({ format: "shipped-agents/hires/v1", asOf: (await current()).doc.asOf, hires: (await current()).hires }),
+    async hires() {
+      const { doc, list } = await current();
+      return { format: HIRES_FORMAT, asOf: doc.asOf, ...list };
+    },
     page: async () => numbersPage((await current()).doc),
   };
 }

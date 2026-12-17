@@ -30,17 +30,16 @@ export interface Agent {
 export const MIN_GAS = 50_000_000_000_000n;
 /** Gas units a new agent's own wallet spends to register, set its URI and name the desk: 335,900 on Robinhood Chain, with a margin. */
 export const REGISTRATION_GAS = 400_000n;
-/** The least a seat agent's wallet is topped up to, whatever gas costs. */
-const SEAT_MIN_GAS = 5_000_000_000_000n;
+/** The least a unit of gas is reckoned at for a seat agent's wallet, 0.01 gwei, so a cheap hour leaves none short after it. */
+const SEAT_MIN_FEE = 10_000_000n;
+/** Three payments a seat agent sends itself, at 57,000 gas for a USDG transfer on Robinhood Chain, with a margin. */
+const SEAT_GAS = 200_000n;
 /**
- * What a seat agent's wallet is kept at, at what gas costs now. A new one gets its registration and half as much again;
- * what is left of it is more than an idle seat's floor, so a desk with a hundred idle seats tops none of them up until
- * gas costs half more. A hired seat keeps the gas for a few payments it sends itself.
+ * What a seat agent's wallet is kept at, at what gas costs now. A new one gets its registration and half as much again.
+ * What registering leaves of that is more than it is kept at from then on, idle or hired, so a hire of a hundred seats
+ * asks for no top-up: the wallets fall short only once they have paid for something, or gas costs a third more.
  */
-export const seatGas = (stage: "new" | "idle" | "hired", fee: bigint) => {
-  const floor = (stage === "idle" ? REGISTRATION_GAS / 2n : (REGISTRATION_GAS * 3n) / 2n) * fee;
-  return floor > SEAT_MIN_GAS ? floor : SEAT_MIN_GAS;
-};
+export const seatGas = (stage: "new" | "registered", fee: bigint) => (stage === "new" ? (REGISTRATION_GAS * 3n) / 2n : SEAT_GAS) * (fee > SEAT_MIN_FEE ? fee : SEAT_MIN_FEE);
 /** Agents registered or attested at a time: each waits on its own transactions, and the desk's sends keep their order. */
 const AT_ONCE = 8;
 

@@ -11,7 +11,7 @@ import { payeeBody, releaseBody, submitBody } from "./catalog.ts";
 import { acceptedSchema, bundleQuoteSchema, capacitySchema, bundleViewSchema, configSchema, contactsSchema, errorSchema, featuredSchema, quoteLookupSchema, replayedSchema, messageSchema, messagesSchema, paidSchema, paymentSchema, quoteViewSchema, scheduleSchema, schedulesSchema, rosterSchema, seatListSchema, seatViewSchema, sentSchema, statementSchema, taskViewSchema, termsSchema, privateTermsSchema, topupSchema, unavailableSchema, wipeSchema } from "./hiring.ts";
 import { accountsQuery, endSeatBody, exportQuery, reasonBody, sweepBody, taskQuery, usageQuery } from "./operator.ts";
 import { quoteRequest, seatQuoteRequest } from "./quote.ts";
-import { BUNDLE_MAX, bundleRequest } from "./bundles.ts";
+import { BUNDLE_MAX, bundleRequest, SEAT_BY_SEAT_MAX } from "./bundles.ts";
 import { clientSessionBody, contactsBody, endSessionsBody, lowerCapsBody, pageQuery, scheduleBody, seatMessageBody, sessionBody, sessionMessageBody, signedOnly, topupBody } from "./seats.ts";
 import { signedBody } from "./skills/signed.ts";
 import { revisionBody } from "./revisions.ts";
@@ -22,12 +22,19 @@ import { tradingRecordSchema } from "./trading/shape.ts";
 export const signatureBody = z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the quote's typedData.") });
 /**
  * A bundle's consent: one signature over the team's typedData, which covers every seat, or one for each seat's own
- * engagement, in the bundle's order.
+ * engagement, in the bundle's order, for a bundle of SEAT_BY_SEAT_MAX seats or fewer.
  */
 export const bundleSignatures = z.union([
   z.strictObject({ signature: z.string().regex(/^0x[0-9a-fA-F]{130,}$/, "Send { signature }: the client's EIP-712 signature over the bundle's team.typedData.").describe("The client's EIP-712 signature over team.typedData. It covers every seat.") }),
-  z.strictObject({ signatures: z.array(z.string().regex(/^0x[0-9a-fA-F]{130,}$/)).min(2).max(BUNDLE_MAX).describe("In place of signature: the client's EIP-712 signature over each seat's own typedData, in the order of the bundle's quotes. Each seat then has an engagement of its own on the registry.") }),
-]);
+  z.strictObject({ signatures: z.array(z.string().regex(/^0x[0-9a-fA-F]{130,}$/)).min(2).max(SEAT_BY_SEAT_MAX).describe(`In place of signature, for a bundle of ${SEAT_BY_SEAT_MAX} seats or fewer: the client's EIP-712 signature over each seat's own typedData, in the order of the bundle's quotes. Each seat then has an engagement of its own on the registry.`) }),
+], {
+  error: ({ input }) => {
+    const { signatures } = (input ?? {}) as { signatures?: unknown };
+    return Array.isArray(signatures) && signatures.length > SEAT_BY_SEAT_MAX
+      ? `signatures covers a bundle of ${SEAT_BY_SEAT_MAX} seats or fewer, and this has ${signatures.length}. For a larger bundle, sign team.typedData once and send it as { signature }; an up-to-date Shipped Agents package does. Nothing was charged.`
+      : "Send { signature }, over the bundle's team.typedData, or { signatures }, one over each seat's own typedData.";
+  },
+});
 
 const uuid = z.uuid();
 const hash = z.string().regex(/^0x[0-9a-fA-F]{64}$/);
@@ -103,7 +110,7 @@ export const ROUTES: Route[] = [
     summary: "Ask for a quote: a job, a commissioned run or a monthly seat.",
     tag: "hire",
     body: quoteRequest,
-    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now. See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), or the desk is paused (paused). Follow Retry-After when present.") },
+    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now. A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), or the desk is paused (paused). Follow Retry-After when present.") },
   },
   {
     method: "post",
@@ -195,7 +202,7 @@ export const ROUTES: Route[] = [
   {
     method: "post",
     path: "/v1/bundles/:id/pay",
-    summary: "Pay a bundle over x402, with the client's one signature over team.typedData, or one for each seat's engagement, in the bundle's order, each over that seat's own typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.",
+    summary: `Pay a bundle over x402, with the client's one signature over team.typedData, or, for a bundle of ${SEAT_BY_SEAT_MAX} seats or fewer, one for each seat's engagement, in the bundle's order, each over that seat's own typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.`,
     tag: "hire",
     auth: "x402",
     params: { id: uuid },

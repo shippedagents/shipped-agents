@@ -36,5 +36,5 @@ export function stampOf({ product, state }: Pick<Hire, "product" | "state">): { 
 export function elsewhere(cached: readonly WorkItem[], desk: Pick<Hires, "hires" | "seats">): WorkItem[] {
   const tasks = new Set(desk.hires.map((h) => h.taskId));
   const seats = new Set(desk.seats.map((s) => s.agentId));
-  return cached.filter((w) => (w.kind === "task" && !tasks.has(w.id)) || (w.kind === "seat" && !seats.has(w.id)));
+  return cached.filter((w) => (w.kind === "task" && !tasks.has(w.id)) || (w.kind === "seat" && !seats.has(w.id)) || (w.kind === "team" && w.seats!.some((id) => !seats.has(id))));
 }

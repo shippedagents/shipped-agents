@@ -5,7 +5,9 @@ import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { USDG } from "../src/chain.ts";
 import { paymentIdOf, remaining, tokenAbi } from "../src/settlement.ts";
 import { bundleQuoteSchema, bundleViewSchema, configSchema } from "../src/hiring.ts";
+import { bundleSignatures } from "../src/openapi.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
+import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 
 /** Bundles of seats: one quote for each seat, one signature for the team or one for each seat, one payment for all. */
 let d: DeskWorld;
@@ -304,4 +306,76 @@ test("old bundles that were never paid are pruned with their quotes", async () =
   await d.travel(3_700);
   await d.desk.tick();
   assert.equal((await d.request(`/v1/bundles/${b.bundleId}`)).status, 404);
+});
+
+test("a payment that does not settle frees every agent at once and can be asked for again, and money that still arrives goes back", async () => {
+  while (d.store.agents.idle("seat").length < 4) await d.addAgent("seat");
+  const client = await d.client(2n * SEAT);
+  await d.w.reads.waitForTransactionReceipt({ hash: await d.chains.writer(d.w.accounts.desk).sendTransaction({ account: d.w.accounts.desk, chain: d.chains.chain, to: client.address, value: 10n ** 17n }) });
+  const away = await d.client();
+  const hold = d.desk.holdBundle;
+  let payload: Parameters<typeof hold>[2];
+  // The wallet empties itself between the check of its payment and the settlement, so the token refuses the transfer.
+  d.desk.holdBundle = async (...args) => {
+    payload = args[2];
+    const tasks = await hold(...args);
+    assert.ok(tasks.every((t) => d.store.agents.get(t.agent_id)!.status === "reserved"));
+    await d.w.reads.waitForTransactionReceipt({ hash: await d.chains.writer(client).writeContract({ account: client, chain: d.chains.chain, address: USDG, abi: usdg3009Abi, functionName: "transfer", args: [away.address, 2n * SEAT] }) });
+    return tasks;
+  };
+  const b = await bundle(client, 2);
+  let res: Response;
+  try {
+    res = await payBundle(client, b.bundleId, b.signatures);
+  } finally {
+    d.desk.holdBundle = hold;
+  }
+  assert.equal(res.status, 402, await res.clone().text());
+  const tasks = b.quotes.map((q) => d.store.tasks.forQuote(q.quoteId)!);
+  assert.deepEqual(tasks.map((t) => [t.state, d.store.agents.get(t.agent_id)!.status]), [["failed", "idle"], ["failed", "idle"]]);
+  assert.match(tasks[0]!.error!, /nothing was charged/);
+  assert.equal((await ask((await d.client()).address, d.store.agents.idle("seat").length)).status, 201, "another client is quoted every one of them");
+
+  // The signed authorization still stands until it lapses: whoever submits it once the wallet holds the money again.
+  await d.mint(client.address, 2n * SEAT);
+  const { authorization: auth, signature } = payload as { authorization: { from: Address; to: Address; value: string; validAfter: string; validBefore: string; nonce: Hex }; signature: Hex };
+  const { v, r, s: s0 } = parseSignature(signature);
+  const hash = await d.chains.writer(d.w.accounts.desk).writeContract({ account: d.w.accounts.desk, chain: d.chains.chain, address: USDG, abi: tokenAbi, functionName: "transferWithAuthorization", args: [auth.from, auth.to, BigInt(auth.value), BigInt(auth.validAfter), BigInt(auth.validBefore), auth.nonce, Number(v), r, s0] });
+  await d.w.reads.waitForTransactionReceipt({ hash });
+  d.store.db.prepare("update till_payments set created_at = created_at - 600 where bundle = ?").run(paymentIdOf(auth));
+  await d.desk.tick();
+  await settled(() => tasks.every((t) => d.till.forTask(t.id)[0]!.state === "refunded"), "the late money to go back");
+  assert.equal(await d.balance(client.address), 2n * SEAT);
+});
+
+test("a settlement reported as failed whose money did arrive goes on, and one still waiting for its receipt holds its agents", async () => {
+  while (d.store.agents.idle("seat").length < 4) await d.addAgent("seat");
+  const client = await d.client(20_000_000n);
+  const arrived = await bundle(client, 2);
+  const first = await authorization(client, 2n * SEAT);
+  const tasks = await d.desk.holdBundle(arrived.bundleId, arrived.signatures, first.payload);
+  await first.submit();
+  await d.desk.settleFailed(first.payload, "transaction_failed: the request took too long to respond");
+  await until(() => tasks.every((t) => d.store.tasks.get(t.id)!.state === "working"), "both seats to open on the money that arrived", 30_000);
+
+  const waiting = await bundle(client, 2);
+  const second = await authorization(client, 2n * SEAT);
+  const held = await d.desk.holdBundle(waiting.bundleId, waiting.signatures, second.payload);
+  await d.desk.settleFailed(second.payload, "settlement_pending: no receipt yet");
+  assert.ok(held.every((t) => d.store.tasks.get(t.id)!.state === "paying" && d.store.agents.get(t.agent_id)!.status === "reserved"));
+  d.desk.canceled(second.payload, "done here");
+});
+
+test("signing seat by seat covers ten seats, and a larger bundle is told to sign once for the team", async () => {
+  while (d.store.agents.idle("seat").length < 11) await d.addAgent("seat");
+  const client = await d.client(40_000_000n);
+  const from = "198.51.100.78";
+  const res = await d.request("/v1/bundles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seats: 11, request: { product: "seat", client: client.address, brief } }) }, from);
+  const b = bundleQuoteSchema.parse(await res.json());
+  const signatures = await Promise.all(b.quotes.map((q) => d.sign(client, q)));
+  const refused = await payBundle(client, b.bundleId, signatures);
+  assert.deepEqual([refused.status, await refused.json()], [400, { error: "bad_request", detail: "body: signatures covers a bundle of 10 seats or fewer, and this has 11. For a larger bundle, sign team.typedData once and send it as { signature }; an up-to-date Shipped Agents package does. Nothing was charged." }]);
+  assert.equal(await d.balance(client.address), 40_000_000n);
+  assert.ok(b.quotes.every((q) => d.store.agents.get(q.terms.agentId)!.status === "idle"));
+  assert.ok(bundleSignatures.safeParse({ signatures: signatures.slice(0, 10) }).success);
 });

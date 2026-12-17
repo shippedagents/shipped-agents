@@ -16,6 +16,7 @@ import type { TermsBill } from "./shapes.ts";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
 import { engagementTypedData, readRegistry, type EngagementMessage } from "./registry.ts";
 import { seatTerms } from "./team.ts";
+import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
 import { checkAuthorization, checkQuote, checkRequirement, checkTeam, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
@@ -365,7 +366,7 @@ export function createClient(options: ClientOptions = {}) {
   async function quote(request: QuoteInput, signal?: AbortSignal): Promise<QuoteView> {
     const renewal = request.product === "seat" && request.agentId !== undefined && options.wallet !== undefined;
     if (!renewal) return api.post<QuoteView>("/v1/quotes", request, { signal });
-    return onRead(request.agentId!, (headers) => api.post<QuoteView>("/v1/quotes", request, { signal, headers }));
+    return onRead(request.agentId!, (headers) => api.post<QuoteView>("/v1/quotes", request, { signal, headers: { ...headers, [TEAM_TERMS_HEADER]: TEAM_TERMS } }));
   }
 
   /** Fetches the terms the quote names, from this desk, and checks the quote against them and the request. */

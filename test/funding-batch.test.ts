@@ -151,7 +151,7 @@ test("a batch per chain tops every wallet the desk runs up to its floor, and onc
   const registration = REGISTRATION_GAS * (await gasFee(chains.reads));
   const pendingGas = registration > MIN_GAS ? registration : MIN_GAS;
   const deskGas = await deskFloor();
-  const idleGas = seatGas("idle", await gasFee(chains.reads));
+  const idleGas = seatGas("registered", await gasFee(chains.reads));
   const listed = await needs();
   assert.deepEqual(
     listed.map((n) => [n.address, n.token, n.chainId, n.amount, n.floor]),

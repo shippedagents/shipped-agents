@@ -253,3 +253,49 @@ test("a wallet that just came to need money raises the funding alert at once, an
   await alerts.pass();
   assert.deepEqual(alerts.list().alerts, [], "an open need is read again every pass, so it clears once the money arrives");
 });
+
+const ETH = { token: "ETH", chain: "Robinhood Chain", chainId: 4663, asset: null, decimals: 18 } as const;
+const seatNeed = (n: number): Need => ({ ...ETH, address: `0x${n.toString(16).padStart(40, "0")}`, amount: "0.000008", why: `agent ${n}: gas`, floor: "8000000000000", units: "8000000000000", agent: "seat" });
+
+test("a hundred seats short of gas are one alert that names the total, apart from the desk's own and the pool's", async () => {
+  const { alerts, sent, state } = setup();
+  const seats = Array.from({ length: 99 }, (_, i) => seatNeed(i + 1));
+  const desk: Need = { ...ETH, address: "0x00000000000000000000000000000000000000d1", amount: "0.0001", why: "desk: opens engagements", floor: "100000000000000", units: "100000000000000" };
+  state.needs = [desk, ...seats, { ...seatNeed(200), agent: "pool" }];
+  await alerts.pass();
+  assert.deepEqual(alerts.list().alerts.map((a) => [a.key, a.wallets, a.detail]), [
+    [`funding:Robinhood Chain:ETH:${desk.address}`, undefined, `desk: opens engagements: send 0.0001 ETH on Robinhood Chain to ${desk.address}.`],
+    ["funding:Robinhood Chain:ETH:seats", 99, "99 seat agents' wallets hold too little ETH on Robinhood Chain: send 0.000792 ETH in all. Run ops funding for each wallet and its amount."],
+    ["funding:Robinhood Chain:ETH:pool", 1, `agent 200: gas: send 0.000008 ETH on Robinhood Chain to ${seatNeed(200).address}.`],
+  ]);
+  assert.equal(sent.length, 3);
+
+  // One met, then more short than were told of: sent again, and no more than once in ten minutes.
+  state.needs = [desk, ...seats.slice(1)];
+  await alerts.pass();
+  state.needs = [desk, ...seats, seatNeed(300)];
+  await alerts.pass();
+  assert.equal(sent.length, 4, "the pool's cleared; the seats' is not repeated within ten minutes");
+  state.clock += 600;
+  await alerts.pass();
+  await alerts.pass();
+  const last = JSON.parse(sent.at(-1)!.body) as { event: string; alert: Alert };
+  assert.deepEqual([sent.length, last.event, last.alert.wallets, last.alert.since], [5, "raised", 100, NOW], "then once, with the new count");
+});
+
+test("with the webhook down, wallets short of money never push out an alert about a client's refund", async () => {
+  const { alerts, sent, state } = setup();
+  state.receiver = "down";
+  state.stuck = [{ payment: { id: "p1", task_id: "t1", want: "refund", updated_at: NOW - 3_600 } as PaymentRow, error: "reverted" }];
+  await alerts.pass();
+  // Two hundred wallets that each fall short on their own, as the desk's and the card wallet's do, and other alerts past their room.
+  state.needs = Array.from({ length: 200 }, (_, i) => ({ ...seatNeed(i + 1), agent: undefined }));
+  state.clock += 600;
+  state.pauses = Array.from({ length: 150 }, (_, i) => ({ agentId: String(i), reason: "three hard bounces in a week", at: NOW }));
+  await alerts.pass();
+  state.receiver = "up";
+  await alerts.pass();
+  const kept = sent.map((s) => (JSON.parse(s.body) as { alert: Alert }).alert);
+  assert.equal(kept[0]!.key, "payment:p1", "the stuck refund is still the first one sent");
+  assert.deepEqual(["movement_stuck", "funding", "mail_paused"].map((kind) => kept.filter((a) => a.kind === kind).length), [1, 100, 100], "each sort keeps its own newest");
+});

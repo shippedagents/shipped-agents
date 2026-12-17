@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
+import { formatUnits } from "viem";
 import type { AgentPool } from "./agents.ts";
 import { formatTime } from "./client/checks.ts";
 import type { Config } from "./config.ts";
@@ -18,6 +19,8 @@ export interface Alert {
   key: string;
   detail: string;
   since: number;
+  /** For agents' wallets short of one token on one chain, how many: they are one alert. */
+  wallets?: number;
 }
 
 /** Passes of one loop that fail in a row before it needs a person: a minute at the loops' pace. */
@@ -32,8 +35,16 @@ const ROTATION_STOPPED = 900;
 const CHECKPOINT_FAILURES = 3;
 /** Funding needs read the chain for every wallet, so while none is open they are read at most this often. */
 const FUNDING_EVERY = 600;
-/** Webhook events kept in the store for another try while the receiver is down, a restart included. */
-const PENDING = 100;
+/** A funding alert for several wallets is sent again when more of them fall short, at most this often. */
+const FUNDING_AGAIN = 600;
+/** Alerts about a client's money that has not moved as decided. */
+const MONEY = new Set<string>(["movement_stuck", "job_made_good", "concede_failing"] satisfies AlertKind[]);
+/**
+ * Webhook events kept in the store for another try while the receiver is down, a restart included. When one sort is
+ * full, its own oldest go: however many wallets need funding, no alert about a client's money is lost for them.
+ */
+const PENDING = { money: 1_000, funding: 100, other: 100 };
+const sortOf = (kind: string): keyof typeof PENDING => (kind === "funding" ? "funding" : MONEY.has(kind) ? "money" : "other");
 const EVENTS = "create table if not exists alert_events (id integer primary key autoincrement, body text not null)";
 /** What the last pass found raised, kept beside the events so a restart neither repeats nor forgets them. */
 const RAISED = "create table if not exists alert_raised (key text primary key, alert text not null)";
@@ -51,6 +62,26 @@ export function dropWaitingEvents(db: DatabaseSync): number {
     if (event === "raised") db.prepare("delete from alert_raised where key = ?").run(alert.key);
   }
   return Number(db.prepare("delete from alert_events").run().changes);
+}
+
+/**
+ * Funding needs as alerts. The desk's wallet and the card wallet each have their own. Agents of one kind short of one
+ * token on one chain share one: a hire of a hundred seats, or a rise in what gas costs, is one thing to act on.
+ */
+function fundingAlerts(needs: readonly Need[], since: (key: string) => number): Alert[] {
+  const groups = Map.groupBy(needs, (n) => `funding:${n.chain}:${n.token}:${n.agent === undefined ? n.address : n.agent === "seat" ? "seats" : "pool"}`);
+  return [...groups].map(([key, list]) => {
+    const [n] = list as [Need];
+    const unread = list.filter((x) => x.units === null).length;
+    const total = formatUnits(list.reduce((sum, x) => sum + BigInt(x.units ?? 0), 0n), n.decimals);
+    const detail =
+      list.length > 1
+        ? `${list.length} ${n.agent} agents' wallets hold too little ${n.token} on ${n.chain}: send ${total} ${n.token} in all${unread ? `, and ${plural(unread, "balance")} could not be read` : ""}. Run ops funding for each wallet and its amount.`
+        : n.amount === null
+          ? `${n.why}: its ${n.token} on ${n.chain} could not be read.`
+          : `${n.why}: send ${n.amount} ${n.token} on ${n.chain} to ${n.address}.`;
+    return { kind: "funding", key, detail, since: since(key), ...(n.agent === undefined ? {} : { wallets: list.length }) };
+  });
 }
 
 /**
@@ -120,10 +151,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
       const prior = needs?.list ?? [];
       needs = { at, list: await funding().catch((error: Error) => (log.warn("alerts: funding needs not read", { error }), prior)) };
     }
-    for (const n of needs.list) {
-      const key = `funding:${n.chain}:${n.token}:${n.address}`;
-      alerts.push({ kind: "funding", key, detail: n.amount === null ? `${n.why}: its ${n.token} on ${n.chain} could not be read.` : `${n.why}: send ${n.amount} ${n.token} on ${n.chain} to ${n.address}.`, since: raised.get(key)?.since ?? needs.at });
-    }
+    const read = needs.at;
+    alerts.push(...fundingAlerts(needs.list, (key) => raised.get(key)?.since ?? read));
     for (const j of jobs()) alerts.push(j);
     for (const w of workrooms()) alerts.push(w);
     for (const b of board()) alerts.push({ ...b, since: raised.get(b.key)?.since ?? b.since });
@@ -163,9 +192,23 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     if (state === "raised") log.warn(`alert: ${alert.kind}`, { key: alert.key, detail: alert.detail, since: alert.since });
     else log.info(`alert cleared: ${alert.kind}`, { key: alert.key });
     if (!config.alerts.webhook) return;
-    const { n } = store.db.prepare("select count(*) as n from alert_events").get() as { n: number };
-    if (n >= PENDING) log.warn("alerts: webhook events dropped while it was down", { dropped: Number(store.db.prepare("delete from alert_events where id in (select id from alert_events order by id limit ?)").run(n - PENDING + 1).changes) });
+    const sort = sortOf(alert.kind);
+    const same = (store.db.prepare("select id, json_extract(body, '$.alert.kind') as kind from alert_events order by id").all() as { id: number; kind: string }[]).filter((e) => sortOf(e.kind) === sort);
+    const over = same.slice(0, Math.max(0, same.length - PENDING[sort] + 1));
+    for (const { id } of over) store.db.prepare("delete from alert_events where id = ?").run(id);
+    if (over.length) log.warn("alerts: webhook events dropped while it was down", { dropped: over.length, sort });
     store.db.prepare("insert into alert_events (body) values (?)").run(JSON.stringify({ event: state, alert, desk: config.publicUrl, at: now() }));
+  }
+
+  /** How many wallets each shared funding alert was last sent for, and when. */
+  const told = new Map<string, { wallets: number; at: number }>();
+  /** Whether more wallets fell short since the alert was last sent, long enough ago to send it again. */
+  function grown({ key, wallets }: Alert) {
+    if (wallets === undefined) return false;
+    const last = told.get(key) ?? { wallets: raised.get(key)?.wallets ?? 0, at: 0 };
+    if (wallets > last.wallets) return now() - last.at >= FUNDING_AGAIN;
+    told.set(key, { ...last, wallets });
+    return false;
   }
 
   let passing: Promise<void> = Promise.resolve();
@@ -174,7 +217,11 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
       try {
         const found = new Map((await current()).map((a) => [a.key, a]));
         store.tx(() => {
-          for (const [key, alert] of found) if (!raised.has(key)) event("raised", alert);
+          for (const [key, alert] of found) {
+            if (raised.has(key) && !grown(alert)) continue;
+            event("raised", alert);
+            if (alert.wallets !== undefined) told.set(key, { wallets: alert.wallets, at: now() });
+          }
           for (const [key, alert] of raised) if (!found.has(key)) event("cleared", alert);
           store.db.exec("delete from alert_raised");
           for (const [key, alert] of found) store.db.prepare("insert into alert_raised (key, alert) values (?, ?)").run(key, JSON.stringify(alert));

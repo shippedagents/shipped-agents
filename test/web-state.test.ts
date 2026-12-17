@@ -17,8 +17,10 @@ import { createHash } from "node:crypto";
 import { bundleOf, checkPicked, readPicked } from "../web/skills.ts";
 import { moneyIn, phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
 import { summarize } from "../web/verdict.ts";
+import { elsewhere } from "../web/work.ts";
 import { skillFolder } from "./web-flows.ts";
 import type { TaskView } from "../src/client.ts";
+import type { Hires } from "../src/hires.ts";
 
 const config = { prices: { jobMin: "5000000", jobMax: "25000000", run: "250000000", seat: "300000000" }, workerBondBps: 1000 };
 const client = privateKeyToAccount(generatePrivateKey()).address;
@@ -155,6 +157,11 @@ test("saved hires: a quote is kept for resume, found again by its task, and drop
   store.note({ kind: "task", id: "t3", product: "run", title: "A", at: 1 });
   store.note({ kind: "task", id: "t3", product: "run", title: "B", at: 2 });
   assert.deepEqual(store.work().map((w) => w.title), ["B"], "noting again moves an item up instead of repeating it");
+  const team = { kind: "team" as const, id: "bundle", product: "seat" as const, title: "Team of 2 seats", at: 3, seats: ["7", "8"] };
+  store.note(team);
+  const seat = (agentId: string) => ({ agentId }) as Hires["seats"][number];
+  assert.deepEqual(elsewhere(store.work(), { hires: [], seats: [seat("7")] }).map((w) => w.id), ["bundle", "t3"], "a team stays listed while the desk's list misses one of its seats");
+  assert.deepEqual(elsewhere(store.work(), { hires: [], seats: [seat("7"), seat("8")] }).map((w) => w.id), ["t3"]);
 });
 
 const task = (patch: Partial<TaskView>): TaskView => ({ id: "t", product: "job", state: "working", agentId: "1", client, engagementId: "1", jobId: "101", error: null, notice: null, visibility: "parties", status: "", report: null, envelope: null, payment: null, fund: null, updatedAt: NOW, ...patch });

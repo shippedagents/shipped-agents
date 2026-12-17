@@ -131,7 +131,7 @@ Answers:
 - `400` A field needs changing; detail names it.
 - `403` This wallet gets no new quotes.
 - `404` A renewal for a seat this wallet does not hold.
-- `409` The chosen agent is unavailable or the seat cannot be renewed now. See detail.
+- `409` The chosen agent is unavailable or the seat cannot be renewed now. A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail.
 - `413` The body is over the size this route reads.
 - `429` Too many requests. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.
@@ -430,7 +430,7 @@ Answers:
 
 ### `POST /v1/bundles/{id}/pay`
 
-Pay a bundle over x402, with the client's one signature over team.typedData, or one for each seat's engagement, in the bundle's order, each over that seat's own typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.
+Pay a bundle over x402, with the client's one signature over team.typedData, or, for a bundle of 10 seats or fewer, one for each seat's engagement, in the bundle's order, each over that seat's own typedData. The payment is exactly the bundle's total. Every seat is taken or none is, before the payment is accepted and again when it settles; if a seat cannot be taken when it settles, none is and the whole payment goes back. Sending it again returns the same tasks.
 
 Use **x402**.
 
@@ -450,7 +450,7 @@ One of:
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `signatures` | string[] | yes | In place of signature: the client's EIP-712 signature over each seat's own typedData, in the order of the bundle's quotes. Each seat then has an engagement of its own on the registry. At most 100. |
+| `signatures` | string[] | yes | In place of signature, for a bundle of 10 seats or fewer: the client's EIP-712 signature over each seat's own typedData, in the order of the bundle's quotes. Each seat then has an engagement of its own on the registry. At most 10. |
 
 Answers:
 

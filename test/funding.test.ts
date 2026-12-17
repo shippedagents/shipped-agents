@@ -144,17 +144,21 @@ test("registration and a team of seats fit the gas floors, and funded balances n
   const renewals = BigInt(agents.length) * 110_000n;
   const registered = await needs();
   assert.equal(registered[0]!.units, (renewals * fee).toString(), "a release records every agent's evidence again");
-  assert.equal(registered[1]!.units, (200_000n * fee).toString(), "an idle seat keeps less than its registration leaves it");
+  assert.equal(registered[1]!.units, (200_000n * fee).toString(), "an idle seat keeps less than its registration leaves it: 600,000 gas less 335,900");
   for (const agent of agents) agent.row.status = "active";
   const hired = await needs();
   assert.equal(hired[0]!.units, (renewals * fee).toString());
-  assert.equal(hired[1]!.units, (600_000n * fee).toString(), "a hired seat keeps the gas for a few payments");
+  assert.equal(hired[1]!.units, (200_000n * fee).toString(), "and a hired one the same, so a hire asks for no top-up");
+  assert.deepEqual([hired[0]!.agent, hired[1]!.agent], [undefined, "seat"]);
   agents = [];
   pending = queued.slice(0, 5);
   fee = 24_900_000n;
   const small = await needs();
   assert.equal(small[0]!.amount, "0.0001245");
   assert.equal(small[1]!.amount, "0.00001494", "a seat's floor follows what gas costs");
+  fee = 1_000_000n;
+  const cheap = await needs();
+  assert.equal(cheap[1]!.amount, "0.000006", "and is reckoned at 0.01 gwei when gas is cheaper, so what is left still covers the seat");
 });
 
 test("a chain that cannot be read lists its needs with no amount, and the other chains' needs still show", async () => {
