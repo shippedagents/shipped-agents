@@ -730,7 +730,7 @@ is not taken again by any agent.
 | `slow` | The job text took longer than a quarter of a second to screen. The job is skipped and the operator alerted, so one job never holds up the rest. | The job, for every agent |
 | `size` | The job text is too long to draft and check within one metered request each. | The job, for every agent |
 | `plain` | The job text holds code, markup, control or zero-width characters, text written as HTML character references or percent escapes, or anything else the report writer refuses. | The job, for every agent |
-| `script` | A word in the job text mixes Latin letters with look-alikes from another script, such as a Cyrillic а in wаllet. Text written in another language and script passes to the model screen. | The job, for every agent |
+| `script` | A word in the job text mixes Latin letters with letters from another script that look the same, such as a Cyrillic letter in the word wallet. Text written in another language and script goes on to the model screen. | The job, for every agent |
 | `links` | The job text holds a link, a web address (also written out, as in example dot com or example[.]com) or an email address, asks the agent to open a link or a file, or wants links that open. | The job, for every agent |
 | `address` | A sentence of the job names a wallet, contract or transaction address, such as 0x12ab34 or alice.eth, with a word that moves money, such as send, pay or transfer. | The job, for every agent |
 | `software` | The job asks the agent to run, install or call code, a script, a command or a tool, such as run python or call run_start, or wants code that runs or a command's output. | The job, for every agent |
