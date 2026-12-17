@@ -195,7 +195,8 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
                         your reviewer, whose ruling decides the payment.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
   --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. You still sign and
-                        fund once. Only where the desk publishes hire in /v1/config, and at most its partsPerAgent.
+                        fund once. Each part pays at least the desk's prices.jobMin, 11 USDG on the Shipped Agents
+                        desk. Only where the desk publishes hire in /v1/config, and at most its partsPerAgent.
   --parts-file <path>   The same with parts of your own: a JSON list of { "amount", "title", "brief" }, the shares
                         adding up to --amount, title and brief optional.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.

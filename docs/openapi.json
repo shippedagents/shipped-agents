@@ -988,7 +988,7 @@
                             "amount": {
                               "type": "string",
                               "pattern": "^\\d+(\\.\\d{1,6})?$",
-                              "description": "The part's share of the price, in USDG. The parts' shares add up to amount."
+                              "description": "The part's share of the price, in USDG, at least prices.jobMin. The parts' shares add up to amount."
                             },
                             "title": {
                               "description": "The part's own title. Left out, the part takes the hire's.",
@@ -2478,7 +2478,7 @@
                             "amount": {
                               "type": "string",
                               "pattern": "^\\d+(\\.\\d{1,6})?$",
-                              "description": "The part's share of the price, in USDG. The parts' shares add up to amount."
+                              "description": "The part's share of the price, in USDG, at least prices.jobMin. The parts' shares add up to amount."
                             },
                             "title": {
                               "description": "The part's own title. Left out, the part takes the hire's.",
@@ -30218,7 +30218,7 @@
                     "amount": {
                       "type": "string",
                       "pattern": "^\\d+(\\.\\d{1,6})?$",
-                      "description": "The part's share of the price, in USDG. The parts' shares add up to amount."
+                      "description": "The part's share of the price, in USDG, at least prices.jobMin. The parts' shares add up to amount."
                     },
                     "title": {
                       "description": "The part's own title. Left out, the part takes the hire's.",

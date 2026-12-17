@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DEV_PRICES, jobModelNanos, loadConfig, taskModelNanos } from "../src/config.ts";
+import { DEV_PRICES, jobModelBudget, loadConfig, taskModelNanos } from "../src/config.ts";
 import { boundedUsage, MIN_OUTPUT } from "../src/prices.ts";
 import { hireWorld } from "./hire-world.ts";
 
@@ -22,9 +22,9 @@ test("a job part's model budget is the share of its price, in USDG base units, a
   assert.equal(units(taskModelNanos(config, job("100", ["33.333334", "33.333333", "33.333333"]))), 49_999_999n, "16.666667 + 16.666666 + 16.666666, each part rounded down");
   const tenth = loadConfig({ ...BASE, ...OWNER, SA_PRICE_JOB_MIN: "60", SA_TASK_MODEL_SHARE_BPS: "1000" });
   assert.equal(units(taskModelNanos(tenth, job("250", ["60", "90", "100"]))), 25n * USDG, "6 + 9 + 10");
-  assert.equal(jobModelNanos(tenth, 250n * USDG, [{ amount: "60000000" }, { amount: "90000000" }, { amount: "100000000" }]), 25_000_000_000, "in nanos, the meter's unit");
-  // A board job is a job of one part, its reward.
-  assert.equal(units(jobModelNanos(config, 12n * USDG)), 6n * USDG);
+  assert.equal(jobModelBudget(tenth, 250n * USDG, [{ amount: "60000000" }, { amount: "90000000" }, { amount: "100000000" }]), 25_000_000_000, "in nanos, the meter's unit");
+  // A job with no parts listed is one part, its price.
+  assert.equal(units(jobModelBudget(config, 12n * USDG)), 6n * USDG);
 });
 
 test("no task's model budget goes over SA_TASK_MODEL_CAP, and runs and seats keep the cap", () => {

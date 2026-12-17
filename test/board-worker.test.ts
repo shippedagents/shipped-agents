@@ -10,10 +10,10 @@ import { boardSettings, dedicatedBoard, type BoardChain } from "../src/board/cha
 import { boardFloor, boardRequest, boardWorker, enrollmentWorker, openBoard } from "../src/board/worker.ts";
 import type { Gateway } from "../src/board/gateway.ts";
 import { CHAIN_ID } from "../src/chain.ts";
-import { PRICED_MODELS } from "../src/prices.ts";
+import { boundedUsage, MIN_OUTPUT, PRICED_MODELS } from "../src/prices.ts";
 import { sealer } from "../src/seal.ts";
 import { opsMain, opsRoutes } from "../src/operator.ts";
-import { DEV_PRICES, loadConfig } from "../src/config.ts";
+import { DEV_PRICES, jobModelBudget, loadConfig } from "../src/config.ts";
 
 const digest = (v: string) => keccak256(Buffer.from(v));
 const params = JSON.stringify({ d: "Report the change in completed orders.", t: "Order volume" });
@@ -23,7 +23,8 @@ const text = "Completed orders doubled from two to four.";
 const draft = { action: "draft", job: 1, paramsHash, source } as const;
 const enroll = { action: "enroll" } as const;
 
-function setup(t: TestContext, reservedOnly = false) {
+function setup(t: TestContext, reservedOnly = false, reward = 1_000_000) {
+  const bond = reward / 20;
   const dataDir = mkdtempSync(join(tmpdir(), "board-"));
   const keys = sealer(new Uint8Array(32).fill(17));
   t.after(() => { keys.close(); rmSync(dataDir, { recursive: true, force: true }); });
@@ -31,8 +32,8 @@ function setup(t: TestContext, reservedOnly = false) {
   const wallet = account.address;
   const raw = {
     reservedOnly, origin: "https://board.example", title: "Test", site: "board.example", name: "Reader",
-    agentId: 7, wallet, poster: "0x" + "12".repeat(20), rewardMicro: 1_000_000, totalMicro: 1_050_000,
-    maxBondMicro: 50_000, gasWei: "10000000", modelNanos: 500_000_000,
+    agentId: 7, wallet, poster: "0x" + "12".repeat(20), rewardMicro: reward, totalMicro: reward + bond,
+    maxBondMicro: Math.max(50_000, bond), gasWei: "10000000", modelNanos: 500_000_000,
   };
   const model = PRICED_MODELS[0]!;
   const state = {
@@ -76,14 +77,14 @@ function setup(t: TestContext, reservedOnly = false) {
       if (state.failed === call.operation) throw new Error("private receipt");
       switch (call.operation) {
         case "approve":
-          state.approved = 50_000n;
+          state.approved = BigInt(bond);
           if (state.withdraw) state.held = false;
           if (state.reorg === "approve") row.created--;
           break;
         case "revoke": state.approved = 0n; break;
         case "accept":
           state.approved = 0n;
-          Object.assign(row, { status: 1, worker: wallet, locked: "50000" });
+          Object.assign(row, { status: 1, worker: wallet, locked: String(bond) });
           break;
         case "deliver":
           Object.assign(row, { status: 2, deliverable: call.reportHash });
@@ -92,7 +93,7 @@ function setup(t: TestContext, reservedOnly = false) {
     },
   };
   const gateway: Gateway = {
-    job: async (id) => ({ id, deadline: row.deadline, status: "open", params, paramsHash, reward: 1_000_000n, reservedFor: state.other ? "Another" : state.held ? "Reader" : null, reservedUntil: state.now + state.hold }),
+    job: async (id) => ({ id, deadline: row.deadline, status: "open", params, paramsHash, reward: BigInt(reward), reservedFor: state.other ? "Another" : state.held ? "Reader" : null, reservedUntil: state.now + state.hold }),
     login: async () => {
       state.calls.push("login");
       return {
@@ -419,6 +420,23 @@ test("enroll once, inspect without a ticket, review before bonding, recover afte
   const status = await open().run({ action: "status" });
   assert.equal(Reflect.get(status, "paymentConfirmed"), true);
   assert.deepEqual(state.calls, ["login", "model", "login", "ticket", "approve", "accept", "login", "upload", "deliver"]);
+});
+
+test("a 5 USDG board job drafts on the release's job model settings, which do not reach board work", async (t) => {
+  const { open, state, config, raw } = setup(t, false, 5_000_000);
+  const release = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_CAPS: "[]", SA_ENGAGEMENT_REGISTRY: zeroAddress,
+    SA_HIRE_MIN: "100", SA_PRICE_JOB_MIN: "11", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10",
+    SA_TASK_MODEL_CAP: "50", SA_TASK_MODEL_SHARE_BPS: "5000", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" });
+  Object.assign(config, { taskCostNanos: release.taskCostNanos, taskModelShareBps: release.taskModelShareBps, env: release.env });
+  // As a desk job, half of 5 USDG would not cover one desk model request; the board's report reserve is its own.
+  const share = jobModelBudget(release, BigInt(raw.rewardMicro))!;
+  assert.equal(share, 2_500_000_000);
+  assert.ok(share < boundedUsage(config.model.name, MIN_OUTPUT).costNanos);
+  const { run } = open();
+  await run(enroll);
+  const result = await run(draft);
+  assert.equal(Reflect.get(result, "text"), text);
+  assert.deepEqual(state.calls, ["login", "model"]);
 });
 
 test("refuse unsafe releases, roles, missing holds, duplicate drafts and concurrent use", async (t) => {

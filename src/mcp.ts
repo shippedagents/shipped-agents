@@ -344,9 +344,9 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
         agent: chosen,
         visibility,
         parts: z
-          .array(z.object({ amount: z.string().describe("The part's share of amount, in USDG as a decimal string."), title: z.string().optional().describe("The part's own title, 3 to 96 characters; the hire's without it."), brief: z.string().optional().describe("What this part delivers, 20 to 1,500 characters; the hire's brief without it.") }))
+          .array(z.object({ amount: z.string().describe("The part's share of amount, in USDG as a decimal string, at least the prices.jobMin /v1/config publishes: 11 USDG on the Shipped Agents desk."), title: z.string().optional().describe("The part's own title, 3 to 96 characters; the hire's without it."), brief: z.string().optional().describe("What this part delivers, 20 to 1,500 characters; the hire's brief without it.") }))
           .optional()
-          .describe("Split the hire into 2 or more parts whose shares add up to amount, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it."),
+          .describe("Split the hire into 2 or more parts whose shares add up to amount, each at least prices.jobMin, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it."),
         resumeQuoteId: resumeId,
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },

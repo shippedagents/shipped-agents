@@ -70,7 +70,7 @@ export type AskedCaps = z.infer<typeof caps>;
 const parts = z
   .array(
     z.strictObject({
-      amount: z.string().regex(/^\d+(\.\d{1,6})?$/, 'Give each part\'s share in USDG as a decimal string, such as "20" or "12.5".').describe("The part's share of the price, in USDG. The parts' shares add up to amount."),
+      amount: z.string().regex(/^\d+(\.\d{1,6})?$/, 'Give each part\'s share in USDG as a decimal string, such as "20" or "12.5".').describe("The part's share of the price, in USDG, at least prices.jobMin. The parts' shares add up to amount."),
       title: z.string().min(3, "Write a part's title in 3 to 96 characters.").max(96, "Write a part's title in 3 to 96 characters.").optional().describe("The part's own title. Left out, the part takes the hire's."),
       brief: z.string().min(20, "Write a part's brief in 20 to 1,500 characters.").max(1500, "Write a part's brief in 20 to 1,500 characters.").optional().describe("What this part delivers. Left out, the part works from the hire's brief."),
     }),

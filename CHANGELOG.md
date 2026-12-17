@@ -10,7 +10,7 @@ All notable changes to this project are recorded here. The format follows
 
 - Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS`, with `SA_TASK_MODEL_CAP` as its ceiling. Each part of a job may use
   that share of its price in model cost, up to the cap, and a job's parts together at most the cap while one agent
-  runs every part; a plain job or a board job is one part, and runs and seats keep the cap. The desk does not start
+  runs every part; a plain job is one part, and runs and seats keep the cap. Board jobs keep their own model limits. The desk does not start
   when the smallest part it takes, `SA_PRICE_JOB_MIN` or `SA_HIRE_MIN`, would not cover one model request: on the
   default model at 5000, a part of at least 10.17 USDG. The figure is the desk's own: no quote, task, page or tool
   shows it.
