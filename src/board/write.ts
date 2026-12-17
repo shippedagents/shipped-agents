@@ -9,12 +9,17 @@ const REQUEST_BYTES = 24_576;
 const INPUT = REQUEST_BYTES + 8_192;
 const OUTPUT = 2_048;
 
-// Reserve one token per serialized byte, counted as `promptBytes` counts them, plus room for provider framing and the
-// response schema.
-export function reportReserve(model: string): bigint {
+/**
+ * What a job's text adds to a draft's reserve, in tokens: nothing while its prompt bytes fit the request, and the rest
+ * when it may read as more tokens than it has bytes, as long Korean text may.
+ */
+export const reportExtra = (brief: string, source: string) => Math.max(0, promptBytes(JSON.stringify({ brief, source })) + 4_096 - REQUEST_BYTES);
+
+// Reserve one token per prompt byte plus room for provider framing and the response schema.
+export function reportReserve(model: string, extra = 0): bigint {
   const price = priceOf(model);
   if (!price) throw new Error("The report model needs a published price.");
-  return BigInt(Math.ceil((INPUT * Math.max(price.input, price.write5m) + OUTPUT * price.output) * 1_000));
+  return BigInt(Math.ceil(((INPUT + extra) * Math.max(price.input, price.write5m) + OUTPUT * price.output) * 1_000));
 }
 
 export const CONTACT = /@|\/\/|\b(?:https?|ftp|mailto|javascript|file):|data:[\w.+-]+\/[\w.+-]+|[\p{L}\d-]{1,63}[.\u3002][\p{L}]{2,}|\b(?:\d{1,3}\.){3}\d{1,3}\b/iu;
@@ -37,7 +42,7 @@ export function validateReportInput(brief: string, source: string): void {
   if (!plain(source, 12_000) || source.trim().length < 8) {
     throw new Error("Supply a plain report reference without links, contact details, credentials or code.");
   }
-  if (promptBytes({ brief, source }) > REQUEST_BYTES - 4_096) {
+  if (Buffer.byteLength(JSON.stringify({ brief, source })) > REQUEST_BYTES - 4_096) {
     throw new Error("The report request exceeds the reserved input size.");
   }
 }
@@ -165,11 +170,12 @@ interface ReportRequest {
 
 export async function writeReport({ brief, source, model, api, budgetNanos, wait = sleep, busyFor = BUSY_FOR }: ReportRequest): Promise<{ text: string; costNanos: bigint }> {
   validateReportInput(brief, source);
-  const reserve = reportReserve(model);
+  const extra = reportExtra(brief, source);
+  const reserve = reportReserve(model, extra);
   if (typeof budgetNanos !== "bigint" || budgetNanos < reserve) throw new Error("Insufficient model budget for one report.");
   const { value: report, costNanos } = await ask({
     api, model, system: SYSTEM, content: JSON.stringify({ brief, source }), type: response,
-    bytes: REQUEST_BYTES, input: INPUT, output: OUTPUT, reserve, wait, busyFor,
+    bytes: REQUEST_BYTES + extra, input: INPUT + extra, output: OUTPUT, reserve, wait, busyFor,
   });
   if (report.status !== "complete") throw new Error("The reference cannot support this report.");
   const evidence = report.evidence.trim();

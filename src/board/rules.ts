@@ -1,7 +1,6 @@
 import { isAddressEqual, zeroAddress, zeroHash, type Address, type Hash } from "viem";
 import { USDG } from "../chain.ts";
 import { shown } from "../hostile.ts";
-import { promptBytes } from "../prices.ts";
 import type { BoardJob } from "./gateway.ts";
 import { FOREIGN, fold, intentOf, PHONE, skeleton } from "./intent.ts";
 import { CODE, CONTACT, SECRET, validateReportInput } from "./write.ts";
@@ -61,7 +60,7 @@ export function inputsOf(job: Pick<BoardJob, "params">) {
 export function screenText(job: Pick<BoardJob, "params">): Refusal | null {
   const { brief, source } = inputsOf(job);
   const text = fold(brief);
-  if (Buffer.byteLength(brief) > 4_096 || Buffer.byteLength(source) > 12_000 || promptBytes({ brief, source }) > 20_480) {
+  if (Buffer.byteLength(brief) > 4_096 || Buffer.byteLength(source) > 12_000 || Buffer.byteLength(JSON.stringify({ brief, source })) > 20_480) {
     return { rule: "size", reason: "The job text is too long for one metered draft." };
   }
   if (shown(brief) !== brief || CODE.test(text)) return { rule: "plain", reason: "The job text holds code, markup or control characters." };

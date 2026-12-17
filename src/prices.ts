@@ -39,9 +39,10 @@ export const chargedAt = (model: string): Prices => priceOf(model) ?? HIGHEST;
 /** The largest context window Anthropic documents for any model: no step of a request reads more. */
 const CONTEXT_WINDOW = 1_000_000;
 /**
- * The most steps the desk lets one request take in the server's tool loop, as `usage.iterations` lists them: the desk's
- * own bound, not a limit the API states. A response that lists more than its request allows stops the run
- * (`loopedPast`), charged what it reports.
+ * The most steps one request takes in the server's tool loop, as `usage.iterations` lists them. Anthropic documents 10
+ * iterations for each request by default, after which the response ends with `pause_turn`. A default can change, so the
+ * desk enforces it: a response that lists more than its request allows stops the run (`loopedPast`), charged what it
+ * reports.
  */
 const SERVER_LOOP = 10;
 /** The most output tokens one response holds on any model Anthropic documents. */
@@ -69,16 +70,24 @@ export const NOTES = 4_096;
  */
 export const RESULTS_FLOOR = 32_768;
 
+/** Each code point's count in `textBytes`, filled as it is met: at most 33, for U+FDFA. */
+const COUNTED = new Uint8Array(0x110000);
+
 /**
- * An upper bound on the tokens `value` adds to a request, sent as JSON: the bytes of that JSON once every character is
- * decomposed to NFKD. The tokenizer reads text normalized to NFKC, each token at least one byte of it. No code point a
- * normalized text can hold is shorter in UTF-8 than its canonical decomposition, so a text's NFKD is never shorter than
- * its NFKC, and NFKD decomposes each character on its own, so the bound of each part holds for the text they make
- * together. JSON escapes only add bytes.
+ * An upper bound on the tokens `text` is read as: for each character, the most UTF-8 bytes it takes as sent or
+ * decomposed (NFD, NFKD). Anthropic does not document whether its tokenizer normalizes text before it reads it, so this
+ * covers both cases, with each token at least one byte of what is read. As sent, a text is the sum of its characters'
+ * bytes. Normalized, to any of the four Unicode forms, it is never longer than its decomposition, which takes each
+ * character on its own. Counting the most for each character, not for the whole text, also covers a text of which only
+ * parts are normalized.
  */
-export const promptBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value).normalize("NFKD"));
-/** The same bound for text the model reads as it is, such as a tool's result: its own characters, not JSON-escaped. */
-export const textBytes = (text: string) => Buffer.byteLength(text.normalize("NFKD"));
+export function textBytes(text: string): number {
+  let bytes = 0;
+  for (const c of text) bytes += COUNTED[c.codePointAt(0)!] ||= Math.max(...[c, c.normalize("NFD"), c.normalize("NFKD")].map((form) => Buffer.byteLength(form)));
+  return bytes;
+}
+/** The same bound for what a request sends as JSON. JSON's escapes only add characters. */
+export const promptBytes = (value: unknown) => textBytes(JSON.stringify(value));
 export const STANDARD_REQUEST = { service_tier: "standard_only", inference_geo: "global" } as const;
 
 export interface TurnUsage {
@@ -134,7 +143,7 @@ export type RequestBound = TurnUsage & { steps: number; holdNanos: number };
 /**
  * The most one request on a priced model can cost, from the request itself. `input` bounds the tokens it reads; each
  * is priced at the model's highest input-side price, the cache write the request asks for included, and max_tokens of
- * output at the output price. With server tools it may take the desk's 10 steps (`SERVER_LOOP`), each reading the
+ * output at the output price. With server tools it may take 10 steps (`SERVER_LOOP`), each reading the
  * request and what the tools add to it (up to max_content_tokens for each fetch, and the context window for a search,
  * code, an MCP call or a fetch with no such limit, as no documented limit bounds them), and every search max_uses
  * allows pays its fee. No step reads more than the context window. `holdNanos` is the cost with the search fees.
@@ -298,7 +307,7 @@ export function contextOf(message: BetaMessage): number {
 
 /**
  * What a response is charged when its own counts cannot be read: a bound on what `params` could read and write, at the
- * table's highest prices, every input token at its highest input-side price. The request runs in at most the desk's 10
+ * table's highest prices, every input token at its highest input-side price. The request runs in at most 10
  * steps (`SERVER_LOOP`) when the server runs tools for it (search, fetch, code or MCP servers), and in one otherwise,
  * plus one when it may compact. Each step reads the request (`promptBytes`, or the compaction trigger when larger) and
  * what the server adds: up to max_content_tokens for each fetch, and the whole context window for a search, code, an
@@ -308,7 +317,7 @@ export function contextOf(message: BetaMessage): number {
  * So the estimate is at most 11 steps of 1M tokens read and 128,000 written, 232.32 dollars, for a request with server
  * tools that may compact (204.16 at the desk's default max_tokens of 64,000); 42.24 dollars without server tools
  * (37.12), and 21.12 for a request that neither runs server tools nor compacts. Outside the bound: a request the API
- * ran past the desk's steps (whose response stops its run, `loopedPast`), its context window or output limit, and one
+ * ran past those steps (whose response stops its run, `loopedPast`), its context window or output limit, and one
  * with more tokens than `promptBytes` counts.
  */
 export function worstUsage(message: BetaMessage, requested: string, params: MessageCreateParamsBase, compactAt = 0): TurnUsage {

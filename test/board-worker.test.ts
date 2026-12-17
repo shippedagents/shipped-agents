@@ -11,6 +11,7 @@ import { boardFloor, boardRequest, boardWorker, enrollmentWorker, openBoard } fr
 import type { Gateway } from "../src/board/gateway.ts";
 import { CHAIN_ID } from "../src/chain.ts";
 import { boundedUsage, MIN_OUTPUT, PRICED_MODELS } from "../src/prices.ts";
+import { reportExtra, reportReserve } from "../src/board/write.ts";
 import { sealer } from "../src/seal.ts";
 import { opsMain, opsRoutes } from "../src/operator.ts";
 import { DEV_PRICES, jobModelBudget, loadConfig } from "../src/config.ts";
@@ -423,6 +424,22 @@ test("enroll once, inspect without a ticket, review before bonding, recover afte
   const status = await open().run({ action: "status" });
   assert.equal(Reflect.get(status, "paymentConfirmed"), true);
   assert.deepEqual(state.calls, ["login", "model", "login", "ticket", "approve", "accept", "login", "upload", "deliver"]);
+});
+
+test("a draft whose text counts past modelNanos is refused before the job is reserved, and drafts on a modelNanos that covers it", async (t) => {
+  const wide = `${source} ${"서울의 반도체 수출은 지난해 같은 달보다 늘었고 재고는 줄었다. ".repeat(130).trim()}`;
+  assert.ok(reportExtra("", wide) > 0);
+  const { state, config, open } = setup(t);
+  const least = Number(reportReserve(config.model.name));
+  const small = open({ modelNanos: least }).run;
+  await small(enroll);
+  await assert.rejects(small({ ...draft, source: wide }), /larger model reserve than modelNanos/);
+  assert.deepEqual(state.calls, ["login"], "no model call");
+  await small(draft);
+  assert.deepEqual(state.calls, ["login", "model"], "the job was not reserved, so a reference that fits drafts");
+  const ample = setup(t);
+  await ample.run(enroll);
+  assert.equal(Reflect.get(await ample.run({ ...draft, source: wide }), "text"), text);
 });
 
 test("a 5 USDG board job drafts with a job model share and cap set, which do not reach board work", async (t) => {

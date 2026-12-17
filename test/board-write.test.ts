@@ -1,8 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { reportReserve, validateReportInput, writeReport } from "../src/board/write.ts";
+import { reportExtra, reportReserve, validateReportInput, writeReport } from "../src/board/write.ts";
 import type { MessagesApi } from "../src/model.ts";
-import { priceOf, PRICED_MODELS } from "../src/prices.ts";
+import { priceOf, PRICED_MODELS, promptBytes } from "../src/prices.ts";
 
 const model = PRICED_MODELS[0]!;
 const request = {
@@ -86,9 +86,34 @@ test("unsafe text, unsupported jobs and excessive encoded input never reach the 
   await assert.rejects(writeReport({ ...request, source: "青 ".repeat(3_001), api }), /plain report/);
   await assert.rejects(writeReport({ ...request, source: '"'.repeat(12_000), api }), /reserved input/);
   assert.throws(() => validateReportInput(request.brief, '"'.repeat(12_000)), /reserved input/);
-  // 6,000 bytes as sent, 66,000 once the tokenizer normalizes them: counted at the larger.
-  assert.throws(() => validateReportInput(request.brief, "\ufdfa".repeat(2_000)), /reserved input/);
   assert.equal(calls.length, 0);
+});
+
+test("a long Korean job passes on its own length, and its draft is held at what its text may count", async () => {
+  const brief = "서울 반도체 수출 변화를 정리한 짧은 보고서를 작성해 주세요. ".repeat(12).trim();
+  const source = "서울의 반도체 수출은 지난해 같은 달보다 늘었고 재고는 줄었다. ".repeat(130).trim();
+  const raw = Buffer.byteLength(JSON.stringify({ brief, source }));
+  const counted = promptBytes({ brief, source });
+  assert.ok(raw > 11_000 && raw < 20_480, `${raw} bytes, within the length limit`);
+  assert.ok(counted > 2 * raw && counted > 20_480, `${counted} prompt bytes`);
+  assert.doesNotThrow(() => validateReportInput(brief, source));
+  assert.equal(reportExtra(request.brief, request.source), 0, "text that fits the request adds nothing");
+
+  const extra = reportExtra(brief, source);
+  const hold = reportReserve(model, extra);
+  const price = priceOf(model)!;
+  assert.equal(hold - reportReserve(model), BigInt(extra * Math.max(price.input, price.write5m) * 1_000));
+  const text = "반도체 수출은 늘었고 재고는 줄었다.";
+  const reply = (input_tokens: number) => ({ ...message, usage: { ...usage, input_tokens }, content: [{ type: "text", text: JSON.stringify({ status: "complete", text, evidence: "수출은 지난해 같은 달보다 늘었고" }) }] });
+  const { calls, api } = mock(reply(counted));
+  await assert.rejects(writeReport({ model, brief, source, api, budgetNanos: hold - 1n }), /Insufficient model budget/);
+  assert.equal(calls.length, 0, "nothing is sent on less than its hold");
+  // A token for every byte counted is within the hold.
+  const written = await writeReport({ model, brief, source, api, budgetNanos: hold });
+  assert.equal(written.text, text);
+  assert.ok(written.costNanos <= hold);
+  assert.ok(promptBytes(calls[0]![0]) <= 24_576 + extra);
+  await assert.rejects(writeReport({ model, brief, source, api: mock(reply(32_768 + extra + 1)).api, budgetNanos: hold }), /one complete, metered report/);
 });
 
 test("provider, format and metering failures never retry or expose private data", async () => {

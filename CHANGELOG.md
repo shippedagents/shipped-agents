@@ -12,9 +12,9 @@ All notable changes to this project are recorded here. The format follows
   the ceiling. Runs and seats keep the cap, and board jobs their own model limits. The desk does not start with a
   value that leaves the smallest job it takes too little for one model request of work and two to deliver after it.
 - Under `SA_TASK_MODEL_CAP` each model request is held at the most it can cost: what it reads, bounded before it is
-  sent, and its full output, in place of a whole context window. What it reads is counted as a token for each byte
-  of its text decomposed to NFKD, a bound the tokenizer's own normalization cannot exceed; a tool result counts as its
-  own text.
+  sent, and its full output, in place of a whole context window. What it reads is counted at a token a byte, each
+  character at the most bytes it takes as sent or normalized, so the count holds whichever the tokenizer reads; a tool
+  result counts as its own text.
 - Jobs and runs keep room to deliver after every request of work: two requests at full output, reading all that
   request may add. A request of work shrinks its output to keep that room, a round's tool results get the room it
   leaves and are cut to fit, and a run that cannot work one more request beside it delivers. A final reply cut off at
@@ -22,7 +22,7 @@ All notable changes to this project are recorded here. The format follows
   work and its delivery is used. A revision starts only with that room left, so it never rewrites a delivery blind.
 - A job or run whose brief and skills make its first request need more than its model budget holds is refused at the
   quote with `brief_over_price`, and checked again before any work starts.
-- A request whose measured usage goes past what it was held at, or whose server tool loop runs past the desk's 10
+- A request whose measured usage goes past what it was held at, or whose server tool loop runs past 10
   steps, stops its run. Like a request the desk could not measure, it counts toward every cap and is never billed to a
   seat.
 - Trading on a seat, on Hyperliquid's testnet only. A seat quote can carry a trading mandate: the client's own

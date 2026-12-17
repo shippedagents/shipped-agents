@@ -800,40 +800,57 @@ test("what the next request reads is bounded from the last one's counts and what
   assert.equal(workNanos({ ...state, request: { system: "RULES", tools: [], mcp: [] }, sized: { tokens: 5_000, messages: first.messages.length + 1 } }, settings), workingNanos(settings.model, shape, read, MIN_OUTPUT, 64_000));
 });
 
-test("the bound on what a request reads holds for any text: no character, escape or mark the tokenizer normalizes reads more than it counts", () => {
-  const nfkc = (text: string) => Buffer.byteLength(text.normalize("NFKC"));
+test("the bound on what a request reads holds for any text, whether the tokenizer reads it as sent or normalized", () => {
+  const bytes = (text: string) => Buffer.byteLength(text);
+  const forms = ["NFC", "NFD", "NFKC", "NFKD"] as const;
   let worst = { ratio: 0, at: 0 };
-  const expanders: string[] = [];
+  const grow: string[] = [];
+  const shrink: string[] = [];
   for (let cp = 0; cp <= 0x10ffff; cp++) {
     if (cp >= 0xd800 && cp <= 0xdfff) continue;
     const c = String.fromCodePoint(cp);
-    const own = Buffer.byteLength(c);
-    // No code point a normalized text can hold is longer than its canonical decomposition, which is what makes a text's
-    // NFKD bytes bound its NFKC bytes.
-    if (c.normalize("NFC") === c && Buffer.byteLength(c.normalize("NFD")) < own) assert.fail(`U+${cp.toString(16)} is longer than its decomposition`);
-    const ratio = nfkc(c) / own;
-    if (ratio > worst.ratio) worst = { ratio, at: cp };
-    if (ratio >= 4) expanders.push(c);
+    const own = bytes(c);
+    const counted = textBytes(c);
+    if (counted < own) assert.fail(`U+${cp.toString(16)} counts ${counted} of its ${own} bytes`);
+    for (const form of forms) if (counted < bytes(c.normalize(form))) assert.fail(`U+${cp.toString(16)} counts under its ${form}`);
+    // No character a composed text can hold is longer than its canonical decomposition. So a normalized text is never
+    // longer than its decomposition, and that is the sum of its characters' own.
+    if (c.normalize("NFC") === c && bytes(c.normalize("NFD")) < own) assert.fail(`U+${cp.toString(16)} is longer than its decomposition`);
+    const decomposed = bytes(c.normalize("NFKD"));
+    if (counted !== Math.max(own, bytes(c.normalize("NFD")), decomposed)) assert.fail(`U+${cp.toString(16)} counts more than the most it takes`);
+    if (counted / own > worst.ratio) worst = { ratio: counted / own, at: cp };
+    if (decomposed >= 4 * own) grow.push(c);
+    if (decomposed < own) shrink.push(c);
   }
-  // U+FDFA, an Arabic ligature of 3 bytes, normalizes to a phrase of 18 letters and 33 bytes: the most of any.
+  // U+FDFA, an Arabic ligature of 3 bytes, decomposes to a phrase of 33: the most of any.
   assert.deepEqual(worst, { ratio: 11, at: 0xfdfa });
-  assert.ok(expanders.length >= 10);
-  // Runs of each large expander, alone and inside a request's JSON, read no more than they count.
-  for (const c of expanders) {
-    const run = c.repeat(1_000);
-    assert.ok(textBytes(run) >= nfkc(run), `U+${c.codePointAt(0)!.toString(16)}`);
-    assert.ok(promptBytes({ role: "user", content: run }) >= nfkc(run));
-    assert.ok(promptBytes({ role: "user", content: run }) >= nfkc(JSON.stringify(run)));
+  assert.ok(grow.length >= 10);
+  assert.ok(shrink.length > 2_000, `${shrink.length} characters are shorter decomposed than as sent`);
+  assert.equal(textBytes("\uff21"), 3, "a fullwidth A, 3 bytes as sent and 1 decomposed");
+  assert.equal(textBytes("\u1e9b"), 4, "a long s with a dot, 3 bytes as sent and in NFKD, and 4 in NFD");
+
+  // Text that mixes both kinds: the larger of its two whole forms would count under a tokenizer that normalizes only
+  // part of it.
+  const mixed = "\uff21".repeat(1_000) + "\ufdfa".repeat(100);
+  assert.ok(textBytes(mixed) >= bytes("\uff21".repeat(1_000)) + bytes("\ufdfa".repeat(100).normalize("NFKC")));
+  assert.ok(Math.max(bytes(mixed), bytes(mixed.normalize("NFKD"))) < textBytes(mixed));
+  for (const text of [mixed, shrink.join(""), grow.join(""), [...grow, ...shrink].join("e\u0301"), "\uac01\uac00\u11a8".repeat(50)]) {
+    for (const read of [text, ...forms.map((form) => text.normalize(form))]) {
+      assert.ok(textBytes(text) >= bytes(read));
+      assert.ok(promptBytes({ role: "user", content: text }) >= bytes(read));
+    }
+    for (const form of forms) assert.ok(promptBytes(text) >= bytes(JSON.stringify(text).normalize(form)));
   }
-  assert.equal(textBytes("\ufdfa".repeat(1_000)), 33_000, "where the reviewer's 15,000 tokens for 3,002 bytes fit");
-  // A JSON escape a mark follows: the text reads a carriage return with two marks that cannot join it, 5 bytes. The
-  // JSON's NFKC joins the escape's r with them into one letter and would count 4; its NFKD counts 6.
+
+  // A JSON escape a mark follows: normalized as JSON, the escape's r joins the marks. The text itself holds a carriage
+  // return, which cannot, and reads 5 bytes.
   const marked = "\r\u0323\u0304";
-  assert.equal(nfkc(marked), 5);
-  assert.equal(nfkc(JSON.stringify(marked)), 6, "the quotes, a backslash and the joined letter");
-  assert.ok(promptBytes(marked) >= nfkc(marked) + 2);
+  assert.equal(bytes(marked.normalize("NFKC")), 5);
+  assert.ok(promptBytes(marked) >= 5 + 2);
   // Marks that reorder across two texts read no more than the two count apart.
-  for (const [a, b] of [["\u00e9", "\u0323"], ["e\u0301", "\u0323\u0304"], ["\uac00", "\u11a8"]]) assert.ok(textBytes(a!) + textBytes(b!) >= nfkc(a! + b!), `${a} then ${b}`);
+  for (const [a, b] of [["\u00e9", "\u0323"], ["e\u0301", "\u0323\u0304"], ["\uac00", "\u11a8"], ["\u1e9b", "\u0323"]]) {
+    for (const form of forms) assert.ok(textBytes(a!) + textBytes(b!) >= bytes((a! + b!).normalize(form)), `${a} then ${b}`);
+  }
 });
 
 test("a response that reads more than its request was held at stops the run, charged what it reports and kept out of a seat's bill", async () => {

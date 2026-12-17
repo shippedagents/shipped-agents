@@ -6,7 +6,7 @@ const USDG = 1_000_000n;
 // Two fifths of a job part's price, at most 5 USDG, for model use: a part of 11.2 USDG has 4.48, a run the 5. Figures
 // for the test, none of them a live setting.
 const env = { SA_PRICE_JOB_MIN: "11.2", SA_PRICE_JOB_MAX: "900", SA_HIRE_MIN: "11.2", SA_HIRE_BOND_CAP: "12", SA_TASK_MODEL_CAP: "5", SA_TASK_MODEL_SHARE_BPS: "4000", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" };
-// Each of these the tokenizer may read as 33 bytes once normalized.
+// Each of these counts 33 bytes, the length of its normalized form.
 const WIDE = "ﷺ";
 
 let d: HireWorld;
