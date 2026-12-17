@@ -2702,7 +2702,7 @@ Answers:
 
 ### `POST /v1/ops/board-auto/stop`
 
-Stop all automatic taking at once. A job whose bond is posted is still delivered; one before that is given up, and an allowance it set is cleared. Kept across restarts. The reason goes to the log, the alert and the status.
+Stop all automatic taking at once. A job whose bond is posted is still delivered; one with a ticket or a draft is given up for good, and an allowance it set is cleared. Kept across restarts. The reason goes to the log, the alert and the status.
 
 Use **operator**.
 
@@ -2778,7 +2778,7 @@ Answers:
 
 ### `POST /v1/ops/board-auto/jobs/{job}/close`
 
-Record that the operator settled a job that needed them. Its bond stops counting toward the caps.
+Record how a job that needed the operator ended. Its bond stops counting toward the caps. Refused while the board shows the job at a status where it can still hold the bond, or while the agent's wallet has a board allowance set.
 
 Use **operator**.
 
@@ -2801,7 +2801,7 @@ Answers:
 - `401` Not signed by an operator, or the signature is stale or used.
 - `403` Not an operator.
 - `404` No operator is set on this desk.
-- `409` The job does not need the operator.
+- `409` The job does not need the operator, the board has not settled it, or an allowance is set.
 - `413` The body is over the size this route reads.
 - `429` Too many requests from this address. Wait for Retry-After seconds.
 - `500` Something went wrong on the desk's side. Try again in a minute.

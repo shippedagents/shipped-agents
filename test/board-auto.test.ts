@@ -5,11 +5,12 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { keccak256, stringToBytes, verifyMessage, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { autoSettings, boardAuto, namesOneAgent, openBoardAuto, type AutoSettings } from "../src/board/auto.ts";
+import { autoSettings, boardAuto, openBoardAuto, type AutoSettings } from "../src/board/auto.ts";
 import { board, codeHash, type Call } from "../src/board/chain.ts";
 import { boardGateway, createGateway } from "../src/board/gateway.ts";
 import { RULES, lengthProblem, screenTerms, screenText, statedLimits, type Snapshot } from "../src/board/rules.ts";
 import { witness } from "../src/board/witness.ts";
+import { checkReserve, reportReserve } from "../src/board/write.ts";
 import { CHAIN_ID, USDG } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import { opsMain, opsRoutes } from "../src/operator.ts";
@@ -63,6 +64,10 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
     crash: null as null | { operation: Call["operation"]; mined: boolean },
     onSend: (_: Call["operation"]) => {},
     onModel: (_: string) => {},
+    /** A model call of this kind that never returns, as when the desk stops in the middle of it. */
+    hang: null as null | "draft" | "check",
+    /** Gas each kind of transaction takes, 0.000000001 ETH unless set. */
+    wei: {} as Partial<Record<Call["operation"], bigint>>,
     draft: { status: "complete", text: report, evidence: "from 120 units in March to 150 units in April" } as Record<string, unknown>,
     verdict: { criteria: [{ criterion: "The report answers the brief.", met: true, note: "It does." }], pass: true } as Record<string, unknown>,
     usage: { input_tokens: 300, output_tokens: 80 },
@@ -132,6 +137,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
   }) as typeof globalThis.fetch;
 
   const chainWitness = {
+    readers: 2,
     job: async (id: number): Promise<Snapshot> => {
       await h.beforeRead(id);
       if (h.disagree) throw new Error("The chain readers disagree on the board job.");
@@ -148,7 +154,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
       reverted: async () => false,
       funded: async () => { if (h.short.has(address)) throw new Error("The wallet is short of the bond above its desk reserve."); },
       send: async (_agent: unknown, call: Call, bond: bigint, reserve: (wei: bigint) => void, record: (hash: Hash) => void) => {
-        reserve(1_000_000_000n);
+        reserve(h.wei[call.operation] ?? 1_000_000_000n);
         const hash = digest(`${call.operation}:${h.sent.length}`);
         h.sent.push({ operation: call.operation, hash, wallet: address });
         record(hash);
@@ -192,6 +198,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
         const kind = "report" in input ? "check" : "draft";
         h.model.push(kind);
         h.onModel(kind);
+        if (h.hang === kind) return new Promise(() => {});
         return {
           model, usage: { ...h.usage, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, stop_reason: "end_turn",
           content: [{ type: "text", text: JSON.stringify(kind === "check" ? h.verdict : h.draft) }],
@@ -204,7 +211,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
   t.after(() => store.close());
   const registered = new Map(crew.map((c) => [String(c.agentId), { id: BigInt(c.agentId), account: c.account, row: { kind: "pool", status: "idle", agent_id: String(c.agentId), wallet: c.wallet } }]));
   const value: AutoSettings = autoSettings(JSON.stringify({ origin, site, title, agents: crew.map(({ agentId, wallet, name }) => ({ agentId, wallet, name })), ...settings }));
-  const make = ({ own = [] as Address[], config = {}, enclave = {}, pool = {} } = {}) => boardAuto(value, {
+  const make = ({ own = [] as Address[], config = {}, enclave = {}, pool = {}, readers = 2, settings: chosen = value } = {}) => boardAuto(chosen, {
     config: { dev: false, chainId: CHAIN_ID, model: { name: model, apiKey: "fixture" } as never, blocked: [], blockedWallets: [], ...config },
     enclave: { mode: "tdx", composeHash: digest("measurement"), attest: async (hash: Hash) => ({ type: "tdx", quote: hash, attestation: hash }) as never, ...enclave },
     pool: { get: (id: string) => registered.get(id) as never, ready: () => true, rotating: () => false, dedicated: undefined, ...pool },
@@ -215,12 +222,12 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
       warn: (message: string, fields?: Record<string, unknown>) => void h.logs.push({ level: "warn", message, fields }),
     } as never,
     gateway: boardGateway({ origin, site, title, board, fetch, now: () => h.now }),
-    witness: chainWitness,
+    witness: { ...chainWitness, readers },
     identity: async (agent) => {
       if (h.untrusted.has(agent.account.address)) throw new Error("The runtime evidence does not match.");
       return digest(`evidence:${agent.id}`);
     },
-    wallet: (agent) => wallet(agent.account.address),
+    wallet,
     api: api as never,
     own: () => own,
     now: () => h.now,
@@ -239,7 +246,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
       h.unmined.delete(hash);
     }
   };
-  return { h, auto, make, crew, post, store, sent, minute, mine };
+  return { h, auto, make, crew, post, store, sent, minute, mine, value };
 }
 
 const job = (auto: ReturnType<typeof boardAuto>, id: number) => auto.jobs({ limit: 500 }).find((j) => j.job === id);
@@ -260,13 +267,14 @@ test("the setting is off unless set, takes nothing until started, and refuses un
     { gasWei: "0" }, { other: 1 },
   ]) assert.throws(() => autoSettings(JSON.stringify({ ...base, ...change })), Error, JSON.stringify(change));
 
-  const ctx = { config: { env: {} }, enclave: {}, pool: {}, store: {}, pause: {}, log: {} } as never;
-  assert.equal(openBoardAuto(ctx, {} as never), undefined);
-  assert.throws(() => openBoardAuto({ ...(ctx as object), config: { env: { SA_BOARD_AUTO: JSON.stringify(base), SA_REPORT_BOARD: JSON.stringify({ mode: "identity", agentId: 7 }) } } } as never, {} as never), /names one agent/);
-  assert.equal(namesOneAgent(JSON.stringify({ names: ["Desk One"] })), false, "a board open to the whole pool may run beside it");
-  assert.equal(namesOneAgent(undefined), false);
+  const { h, auto, post, sent, store } = harness(t);
+  const ctx = { config: { env: {} }, enclave: {}, pool: {}, store, pause: {}, log: {} };
+  assert.equal(openBoardAuto(ctx as never, {} as never), undefined);
+  // No lock spans the two paths yet, so neither form of the hand-run board may run beside it.
+  for (const board of [{ mode: "identity", agentId: 7 }, { names: ["Desk One"] }]) {
+    assert.throws(() => openBoardAuto({ ...ctx, config: { env: { SA_BOARD_AUTO: JSON.stringify(base), SA_REPORT_BOARD: JSON.stringify(board) } } } as never, {} as never), /not both/);
+  }
 
-  const { h, auto, post, sent } = harness(t);
   post({ id: 41 });
   await auto.tick();
   assert.equal(auto.status().state, "not started");
@@ -316,6 +324,8 @@ test("happy path: claim, ticket, draft, self-check, bond, deliver, then count th
     sourceHash: digest(source), reportHash: digest(report), model, costNanos: row.modelNanos,
   });
   assert.equal(full.source, source);
+
+  assert.deepEqual(row.transactions.map((x) => x.operation), ["approve", "accept", "deliver"]);
 
   // Delivered but not yet decided: no revenue. The board pays: the reward counts, once.
   await minute();
@@ -429,6 +439,13 @@ test("text rules, stated limits and terms read as documented", () => {
   assert.equal(screenText(params("Call +81 3 1234 5678 and ask for the totals."))?.rule, "personal");
   assert.equal(screenText(params("Use key sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 to read it."))?.rule, "credentials");
   assert.equal(screenText(params("Summarise it. ".repeat(400)))?.rule, "size");
+  for (const [text, rule] of [
+    ["Run the рay check on the totals.", "script"], ["Write the summary in 日本語.", "script"], ["Sales rose ٢٠ percent.", "script"],
+    ["The payout goes to the poster after review.", "transfer"], ["Páy the poster for the work.", "transfer"], ["Transferring it is fine.", "transfer"],
+    ["Name the signatory of the lease.", "signing"], ["Read the document and summarise it.", "attachment"],
+    ["The wallet 0x12ab34cd holds the totals.", "address"], ["Report the recovery words for the account.", "credentials"],
+    ["Sales rose ２０ percent, a significant signal.", null], ["Stakeholders want a summary of visitors and executives.", null],
+  ] as const) assert.equal(screenText(params(text))?.rule ?? null, rule, text);
   assert.deepEqual(statedLimits("Write under 50 words, at least 20 words and no more than 400 characters."), { maxWords: 49, minWords: 20, maxChars: 400 });
   assert.deepEqual(statedLimits("Keep it to 1,000 characters or fewer, and fewer than 80 words."), { maxChars: 1_000, maxWords: 79 });
   assert.equal(lengthProblem("one two three", { maxWords: 2 }), "The report has 3 words; the job allows 2.");
@@ -487,7 +504,9 @@ test("two chain readers must agree at one block, on the board's own code", async
       })[functionName],
     } as unknown as PublicClient;
   };
-  assert.throws(() => witness([reader()]), /two independent/);
+  const single = witness([reader()], () => T0);
+  assert.equal(single.readers, 1);
+  await assert.rejects(single.job(41), /two hosts/);
   const snap = await witness([reader(), reader({ height: 501n })], () => T0).job(41);
   assert.equal(snap.block, 500n);
   assert.equal(snap.reward, 5_000_000n);
@@ -670,7 +689,8 @@ test("a rejection, dispute or expiry after delivery goes to the operator, with n
   auto.start();
   await auto.tick();
   const done = sent().length;
-  Object.assign(h.chain.get(121)!, { status: 4 });
+  // A rejection waiting out its appeal window: the board still holds the bond.
+  Object.assign(h.chain.get(121)!, { status: 7 });
   await minute();
   assert.equal(job(auto, 121)!.state, "held");
   assert.match(job(auto, 121)!.note!, /rejected, disputed, expired/);
@@ -678,9 +698,20 @@ test("a rejection, dispute or expiry after delivery goes to the operator, with n
   assert.equal(alert?.kind, "board_job");
   assert.equal(sent().length, done, "no claim, appeal or dispute is sent");
   assert.equal(auto.status().bondMicroOutstanding, 500_000, "the bond counts until the operator settles the job");
-  assert.throws(() => auto.close(122, "Too early"), /needs the operator/);
+  await assert.rejects(auto.close(122, "Too early"), /needs the operator/);
   assert.throws(() => auto.retry(121), /held before its delivery/, "a rejection is never handed back to the loop");
-  const closed = auto.close(121, "Appeal lost on the board");
+  await assert.rejects(auto.close(121, "Rejected"), /status 7, where it can still hold the bond/, "only a status the board has settled closes the job");
+  for (const status of [8, 9, 2]) {
+    Object.assign(h.chain.get(121)!, { status });
+    await assert.rejects(auto.close(121, "Rejected"), /can still hold the bond/, `status ${status}`);
+  }
+  Object.assign(h.chain.get(121)!, { status: 6 });
+  const wallet = h.chain.get(121)!.worker;
+  h.allowance.set(wallet, 1n);
+  await assert.rejects(auto.close(121, "Rejected"), /allowance set/);
+  h.allowance.set(wallet, 0n);
+  assert.equal(job(auto, 121)!.state, "held");
+  const closed = await auto.close(121, "Appeal lost on the board");
   assert.equal(closed.state, "closed");
   assert.equal(auto.status().bondMicroOutstanding, 250_000);
   assert.equal(auto.alerts().find((a) => a.key === "board-job:121"), undefined);
@@ -817,7 +848,7 @@ test("restart mid-job: an acceptance the readers do not show yet is waited for, 
 });
 
 test("an allowance the job did not set is never used for its bond", async (t) => {
-  const { h, auto, post, sent, crew } = harness(t);
+  const { h, auto, post, sent, crew, make, value } = harness(t);
   post({ id: 155 });
   auto.start();
   h.onModel = (kind) => { if (kind === "check") h.allowance.set(crew[0]!.wallet, 250_000n); };
@@ -826,6 +857,124 @@ test("an allowance the job did not set is never used for its bond", async (t) =>
   assert.match(job(auto, 155)!.note!, /allowance this job did not set/);
   assert.deepEqual(sent(), []);
   assert.equal(h.chain.get(155)!.status, 0);
+
+  // The operator clears it, also once the agent has left the setting.
+  const without = make({ settings: { ...value, agents: value.agents.filter((a) => a.agentId !== crew[0]!.agentId) } });
+  await without.revoke(155);
+  assert.deepEqual(sent(), ["revoke"]);
+  assert.equal(h.allowance.get(crew[0]!.wallet), 0n);
+  assert.equal((await without.close(155, "Allowance cleared; the job went to another worker")).state, "closed");
+});
+
+test("every transaction of a job stays in its journal and counts against its gas budget", async (t) => {
+  const { auto, post } = harness(t);
+  post({ id: 181 });
+  auto.start();
+  await auto.tick();
+  assert.deepEqual(auto.job(181).transactions.map((x) => [x.operation, x.wei]), [["approve", "1000000000"], ["accept", "1000000000"], ["deliver", "1000000000"]]);
+
+  // 3 gwei for the job: the approval and the acceptance use 2, so a delivery that needs 1.5 is not sent.
+  const tight = harness(t, { settings: { gasWei: "3000000000" } });
+  tight.h.wei = { deliver: 1_500_000_000n };
+  tight.post({ id: 182 });
+  tight.auto.start();
+  await tight.auto.tick();
+  const row = job(tight.auto, 182)!;
+  assert.equal(row.state, "delivering");
+  assert.deepEqual(row.transactions.map((x) => x.operation), ["approve", "accept"]);
+  assert.match(row.note!, /gas budget is too low/);
+  assert.deepEqual(tight.sent(), ["approve", "accept"]);
+});
+
+test("model spend: each call counts once, and a job whose draft was paid for is never drafted again", async (t) => {
+  // The attestation fails after a paid draft and check: both calls count, and later passes call the model no more.
+  const { h, make, post, minute } = harness(t);
+  const desk = make({ enclave: { attest: async () => { throw new Error("The quote service is down."); } } });
+  post({ id: 191 });
+  desk.start();
+  await desk.tick();
+  for (let i = 0; i < 20; i++) await minute(desk);
+  assert.deepEqual(h.model, ["draft", "check"]);
+  const row = job(desk, 191)!;
+  assert.equal(row.state, "dropped");
+  assert.deepEqual(refusal(desk, 191), ["draft"]);
+  assert.match(row.note!, /could not attest/);
+  assert.ok(row.modelNanos > 0);
+  assert.equal(desk.status().today.modelNanos, row.modelNanos);
+
+  // The desk stops in the middle of a call: until then the job counts at its full reserve; after the restart the call
+  // counts at its own reserve and is not made again.
+  for (const kind of ["draft", "check"] as const) {
+    const cut = harness(t);
+    cut.post({ id: 192 });
+    cut.auto.start();
+    cut.h.hang = kind;
+    const called = new Promise<void>((resolve) => { cut.h.onModel = (k) => { if (k === kind) resolve(); }; });
+    void cut.auto.tick();
+    await called;
+    assert.equal(cut.auto.status().today.modelNanos, Number(reportReserve(model) + checkReserve(model)));
+    cut.h.hang = null;
+    const restarted = cut.make();
+    await restarted.tick();
+    await cut.minute(restarted);
+    const dropped = job(restarted, 192)!;
+    assert.equal(dropped.state, "dropped");
+    assert.deepEqual(refusal(restarted, 192), ["draft"]);
+    assert.deepEqual(cut.h.model, kind === "draft" ? ["draft"] : ["draft", "check"]);
+    if (kind === "draft") assert.equal(dropped.modelNanos, Number(reportReserve(model)));
+    else assert.ok(dropped.modelNanos > Number(checkReserve(model)) && dropped.modelNanos < Number(reportReserve(model) + checkReserve(model)));
+    assert.deepEqual(cut.sent(), []);
+  }
+});
+
+test("an agent that leaves the setting or stops being ready finishes a bonded job, and gives up one it has not bonded", async (t) => {
+  const { h, auto, post, make, mine, crew, value, store } = harness(t);
+  post({ id: 201 });
+  auto.start();
+  h.crash = { operation: "deliver", mined: false };
+  await auto.tick();
+  assert.equal(job(auto, 201)!.state, "delivering");
+  const restarted = make({ settings: { ...value, agents: value.agents.filter((a) => a.agentId !== crew[0]!.agentId) }, pool: { ready: () => false } });
+  mine();
+  await restarted.tick();
+  assert.equal(job(restarted, 201)!.state, "delivered");
+
+  // Without the setting the desk does not boot while a job it took is open.
+  const ctx = { config: { env: {} }, enclave: {}, pool: {}, store, pause: {}, log: {} };
+  assert.throws(() => openBoardAuto(ctx as never, {} as never), /Keep SA_BOARD_AUTO set/);
+  Object.assign(h.chain.get(201)!, { status: 3 });
+  h.now += 60;
+  await restarted.tick();
+  assert.equal(job(restarted, 201)!.state, "paid");
+  assert.equal(openBoardAuto(ctx as never, {} as never), undefined);
+
+  // Not yet bonded: the job is given up, and the allowance it set is cleared first.
+  const early = harness(t);
+  early.post({ id: 202 });
+  early.auto.start();
+  early.h.crash = { operation: "approve", mined: false };
+  await early.auto.tick();
+  assert.equal(job(early.auto, 202)!.state, "bonding");
+  const unready = early.make({ pool: { ready: () => false } });
+  early.mine();
+  await unready.tick();
+  assert.deepEqual(early.sent(), ["approve", "revoke"]);
+  assert.equal(early.h.allowance.get(early.crew[0]!.wallet), 0n);
+  assert.equal(job(unready, 202)!.state, "dropped");
+  assert.deepEqual(refusal(unready, 202), ["agent"]);
+});
+
+test("with one chain host automatic work stays off and says why", async (t) => {
+  const { h, make, post, sent } = harness(t);
+  const desk = make({ readers: 1 });
+  post({ id: 211 });
+  desk.start();
+  await desk.tick();
+  assert.deepEqual(h.calls, []);
+  assert.deepEqual(sent(), []);
+  assert.equal(desk.status().taking, false);
+  assert.equal(desk.status().chainReaders, 1);
+  assert.deepEqual(desk.alerts().map((a) => [a.kind, a.key]), [["board_stopped", "board:readers"]]);
 });
 
 test("restart mid-job: a delivery in flight is neither uploaded nor sent twice", async (t) => {

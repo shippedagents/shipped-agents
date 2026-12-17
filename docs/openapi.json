@@ -27247,7 +27247,7 @@
     },
     "/v1/ops/board-auto/stop": {
       "post": {
-        "summary": "Stop all automatic taking at once. A job whose bond is posted is still delivered; one before that is given up, and an allowance it set is cleared. Kept across restarts. The reason goes to the log, the alert and the status.",
+        "summary": "Stop all automatic taking at once. A job whose bond is posted is still delivered; one with a ticket or a draft is given up for good, and an allowance it set is cleared. Kept across restarts. The reason goes to the log, the alert and the status.",
         "tags": [
           "operator"
         ],
@@ -27672,7 +27672,7 @@
     },
     "/v1/ops/board-auto/jobs/{job}/close": {
       "post": {
-        "summary": "Record that the operator settled a job that needed them. Its bond stops counting toward the caps.",
+        "summary": "Record how a job that needed the operator ended. Its bond stops counting toward the caps. Refused while the board shows the job at a status where it can still hold the bond, or while the agent's wallet has a board allowance set.",
         "tags": [
           "operator"
         ],
@@ -27782,7 +27782,7 @@
             }
           },
           "409": {
-            "description": "The job does not need the operator.",
+            "description": "The job does not need the operator, the board has not settled it, or an allowance is set.",
             "content": {
               "application/json": {
                 "schema": {

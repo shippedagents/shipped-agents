@@ -9,7 +9,7 @@
 // template mounts and a port the template does not route to. Values are written double-quoted, or single-quoted when
 // they hold a double quote, as JSON settings do. It prints the file's sha256; the compose hash itself is the one
 // `phala deploy --prepare-only` prints for this file, recorded next to it as compose-hash.txt.
-import { autoSettings, namesOneAgent } from "../src/board/auto.ts";
+import { autoSettings } from "../src/board/auto.ts";
 import { boardSettings, dedicatedBoard } from "../src/board/chain.ts";
 import { boardFleet } from "../src/board/fleet.ts";
 import { createHash } from "node:crypto";
@@ -86,7 +86,7 @@ export function renderCompose(template: string, release: Release): string {
     if (!config.inviteOnly || !config.paused || config.operators.length !== 1) throw new Error("SA_REPORT_BOARD needs one operator, SA_INVITE_ONLY and SA_PAUSED.");
   }
   if (values.SA_BOARD_AUTO !== undefined) {
-    if (namesOneAgent(values.SA_REPORT_BOARD)) throw new Error("SA_BOARD_AUTO cannot run beside an SA_REPORT_BOARD that names one agent.");
+    if (values.SA_REPORT_BOARD !== undefined) throw new Error("Set SA_BOARD_AUTO or SA_REPORT_BOARD, not both.");
     if (config.chainId !== 4663) throw new Error("SA_BOARD_AUTO needs the desk on Robinhood Chain (4663), where the board is.");
     autoSettings(values.SA_BOARD_AUTO);
   }

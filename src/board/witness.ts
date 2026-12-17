@@ -23,9 +23,8 @@ const json = (value: unknown) => JSON.stringify(value, (_, v) => (typeof v === "
  * two readers answered and every answer is the same.
  */
 export function witness(readers: readonly PublicClient[], now = () => Math.floor(Date.now() / 1000)) {
-  requireBoard(readers.length >= 2, "Automatic board work needs two independent chain readers.");
-
   async function job(id: number): Promise<Snapshot> {
+    requireBoard(readers.length >= 2, "Automatic board work needs chain readers on two hosts.");
     const heads = (await Promise.allSettled(readers.map(async (reads) => {
       const [chainId, block] = await Promise.all([reads.getChainId(), reads.getBlock()]);
       if (chainId !== CHAIN_ID || block.number === null || Math.abs(now() - Number(block.timestamp)) > CURRENT) throw new Error("behind");
@@ -60,7 +59,7 @@ export function witness(readers: readonly PublicClient[], now = () => Math.floor
     return snapshot;
   }
 
-  return { job };
+  return { job, readers: readers.length };
 }
 
 export type Witness = ReturnType<typeof witness>;

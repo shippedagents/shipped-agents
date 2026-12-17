@@ -173,7 +173,7 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
   app.get("/board-auto/jobs/:job", (c) => c.json(auto(c).job(boardJob(c))));
   app.post("/board-auto/jobs/:job/close", async (c) => {
     const { reason } = bodyOf(reasonBody, await body(c));
-    return c.json(auto(c).close(boardJob(c), reason));
+    return c.json(await auto(c).close(boardJob(c), reason));
   });
   app.post("/board-auto/jobs/:job/retry", async (c) => {
     bodyOf(z.strictObject({}), await body(c));
@@ -553,14 +553,15 @@ Commands:
   board-auto status            Whether the agents in SA_BOARD_AUTO take board jobs by themselves, and each agent's
                                jobs, model spend and outstanding bonds today.
   board-auto start             Let them take board jobs.
-  board-auto stop <reason>     Stop all automatic taking at once. A job whose bond is posted finishes; one before
-                               that is given up. The reason goes to the log, the alert and the status.
+  board-auto stop <reason>     Stop all automatic taking at once. A job whose bond is posted finishes; one with a
+                               ticket or a draft is given up for good. The reason goes to the log, the alert and the status.
   board-auto jobs [--state s] [--limit n]
   board-auto job <job>         One job with its report, statement, attestation and source, to verify the report.
   board-auto refusals [--limit n]
                                The jobs the agents did not take, each with its rule and reason.
   board-auto close <job> <reason>
-                               Record that you settled a job that needed you: its bond stops counting toward the caps.
+                               Record how a job that needed you ended: its bond stops counting toward the caps.
+                               Refused while the board can still hold the bond or an allowance is set.
   board-auto retry <job>       Hand such a job back to the agent at the step it stopped at, once its cause is dealt with.
   board-auto revoke <job>      Clear the board allowance such a job left on its agent's wallet.
   retire <agentId> <reason>

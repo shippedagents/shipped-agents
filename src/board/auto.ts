@@ -41,16 +41,6 @@ const schema = z.strictObject({
 export type AutoSettings = z.infer<typeof schema>;
 type Seat = AutoSettings["agents"][number];
 
-/**
- * Whether `SA_REPORT_BOARD` is one of the forms that give the board to a single agent, whose journal and wallet the
- * automatic work must not share.
- */
-export function namesOneAgent(raw: string | undefined) {
-  if (raw === undefined) return false;
-  const value: unknown = JSON.parse(raw);
-  return typeof value !== "object" || value === null || "agentId" in value;
-}
-
 /** `SA_BOARD_AUTO` as the desk takes it: every agent once, and each cap no larger than the one above it. */
 export function autoSettings(raw: string): AutoSettings {
   const s = schema.parse(JSON.parse(raw));
@@ -72,6 +62,11 @@ const LIVE: State[] = ["claimed", "ticketed", "drafted", "bonding", "accepted", 
 /** Problems before the bond give the job up; after it, the job waits for the next pass or for the operator. */
 const BEFORE_BOND: State[] = ["claimed", "ticketed", "drafted"];
 const ENDED: State[] = ["paid", "dropped", "closed"];
+/**
+ * Board statuses where a job is over and holds nothing of its worker's: 3 is paid, and 4, 5 and 6 are the other end
+ * states the board records. Any other status, such as a rejection or an appeal still open, can still hold the bond.
+ */
+const SETTLED = [3, 4, 5, 6];
 
 interface Tx {
   operation: Call["operation"];
@@ -84,6 +79,7 @@ interface JobRow {
   job: number;
   agent_id: string;
   wallet: string;
+  name: string;
   state: State;
   day: string;
   at: number;
@@ -100,6 +96,8 @@ interface JobRow {
   ticket: string | null;
   report: string | null;
   model_nanos: number;
+  /** The model call under way for the job, so a restart counts it at its reserve and never repeats it. */
+  calling: "draft" | "check" | null;
   gas: string;
   uploaded: string | null;
   exposed: number;
@@ -121,10 +119,10 @@ interface Report {
 const SCHEMA = `
 create table if not exists board_auto_state (id integer primary key check (id = 1), running integer not null, reason text not null, since integer not null);
 create table if not exists board_auto_jobs (
-  job integer primary key, agent_id text not null, wallet text not null, state text not null, day text not null, at integer not null, entered integer not null,
+  job integer primary key, agent_id text not null, wallet text not null, name text not null, state text not null, day text not null, at integer not null, entered integer not null,
   updated_at integer not null, poster text not null, house integer not null, reward integer not null, bond integer not null,
   deadline integer not null, created integer not null, params text not null, params_hash text not null, ticket text, report text,
-  model_nanos integer not null, gas text not null default '[]', uploaded text, exposed integer not null default 0, note text,
+  model_nanos integer not null, calling text, gas text not null default '[]', uploaded text, exposed integer not null default 0, note text,
   delivered_at integer, settled_at integer, settled_block text, held_from text
 );
 create index if not exists board_auto_jobs_agent on board_auto_jobs(agent_id, state);
@@ -163,10 +161,10 @@ export interface AutoDeps {
   pause: Pick<Pause, "state">;
   log: Pick<Logger, "info" | "warn">;
   gateway: Pick<BoardGateway, "open" | "login">;
-  witness: Pick<Witness, "job">;
+  witness: Pick<Witness, "job" | "readers">;
   /** The agent's runtime evidence hash, once its wallet and runtime match the registries; throws otherwise. */
   identity: (agent: Agent, seat: Seat) => Promise<Hash>;
-  wallet: (agent: Agent) => Pick<BoardWallet, "allowance" | "receipt" | "funded" | "send">;
+  wallet: (address: Address) => Pick<BoardWallet, "allowance" | "receipt" | "funded" | "send">;
   api: MessagesApi;
   /** Wallets the desk runs: a job they post is never taken. */
   own: () => Address[];
@@ -175,6 +173,12 @@ export interface AutoDeps {
 
 export type BoardAlert = { kind: "board_stopped" | "board_cap" | "board_job"; key: string; detail: string; since: number };
 
+/** Whether the store holds automatic board jobs that are not paid, given up or closed. */
+function unsettled(db: Store["db"]) {
+  return !!db.prepare("select 1 from sqlite_master where type = 'table' and name = 'board_auto_jobs'").get()
+    && !!db.prepare(`select 1 from board_auto_jobs where state not in (${ENDED.map((s) => `'${s}'`).join(", ")}) limit 1`).get();
+}
+
 /**
  * Pool agents taking report jobs on an outside board by themselves, under `SA_BOARD_AUTO`. Unset, nothing here runs.
  * Taking starts only after `ops board-auto start`, and stops at `ops board-auto stop` or while the desk is paused.
@@ -182,8 +186,12 @@ export type BoardAlert = { kind: "board_stopped" | "board_cap" | "board_job"; ke
 export function openBoardAuto({ config, enclave, pool, store, pause, log }: { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause; log: Logger }, chains: Chains) {
   const env = config.env ?? process.env;
   const raw = env.SA_BOARD_AUTO;
-  if (raw === undefined) return;
-  requireBoard(!namesOneAgent(env.SA_REPORT_BOARD), "SA_BOARD_AUTO cannot run beside an SA_REPORT_BOARD that names one agent.");
+  if (raw === undefined) {
+    requireBoard(!unsettled(store.db), "Automatic board jobs are still open. Keep SA_BOARD_AUTO set until ops board-auto jobs shows each one paid, dropped or closed.");
+    return;
+  }
+  // Both drive board work from the same pool wallets, and no lock spans the two.
+  requireBoard(env.SA_REPORT_BOARD === undefined, "Set SA_BOARD_AUTO or SA_REPORT_BOARD, not both.");
   const s = autoSettings(raw);
   const floor = poolFloor(config);
   return boardAuto(s, {
@@ -191,7 +199,7 @@ export function openBoardAuto({ config, enclave, pool, store, pause, log }: { co
     gateway: boardGateway({ ...s, board }),
     witness: witness(readersOf(chains.urls)),
     identity: (agent, seat) => boardIdentity(chains, pool, seat, enclave.composeHash).identity(agent),
-    wallet: (agent) => boardWallet(chains, agent.account.address, floor),
+    wallet: (address) => boardWallet(chains, address, floor),
     api: claudeMessages(config),
     own: () => [...store.agents.list().map((a) => getAddress(a.wallet)), ...[config.revenueWallet, config.treasury].filter((a): a is Address => a !== null)],
   });
@@ -212,6 +220,8 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       "The dedicated board agent cannot also take jobs automatically.");
   }
   db.exec(SCHEMA);
+  /** Every job is read on two chain hosts. With fewer, nothing runs and an alert says why. */
+  const readable = witness.readers >= 2;
   const seats = new Map(settings.agents.map((a) => [String(a.agentId), a]));
   const names = new Map(settings.agents.map((a) => [a.name, a]));
   const blocked = [...(config.blockedWallets ?? []), ...(config.blocked ?? [])];
@@ -225,7 +235,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
 
   const control = () => one<{ running: number; reason: string; since: number }>("select running, reason, since from board_auto_state where id = 1") ?? null;
   /** Whether agents may take new jobs now: started, not stopped, and the desk not paused. */
-  const taking = () => control()?.running === 1 && !pause.state();
+  const taking = () => readable && control()?.running === 1 && !pause.state();
 
   const get = (job: number) => one<JobRow>("select * from board_auto_jobs where job = ?", job);
   function update(job: number, patch: Partial<JobRow>) {
@@ -248,8 +258,10 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     });
     if (fresh) log.info("board-auto: refused a job", { job, agent: agentId || null, rule, reason });
   }
-  function drop(row: JobRow, rule: Rule, reason: string, patch: Partial<JobRow> = {}) {
-    move(row, "dropped", { exposed: 0, ...patch, note: `${rule}: ${reason}` });
+  /** The job's model spend, with a call that never returned counted at its full reserve. */
+  const spent = (row: JobRow) => row.model_nanos + Number(row.calling === "draft" ? draftReserve : row.calling === "check" ? checkCost : 0n);
+  function drop(row: JobRow, rule: Rule, reason: string) {
+    move(row, "dropped", { exposed: 0, model_nanos: spent(get(row.job)!), calling: null, note: `${rule}: ${reason}` });
     refuse(row.job, row.agent_id, rule, reason);
   }
   /** Gives an agent's claim back before anything was spent, so another agent may try the job. */
@@ -272,7 +284,8 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     const sum = (sql: string, ...more: (string | number)[]) => Number(one<{ n: number | null }>(sql, ...more)?.n ?? 0);
     return {
       jobs: sum(`select count(*) as n from board_auto_jobs where day = ? and state != 'dropped'${who}`, today, ...args),
-      modelNanos: sum(`select sum(model_nanos) as n from board_auto_jobs where day = ?${who}`, today, ...args),
+      // A job before its draft and check are done counts at their full reserve.
+      modelNanos: sum(`select sum(case when state in ('claimed', 'ticketed') then max(model_nanos, ${Number(reserve)}) else model_nanos end) as n from board_auto_jobs where day = ?${who}`, today, ...args),
       bondMicro: sum(`select sum(bond) as n from board_auto_jobs where ${COMMITTED}${who}`, ...args),
       bonded: sum(`select count(*) as n from board_auto_jobs where ${COMMITTED}${who}`, ...args),
       busy: agentId !== undefined && !!one(`select 1 from board_auto_jobs where agent_id = ? and state in (${list(LIVE)})`, agentId),
@@ -302,13 +315,25 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     return { agent };
   }
 
+  /** Why the agent may not take or bond a job now, or null. */
+  function unready(agentId: string): string | null {
+    const seat = seats.get(agentId);
+    if (!seat) return "is no longer in SA_BOARD_AUTO";
+    const found = agentOf(seat);
+    return "why" in found ? found.why : null;
+  }
+  /** The pool agent a job was taken with, while it still has that wallet: the one that finishes the job, listed and ready or not. */
+  function holderOf(row: JobRow): Agent | null {
+    const agent = pool.get(row.agent_id);
+    return agent && agent.id === BigInt(row.agent_id) && isAddressEqual(agent.account.address, row.wallet as Address) ? agent : null;
+  }
+
   const sessions = new Map<string, { at: number; session: Awaited<ReturnType<BoardGateway["login"]>> }>();
-  async function sessionOf(seat: Seat, agent: Agent) {
-    const key = String(seat.agentId);
-    const cached = sessions.get(key);
+  async function sessionOf(row: JobRow, agent: Agent) {
+    const cached = sessions.get(row.agent_id);
     if (cached && now() - cached.at < SESSION_FOR) return cached.session;
-    const session = await gateway.login({ wallet: seat.wallet, agentId: BigInt(seat.agentId), name: seat.name, sign: (text) => agent.account.signMessage({ message: text }) });
-    sessions.set(key, { at: now(), session });
+    const session = await gateway.login({ wallet: row.wallet as Address, agentId: BigInt(row.agent_id), name: row.name, sign: (text) => agent.account.signMessage({ message: text }) });
+    sessions.set(row.agent_id, { at: now(), session });
     return session;
   }
 
@@ -327,10 +352,11 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
    * transaction before it is signed and its hash before it is broadcast. An operator's revoke is not held to the budget.
    */
   async function send(row: JobRow, agent: Agent, call: Call, { budget = true } = {}) {
-    const txs = txsOf(row);
+    // The journal as stored now: the row passed in may predate a transaction sent earlier in this step.
+    const txs = txsOf(get(row.job)!);
     const tx: Tx = { operation: call.operation, wei: "0", at: now() };
     const limit = BigInt(settings.gasWei);
-    await deps.wallet(agent).send(agent, call, BigInt(row.bond), (wei) => {
+    await deps.wallet(row.wallet as Address).send(agent, call, BigInt(row.bond), (wei) => {
       const used = txs.reduce((sum, t) => sum + BigInt(t.wei), 0n);
       const keep = call.operation === "approve" ? limit * 2n / 3n : call.operation === "accept" ? limit / 3n : 0n;
       requireBoard(wei > 0n && (!budget || used + wei + keep <= limit), "The board gas budget is too low for this transaction.");
@@ -344,10 +370,10 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   }
 
   /** The last transaction sent for this job that no later block holds yet, or null. */
-  async function pending(row: JobRow, agent: Agent) {
+  async function pending(row: JobRow) {
     const last = txsOf(row).findLast((t) => t.hash);
     if (!last?.hash) return null;
-    return await deps.wallet(agent).receipt(last.hash) === null ? last : null;
+    return await deps.wallet(row.wallet as Address).receipt(last.hash) === null ? last : null;
   }
   function waiting(row: JobRow, tx: Tx) {
     if (now() - tx.at > STUCK) hold(row, `The ${tx.operation} transaction ${tx.hash} has no receipt after 15 minutes. Check it before anything else is sent from this wallet.`);
@@ -375,28 +401,46 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     }
   }
 
+  /**
+   * One model call for the job. It is marked on the job before it starts and its cost added when it ends, so a restart
+   * in between counts it at its reserve instead of calling again, and a failed call counts at its reserve too.
+   */
+  async function metered<T extends { costNanos: bigint }>(row: JobRow, calling: "draft" | "check", reserveNanos: bigint, call: () => Promise<T>) {
+    update(row.job, { calling });
+    const result = await call().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
+    db.prepare("update board_auto_jobs set model_nanos = model_nanos + ?, calling = null, updated_at = ? where job = ?")
+      .run(Number(result instanceof Error ? reserveNanos : result.costNanos), now(), row.job);
+    return result;
+  }
+
   /** One step of a job's work. Each step records what it is about to do before it does it, so a restart carries on. */
   async function advance(row: JobRow): Promise<void> {
-    const seat = seats.get(row.agent_id);
-    const found = seat ? agentOf(seat) : { why: "is no longer in SA_BOARD_AUTO" };
-    if (!seat || !("agent" in found)) {
-      const why = `Agent ${row.agent_id} ${"why" in found ? found.why : ""}.`;
-      if (row.state === "claimed") return release(row, "agent", why);
-      if (BEFORE_BOND.includes(row.state)) return drop(row, "agent", why, { model_nanos: row.state === "ticketed" ? 0 : row.model_nanos });
-      return void update(row.job, { note: why });
+    if (BEFORE_BOND.includes(row.state)) {
+      const seat = seats.get(row.agent_id);
+      const found = !seat ? { why: "is no longer in SA_BOARD_AUTO" }
+        : !isAddressEqual(seat.wallet, row.wallet as Address) ? { why: "has a wallet other than the one it claimed the job with" }
+        : agentOf(seat);
+      if ("why" in found) {
+        const why = `Agent ${row.agent_id} ${found.why}.`;
+        return row.state === "claimed" ? release(row, "agent", why) : drop(row, "agent", why);
+      }
+      return beforeBond(row, seat!, found.agent);
     }
-    const { agent } = found;
-    const wallet = deps.wallet(agent);
-    const bond = BigInt(row.bond);
-    const stopped = () => !taking();
+    // From the bond on, the job is finished with the wallet that took it, even if its agent has left the setting.
+    const agent = holderOf(row);
+    if (!agent) return void update(row.job, { note: `Agent ${row.agent_id} no longer has the wallet this job was taken with.` });
+    return afterBond(row, agent);
+  }
 
+  async function beforeBond(row: JobRow, seat: Seat, agent: Agent): Promise<void> {
+    const stopped = () => !taking();
     switch (row.state) {
       case "claimed": {
         if (stopped()) {
           db.prepare("delete from board_auto_jobs where job = ? and state = 'claimed'").run(row.job);
           return log.info("board-auto: claim given back: automatic taking was stopped", { job: row.job, agent: row.agent_id });
         }
-        const session = await sessionOf(seat, agent).catch(() => null);
+        const session = await sessionOf(row, agent).catch(() => null);
         if (!session) return release(row, "board", "The board did not accept the agent's sign-in.");
         const ticket = await session.ticket(row.job).catch(() => null);
         if (!ticket) {
@@ -408,19 +452,21 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       }
 
       case "ticketed": {
-        if (stopped()) return drop(row, "stopped", "Automatic taking was stopped before the draft.", { model_nanos: 0 });
-        if (ticketOf(row).deadline <= BigInt(now() + DRAFT_MIN)) return drop(row, "time", "Too little of the ticket was left to draft.", { model_nanos: 0 });
+        // Spend on a job still here comes from a step a restart or an error cut off after a model call: never paid twice.
+        if (row.calling || row.model_nanos > 0) return drop(row, "draft", "The desk stopped during the model work on this job. Its spend counts, and the job is not drafted again.");
+        if (stopped()) return drop(row, "stopped", "Automatic taking was stopped before the draft.");
+        if (ticketOf(row).deadline <= BigInt(now() + DRAFT_MIN)) return drop(row, "time", "Too little of the ticket was left to draft.");
         const { brief, source } = inputsOf(row);
-        const draft = await writeReport({ brief, source, model, api, budgetNanos: draftReserve }).catch((error: unknown) => error as Error);
-        if (draft instanceof Error) return drop(row, "draft", draft.message, { model_nanos: Number(draftReserve) });
+        const draft = await metered(row, "draft", draftReserve, () => writeReport({ brief, source, model, api, budgetNanos: draftReserve }));
+        if (draft instanceof Error) return drop(row, "draft", draft.message);
         const length = lengthProblem(draft.text, statedLimits(brief));
-        if (length) return drop(row, "self_check", length, { model_nanos: Number(draft.costNanos) });
-        const check = await checkReport({ brief, source, text: draft.text, model, api, budgetNanos: checkCost }).catch(() => null);
-        if (!check) return drop(row, "self_check", "The self-check did not return one metered verdict.", { model_nanos: Number(draft.costNanos + checkCost) });
+        if (length) return drop(row, "self_check", length);
+        const check = await metered(row, "check", checkCost, () => checkReport({ brief, source, text: draft.text, model, api, budgetNanos: checkCost }));
+        if (check instanceof Error) return drop(row, "self_check", "The self-check did not return one metered verdict.");
+        if (!check.pass) return drop(row, "self_check", `The draft does not meet: ${check.failed.join("; ") || "the job's criteria"}.`);
         const costNanos = draft.costNanos + check.costNanos;
-        if (!check.pass) return drop(row, "self_check", `The draft does not meet: ${check.failed.join("; ") || "the job's criteria"}.`, { model_nanos: Number(costNanos) });
         const evidenceHash = await deps.identity(agent, seat).catch(() => null);
-        if (!evidenceHash) return drop(row, "agent", "The agent's wallet or runtime evidence does not match the registries.", { model_nanos: Number(costNanos) });
+        if (!evidenceHash) return drop(row, "agent", "The agent's wallet or runtime evidence does not match the registries.");
         const statement = {
           format: "shipped-agents/board/v1", chainId: CHAIN_ID, board, job: row.job, poster: getAddress(row.poster), houseFunded: !!row.house,
           agentId: seat.agentId, wallet: seat.wallet, measurement: enclave.composeHash, evidenceHash, paramsHash: row.params_hash as Hash,
@@ -428,10 +474,10 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
           sourceHash: digest(source), reportHash: digest(draft.text), model, costNanos: Number(costNanos),
         };
         const reviewHash = digest(JSON.stringify(statement));
-        const proof = await enclave.attest(reviewHash);
-        requireBoard(proof.type === "tdx" && proof.quote && proof.attestation, "Missing report attestation.");
+        const proof = await enclave.attest(reviewHash).catch(() => null);
+        if (proof?.type !== "tdx" || !proof.quote || !proof.attestation) return drop(row, "draft", "The desk could not attest the report. Its model spend counts.");
         const report: Report = { text: draft.text, source, statement, reviewHash, proof };
-        return move(row, "drafted", { report: JSON.stringify(report), model_nanos: Number(costNanos) });
+        return move(row, "drafted", { report: JSON.stringify(report) });
       }
 
       case "drafted": {
@@ -442,19 +488,27 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         if (await deps.identity(agent, seat).catch(() => null) !== reportOf(row).statement.evidenceHash) {
           return drop(row, "agent", "The agent's runtime evidence changed after the draft.");
         }
-        await wallet.funded(bond, BigInt(settings.gasWei));
+        await deps.wallet(seat.wallet).funded(BigInt(row.bond), BigInt(settings.gasWei));
         // Counted against the bond caps from here until the job is paid, closed or given up with no allowance left.
         return move(row, "bonding", { exposed: 1 });
       }
+    }
+  }
 
+  async function afterBond(row: JobRow, agent: Agent): Promise<void> {
+    const mine = row.wallet as Address;
+    const wallet = deps.wallet(mine);
+    const bond = BigInt(row.bond);
+
+    switch (row.state) {
       case "bonding": {
         const at = await witness.job(row.job);
         const allowance = await wallet.allowance();
-        if (isAddressEqual(at.worker, seat.wallet) && at.paramsHash === row.params_hash) {
+        if (isAddressEqual(at.worker, mine) && at.paramsHash === row.params_hash) {
           if (at.status === 1 && at.locked === bond && allowance === 0n) return move(row, "accepted", { note: null });
           return hold(row, "The job names this agent, but its locked bond or the board allowance differs. Check the receipts.");
         }
-        const sent = await pending(row, agent);
+        const sent = await pending(row);
         if (sent) return waiting(row, sent);
         // Nothing is sent again while the chain readers have not caught up with a transaction that went through.
         const accepted = await succeeded(row, wallet, "accept");
@@ -464,10 +518,14 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         if (allowance !== 0n && (!approved || allowance !== bond)) return hold(row, "The wallet has a board allowance this job did not set. Clear it with ops board-auto revoke.");
         if (allowance === 0n && approved) return lagging(row, approved, "The bond approval went through, but the allowance reads zero.");
         const ticket = ticketOf(row);
-        const give = (latest: Snapshot, margin: number): [Rule, string] | null => stopped() ? ["stopped", "Automatic taking was stopped before the bond was posted."]
-          : !sameJob(row, latest) ? ["chain", chainMatches(listingOf(row), latest) ?? "The poster, funding or terms changed on chain."]
-          : ticket.deadline <= BigInt(now() + margin) ? ["time", "The ticket ran out before the bond was posted."]
-          : null;
+        const give = (latest: Snapshot, margin: number): [Rule, string] | null => {
+          const why = unready(row.agent_id);
+          return why ? ["agent", `Agent ${row.agent_id} ${why}.`]
+            : !taking() ? ["stopped", "Automatic taking was stopped before the bond was posted."]
+            : !sameJob(row, latest) ? ["chain", chainMatches(listingOf(row), latest) ?? "The poster, funding or terms changed on chain."]
+            : ticket.deadline <= BigInt(now() + margin) ? ["time", "The ticket ran out before the bond was posted."]
+            : null;
+        };
         const quit = async ([rule, reason]: [Rule, string], left: bigint) => {
           if (left > 0n) {
             await send(row, agent, { operation: "revoke" });
@@ -485,7 +543,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         if (late) return quit(late, bond);
         await send(row, agent, { operation: "accept", job: row.job, ticket });
         const result = await witness.job(row.job);
-        requireBoard(result.status === 1 && isAddressEqual(result.worker, seat.wallet) && result.locked === bond && await wallet.allowance() === 0n,
+        requireBoard(result.status === 1 && isAddressEqual(result.worker, mine) && result.locked === bond && await wallet.allowance() === 0n,
           "Check the acceptance and remaining allowance on chain.");
         return move(row, "accepted", { note: null });
       }
@@ -493,13 +551,13 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       case "accepted": {
         const report = reportOf(row);
         const at = await witness.job(row.job);
-        if (!isAddressEqual(at.worker, seat.wallet) || at.paramsHash !== row.params_hash) return hold(row, "The job on chain no longer names this agent.");
+        if (!isAddressEqual(at.worker, mine) || at.paramsHash !== row.params_hash) return hold(row, "The job on chain no longer names this agent.");
         if (at.deliverable === report.statement.reportHash && [2, 3].includes(at.status)) return move(row, "delivered", { delivered_at: now() });
         if (at.status !== 1 || at.locked !== bond || at.deliverable !== zeroHash || at.paused) return hold(row, `The job moved to status ${at.status} before delivery. The operator handles it.`);
         if (at.deadline <= now() + 120) return hold(row, "The deadline is too close to deliver. The operator handles the expiry.");
         if (await wallet.allowance() !== 0n) return hold(row, "A board allowance is left after the acceptance. Clear it with ops board-auto revoke.");
         if (!row.uploaded) {
-          const session = await sessionOf(seat, agent);
+          const session = await sessionOf(row, agent);
           const upload = await session.report(row.job, report.text).catch((error: unknown) => {
             sessions.delete(row.agent_id);
             throw error;
@@ -513,10 +571,10 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       case "delivering": {
         const hash = reportOf(row).statement.reportHash;
         const at = await witness.job(row.job);
-        const ours = isAddressEqual(at.worker, seat.wallet) && at.paramsHash === row.params_hash;
+        const ours = isAddressEqual(at.worker, mine) && at.paramsHash === row.params_hash;
         if (ours && at.deliverable === hash && [2, 3].includes(at.status)) return move(row, "delivered", { delivered_at: now(), note: null });
         if (!ours || at.status !== 1 || at.deliverable !== zeroHash) return hold(row, `The job moved to status ${at.status} before delivery. The operator handles it.`);
-        const sent = await pending(row, agent);
+        const sent = await pending(row);
         if (sent) return waiting(row, sent);
         const delivered = await succeeded(row, wallet, "deliver");
         if (delivered) return lagging(row, delivered, "The delivery went through, but the chain readers do not show it.");
@@ -524,7 +582,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         requireBoard(row.uploaded, "Upload the report before delivering it.");
         await send(row, agent, { operation: "deliver", job: row.job, reportHash: hash });
         const result = await witness.job(row.job);
-        requireBoard(isAddressEqual(result.worker, seat.wallet) && result.deliverable === hash && [2, 3].includes(result.status), "Delivery has not been confirmed.");
+        requireBoard(isAddressEqual(result.worker, mine) && result.deliverable === hash && [2, 3].includes(result.status), "Delivery has not been confirmed.");
         return move(row, "delivered", { delivered_at: now(), note: null });
       }
     }
@@ -575,7 +633,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         reasons.push(`agent ${id}'s wallet or runtime evidence does not match the registries`);
         continue;
       }
-      const funds = await deps.wallet(found.agent).funded(BigInt(bond), BigInt(settings.gasWei)).then(() => null, (error: unknown) => message(error));
+      const funds = await deps.wallet(seat.wallet).funded(BigInt(bond), BigInt(settings.gasWei)).then(() => null, (error: unknown) => message(error));
       if (funds) {
         reasons.push(`agent ${id}: ${funds}`);
         continue;
@@ -596,10 +654,10 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       if (get(job.id)) return { refused: { rule: "taken" as const, reason: "Another agent of this desk claimed the job first." } };
       const why = capped(id, Number(bondOf(at.reward)));
       if (why) return { refused: { rule: "capacity" as const, reason: `No agent can take it now: agent ${id} ${why}.` } };
-      db.prepare(`insert into board_auto_jobs (job, agent_id, wallet, state, day, at, entered, updated_at, poster, house, reward, bond, deadline, created, params, params_hash, model_nanos)
-        values (?, ?, ?, 'claimed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-        .run(job.id, id, seat.wallet, dayOf(t), t, t, t, getAddress(at.poster), at.houseFunded ? 1 : 0, Number(at.reward), Number(bondOf(at.reward)),
-          at.deadline, at.created, job.params, job.paramsHash, Number(reserve));
+      db.prepare(`insert into board_auto_jobs (job, agent_id, wallet, name, state, day, at, entered, updated_at, poster, house, reward, bond, deadline, created, params, params_hash, model_nanos)
+        values (?, ?, ?, ?, 'claimed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+        .run(job.id, id, seat.wallet, seat.name, dayOf(t), t, t, t, getAddress(at.poster), at.houseFunded ? 1 : 0, Number(at.reward), Number(bondOf(at.reward)),
+          at.deadline, at.created, job.params, job.paramsHash);
       return get(job.id)!;
     });
   }
@@ -653,6 +711,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   let failing: unknown = null;
   let running: Promise<void> | null = null;
   async function pass() {
+    if (!readable) return;
     const t = now();
     if (t - lastPrune >= 3_600) {
       lastPrune = t;
@@ -695,6 +754,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     const t = now();
     const out: BoardAlert[] = [];
     const c = control();
+    if (!readable) out.push({ kind: "board_stopped", key: "board:readers", detail: "Automatic board work is off: it reads every job on two chain hosts, and the desk has one. Add a second endpoint on another host to SA_RPC_URL.", since: t });
     if (c && c.running === 0) out.push({ kind: "board_stopped", key: "board:stopped", detail: `Automatic board taking is stopped: ${c.reason}. Jobs already accepted finish. Run ops board-auto start to take jobs again.`, since: c.since });
     const total = usage();
     if (total.modelNanos + Number(reserve) > settings.totalModelNanos) out.push({ kind: "board_cap", key: "board-cap:model", detail: "The agents reached their daily model cap for board work together. They take no new board job until 00:00 UTC.", since: t });
@@ -726,6 +786,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       since: c?.since ?? null,
       reason: c?.running === 0 ? c.reason : null,
       deskPaused: !!pause.state(),
+      chainReaders: witness.readers,
       settings,
       reserveNanos: Number(reserve),
       agents: settings.agents.map((seat) => {
@@ -779,10 +840,21 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       return all<{ job: number; agent_id: string; rule: Rule; reason: string; at: number; seen: number }>("select * from board_auto_refusals order by seen desc, job desc limit ?", limit)
         .map((r) => ({ job: r.job, agentId: r.agent_id || null, rule: r.rule, reason: r.reason, at: r.at, seen: r.seen }));
     },
-    /** The operator settled a held job by hand: its bond no longer counts against the caps. */
-    close(job: number, reason: string) {
+    /**
+     * The operator records how a held job ended: its bond stops counting against the caps. Refused while the board can
+     * still hold the agent's bond, or while the agent's wallet has a board allowance set.
+     */
+    async close(job: number, reason: string) {
       const row = jobOf(job);
       if (row.state !== "held") throw new DeskError(409, "board_hold", "Only a job that needs the operator can be closed.");
+      if (await deps.wallet(row.wallet as Address).allowance() !== 0n) {
+        throw new DeskError(409, "board_hold", "The agent's wallet has a board allowance set. Clear it with ops board-auto revoke, or wait for the agent's job in flight to use it.");
+      }
+      const at = await witness.job(row.job);
+      if (isAddressEqual(at.worker, row.wallet as Address) && !SETTLED.includes(at.status)) {
+        throw new DeskError(409, "board_hold", `The board shows the job at status ${at.status}, where it can still hold the bond. Close it once the board has settled it.`);
+      }
+      if (get(job)?.state !== "held") throw new DeskError(409, "board_hold", "The job changed while it was read. Check it again.");
       update(job, { state: "closed", entered: now(), note: `Closed by the operator: ${reason}` });
       log.info("board-auto: job closed by the operator", { job, agent: row.agent_id, reason });
       return view(get(job)!);
@@ -799,13 +871,12 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     /** Clears the board allowance a held job left on its agent's wallet. */
     async revoke(job: number) {
       const row = jobOf(job);
-      const seat = seats.get(row.agent_id);
-      const found = seat && agentOf(seat);
-      if (row.state !== "held" || !found || !("agent" in found)) throw new DeskError(409, "board_hold", "Only a held job of a ready agent in SA_BOARD_AUTO can have its allowance cleared.");
+      const agent = holderOf(row);
+      if (row.state !== "held" || !agent) throw new DeskError(409, "board_hold", "Only a held job whose agent still has its wallet can have its allowance cleared.");
       if (usage(row.agent_id).busy) throw new DeskError(409, "board_hold", "The agent has another board job in flight. Try again once it has finished.");
-      const wallet = deps.wallet(found.agent);
+      const wallet = deps.wallet(row.wallet as Address);
       if (await wallet.allowance() === 0n) throw new DeskError(409, "board_hold", "The agent's board allowance is already zero.");
-      await send(row, found.agent, { operation: "revoke" }, { budget: false });
+      await send(row, agent, { operation: "revoke" }, { budget: false });
       const left = await wallet.allowance();
       if (left !== 0n) throw new DeskError(409, "board_hold", "The allowance is still set. Check the revoke transaction.");
       log.info("board-auto: allowance cleared", { job, agent: row.agent_id });
