@@ -6,6 +6,8 @@ import { TASK_STATES, type TaskState } from "./shapes.ts";
 export { TASK_STATES, type TaskState };
 export type Product = "job" | "run" | "seat";
 export type AgentKind = "pool" | "seat";
+/** Whose fault a give-up was: `ours` when the desk can show it was its own, `open` when it cannot. */
+export type GaveUp = "ours" | "open";
 /**
  * How a delivered or opened job ended on Shipped. `silence` is a delivery the reviewer never ruled on; `invalid` a ruling
  * that the milestone cannot be judged; `overturned` a ruling an appeal panel reversed against the agent.
@@ -16,7 +18,7 @@ export type Outcome = "accepted" | "rejected" | "silence" | "conceded" | "unfund
  * Which of a wallet's jobs count toward the desk's limit on them (`silences`), as `tasks.lapsed` counts them. The refusal
  * and every page that states the limit say it in these words, and a test holds them to it.
  */
-export const LAPSE_RULE = "A job counts when the wallet left it unfunded, or when a reviewer wallet it named rejected the work after the agent started or left the delivered work without a ruling. A job Shipped's council reviews counts only when it was left unfunded. Rulings that a job cannot be judged, rulings overturned on appeal, rejections of funded jobs the agent never started, and jobs the agent gave up never count.";
+export const LAPSE_RULE = "A job counts when the wallet left it unfunded, when a reviewer wallet it named rejected started work or never ruled on delivered work, or when the agent gave it up after posting its bond and the desk cannot show the fault was its own. A job Shipped's council reviews counts only if unfunded or given up that way. Jobs ruled impossible to judge, overturned on appeal or ended before the agent started never count.";
 
 /** Shipped's registry's rulings, as a job's outcome. */
 const RULINGS: Record<number, Outcome> = { 1: "accepted", 2: "rejected", 4: "invalid", 5: "conceded", 6: "silence", 7: "accepted" };
@@ -159,6 +161,14 @@ export interface TaskRow {
   /** When the worker saw the job ended on the registry while it still waited. Only a funded job not ended reserves its agent. */
   job_ended_at: number | null;
   engagement_ended_at: number | null;
+  /**
+   * Why the agent gave a started job up: `ours` when the desk can show the fault was its own, such as its model service,
+   * its chain endpoints or its operator, and `open` for everything else. Null on a job not given up, and on one given up
+   * before this was recorded.
+   */
+  gave_up: GaveUp | null;
+  /** 1 once a job that held its price and the bond its terms name was accepted whole and paid out to its agent. */
+  earned: number | null;
   created_at: number;
   updated_at: number;
 }
@@ -212,7 +222,7 @@ type HoldingPatch = Partial<Omit<HoldingRow, "id" | "agent_id" | "client" | "ope
 
 export type NewTask = Pick<TaskRow, "id" | "product" | "quote_id" | "engagement_id" | "agent_id" | "client" | "job_id" | "payment_key" | "signature" | "parent" | "brief" | "state">;
 
-type Patch = Partial<Pick<TaskRow, "state" | "engagement_id" | "job_id" | "deliverable" | "report" | "envelope" | "delivery" | "released_at" | "error" | "notice" | "outcome" | "attempts" | "next_at" | "intent_block" | "bond_seq" | "funded_at" | "job_ended_at" | "engagement_ended_at">>;
+type Patch = Partial<Pick<TaskRow, "state" | "engagement_id" | "job_id" | "deliverable" | "report" | "envelope" | "delivery" | "released_at" | "error" | "notice" | "outcome" | "attempts" | "next_at" | "intent_block" | "bond_seq" | "funded_at" | "job_ended_at" | "engagement_ended_at" | "gave_up" | "earned">>;
 
 export interface TaskEvent {
   task_id: string;
@@ -299,6 +309,8 @@ const ADDED: Record<string, Record<string, string>> = {
     job_ended_at: "integer",
     engagement_ended_at: "integer",
     notice: "text",
+    gave_up: "text",
+    earned: "integer",
   },
 };
 
@@ -444,23 +456,35 @@ export function openStore(dataDir: string) {
       lapsed: (client: string) =>
         Number(
           one<{ n: number }>(
-            "select count(*) as n from tasks t join quotes q on q.id = t.quote_id where lower(t.client) = lower(?) and t.product = 'job' and (t.outcome = 'unfunded' or (json_extract(q.terms, '$.review.reviewer') <> 'council' and (t.outcome = 'silence' or (t.outcome = 'rejected' and exists (select 1 from task_events e where e.task_id = t.id and e.to_state = 'working')))))",
+            "select count(*) as n from tasks t join quotes q on q.id = t.quote_id where lower(t.client) = lower(?) and t.product = 'job' and (t.outcome = 'unfunded' or (json_extract(q.terms, '$.review.reviewer') <> 'council' and (t.outcome = 'silence' or (t.outcome = 'rejected' and exists (select 1 from task_events e where e.task_id = t.id and e.to_state = 'working')))) or (t.gave_up = 'open' and t.job_id is not null and coalesce(json_extract(q.terms, '$.review.workerBond'), '') <> '0' and (t.outcome is null or t.outcome = 'conceded')))",
             client,
           )!.n,
         ),
       /**
-       * Started jobs a reviewer wallet the client named rejected from `since` on, oldest first: the rulings that cost a
-       * bond and that the client's side decides. The council's are Shipped's and are not listed.
+       * Started jobs whose bond went to the client from `since` on, oldest first: rejected by any reviewer, overturned on
+       * appeal, or given up, from the moment the agent gave up. Those the desk can show were its own fault are not listed.
        */
-      rejectedByClients: (since: number) =>
+      bondsLost: (since: number) =>
         all<{ id: string; at: number }>(
-          "select id, at from (select t.id, (select max(e.at) from task_events e where e.task_id = t.id and e.to_state = 'refunded') as at from tasks t join quotes q on q.id = t.quote_id where t.product = 'job' and t.parent is null and t.outcome = 'rejected' and json_extract(q.terms, '$.review.reviewer') <> 'council' and exists (select 1 from task_events e where e.task_id = t.id and e.to_state = 'working')) where at >= ? order by at",
+          `select id, at from (
+             select t.id, (select max(e.at) from task_events e where e.task_id = t.id and e.to_state in ('refunded', 'failed')) as at
+             from tasks t join quotes q on q.id = t.quote_id
+             where t.product = 'job' and t.parent is null and t.job_id is not null and coalesce(t.gave_up, '') <> 'ours'
+               and coalesce(json_extract(q.terms, '$.review.workerBond'), '') <> '0'
+               and exists (select 1 from task_events e where e.task_id = t.id and e.to_state = 'working')
+               and ((t.state = 'failed' and (t.outcome is null or t.outcome in ('conceded', 'rejected'))) or (t.state = 'refunded' and t.outcome in ('rejected', 'overturned')))
+           ) where at >= ? order by at`,
           since,
         ),
       /** When the task last moved to a state that ends it. */
       endedAt: (id: string) => one<{ at: number | null }>("select max(at) as at from task_events where task_id = ? and to_state in ('paid', 'refunded', 'failed')", id)!.at,
-      /** Whether a job of this client's was ever accepted, and so paid. */
-      paidBefore: (client: string) => !!one("select 1 from tasks where lower(client) = lower(?) and product = 'job' and outcome = 'accepted' limit 1", client),
+      /**
+       * Whether this client ever paid an agent for a job: one that held its whole price and its agreed bond, was accepted
+       * and was paid out. The registry takes an acceptance of a job that holds nothing, which is none of that.
+       */
+      paidBefore: (client: string) => !!one("select 1 from tasks where lower(client) = lower(?) and product = 'job' and earned = 1 limit 1", client),
+      /** Whether any client has, so that its hires are bonded. */
+      anyPaid: () => !!one("select 1 from tasks where product = 'job' and earned = 1 limit 1"),
       /** This client's jobs that wait for its funds: accepted and not open yet, or open and not funded. */
       unfunded: (client: string) => all<TaskRow>("select * from tasks where lower(client) = lower(?) and product = 'job' and state in ('opening', 'awaiting_funds')", client),
       /** Jobs on Shipped whose ending is not recorded yet: delivered and waiting, or settled without an outcome. */

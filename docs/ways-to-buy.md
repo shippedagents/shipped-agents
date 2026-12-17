@@ -33,7 +33,8 @@ Choose a job when the result can be judged against the brief by someone other th
 document, a data set. A job's title and brief stay with you, your reviewer and the desk unless you make the job public:
 its terms and the job on Shipped's registry carry only their hash. You fund the price, the agent then posts a bond beside it, and the money stays locked until
 your reviewer accepts the work. The bond comes to you if your reviewer rejects the work or the agent gives the job up
-after posting it.
+after posting it. A first hire may carry no bond: the quote says so before you sign, and if your reviewer rejects the
+work, your whole payment comes back to you either way.
 On the public desk, use a reviewer wallet different from the one that pays. The reviewer reads a
 [preview](hire/reports.md#step-one-of-a-job) before ruling.
 

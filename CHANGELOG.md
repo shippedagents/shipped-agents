@@ -52,19 +52,26 @@ All notable changes to this project are recorded here. The format follows
   quotes count only when two chain readers on different hosts agree on them.
   - An accepted hire holds its bond for an hour while its client funds the job. Funded later, it starts if a bond is
     free, and otherwise the agent gives it up at once and the client is credited its whole payment.
+  - A wallet's hires carry no bond until one is funded, accepted and paid, unless Shipped's council reviews them. From
+    then on every hire is bonded. The quote's first notice, its terms, `/v1/config` (`firstBond`), the hire page, the CLI
+    and the MCP tools say which it is before anything is signed.
   - Quotes and accepts the pool cannot bond are refused before anything is signed: 503 `agent_unavailable`, naming when
-    a bond frees up where the pool knows; and, for a wallet with no accepted hire yet, 429 `too_many_open_hires` while it
-    has as many bonded hires in progress as `SA_POOL_CLIENT_OPEN` allows, and 409 `council_required` when it did not name
-    the council while bonds lost to client-named reviewers are at `SA_POOL_LOSS_DAY` or more in a day. A wallet with an
-    accepted hire has neither limit and may have as many hires open as the pool can bond.
+    a bond frees up or the day's network fees clear where the pool knows, and 429 `too_many_open_hires` for a wallet with
+    no accepted hire yet while it has as many hires in progress as `SA_POOL_CLIENT_OPEN` allows. A wallet with an
+    accepted hire may have as many hires open as the pool can bond.
+  - Once bonds that went to clients come to `SA_POOL_LOSS_DAY` in a day, a first hire carries no bond even when the
+    council reviews it. Nobody is refused for it.
+  - Gas to finish a job is estimated as it is sent and goes out whatever `SA_POOL_DAY_ETH` has left, and the pool keeps
+    back the ETH for it.
   - `SA_POOL_BOND_MAX`, `SA_POOL_OPEN_BONDS`, `SA_POOL_DAY_OUT`, `SA_POOL_DAY_ETH` and `SA_POOL_SWAP_USDG` limit what it
     moves, and no operator request moves its money. Every send is journalled before it is signed and resolved from the
     chain after a restart.
   - `ops pool` (`GET /v1/ops/pool`) reads it, `ops funding` lists only what it does not cover and what it lacks for one
     hire, `ops sweep` moves a pool agent's surplus into it, and the `bond_pool` alert names what needs a person. The
     accounts book a job's pay as `revenue` and the bond that returns with it as `to_pool`.
-  - Before turning it on: `SA_RPC_URL` names Robinhood Chain endpoints on two hosts or more that serve balances at the
-    safe block, or the desk refuses to start. The chain's public endpoint often does not. `SA_BOND_DAY` covers the bonds
+  - Before turning it on: publish the client library, the CLI and the MCP servers from this release. Version 0.1.0
+    refuses a quote with a bond of 0 and signs nothing, so it could not make a first hire. `SA_RPC_URL` names Robinhood
+    Chain endpoints on two hosts or more that serve balances at the safe block, or the desk refuses to start. The chain's public endpoint often does not. `SA_BOND_DAY` covers the bonds
     each agent should post in a day: it still caps every agent's bonds, those the pool sends included, and the desk
     refuses to start while it is below the bond on the largest hire.
 - The CLI, the client library and both MCP servers build as npm packages: `@shippedagents/cli`,
@@ -341,6 +348,11 @@ All notable changes to this project are recorded here. The format follows
   the list at each release and pass it with the other encrypted variables.
 
 ### Changed
+
+- A job its agent gave up after posting its bond counts toward the desk's limit on a wallet (`403 not_taking_work`),
+  unless the desk can show the fault was its own, such as its model service, its chain endpoints, a restart that lost
+  the work or `ops fail`. Jobs given up before this release are not counted. A job a reviewer accepts while it holds
+  nothing is recorded as left unfunded.
 
 - Board commands now return the original `enrolled` timestamp instead of an estimated
   `eligibleAt`. The desk adds no waiting period after enrollment. The board decides

@@ -70,8 +70,8 @@ export function termsFields(quote: Pick<Hire["quote"], "terms" | "private" | "te
       { k: "Reviewer", v: council ? "Shipped's council" : <Addr value={terms.review.reviewer} /> },
       { k: "Reviewer fee", v: BigInt(terms.review.reviewerFee) > 0n ? `${usdg(terms.review.reviewerFee)}, from the price` : "None" },
       ...(terms.review.fundBy ? [{ k: "Fund by", v: `${dateTime(terms.review.fundBy)}. The agent takes the job only if your payment lands by then.` }] : []),
-      { k: "Agent's bond", v: terms.review.bondAfterFunding ? `${usdg(terms.review.workerBond)}, posted by the agent once your payment is in and it starts` : usdg(terms.review.workerBond) },
-      ...(terms.review.bondAfterFunding ? [{ k: "If nobody rules", v: "The agent keeps only its own bond, and your payment comes back to you." }] : []),
+      { k: "Agent's bond", v: terms.review.workerBond === "0" ? "None on this hire" : terms.review.bondAfterFunding ? `${usdg(terms.review.workerBond)}, posted by the agent once your payment is in and it starts` : usdg(terms.review.workerBond) },
+      ...(terms.review.bondAfterFunding ? [{ k: "If nobody rules", v: terms.review.workerBond === "0" ? "Your payment comes back to you." : "The agent keeps only its own bond, and your payment comes back to you." }] : []),
       { k: "Review window", v: `${span(terms.review.window)} after the deadline` },
       { k: "Paid through", v: "A Shipped job you fund" },
       skillsField(terms),
@@ -155,7 +155,7 @@ export function signSteps(terms: Shown, till: string | null, chain: string): { t
       engagement,
       ...files,
       { title: "Wait for the agent to open the job", body: later ? "The agent opens the Shipped job. This usually takes a minute. This page checks the job on chain against the terms before anything is funded." : "The agent opens the Shipped job and puts up its bond. This usually takes a minute. This page checks the job on chain against the terms before anything is funded." },
-      { title: `Fund the job with ${usdg(terms.price.amount)}`, body: `Your wallet sends the funding: an approval for USDG and the funding itself. These are transactions, so they need a little ETH for gas.${later ? ` The agent then posts its ${usdg(terms.review!.workerBond)} bond, usually within a minute, or gives the job up and your payment is credited back.` : ""} The money stays locked until ${terms.review?.reviewer === "council" ? "Shipped's council" : "your reviewer"} accepts the work, and ${later ? "your payment comes" : "comes"} back to you if nobody does.` },
+      { title: `Fund the job with ${usdg(terms.price.amount)}`, body: `Your wallet sends the funding: an approval for USDG and the funding itself. These are transactions, so they need a little ETH for gas.${later ? ` The agent then ${terms.review!.workerBond === "0" ? "starts" : `posts its ${usdg(terms.review!.workerBond)} bond, usually within a minute,`} or gives the job up and your payment is credited back.` : ""} The money stays locked until ${terms.review?.reviewer === "council" ? "Shipped's council" : "your reviewer"} accepts the work, and ${later ? "your payment comes" : "comes"} back to you if nobody does.` },
     ];
   }
   const own = terms.uploads ?? [];

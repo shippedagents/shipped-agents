@@ -61,7 +61,7 @@ let n = 0;
 function hire(bond: bigint, state: TaskRow["state"] = "awaiting_funds", client: Address = privateKeyToAccount(generatePrivateKey()).address, reviewer = "0x" + "77".repeat(20)) {
   const id = `task-${++n}`;
   bonds.set(id, bond);
-  store.quotes.add({ id: `quote-${id}`, product: "job", agent_id: agent.row.agent_id, client, caller: null, terms: JSON.stringify({ review: { reviewer } }), terms_hash: `0x${Buffer.from(id).toString("hex").padEnd(64, "0")}`, message: "{}", price: "100000000", expires_at: 0 });
+  store.quotes.add({ id: `quote-${id}`, product: "job", agent_id: agent.row.agent_id, client, caller: null, terms: JSON.stringify({ review: { reviewer, workerBond: String(bond) } }), terms_hash: `0x${Buffer.from(id).toString("hex").padEnd(64, "0")}`, message: "{}", price: "100000000", expires_at: 0 });
   store.tasks.add({ id, product: "job", quote_id: `quote-${id}`, engagement_id: null, agent_id: agent.row.agent_id, client, job_id: String(n), payment_key: null, signature: null, parent: null, brief: null, state });
   return store.tasks.get(id)!;
 }
@@ -230,24 +230,28 @@ test("a client has one open hire until its first is accepted, and then as many a
   await pool.refresh();
   const client = fresh().address;
   const first = hire(U(10), "awaiting_funds", client);
-  assert.deepEqual(pool.room(U(10), { client }), { code: "client_open" });
-  assert.deepEqual(pool.room(U(10), { client: client.toLowerCase() }), { code: "client_open" }, "whatever the address's case");
-  assert.equal(pool.room(U(10), { client: fresh().address }), null, "another client's hire is taken");
+  assert.deepEqual(pool.room(U(10), { client, council: true }), { code: "client_open" });
+  assert.deepEqual(pool.room(U(10), { client: client.toLowerCase(), council: true }), { code: "client_open" }, "whatever the address's case");
+  assert.equal(pool.room(U(10), { client: fresh().address, council: true }), null, "another client's hire is taken");
   assert.equal(pool.room(U(10)), null, "without a client, the pool's own room alone");
   store.tasks.move(first.id, "awaiting_funds", "failed");
-  assert.equal(pool.room(U(10), { client }), null, "once the hire ends, the next one is taken");
+  assert.equal(pool.room(U(10), { client, council: true }), null, "once the hire ends, the next one is taken");
 
   // A hire that ended any other way than accepted changes nothing.
   const second = hire(U(10), "awaiting_funds", client);
-  assert.deepEqual(pool.room(U(10), { client }), { code: "client_open" });
+  assert.deepEqual(pool.room(U(10), { client, council: true }), { code: "client_open" });
   store.tasks.move(second.id, "awaiting_funds", "working");
   store.tasks.move(second.id, "working", "delivered");
   store.tasks.move(second.id, "delivered", "paid", { outcome: "accepted" });
+  const third = hire(U(10), "awaiting_funds", client);
+  assert.deepEqual(pool.room(U(10), { client, council: true }), { code: "client_open" }, "nor does an acceptance of a job that paid nobody");
+  store.tasks.move(third.id, "awaiting_funds", "failed");
+  store.tasks.update(second.id, { earned: 1 });
   for (let open = 1; open <= 4; open++) {
-    assert.equal(pool.room(U(10), { client }), null, `hire ${open} at once`);
+    assert.equal(pool.room(U(10), { client, council: true }), null, `hire ${open} at once`);
     hire(U(10), "awaiting_funds", client);
   }
-  assert.equal(pool.room(U(10), { client })?.code, "short", "until the pool's own money is the limit");
+  assert.equal(pool.room(U(10), { client, council: true })?.code, "short", "until the pool's own money is the limit");
 });
 
 test("an agent's floor beyond a bond, as its board bonds can make it, is topped up one bond at a time", async () => {
@@ -292,7 +296,22 @@ test("an agent keeps what its automatic board work needs, and keeps all of it wh
   assert.equal(await balance(account.address), U(2));
 });
 
-test("the pool asks the Safe for what one hire takes, and for no more once it holds that", async () => {
+/** A client with a paid and accepted hire behind it: from then on there are bonded hires to post for. */
+function knownClient() {
+  const client = fresh().address;
+  const done = hire(U(1), "working", client);
+  store.tasks.move(done.id, "working", "delivered");
+  store.tasks.move(done.id, "delivered", "paid", { outcome: "accepted", earned: 1 });
+  return client;
+}
+
+test("the pool asks the Safe for gas alone until a hire has a bond, then for what one hire takes, and for no more", async () => {
+  await test_.setBalance({ address: account.address, value: 0n });
+  await pool.refresh();
+  assert.deepEqual((await pool.uncovered([])).map((s) => s.token), ["ETH"], "first hires carry no bond, and the first one paid brings more than one");
+  assert.equal(pool.alerts().some((a) => a.key === "bond_pool:empty"), false);
+  await test_.setBalance({ address: account.address, value: parseEther("1") });
+  knownClient();
   await pool.refresh();
   assert.deepEqual((await pool.uncovered([])).map((s) => [s.address, s.token, s.amount]), [[account.address, "USDG", "10"]], "it holds gas already, so only one bond is asked for");
   await test_.setBalance({ address: account.address, value: 0n });
@@ -302,7 +321,7 @@ test("the pool asks the Safe for what one hire takes, and for no more once it ho
   await mint(account.address, BigInt(seed[0]!.units!));
   await test_.setBalance({ address: account.address, value: BigInt(seed[1]!.units!) });
   await pool.refresh();
-  assert.equal(pool.room(U(10), { client: fresh().address }), null, "and with it the pool takes a hire");
+  assert.equal(pool.room(U(10), { client: fresh().address, council: true }), null, "and with it the pool takes a hire");
   assert.deepEqual(await pool.uncovered([]), []);
 
   const task = hire(U(10));
@@ -316,16 +335,16 @@ test("the pool asks the Safe for what one hire takes, and for no more once it ho
 test("an accept nobody funds gives its bond back within about an hour, and funded later the hire is bonded again only from what is free", async () => {
   await mint(account.address, U(10));
   await pool.refresh();
-  const late = hire(U(10));
-  const busy = pool.room(U(10), { client: fresh().address });
+  const late = hire(U(10), "awaiting_funds", undefined, "council");
+  const busy = pool.room(U(10), { client: fresh().address, council: true });
   assert.deepEqual(busy, { code: "short", free: 0n, bond: U(10), at: late.created_at + PROMISE + 300, empty: false }, "the refusal knows when the bond comes free");
   offset = PROMISE + 301;
   await pool.refresh();
   assert.deepEqual(pool.holds(), [], "an hour on, the unfunded accept holds nothing");
-  assert.equal(pool.room(U(10), { client: fresh().address }), null, "and another client is served");
+  assert.equal(pool.room(U(10), { client: fresh().address, council: true }), null, "and another client is served");
 
   // Another hire takes the bond, and then the first client funds after all.
-  const taken = hire(U(10));
+  const taken = hire(U(10), "awaiting_funds", undefined, "council");
   assert.equal(pool.claim(taken), null);
   assert.equal(pool.claim(store.tasks.get(late.id)!)?.code, "short", "nothing is promised twice");
   assert.deepEqual(pool.holds().map((h) => h.task), [taken.id]);
@@ -339,7 +358,7 @@ test("an accept nobody funds gives its bond back within about an hour, and funde
   const restarted = open();
   await restarted.refresh();
   assert.deepEqual(restarted.holds(), [{ task: late.id, bond: U(10), state: "reserved" }], "a restart remembers it");
-  assert.equal(restarted.room(U(10), { client: fresh().address })?.code, "short");
+  assert.equal(restarted.room(U(10), { client: fresh().address, council: true })?.code, "short");
   assert.equal(await restarted.topUp(store.tasks.get(late.id)!, agent), "ready");
 });
 
@@ -364,6 +383,7 @@ const reject = (task: TaskRow) => {
 };
 
 test("a pool with no bond left says so, asks for what it lacks and counts every bond it lost", async () => {
+  knownClient();
   await mint(account.address, U(10));
   const first = await working(U(10));
   await pool.refresh();
@@ -373,7 +393,7 @@ test("a pool with no bond left says so, asks for what it lacks and counts every 
   assert.equal(alert?.key, "bond_pool:empty");
   assert.match(alert!.detail, new RegExp(`Send 10 USDG to ${account.address}\\. Bonds lost in the last 7 days: 10 USDG\\.$`));
   assert.deepEqual((await pool.uncovered([])).map((n) => [n.address, n.token, n.amount]), [[account.address, "USDG", "10"]]);
-  assert.deepEqual(pool.room(U(10), { client: fresh().address }), { code: "short", free: 0n, bond: U(10), at: null, empty: true });
+  assert.deepEqual(pool.room(U(10), { client: fresh().address, council: true }), { code: "short", free: 0n, bond: U(10), at: null, empty: true });
 
   // A partial top-up is asked for the rest alone; a bond lost because the agent gave the job up counts too.
   await mint(account.address, U(4));
@@ -387,29 +407,34 @@ test("a pool with no bond left says so, asks for what it lacks and counts every 
   assert.equal(pool.status().lostThisWeek, "20");
 });
 
-test("bonds lost to clients' own reviewers past the day's limit leave first hires to the council, until the losses age", async () => {
+test("a client's first hires are bonded only where the council reviews them, until the day's losses reach the limit, and nobody is refused", async () => {
   await mint(account.address, U(60));
   await pool.refresh();
   const paid = fresh().address;
   const good = hire(U(10), "working", paid);
   store.tasks.move(good.id, "working", "delivered");
-  store.tasks.move(good.id, "delivered", "paid", { outcome: "accepted" });
-  const newcomer = fresh().address;
+  store.tasks.move(good.id, "delivered", "paid", { outcome: "accepted", earned: 1 });
+  const client = fresh().address;
+  const room = (bond: bigint, council: boolean) => pool.room(bond, { client, council });
+  assert.deepEqual(room(U(10), false), { code: "no_first_bond" }, "no bond for a reviewer of the client's own");
+  assert.equal(room(0n, false), null, "the hire itself is taken");
+  assert.equal(room(U(10), true), null);
   reject(await working(U(10)));
-  reject(await working(U(10), undefined, "council"));
+  // Given up because the desk's own model service was down: the bond is lost, and does not count.
+  store.tasks.move((await working(U(10))).id, "working", "failed", { gave_up: "ours" });
   await pool.refresh();
-  assert.equal(pool.room(U(10), { client: newcomer }), null, "one loss, and one the council ruled, are under the limit");
-  const second = await working(U(10));
-  reject(second);
+  assert.equal(pool.firstBonds(), true, "one loss, and one that was the desk's own fault, are under the limit");
+  // Any other give-up counts as the agent gives up, before the registry has settled it.
+  store.tasks.move((await working(U(10))).id, "working", "failed", { gave_up: "open" });
+  await mint(account.address, U(40));
   await pool.refresh();
-  const first = store.tasks.rejectedByClients(0)[0]!;
-  assert.deepEqual(pool.room(U(10), { client: newcomer }), { code: "council_only", at: first.at + 86_400 });
-  assert.equal(pool.room(U(10), { client: newcomer, council: true }), null, "a hire the council reviews goes on");
-  assert.equal(pool.room(U(10), { client: paid }), null, "and so does a client with an accepted hire");
-  assert.equal(pool.room(U(10)), null);
+  assert.equal(pool.firstBonds(), false);
+  assert.deepEqual(room(U(10), true), { code: "no_first_bond" });
+  assert.deepEqual([room(0n, true), room(0n, false)], [null, null], "first hires go on without a bond");
+  assert.equal(pool.room(U(10), { client: paid }), null, "and a client with an accepted hire is bonded as before");
   offset = 86_401;
   await pool.refresh();
-  assert.equal(pool.room(U(10), { client: newcomer }), null);
+  assert.equal(room(U(10), true), null);
 });
 
 test("a bond a job gave back returns to the pool while its agent works on, less what its other jobs need", async () => {
@@ -453,6 +478,38 @@ test("an agent gets the gas a step needs when it needs it, and only what it lack
   assert.deepEqual(pool.alerts().map((a) => a.key), [`bond_pool:agent_gas:${agentAccount.address.toLowerCase()}`]);
 });
 
+test("gas to finish a job goes out on a used-up ETH day, and a new hire is refused with the time it clears", async () => {
+  await mint(account.address, U(30));
+  const tight = open({ settings: { ...settings, dayEth: parseEther("0.003") } });
+  await tight.refresh();
+  assert.equal(tight.room(U(10), { client: fresh().address, council: true }), null);
+  await test_.setBalance({ address: agentAccount.address, value: 0n });
+  assert.equal(await tight.fuel(agent, parseEther("0.0028"), "open job 1"), true);
+  const full = tight.room(U(10), { client: fresh().address, council: true });
+  assert.equal(full?.code, "gas_day");
+  const [sent] = topups();
+  assert.ok(full?.code === "gas_day" && full.at >= sent!.at + 86_400 && full.at < now() + 86_460, "when that send leaves the day");
+  const [alert] = tight.alerts().filter((a) => a.key === "bond_pool:day_eth");
+  assert.match(alert!.detail, /SA_POOL_DAY_ETH/, "and the operator is told which limit it is");
+  assert.equal(await tight.fuel(agent, parseEther("0.004"), "open job 2"), false);
+  assert.equal(await tight.fuel(agent, parseEther("0.004"), "give job 1 up", { finishing: true }), true, "a job the agent has is always finished");
+});
+
+test("the pool keeps the ETH to finish every job in progress, whatever a new hire or a floor asks for", async () => {
+  await mint(account.address, U(40));
+  for (let i = 0; i < 3; i++) await working(U(10));
+  await pool.refresh();
+  const fee = (await w.reads.estimateFeesPerGas()).maxFeePerGas;
+  const units = (n: bigint) => n * fee;
+  // Three jobs at 750,000 gas units each, then a new one's sends and its own finish.
+  await test_.setBalance({ address: account.address, value: units(3n * 750_000n + 450_000n + 750_000n) * 2n });
+  await pool.refresh();
+  assert.equal(pool.room(U(10), { client: fresh().address, council: true }), null);
+  await test_.setBalance({ address: account.address, value: units(2n * 750_000n + 450_000n + 750_000n) });
+  await pool.refresh();
+  assert.equal(pool.room(U(10), { client: fresh().address, council: true })?.code, "gas");
+});
+
 /** A route whose swap the chain refuses after its approval landed. */
 function brokenRoute() {
   const spender = fresh().address;
@@ -479,7 +536,7 @@ test("a swap that fails counts as one of the day's tries, leaves no approval, an
   assert.deepEqual(journal.payments((e) => e.kind === "swap").map((e) => e.status), ["failed"]);
   assert.equal(await route.allowance(account.address), 0n, "the approval is taken back");
   const spent = parseEther(swapping.status().day.eth);
-  assert.ok(spent > 0n && spent === gas.cost(31337, account.address, 0).wei, `its gas counts (${spent})`);
+  assert.ok(spent > 0n && spent === gas.costs(31337, account.address, 0).reduce((sum, c) => sum + c.wei!, 0n), `its gas counts (${spent})`);
   for (let i = 0; i < 40; i++) {
     offset += 901;
     await low();
@@ -540,7 +597,7 @@ test("an endpoint that never answers holds up neither the pool's snapshot nor th
     const started = Date.now();
     await beside.refresh();
     assert.ok(Date.now() - started < 6_000, `read in ${Date.now() - started} ms`);
-    assert.equal(beside.room(U(10), { client: fresh().address }), null, "and a hire is taken");
+    assert.equal(beside.room(U(10), { client: fresh().address, council: true }), null, "and a hire is taken");
     const quick = quickReads({ chain: chains.chain, urls: [dead.url, w.url] });
     const asked = Date.now();
     assert.equal(await quick.getBalance({ address: account.address }), parseEther("1"));
@@ -581,7 +638,7 @@ function poolDeps() {
     journal,
     witness: witness(readers(), { chainId: 31337, token: USDG }),
     policy: deskPolicy(config()),
-    termsOf: (task: TaskRow) => ({ review: { workerBond: String(bonds.get(task.id) ?? 0n), bondAfterFunding: true } }) as Terms,
+    termsOf: (task: TaskRow) => ({ review: { ...(JSON.parse(store.quotes.get(task.quote_id)!.terms) as Terms).review, workerBond: String(bonds.get(task.id) ?? 0n), bondAfterFunding: true } }) as Terms,
     needs: async () => needs,
     desk,
     gas,

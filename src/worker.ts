@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { join } from "node:path";
-import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, stringToBytes, toHex, type Address, type Hash, type Hex } from "viem";
+import { BaseError, ContractFunctionRevertedError, encodeFunctionData, erc20Abi, formatUnits, getAbiItem, getAddress, HttpRequestError, isAddressEqual, keccak256, parseAbi, parseAbiItem, parseEventLogs, stringToBytes, TimeoutError, toHex, type Address, type Hash, type Hex } from "viem";
 import { CallsError, canonical, deedsAbi } from "@shippedcalls/sdk";
 import { CONCEDE_GAS, gasFee, JOB_GAS, type Agent, type AgentPool } from "./agents.ts";
 import type { CardDesk } from "./buy.ts";
@@ -15,7 +15,7 @@ import type { TaskHooks } from "./hooks.ts";
 import type { Authorized, Books, Ledger } from "./ledger.ts";
 import type { Note } from "./log.ts";
 import type { Product } from "./marks.ts";
-import { modelSettings, startInput, workNanos, type Driver, type MessagesApi, type ModelSettings, type RunLimits } from "./model.ts";
+import { modelSettings, serviceFault, startInput, workNanos, type Driver, type MessagesApi, type ModelSettings, type RunLimits } from "./model.ts";
 import { guard, type Net } from "./net.ts";
 import { labelled, notebook } from "./notes.ts";
 import { blockAt, CLOCK_MARGIN, passHeads, resolve, safeBlock, usedSearches } from "./payments.ts";
@@ -41,7 +41,7 @@ import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
 import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
-import { outcomeOf, type Outcome, type Store, type TaskRow } from "./store.ts";
+import { outcomeOf, type Outcome, type Store, type TaskRow, type GaveUp } from "./store.ts";
 import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable, WorkroomPart } from "./envelope.ts";
@@ -213,6 +213,24 @@ const ACCEPTED_BPS = 10_000;
  */
 const RELEASE_DEPTH = 20n;
 /** What a client is told while its funded job waits for the agent. */
+/** Why a run ended without a delivery, when the desk can show the fault was its own and nothing in the hire. */
+interface OwnFault {
+  ours: string;
+}
+const ours = (why: string): OwnFault => ({ ours: why });
+
+/**
+ * Whether an error that stopped a task is the desk's own: its model service or its account there, its chain endpoints,
+ * or its disk and memory. What a hire named can cause anything else, so anything else is not shown to be ours.
+ */
+export function ownFault(error: unknown): boolean {
+  if (serviceFault(error)) return true;
+  if (error instanceof CallsError) return ["rpc_unavailable", "receipt_unknown"].includes(error.code);
+  if (error instanceof SendError) return error.code === "unknown";
+  if (error instanceof BaseError) return !!error.walk((e) => e instanceof HttpRequestError || e instanceof TimeoutError);
+  return ["ENOSPC", "EDQUOT", "EIO", "EMFILE", "ENFILE", "ENOMEM", "EROFS"].includes((error as NodeJS.ErrnoException | null)?.code ?? "");
+}
+
 /** An accepted job nobody funded in the hour the bond pool holds its bond. */
 const LAPSED = "Shipped held the bond for this hire for an hour after you accepted, and the hour has passed. You can still fund the job: the agent starts if a bond is free then, and otherwise gives the job up at once and your whole payment is credited back to you.";
 /** How long a funded job waits for a bond the pool cannot send before the agent gives it up. */
@@ -547,6 +565,23 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
 
   /**
+   * With the bond pool on, sees that the agent holds the gas to finish a job it has: to post its evidence, collect and
+   * send on its money, pay a client back or give the job up. What the send takes is estimated as it is made, so a price
+   * that rose since the bond is met, with a quarter on top for one still rising, and the pool sends it whatever the
+   * day's limit has left: the client's money waits on these. Without the pool, the agent's floor covers them.
+   */
+  async function gasToFinish(agent: Agent, task: TaskRow, to: Address, data: Hex, what: string): Promise<boolean> {
+    if (!bondPool) return true;
+    const units = sendGas(await chains.reads.estimateGas({ account: agent.account.address, to, data }));
+    const [held, fee] = await Promise.all([chains.reads.getBalance({ address: agent.account.address }), gasFee(chains.reads)]);
+    if (held >= units * fee) return true;
+    if (await bondPool.fuel(agent, (units * fee * 5n) / 4n, what, { finishing: true })) return true;
+    log(`task ${task.id}: agent ${agent.row.agent_id} waits for gas to ${what}`, "warn");
+    return false;
+  }
+  const concedeData = (task: TaskRow, reason: string) => encodeFunctionData({ abi: deedsAbi, functionName: "concede", args: [BigInt(task.job_id!), reason] });
+
+  /**
    * A job opens with nothing locked. Once it holds the client's price, paid by the fund-by time in the terms (judged by
    * the block it landed in), the agent posts its bond and the work starts, as soon as no other task holds the agent.
    * Paid later, or still waiting for the agent when the time has passed, it posts nothing and gives the job up, so the
@@ -561,18 +596,30 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // An ended job no longer waits for its agent, even while a payback or a sweep out of it is still to come, so it
     // stops holding a place in the desk's accept-time checks.
     if ((job.state === "paid" || job.state === "partly_paid" || job.state === "refunded") && task.job_ended_at === null) store.tasks.update(task.id, { job_ended_at: now() });
-    if (job.state === "paid") return settle(store.tasks.get(task.id)!, agent);
+    if (job.state === "paid") {
+      // The registry lets a reviewer accept a job that holds nothing. Nobody paid, and no work was done.
+      if (BigInt(job.escrow) === 0n) return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", notice: null, error: "The reviewer accepted the job before anything was paid into it, so the agent did no work and nothing moved." });
+      return settle(store.tasks.get(task.id)!, agent);
+    }
     const posted = bondPosted(book, task);
     const bonded = bond === 0n || posted > 0n;
     const escrow = BigInt(job.escrow);
     const price = BigInt(terms.price.amount);
     const priceIn = escrow >= price + (bonded ? bond : 0n);
     if (job.state === "partly_paid" || job.state === "refunded") return endedWaiting(task, agent, book, { escrow, priceIn, posted });
-    if (job.state === "in_progress" && bonded) {
+    const takeBy = takeByOf(terms);
+    // A job whose terms name no bond is ready once it holds its price, if the payment landed in time.
+    const late = bond === 0n && bondPool !== null && now() > takeBy && task.funded_at === null && !(await fundedBy(task.job_id!, price, takeBy));
+    if (job.state === "in_progress" && bonded && !late) {
+      if (task.funded_at === null) store.tasks.update(task.id, { funded_at: now() });
+      // The agent has the gas to give the job up since it opened it, and gets the rest here, as it would with a bond.
+      if (bondPool && bond === 0n && !(await hasGas(agent, JOB_GAS, task, `work job ${task.job_id}`))) {
+        if (bondOverdue(task)) return giveUp(task, agent, "The agent could not start the work.", { outcome: "conceded", error: "Shipped could not get the agent ready within an hour of your payment, so the agent gave the job up. Your whole payment is credited back to you on Shipped's registry; withdraw it from there." });
+        return;
+      }
       store.tasks.move(task.id, "awaiting_funds", "working", { intent_block: null });
       return;
     }
-    const takeBy = takeByOf(terms);
     if (now() > takeBy) {
       // A payment may have landed since the job was read: if it reads differently now, the next look decides.
       if (BigInt((await agent.shipped.jobs.get(task.job_id!)).escrow) !== escrow) return;
@@ -645,7 +692,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
    * paid, so the job is recorded as given up from what it held when it settled.
    */
   async function giveUp(task: TaskRow, agent: Agent, reason: string, record: { outcome: Outcome; error: string }, empty = false) {
-    if (!(await hasGas(agent, CONCEDE_GAS, task, "give job " + task.job_id + " up"))) return;
+    if (!(bondPool ? await gasToFinish(agent, task, DEEDS, concedeData(task, reason), `give job ${task.job_id} up`) : await hasGas(agent, CONCEDE_GAS, task, "give job " + task.job_id + " up"))) return;
     await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason));
     const held = empty ? (await chains.reads.readContract({ address: DEEDS, abi: deedAbi, functionName: "getDeed", args: [BigInt(task.job_id!)] })).balance : 0n;
     const ended = held > 0n ? { outcome: "conceded" as const, error: `A payment of ${usdg(held)} landed as the agent closed the job, which held nothing when it was looked at. Shipped's registry credited it back to the client, to withdraw from there.` } : record;
@@ -723,7 +770,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [client, owe] });
       // Held to the gas the transfer goes out with, from its own estimate: on Robinhood Chain most of that pays for
       // posting it to the parent chain, which no figure measured on a fork holds, and a client at zero USDG costs more.
-      if (held < owe || !(await hasGas(agent, sendGas(await chains.reads.estimateGas({ account: agent.account.address, to: USDG, data })), task, `pay client ${client} back`))) {
+      if (held < owe || !(bondPool ? await gasToFinish(agent, task, USDG, data, `pay client ${client} back`) : await hasGas(agent, sendGas(await chains.reads.estimateGas({ account: agent.account.address, to: USDG, data })), task, `pay client ${client} back`))) {
         owing.set(task.id, { amount: owe, since: owing.get(task.id)?.since ?? now() });
         store.tasks.update(task.id, { notice: `This job settled at its default split, and Shipped's registry credited the agent more than its own bond. The agent pays you back ${usdg(owe)} as soon as it can.` });
         log(`task ${task.id}: owes the client ${usdg(owe)} for job ${task.job_id} and holds ${usdg(held)}`, "warn");
@@ -914,7 +961,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (!runs.delivery(task.id)) {
       const outcome = await run(task, agent);
       if (outcome === "aborted") return;
-      if (!runs.delivery(task.id)) return fail(task, agent, outcome);
+      if (!runs.delivery(task.id)) return typeof outcome === "string" ? fail(task, agent, outcome) : fail(task, agent, outcome.ours, "ours");
     }
     // Before the report is built, so the record of how the workroom ended, and of the checks, is in the transcript it seals.
     await closeWorkroom(task, "delivered");
@@ -1108,10 +1155,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
 
   /**
-   * Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery. A revision
+   * Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery, marked when
+   * the desk can show the fault was its own. A revision
    * round passes its own slot for the delivery, what keeps it going, and the note for a run that has no checkpoint.
    */
-  async function run(task: TaskRow, agent: Agent, round?: Round): Promise<string> {
+  async function run(task: TaskRow, agent: Agent, round?: Round): Promise<string | OwnFault> {
     const terms = termsOf(task);
     const slot = round?.slot ?? runs.slot(task.id);
     const scope = `task:${task.id}`;
@@ -1123,10 +1171,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (!saved && book.payments((e) => e.scope === scope && e.kind === "payment" && BigInt(e.amount) > 0n).length > 0) {
       // Payments with no checkpoint to resume from: rerunning from the brief could pay twice. A call at no charge
       // spent nothing, and taking it again costs nothing.
-      return "The run stopped after it had spent, and there is no saved conversation to resume it from.";
+      return ours("The run stopped after it had spent, and there is no saved conversation to resume it from.");
     }
     const limits = limitsOf(task, terms, saved);
-    if (now() >= limits.cutoff) return "The task's time ran out before the work could start.";
+    // A bond goes in only with time left to work, so a run that never began was kept from it by the desk.
+    if (now() >= limits.cutoff) return saved ? "The task's time ran out before the work could start." : ours("The task's time ran out before the work could start.");
     // A checked run that would start with less than the least work and its checks gets neither: the checks are not
     // squeezed into the work.
     const least = shortestRun(reportChecks);
@@ -1135,12 +1184,13 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A workroom hire: never a seat, and only where the desk runs workrooms. Its workroom lives to the run's cutoff,
     // or its own limit if that comes first; a run whose workroom this process does not hold has lost its files.
     const roomy = roomyOf(task, terms);
-    if (roomy && !(shell.on && rooms && files)) return NEVER_STARTED;
+    if (roomy && !(shell.on && rooms && files)) return ours(NEVER_STARTED);
     const until = Math.min(limits.cutoff, limits.startedAt + shell.maxSeconds);
     const bound = roomy ? runs.workroom(task.id) : null;
     if (bound && !rooms!.live(task.id, bound) && now() < until) {
       if (!tx.lines().some((l) => l.type === "workroom_closed" && l.instance === bound)) tx.add({ type: "workroom_closed", ...((await rooms!.close(task.id, "instance")) ?? { instance: bound, why: "instance", destroyed: null, tries: 0 }) });
-      return LOST;
+      // The workroom was opened by an earlier process of the desk, which a restart ended.
+      return ours(LOST);
     }
     let lostWhy: string | null = null;
     let state = saved;
@@ -1155,7 +1205,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // A job works only with every catalog skill its terms name, at the version they pin, so a skill that did not load
     // ends it here, as any job its agent cannot do: the agent concedes and the registry credits the client.
     const unloaded = task.product === "job" ? (terms.catalog ?? []).filter((pin) => !set.active.some((s) => !s.builtIn && s.name === pin.id)) : [];
-    if (unloaded.length) return `The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`;
+    if (unloaded.length) return ours(`The job's terms name ${unloaded.map((pin) => `the catalog skill ${pin.id} at version ${pin.version}`).join(" and ")}, which did not load, so the agent ${saved ? "stopped" : "did no work"} and gave the job up.`);
     // A skill's tool takes the place of a runtime tool of its name. On a workroom hire, one in the place of shell, deliver
     // or another tool that stays open once sealed would keep the run from sealing or from delivering.
     const shadowing = roomy ? [...new Set((set.tools ?? []).map((t) => t.name).filter((name) => OPEN_WHEN_SEALED.includes(name)))] : [];
@@ -1440,7 +1490,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       overrun: unmeasured(task, "overrun"),
       unreadable: unmeasured(task, "unreadable"),
     };
-    return reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
+    const why = reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
+    return outcome.ours ? ours(why) : why;
   }
 
   /**
@@ -1575,6 +1626,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       const { state } = await agent.shipped.jobs.get(task.job_id);
       if (state !== "paid" && state !== "partly_paid" && state !== "refunded") {
         try {
+          if (!(await gasToFinish(agent, task, DEEDS, encodeFunctionData({ abi: deedsAbi, functionName: "postEvidence", args: [BigInt(task.job_id), evidence.uri, evidence.hash] }), `post the evidence of job ${task.job_id}`))) throw new Error("The bond pool has not sent the agent the gas to post its evidence yet.");
           const { tx } = await sends("evidence", task, () => agent.shipped.jobs.evidence(task.job_id!, evidence.uri, evidence.hash));
           runs.postedEvidence(task.id, tx.hash, evidence.uri);
         } catch (error) {
@@ -1645,7 +1697,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       // A ruling while the agent works stops the round at its next step, so the money and the report move on.
       const watch = new AbortController();
       const timer = setInterval(() => void agent.shipped.jobs.get(task.job_id!).then((j: { state: string }) => j.state !== "in_progress" && watch.abort(), () => {}), POLL_EVERY);
-      let outcome: string;
+      let outcome: Awaited<ReturnType<typeof run>>;
       try {
         outcome = await run(task, agent, { n: rev.n, slot, signal: watch.signal, live: () => !watch.signal.aborted && store.tasks.get(task.id)?.state === "delivered", ...(saved ? {} : { note: noteFor(rev, cutoff) }) });
       } finally {
@@ -1655,7 +1707,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         const ended = watch.signal.aborted || store.tasks.get(task.id)?.state !== "delivered";
         // The desk is stopping: the round resumes from its checkpoint on the next start.
         if (outcome === "aborted" && !ended) return;
-        return lapse(task, rev, ended ? RULED_FIRST : `The agent did not deliver again: ${outcome} ${STANDS}`);
+        return lapse(task, rev, ended ? RULED_FIRST : `The agent did not deliver again: ${typeof outcome === "string" ? outcome : outcome.ours} ${STANDS}`);
       }
     }
     const done = slot.get()!;
@@ -1790,8 +1842,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     });
   }
 
-  /** A job the agent cannot finish is conceded at once: the client gets everything the job holds. */
-  async function fail(task: TaskRow, agent: Agent, reason: string) {
+  /**
+   * A job the agent cannot finish is conceded at once: the client gets everything the job holds, the agent's bond
+   * included. `cause` is kept with it: a give-up counts for its client unless the desk can show the fault was its own
+   * (`tasks.lapsed`).
+   */
+  async function fail(task: TaskRow, agent: Agent, reason: string, cause: GaveUp = "open") {
     await closeWorkroom(task, "failed").catch((error: Error) => log(`task ${task.id}: workroom: ${error.message.slice(0, 200)}`, "warn"));
     // A seat's secrets are read to scrub the reason. Unreadable, they must not keep the task from failing and its client
     // from the refund, and a reason that could not be scrubbed is not kept.
@@ -1804,7 +1860,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       log(`task ${task.id}: secrets not read to scrub the failure: ${(error as Error).message.slice(0, 200)}`, "error");
     }
     // A job's client is told the concede is on its way; `concede` says once it has landed, with the amount.
-    if (!store.tasks.move(task.id, "working", "failed", { error: why, ...(task.job_id ? { notice: conceding(runs.delivery(task.id) !== null), attempts: 0, next_at: 0 } : {}) })) return;
+    if (!store.tasks.move(task.id, "working", "failed", { error: why, ...(task.job_id ? { gave_up: cause, notice: conceding(runs.delivery(task.id) !== null), attempts: 0, next_at: 0 } : {}) })) return;
     // Nothing retries a failed task, so a transcript that cannot take the line must not hold back the concession or the refund.
     try {
       transcriptOf(task, secrets).add({ type: "end", stop: "failed", detail: why });
@@ -1855,9 +1911,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     }
     stuck.delete(task.id);
     if (pending > mined) return missed(task, await waitingOn(task, agent, mined), { job, open });
-    if (bondPool && !(await hasGas(agent, CONCEDE_GAS, task, `give job ${task.job_id} up`))) return missed(task, "the bond pool has not sent the agent the gas for it", { job, open });
+    const reason = (task.error ?? "The agent could not finish the job.").slice(0, 200);
     try {
-      await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, (task.error ?? "The agent could not finish the job.").slice(0, 200)));
+      if (!(await gasToFinish(agent, task, DEEDS, concedeData(task, reason), `give job ${task.job_id} up`))) return missed(task, "the bond pool has not sent the agent the gas for it", { job, open });
+      await sends("job", task, () => agent.shipped.jobs.concede(task.job_id!, reason));
     } catch (error) {
       return missed(task, (error as Error).message.slice(0, 200), { job, open });
     }
@@ -1923,8 +1980,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
 
   /**
    * Once the client accepts, the agent collects what it is owed and sends this job's revenue to the revenue wallet, or,
-   * with the bond pool on, the revenue and the returned bond to the pool. The sweep is in the ledger before it is signed, so a crash mid-sweep is resolved from the chain, never resent. On a
-   * job settled by silence the agent keeps its own bond and nothing else (`keepBond`), and nothing is revenue. A job its
+   * with the bond pool on, the revenue and the returned bond to the pool. The sweep is in the ledger before it is signed,
+   * so a crash mid-sweep is resolved from the chain, never resent. On a job settled by silence the agent keeps its own bond and nothing else (`keepBond`), and nothing is revenue. A job its
    * reviewer accepted before the bond was posted is settled the same way from where it waited.
    */
   async function settle(task: TaskRow, agent: Agent) {
@@ -1940,8 +1997,6 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // the money is collected and swept where it already is, so its client waits on the chain alone. Not deep yet, the
     // money goes on and a later pass releases it. A restart before this line meets the same chain on the next pass.
     if (job.state === "paid" && task.released_at === null) await release(task, agent).catch((error: Error) => log(`task ${task.id}: release not read: ${error.message.slice(0, 160)}`, "warn"));
-    // Collecting and sending on take no more than giving the job up, which the agent holds the gas for unless it rose.
-    if (bondPool && !(await hasGas(agent, CONCEDE_GAS, task, `collect job ${task.job_id}`))) return;
     const book = books(agent.id);
     const scope = `task:${task.id}`;
     const terms = termsOf(task);
@@ -1954,6 +2009,11 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       store.tasks.move(task.id, from, "refunded", { outcome: deed.ruling === INVALID_RULING ? "invalid" : "silence", notice: null, error: kept.owe > 0n ? `${how}, and the job held more than its price and the agent's bond, so its default split credited the agent more than its bond. The agent paid you back the difference, less Shipped's fee on what you paid beyond the price, ${usdg(kept.owe)}, in ${kept.tx}.` : null });
       return;
     }
+    // A job that held its whole price and the bond its terms name, accepted whole, and paid out below: what a client has
+    // to have had once for the limits on new clients to end. An acceptance alone shows none of that.
+    const price = BigInt(terms.price.amount);
+    const agreed = BigInt(terms.review?.workerBond ?? 0);
+    const earned = job.state === "paid" && deed.remainderBps === 10_000 && bond >= agreed && deed.balance >= price + agreed ? { earned: 1 } : {};
     await collect(task, agent, book);
     if (job.state === "partly_paid") {
       gas?.settled({ taskId: task.id, jobId: task.job_id!, price: BigInt(terms.price.amount), bond, ...payoutOf(deed, bond) });
@@ -1964,7 +2024,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const prior = book.payments((e) => e.scope === scope && e.kind === "sweep").at(-1);
     if (prior && prior.status !== "failed") {
       const outcome = prior.status === "settled" ? { status: "settled" } : await resolve(chains.reads, book, prior, agent.account.address);
-      if (outcome.status === "settled") store.tasks.move(task.id, from, "paid", { outcome: "accepted" });
+      if (outcome.status === "settled") store.tasks.move(task.id, from, "paid", { outcome: "accepted", ...earned });
       if (outcome.status !== "failed") return;
     }
 
@@ -1975,7 +2035,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     const to = bondPool ? bondPool.address : config.revenueWallet;
     const amount = bondPool ? paid.credit : paid.revenue;
     if (!to || amount === 0n) {
-      store.tasks.move(task.id, from, "paid", { outcome: "accepted" });
+      store.tasks.move(task.id, from, "paid", { outcome: "accepted", ...earned });
       return;
     }
     const balance = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [agent.account.address] });
@@ -1983,8 +2043,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       log(`task ${task.id}: waiting for ${amount} USDG to arrive before sweeping`);
       return;
     }
-    const entry = book.authorize(policy, agent.account.address, { kind: "sweep", agentId: agent.row.agent_id, scope, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: bondPool ? "Bond and pay back to the bond pool" : "Revenue to the Shipped Agents revenue wallet", chainId: config.chainId, asset: USDG, amount, to });
     const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [to, amount] });
+    if (!(await gasToFinish(agent, task, USDG, data, `send on job ${task.job_id}`))) return;
+    const entry = book.authorize(policy, agent.account.address, { kind: "sweep", agentId: agent.row.agent_id, scope, client: getAddress(task.client), mark: null, product: null, skill: null, purpose: bondPool ? "Bond and pay back to the bond pool" : "Revenue to the Shipped Agents revenue wallet", chainId: config.chainId, asset: USDG, amount, to });
     try {
       const onSigned = (signed: Hash, nonce: number) => book.sent(entry.seq, { tx: signed, nonce });
       const receipt = await sends("sweep", task, async () => confirm(chains.reads, await submit(chains.writer(agent.account), agent.account, { to: USDG, data }, onSigned), { onSigned }));
@@ -1994,7 +2055,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       if (!unknown) book.fail(entry.seq, (error as Error).message.slice(0, 200));
       throw error;
     }
-    store.tasks.move(task.id, from, "paid", { outcome: "accepted" });
+    store.tasks.move(task.id, from, "paid", { outcome: "accepted", ...earned });
     log(`task ${task.id}: paid and swept`);
   }
 
@@ -2021,6 +2082,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     await recoverWithdrawals(agent, book);
     const owed = BigInt(await agent.shipped.jobs.owed());
     if (owed === 0n) return;
+    if (!(await gasToFinish(agent, task, DEEDS, encodeFunctionData({ abi: deedsAbi, functionName: "withdrawFor", args: [agent.account.address, USDG] }), `collect job ${task.job_id}`))) throw new Error("The bond pool has not sent the agent the gas to collect yet.");
     const intent = book.authorize(policy, agent.account.address, floatOf(task, agent, owed));
     let tx: Hash;
     try {
@@ -2161,8 +2223,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
           log(`task ${task.id}: job ${task.job_id} delivered, and its report and evidence are not out yet (try ${tries}): ${message}`, "error");
           backoff(task, tries);
         } else if (deadline !== null) {
-          await fail(store.tasks.get(task.id)!, agent, `The agent finished the work, but its report and evidence could not be sent before the job's deadline: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
-        } else if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${plural(tries, "time")}: ${message}`).catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
+          await fail(store.tasks.get(task.id)!, agent, `The agent finished the work, but its report and evidence could not be sent before the job's deadline: ${message}`, "ours").catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
+        } else if (tries >= settings.attempts) await fail(store.tasks.get(task.id)!, agent, `The run failed ${plural(tries, "time")}: ${message}`, ownFault(error) ? "ours" : "open").catch((e: Error) => log(`task ${task.id}: ${e.message}`, "error"));
         else backoff(task, tries);
       } finally {
         inflight.delete(task.id);

@@ -188,6 +188,7 @@ webhook report what it finds. It runs every 15 seconds and compares what holds n
 | `bond_pool` | A floor the pool covers has waited 30 minutes, because the day's limit is used up, its ETH is low or no USDG is free beyond the promised bonds and the next one | `bond_pool:floor:<address>:<token>` |
 | `bond_pool` | An agent's next step on a job has waited 30 minutes for gas the pool could not send | `bond_pool:agent_gas:<address>` |
 | `bond_pool` | The pool holds less ETH than its sends for one hire take, and has not been able to buy more | `bond_pool:gas` |
+| `bond_pool` | The day's ETH (`SA_POOL_DAY_ETH`) is used up, so the desk takes no new hire until the time the detail names. Jobs in progress are still settled or given up | `bond_pool:day_eth` |
 | `workroom_not_destroyed` | A development desk with `SA_SHELL=1` could not destroy a task's workroom: the first try and three more, 1, 5 and 30 seconds apart, all failed. The task has already moved on, and the desk keeps trying every 30 seconds, one try at a time, up to 20 tries in all; the alert clears when a try succeeds. If it stays, remove the workroom by hand with the tool its launcher uses (`docker rm --force sa-workroom-<instance>`), or restart the desk, whose boot cleanup removes it. Its slot takes no new workroom until one of the desk's tries succeeds or the desk restarts | `workroom:<instance>` |
 
 Checking for funding needs reads every wallet's balance, so while no need is open the desk checks every 10 minutes.
@@ -336,15 +337,19 @@ bonds of hires accepted and not yet bonded plus `SA_POOL_HEADROOM`, and once an 
 `SA_REVENUE_WALLET`, read at both the newest and the safe block.
 
 An agent holds gas only for jobs it has. The pool sends it the gas to open a job, and to give it up, as the job opens,
-and the rest with the bond, each time only what its wallet lacks. Every five minutes the pool also tops up the gas
+and the rest with the bond, each time only what its wallet lacks. What finishing a job takes, posting its evidence,
+collecting and sending on its money, paying a client back or giving it up, is estimated as it is sent and topped up at
+the gas price of that moment, whatever `SA_POOL_DAY_ETH` has left. The pool keeps back the ETH for that, for every job in
+progress, at four times today's price. Every five minutes the pool also tops up the gas
 floors `ops funding` would list for the desk, the seat agents and each wallet waiting to register, and each pool
 agent's board bond. Under `SA_BOARD_AUTO` it keeps the bonds and gas budget each named agent's automatic board work
 holds back as well. It sends USDG to an agent one bond's worth at a time, takes back what an idle pool agent holds
 above its floor, and buys ETH with USDG when its own runs low.
 
-`ops funding` lists what the pool itself lacks to take one hire: the bond on the largest one the desk quotes, less what
-it holds and the bonds still out, and the gas for that hire and for buying its own ETH after it. That is its seed at
-the start, and the missing amount after bonds were lost.
+`ops funding` lists what the pool itself lacks to take one hire: the gas for it and for buying its own ETH after it, and
+the bond on the largest one the desk quotes, less what it holds and the bonds still out. While no client has an accepted
+hire and the desk does not offer the council, no hire carries a bond, so its seed is the gas alone: the first hire paid
+brings the pool more than a bond. After bonds were lost it lists the missing amount.
 
 An accepted hire holds its bond for an hour while its client funds the job, and five minutes more for the desk to see
 the payment. After that the bond is free for other hires. A client that funds later is served if a bond is free at that
@@ -353,17 +358,28 @@ whose bond the pool cannot send for an hour is given up the same way.
 
 A quote or an accept that the pool cannot bond is refused before anything is signed or recorded:
 
-- 503 `agent_unavailable` when every bond it can post is promised or out, its rolling day is used up, its gas is short,
+- 503 `agent_unavailable` when every bond it can post is promised or out, its rolling day of bonds or of network fees is used up, its gas is short,
   or its balance could not be read on two chain readers. The refusal names when a bond frees up where the pool knows,
   and says so when the pool has none left to come back;
 - 429 `too_many_open_hires` when a client wallet with no accepted hire yet already has `SA_POOL_CLIENT_OPEN` hires the
   pool bonds, from acceptance until each job ends;
-- 409 `council_required` when bonds lost to reviewers clients named reached `SA_POOL_LOSS_DAY` in the last 24 hours, and
-  this wallet has no accepted hire and did not name the council as its reviewer. On a desk that does not offer the
-  council, the refusal is 503 `agent_unavailable` with the time the losses fall below the limit. The
-  council's own rulings do not count.
+- 409 `bond_changed` on an accept whose quote names a bond the hire no longer carries. A new quote says what it carries.
 
-A wallet with an accepted hire has neither of the last two limits: it may have as many hires open as the pool can bond.
+A wallet with an accepted hire has no limit on open hires but the pool's own. An accepted hire is one that held its whole
+price and the bond its terms name, was accepted whole and paid its agent.
+
+A wallet's hires carry no bond until one is accepted that way, unless Shipped's council reviews them. From then on every
+hire is bonded. `/v1/config` publishes `firstBond`, and the quote's first notice, its terms (`review.workerBond` of 0),
+the hire page, the CLI and the MCP tools say which it is before anything is signed. Clients from before this rule refuse
+a quote with a bond of 0 and sign nothing.
+
+`SA_POOL_LOSS_DAY` refuses nobody. Once the bonds that went to clients in the last 24 hours come to it, a first hire
+carries no bond even when the council reviews it, until they fall below it. Every bond that went to a client counts: a
+rejection by any reviewer, a ruling overturned on appeal, and a job the agent gave up, from the moment it gave up. A job
+given up after its bond was posted also counts toward the desk's permanent limit on a wallet (`silences` in
+`SA_LIMITS`). Neither counts a give-up the desk can show was its own fault: its model service or its account there, its
+chain endpoints, its disk or memory, a restart that lost the work, a report it could not send, or `ops fail`. The task's
+`gave_up` holds which it was.
 
 Every send is written to the pool's journal
 (`<SA_DATA_DIR>/pool/journal.jsonl`) before it is signed, so a restart resolves it from the chain and never sends it
@@ -374,11 +390,11 @@ twice. No operator request moves the pool's money; its limits are measured setti
 | `SA_POOL_BOND_MAX` | The most one bond comes to |
 | `SA_POOL_OPEN_BONDS` | The most bonds promised or in jobs at once |
 | `SA_POOL_DAY_OUT` | The most USDG out in a rolling day: bonds, board bonds and swaps. Sweeps to revenue are apart |
-| `SA_POOL_DAY_ETH` | The most ETH out in a rolling day: gas sent to the desk and its agents, and what the pool's own transactions cost, approvals and failed swaps included |
+| `SA_POOL_DAY_ETH` | The most ETH out in a rolling day: gas sent to the desk and its agents, and what the pool's own transactions cost, approvals and failed swaps included. Gas to finish a job counts in it and is never held back by it |
 | `SA_POOL_SWAP_USDG` | The most one swap spends. At most 4 tries a day, an hour apart, failed ones included, never from the promised bonds or the next one |
 | `SA_POOL_HEADROOM` | What the pool keeps beyond the bonds of hires accepted and not yet bonded |
 | `SA_POOL_CLIENT_OPEN` | The most hires the pool bonds at once for a client wallet with no accepted hire yet |
-| `SA_POOL_LOSS_DAY` | The bonds lost to client-named reviewers in a rolling day from which a wallet with no accepted hire needs the council |
+| `SA_POOL_LOSS_DAY` | The bonds that went to clients in a rolling day from which a first hire the council reviews carries no bond either |
 
 Unset, they are 10 USDG per bond, 10 bonds open, 100 USDG and 0.001 ETH a day, 30 USDG of headroom and swaps of up
 to 5 USDG. The client limit and the loss limit take the defaults in `src/pool/settings.ts`.

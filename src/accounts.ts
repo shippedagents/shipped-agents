@@ -142,10 +142,11 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
   return {
     meter,
     reconcile,
-    /** What a wallet's own transactions cost since `since`, in wei, and how many of them are not mined yet. */
-    cost(chainId: number, wallet: Address, since: number): { wei: bigint; open: number } {
-      const rows = all<Pick<GasRow, "state" | "fee" | "nonce">>("select state, fee, nonce from gas where chain_id = ? and wallet = ? and at > ? and state in ('sent', 'mined')", chainId, wallet.toLowerCase(), since);
-      return { wei: rows.reduce((sum, r) => sum + BigInt(r.fee ?? 0), 0n), open: new Set(rows.filter((r) => r.state === "sent").map((r) => r.nonce)).size };
+    /** What each of a wallet's own transactions since `since` cost, in wei, oldest first; null for one not mined yet. */
+    costs(chainId: number, wallet: Address, since: number): { at: number; wei: bigint | null }[] {
+      // Versions of one transaction share a nonce: the mined one is its cost, and while none is, the first stands for it.
+      const rows = all<{ at: number; fee: string | null }>("select min(at) as at, max(fee) as fee from gas where chain_id = ? and wallet = ? and at > ? and state in ('sent', 'mined') group by nonce order by at", chainId, wallet.toLowerCase(), since);
+      return rows.map((r) => ({ at: r.at, wei: r.fee === null ? null : BigInt(r.fee) }));
     },
     /** How a job's settlement split what it held, as booked, or null for one that paid the agent nothing. */
     settlement(taskId: string): { revenue: bigint; bondBack: bigint } | null {

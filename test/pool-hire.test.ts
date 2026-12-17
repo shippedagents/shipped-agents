@@ -1,18 +1,19 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { createPublicClient, createTestClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionResult, erc20Abi, http, parseAbi, parseEther, zeroAddress, type Address, type Hash, type Hex, type PrivateKeyAccount, type PublicClient } from "viem";
+import { createPublicClient, createTestClient, createWalletClient, custom, decodeFunctionData, encodeAbiParameters, encodeFunctionData, encodeFunctionResult, erc20Abi, http, parseAbi, parseEther, parseGwei, zeroAddress, type Address, type Hash, type Hex, type PrivateKeyAccount, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { silenceSplit } from "@shippedcalls/sdk";
+import Anthropic from "@anthropic-ai/sdk";
+import { deedsAbi, silenceSplit } from "@shippedcalls/sdk";
 import { accountsOf, gasBook, type GasBook } from "../src/accounts.ts";
 import type { Agent } from "../src/agents.ts";
 import { DEEDS, meterSends, queued, USDG, type Chains } from "../src/chain.ts";
 import { ledger, type Ledger } from "../src/ledger.ts";
-import { scriptedDriver } from "../src/model.ts";
+import { scriptedDriver, type Driver } from "../src/model.ts";
 import { bondPool, type BondPool } from "../src/pool/pool.ts";
 import { witness } from "../src/pool/witness.ts";
 import { termsOf } from "../src/quote.ts";
-import { createWorker, type Worker } from "../src/worker.ts";
+import { createWorker, ownFault, type Worker } from "../src/worker.ts";
 import { deskWorld, type DeskWorld } from "./desk-world.ts";
 import { usdg3009Abi } from "./fixtures/usdg3009.ts";
 
@@ -42,6 +43,10 @@ let journal: Ledger;
 let pool: BondPool;
 let worker: Worker;
 let agentId: string;
+const delivers: Driver = scriptedDriver(() => [{ tool: "deliver", input: { summary: "The scan is done, with sources.", body: "# Scan\n\nThe five sellers, with sources.", stuck: [] } }]);
+/** How the agent's model works the next hire. */
+let model: Driver = delivers;
+const declines: Driver = { run: async () => ({ text: "", stop: "refusal", refusal: "cyber" }) };
 /** Whether the pool's two chain readers disagree. */
 let split = false;
 
@@ -64,6 +69,15 @@ async function asRegistry(to: Address, amount: bigint): Promise<Hash> {
   return hash;
 }
 
+/** A transaction of the agent's to the registry, which takes about what the registry's own calls do (`WORK`). */
+async function toRegistry(data: Hex): Promise<Hash> {
+  const hash = await writer(agentAccount).sendTransaction({ to: DEEDS, data });
+  await landed(hash);
+  return hash;
+}
+/** Code for the registry's address that counts down from 6,000 and stops: about 156,000 gas. */
+const WORK = "0x6117705b6001900380600357" + "00" as Hex;
+
 const registry = {
   open: async (input: { amount: bigint; workerBond: bigint; deadline: number }) => {
     const id = String(7 + jobs.size);
@@ -81,16 +95,17 @@ const registry = {
     return { id, amount: j.bond.toString(), tx: { hash } };
   },
   evidence: async (_id: string, uri: string, hash: Hash) => {
-    const tx = await writer(agentAccount).sendTransaction({ to: DEEDS, data: encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [uri, hash]) });
-    await landed(tx);
+    const tx = await toRegistry(encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [uri, hash]));
     return { tx: { hash: tx } };
   },
-  concede: async (id: string) => {
+  concede: async (id: string, reason: string) => {
+    const hash = await toRegistry(encodeFunctionData({ abi: deedsAbi, functionName: "concede", args: [BigInt(id), reason] }));
     jobs.get(id)!.ended = "conceded";
-    return { tx: { hash: `0x${"c0".repeat(32)}` } };
+    return { tx: { hash } };
   },
   owed: async () => owed().toString(),
   collect: async () => {
+    await toRegistry(encodeFunctionData({ abi: deedsAbi, functionName: "withdrawFor", args: [agentAccount.address, USDG] }));
     const hash = await asRegistry(agentAccount.address, owed());
     for (const j of jobs.values()) if (j.ended) j.collected = true;
     return { tx: { hash } };
@@ -114,24 +129,40 @@ function withDeeds(): Chains {
 }
 
 const deadline = () => Math.floor(Date.now() / 1000) + 10 * 86_400;
-const requestOf = (client: Address) => ({ product: "job", client, reviewer, amount: "100", title: "Market scan", brief: "List the five largest sellers on Base with sources.", deadline: deadline() });
-/** A new client's hire, accepted and not funded. */
-async function accept() {
+const requestOf = (client: Address, reviewing: Address | "council" = reviewer) => ({ product: "job", client, reviewer: reviewing, amount: "100", title: "Market scan", brief: "List the five largest sellers on Base with sources.", deadline: deadline() });
+async function newClient() {
   const client = await d.client(U(100));
   await test_().setBalance({ address: client.address, value: parseEther("1") });
+  return client;
+}
+/** A client with a paid and accepted hire behind it, whose hires are bonded. */
+async function knownClient() {
+  const client = await newClient();
+  const id = `earlier-${client.address}`;
+  d.store.quotes.add({ id, product: "job", agent_id: agentId, client: client.address, caller: null, terms: "{}", terms_hash: `0x${client.address.slice(2).toLowerCase().padEnd(64, "0")}`, message: "{}", price: "100000000", expires_at: 0 });
+  d.store.tasks.add({ id, product: "job", quote_id: id, engagement_id: null, agent_id: "0", client: client.address, job_id: "0", payment_key: null, signature: null, parent: null, brief: null, state: "paid" });
+  d.store.tasks.update(id, { outcome: "accepted", earned: 1 });
+  return client;
+}
+/** A hire, by a known client unless another is given, accepted and not funded. */
+async function accept(by?: Awaited<ReturnType<typeof newClient>>, reviewing: Address | "council" = reviewer) {
+  const client = by ?? (await knownClient());
   await pool.refresh();
   await d.desk.refreshJobFunds();
-  const q = await d.quote(requestOf(client.address));
+  const q = await d.quote(requestOf(client.address, reviewing));
   const res = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) });
   assert.ok(res.status < 300, await res.clone().text());
   const id = ((await res.json()) as { task: { id: string } }).task.id;
   const job = () => jobs.get(d.store.tasks.get(id)!.job_id!)!;
   return {
     id,
+    client,
+    quote: q,
+    job,
     task: () => d.store.tasks.get(id)!,
-    fund: async () => {
-      await move(client, DEEDS, U(100));
-      job().held += U(100);
+    fund: async (amount = U(100)) => {
+      await move(client, DEEDS, amount);
+      job().held += amount;
     },
     rule: (how: keyof typeof RULINGS) => {
       job().ended = how;
@@ -139,11 +170,12 @@ async function accept() {
   };
 }
 const HOUR = 3_600;
+const reviewOf = (q: Record<string, unknown>) => (q.terms as { review: { workerBond: string; silenceSplitBps: number } }).review;
 
 before(async () => {
   d = await deskWorld({
-    env: { SA_PRICE_JOB_MIN: "10", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "100", SA_CAPS: "[]" },
-    bondPool: { room: (...a) => pool.room(...a), networkFee: (u) => pool.networkFee(u), promised: (t) => pool.promised(t), fuel: (...a) => pool.fuel(...a) },
+    env: { SA_PRICE_JOB_MIN: "10", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "100", SA_CAPS: "[]", SA_BOND_POOL: "1" },
+    bondPool: { room: (...a) => pool.room(...a), networkFee: (u) => pool.networkFee(u), promised: (t) => pool.promised(t), fuel: (...a) => pool.fuel(...a), firstBonds: () => pool.firstBonds() },
   });
   await test_().setBalance({ address: minter.address, value: parseEther("1") });
   agentId = await d.addAgent("pool", agentAccount);
@@ -170,7 +202,8 @@ before(async () => {
     needs: async () => [],
     desk: d.w.accounts.desk.address,
   });
-  worker = createWorker({ config: d.config, chains, store: d.store, pool: { get: () => agent(), all: () => [agent()] }, books: d.books, policy: d.policy, enclave: d.enclave, driver: scriptedDriver(() => [{ tool: "deliver", input: { summary: "The scan is done, with sources.", body: "# Scan\n\nThe five sellers, with sources.", stuck: [] } }]), skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, bondPool: pool });
+  worker = createWorker({ config: d.config, chains, store: d.store, pool: { get: () => agent(), all: () => [agent()] }, books: d.books, policy: d.policy, enclave: d.enclave, driver: { run: (r) => model.run(r) }, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: d.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }), gas, bondPool: pool });
+  await test_().setCode({ address: DEEDS, bytecode: WORK });
   await mint(poolAccount.address, U(10));
   await test_().setBalance({ address: poolAccount.address, value: parseEther("1") });
 });
@@ -260,4 +293,214 @@ test("a funded hire whose bond the pool cannot send for an hour is given up, and
   assert.deepEqual([hire.task().state, hire.task().outcome], ["refunded", "conceded"]);
   assert.match(hire.task().error!, /within an hour of your payment/);
   assert.equal(journal.payments((e) => e.scope === `task:${hire.id}`).length, 0, "no bond left the pool for it");
+});
+
+const asks = async (client: Address) => {
+  await pool.refresh();
+  await d.desk.refreshJobFunds();
+  return d.post("/v1/quotes", requestOf(client));
+};
+const errorOf = async (res: Response) => ((await res.json()) as { error: string }).error;
+/** The pool's money as the next test wants it, and no losses or tries left over from the one before. */
+async function refill(usdg: bigint) {
+  await d.travel(86_401);
+  const held = await usdgOf(poolAccount.address);
+  if (held < usdg) await mint(poolAccount.address, usdg - held);
+}
+
+test("a client's hires are bonded from its first one that was funded whole, accepted and paid, and no acceptance short of that", async () => {
+  await refill(U(60));
+  const bondOf = async (client: Awaited<ReturnType<typeof newClient>>) => {
+    await pool.refresh();
+    await d.desk.refreshJobFunds();
+    return reviewOf(await d.quote(requestOf(client.address))).workerBond;
+  };
+  const empty = await accept(await newClient());
+  empty.rule("accepted");
+  await worker.tick();
+  assert.deepEqual([empty.task().state, empty.task().outcome], ["refunded", "unfunded"], "nobody paid, and nobody is said to have");
+  assert.equal(d.store.tasks.lapsed(empty.client.address), 1, "it is a job the wallet left unfunded");
+  assert.equal(await bondOf(empty.client), "0");
+
+  const partial = await accept(await newClient());
+  await partial.fund(U(1));
+  partial.rule("accepted");
+  await worker.tick();
+  assert.equal(partial.task().state, "paid");
+  assert.equal(await bondOf(partial.client), "0", "a dollar on a hundred is not a paid hire");
+
+  // Bonded terms, accepted before the bond was posted: the agent never put anything up.
+  const early = await accept(await newClient(), "council");
+  assert.equal(reviewOf(early.quote).workerBond, String(U(10)));
+  await early.fund();
+  early.rule("accepted");
+  await worker.tick();
+  assert.equal(early.task().state, "paid");
+  assert.equal(await bondOf(early.client), "0");
+});
+
+test("a bonded job the agent gives up counts for its client, and toward the day after which first hires carry no bond", async () => {
+  await refill(U(60));
+  model = declines;
+  try {
+    const first = await accept();
+    await first.fund();
+    await worker.tick();
+    assert.deepEqual([first.task().state, first.task().gave_up], ["failed", "open"]);
+    assert.equal(first.job().ended, "conceded", "the client has its money and the bond");
+    assert.equal(d.store.tasks.lapsed(first.client.address), 1, "counted as the agent gives up");
+    assert.equal((await asks(first.client.address)).status, 201, "once is allowed");
+    const again = await accept(await (async () => (await mint(first.client.address, U(100)), first.client))());
+    await again.fund();
+    await worker.tick();
+    const refused = await asks(first.client.address);
+    assert.deepEqual([refused.status, await errorOf(refused)], [403, "not_taking_work"]);
+    const first_ = await newClient();
+    await pool.refresh();
+    await d.desk.refreshJobFunds();
+    const q = await d.quote(requestOf(first_.address, "council"));
+    assert.equal(reviewOf(q).workerBond, "0", "20 USDG of bonds gone in a day, and a first hire the council reviews carries none");
+    assert.match((q.notices as string[])[0]!, /^This hire carries no bond\. If your reviewer rejects the work, your payment comes back to you, less the council's 0\.25 USDG fee\./);
+  } finally {
+    model = delivers;
+  }
+});
+
+test("a give-up the desk can show was its own fault counts against nobody", async () => {
+  await refill(U(60));
+  const failing = async (error: Error) => {
+    model = { run: async () => Promise.reject(error) };
+    const hire = await accept();
+    await hire.fund();
+    for (let i = 0; i < 12 && hire.task().state !== "failed"; i++) {
+      await worker.tick();
+      await d.travel(400);
+    }
+    assert.equal(hire.task().state, "failed", hire.task().error ?? "");
+    return { cause: hire.task().gave_up, strikes: d.store.tasks.lapsed(hire.client.address), lost: d.store.tasks.bondsLost(0).some((l) => l.id === hire.id) };
+  };
+  try {
+    assert.deepEqual(await failing(new Anthropic.APIConnectionError({ message: "Connection error." })), { cause: "ours", strikes: 0, lost: false });
+    // What a hire named can make a request the service refuses, so that is not shown to be ours.
+    assert.deepEqual(await failing(new Anthropic.APIError(400, undefined, "prompt is too long", undefined)), { cause: "open", strikes: 1, lost: true });
+  } finally {
+    model = delivers;
+  }
+  for (const [error, own] of [[new Anthropic.APIError(529, undefined, "Overloaded", undefined), true], [new Anthropic.APIError(400, undefined, "prompt is too long", undefined), false], [new Error("x"), false]] as const) assert.equal(ownFault(error), own, error.message);
+});
+
+for (const [rise, times] of [["25%", 125n], ["300%", 400n]] as const) {
+  test(`a job settles and another is given up with the gas price up ${rise} since the bond and the day's ETH used up`, async () => {
+    await refill(U(60));
+    const limit = pool.settings.dayEth;
+    try {
+      for (const end of ["accepted", "conceded"] as const) {
+        pool.settings.dayEth = limit;
+        // The agent holds what its job was given and no more.
+        await test_().setBalance({ address: agentAccount.address, value: 0n });
+        model = end === "accepted" ? delivers : { run: async () => { await dear(times); return { text: "", stop: "refusal", refusal: "cyber" }; } };
+        const hire = await accept();
+        await hire.fund();
+        if (end === "conceded") pool.settings.dayEth = limit;
+        await worker.tick();
+        pool.settings.dayEth = 1n;
+        if (end === "accepted") {
+          assert.equal(hire.task().state, "delivered");
+          await test_().setBalance({ address: agentAccount.address, value: 1n });
+          await dear(times);
+          hire.rule("accepted");
+        } else await d.travel(60);
+        await worker.tick();
+        assert.equal(hire.task().state, end === "accepted" ? "paid" : "failed");
+        assert.equal(hire.job().ended, end, "the client's money does not wait for tomorrow");
+        if (end === "accepted") assert.equal(await usdgOf(agentAccount.address), 0n, "and the pool has the bond and the pay back");
+      }
+    } finally {
+      pool.settings.dayEth = limit;
+      model = delivers;
+    }
+  });
+}
+/** Raises the chain's gas price to `percent` of what it was. */
+async function dear(percent: bigint) {
+  const { baseFeePerGas } = await d.w.reads.getBlock({ blockTag: "latest" });
+  await test_().setNextBlockBaseFeePerGas({ baseFeePerGas: ((baseFeePerGas! + parseGwei("1")) * percent) / 100n });
+  await test_().mine({ blocks: 1 });
+}
+
+test("a first hire carries no bond and says so, the council's does, and from the first paid one on every hire is bonded", async () => {
+  await refill(U(60));
+  const client = await newClient();
+  await pool.refresh();
+  await d.desk.refreshJobFunds();
+  const named = await d.quote(requestOf(client.address, "council"));
+  assert.equal(reviewOf(named).workerBond, String(U(10)), "the council's hire is bonded");
+  assert.match((named.notices as string[])[0]!, /^The agent's bond on this hire is 10 USDG: .* If your reviewer rejects the work, your whole payment comes back to you, and the bond with it, less the council's 0\.25 USDG fee\.$/);
+
+  const first = await accept(client);
+  assert.deepEqual([reviewOf(first.quote).workerBond, reviewOf(first.quote).silenceSplitBps], ["0", 0]);
+  const [notice] = first.quote.notices as string[];
+  assert.equal(notice, "This hire carries no bond. If your reviewer rejects the work, your whole payment comes back to you. From your first accepted hire on, the agent posts a bond on every hire, and on this one if you name Shipped's council as the reviewer.");
+  assert.equal((await d.post("/v1/quotes", requestOf(client.address))).status, 429, "one at a time until then, bonded or not");
+  const before = await usdgOf(poolAccount.address);
+  await first.fund();
+  await worker.tick();
+  assert.equal(first.task().state, "delivered", "the agent starts on the payment alone");
+  assert.equal(journal.payments((e) => e.scope === `task:${first.id}`).length, 0, "and no bond leaves the pool");
+  first.rule("accepted");
+  await worker.tick();
+  assert.equal(await usdgOf(poolAccount.address), before + U(99));
+
+  await mint(client.address, U(200));
+  const [next, beside] = [await accept(client), await accept(client)];
+  assert.deepEqual([reviewOf(next.quote).workerBond, reviewOf(beside.quote).workerBond], [String(U(10)), String(U(10))], "every hire from then on is bonded, as many as the pool can");
+  for (const h of [next, beside]) {
+    await h.fund();
+    await worker.tick();
+    h.rule("accepted");
+    await worker.tick();
+  }
+
+  // Given up without a bond, a first hire costs the pool nothing and counts nowhere.
+  model = declines;
+  try {
+    const bad = await accept(await newClient());
+    await bad.fund();
+    await worker.tick();
+    assert.equal(bad.task().state, "failed");
+    assert.equal(d.store.tasks.bondsLost(0).some((l) => l.id === bad.id), false);
+    assert.equal(d.store.tasks.lapsed(bad.client.address), 0);
+  } finally {
+    model = delivers;
+  }
+});
+
+test("a pool with no bond to post still takes first hires, and the desk shows its agents free for them", async () => {
+  await refill(0n);
+  await move(poolAccount, fresh().address, await usdgOf(poolAccount.address));
+  const client = await newClient();
+  await pool.refresh();
+  await d.desk.refreshJobFunds();
+  assert.deepEqual(d.desk.capacity(U(100)).agents, 1);
+  assert.equal(d.desk.agentReady(d.store.agents.get(agentId)!, "job"), true);
+  assert.equal((await d.post("/v1/quotes", requestOf(client.address))).status, 201);
+  const known = await asks((await knownClient()).address);
+  assert.deepEqual([known.status, await errorOf(known)], [503, "agent_unavailable"], "a client whose hires are bonded waits for one");
+});
+
+test("a quote whose bond no longer stands is refused at the accept, and a new one says what the hire carries", async () => {
+  await refill(U(60));
+  const client = await newClient();
+  await pool.refresh();
+  await d.desk.refreshJobFunds();
+  const q = await d.quote(requestOf(client.address, "council"));
+  const limit = pool.settings.lossDay;
+  pool.settings.lossDay = 0n;
+  try {
+    const res = await d.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await d.sign(client, q) });
+    assert.deepEqual([res.status, await errorOf(res)], [409, "bond_changed"]);
+    assert.equal(reviewOf(await d.quote(requestOf(client.address, "council"))).workerBond, "0");
+  } finally {
+    pool.settings.lossDay = limit;
+  }
 });

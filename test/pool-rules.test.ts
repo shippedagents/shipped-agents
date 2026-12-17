@@ -26,6 +26,8 @@ test("the pool's settings have their defaults and refuse what could never bond t
   assert.throws(() => poolSettings({ SA_BOND_POOL: "1" }, config({ SA_PRICE_JOB_MAX: "200", SA_HIRE_BOND_CAP: "20" })), /SA_POOL_BOND_MAX, unset, is 10 USDG, below the 20 USDG bond on the largest hire/);
   assert.throws(() => on({ SA_POOL_CLIENT_OPEN: "0" }), /SA_POOL_CLIENT_OPEN is a whole number from 1 to 10/);
   assert.throws(() => on({ SA_POOL_OPEN_BONDS: "3", SA_POOL_CLIENT_OPEN: "4" }), /SA_POOL_CLIENT_OPEN is a whole number from 1 to 3/);
+  assert.equal(config({ SA_BOND_POOL: "1" }).firstBond, "council", "with the pool on, first hires carry no bond");
+  assert.equal(config().firstBond, null);
   assert.throws(() => on({ SA_POOL_LOSS_DAY: "0" }), /SA_POOL_LOSS_DAY is more than 0 USDG/);
   assert.throws(() => poolSettings({ SA_POOL_HEADROOM: "30" }, config()), /SA_POOL_HEADROOM goes with SA_BOND_POOL=1/);
   assert.throws(() => poolSettings({ SA_BOND_POOL: "yes" }, config()), /SA_BOND_POOL is 1/);
