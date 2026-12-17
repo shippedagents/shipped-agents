@@ -12,8 +12,8 @@ import { boardGateway, createGateway } from "../src/board/gateway.ts";
 import { RULES, lengthProblem, screenTerms, screenText, statedLimits, type Rule, type Snapshot } from "../src/board/rules.ts";
 import { APPEAL, mayLand, SILENCE, stepState } from "../src/board/settle.ts";
 import { witness } from "../src/board/witness.ts";
-import { checkReserve, reportReserve, SCREEN_MODEL, screenReserve } from "../src/board/write.ts";
-import { priceOf } from "../src/prices.ts";
+import { checkExtra, checkReserve, reportExtra, reportReserve, SCREEN_MODEL, screenExtra, screenReserve } from "../src/board/write.ts";
+import { priceOf, promptBytes } from "../src/prices.ts";
 import { CHAIN_ID, SendError, USDG } from "../src/chain.ts";
 import { DeskError } from "../src/errors.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
@@ -88,6 +88,8 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
     /** The model screen's answer on a job's text. */
     screen: (_brief: string): Record<string, unknown> => ({ asks: "report", reason: "The job asks for a written report.", allowed: true }),
     usage: { input_tokens: 300, output_tokens: 80 },
+    /** When set, every call writes all it may and reads a token for each byte its request counts, and this many more. */
+    greedy: null as null | number,
     denyTicket: false,
     disagree: false,
     short: new Set<string>(),
@@ -234,7 +236,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
   }
 
   const api = {
-    stream: (params: { messages: { content: string }[] }) => ({
+    stream: (params: { max_tokens: number; messages: { content: string }[] }) => ({
       finalMessage: async () => {
         const input = JSON.parse(params.messages[0]!.content);
         const kind = "job" in input ? "screen" : "report" in input ? "check" : "draft";
@@ -245,7 +247,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
           throw new Anthropic.APIError(529, { type: "error", error: { type: "overloaded_error", message: "busy" } }, "busy", new Headers({ "retry-after": "120" }));
         }
         return {
-          model: kind === "screen" ? SCREEN_MODEL : model, usage: { ...h.usage, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, stop_reason: "end_turn",
+          model: kind === "screen" ? SCREEN_MODEL : model, usage: { ...(h.greedy !== null ? { input_tokens: promptBytes(params) + h.greedy, output_tokens: params.max_tokens } : h.usage), cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, stop_reason: "end_turn",
           content: [{ type: "text", text: JSON.stringify(kind === "screen" ? h.screen(input.job) : kind === "check" ? h.verdict : h.draft) }],
         };
       },
@@ -487,8 +489,68 @@ test("model screen: a job whose text takes too long to screen is skipped with an
   assert.ok(!desk.alerts().some((a) => a.key === "board-slow:71"), "the alert clears a day later");
 });
 
-test("model screen: a store from before the screen gets its column, and the jobs in it carry on", (t) => {
-  const { store, make } = harness(t);
+/** `unit` repeated to the most whole copies that fit `bytes`. */
+const upTo = (bytes: number, unit: string) => unit.repeat(Math.floor(bytes / Buffer.byteLength(unit))).trim();
+
+test("model holds: a Korean job and report near their length limits are screened, drafted, checked and delivered", async (t) => {
+  // Korean as it is written, then syllables that each count three times their bytes, with no space between them.
+  for (const unit of ["서울의 반도체 수출은 지난해 같은 달보다 늘었고 재고는 줄었다. ", "반출한글됨"]) {
+    const { h, auto, post } = harness(t);
+    const d = upTo(4_080, unit);
+    const text = upTo(6_000, unit);
+    const brief = `보고\n${d}`;
+    assert.ok(Buffer.byteLength(brief) > 4_000 && Buffer.byteLength(text) > 5_900);
+    assert.ok(checkExtra(brief, d, text) > 0, "the check needs more than the hold most jobs have");
+    h.draft = { status: "complete", text, evidence: d.slice(0, 12) };
+    post({ id: 76, t: "보고", d });
+    let counted = 0;
+    h.onModel = () => { counted = auto.status().today.modelNanos; };
+    auto.start();
+    await auto.tick();
+    const row = job(auto, 76)!;
+    assert.equal(row.state, "delivered", String(row.note));
+    assert.deepEqual(h.model, ["screen", "draft", "check"]);
+    const full = screenReserve(screenExtra(brief)) + reportReserve(model, reportExtra(brief, d)) + checkReserve(model, checkExtra(brief, d));
+    assert.equal(counted, Math.min(500_000_000, Number(full)), "the caps count all the job may spend until its check is done");
+    assert.equal(auto.status().today.modelNanos, row.modelNanos);
+  }
+});
+
+test("model holds: no job spends past what the caps counted for it, and text no budget covers is refused before a ticket", async (t) => {
+  // The densest Korean, with every byte read as a token, is still checked on the default budget. Only with all of the
+  // API's framing on top of each call is too little left for a long report's check, and then it is not sent.
+  const d = upTo(4_080, "반출한글됨");
+  const dense = async (framing: number) => {
+    const desk = harness(t);
+    desk.h.greedy = framing;
+    desk.h.draft = { status: "complete", text: upTo(6_000, "반출한글됨"), evidence: d.slice(0, 12) };
+    desk.post({ id: 77, t: "보고", d });
+    desk.auto.start();
+    await desk.auto.tick();
+    return desk;
+  };
+  const full = job((await dense(0)).auto, 77)!;
+  assert.equal(full.state, "delivered");
+  assert.ok(full.modelNanos <= 500_000_000);
+  const { h, auto, sent } = await dense(8_192);
+  const row = job(auto, 77)!;
+  assert.deepEqual([row.state, refusal(auto, 77)], ["dropped", ["self_check"]]);
+  assert.match(auto.refusals()[0]!.reason, /cannot cover a check of this report/);
+  assert.deepEqual(h.model, ["screen", "draft"]);
+  assert.ok(row.modelNanos < 500_000_000, "the check that was not sent is not counted");
+  assert.deepEqual(sent(), []);
+
+  // U+FDFA counts eleven times its bytes, so even the draft and a check of an empty report pass jobModelNanos.
+  const wide = harness(t);
+  wide.post({ id: 78, d: upTo(4_000, "\uFDFA ") });
+  wide.auto.start();
+  await wide.auto.tick();
+  assert.deepEqual([job(wide.auto, 78), refusal(wide.auto, 78)], [undefined, ["size"]]);
+  assert.deepEqual([wide.h.tickets, wide.h.model], [[], []]);
+});
+
+test("model screen: a store from before the screen gets its columns, and a job under way in it carries on", async (t) => {
+  const { store, make, h } = harness(t);
   store.db.exec("drop table board_auto_jobs");
   store.db.exec(`create table board_auto_jobs (
     job integer primary key, agent_id text not null, wallet text not null, name text not null, state text not null, day text not null, at integer not null, entered integer not null,
@@ -497,10 +559,17 @@ test("model screen: a store from before the screen gets its column, and the jobs
     model_nanos integer not null, calling text, gas text not null default '[]', uploaded text, exposed integer not null default 0, note text,
     delivered_at integer, settled_at integer, settled_block text, held_from text
   )`);
+  // One job waits with its ticket; another's draft was cut off by the restart that brought the update.
+  const old = store.db.prepare("insert into board_auto_jobs (job, agent_id, wallet, name, state, day, at, entered, updated_at, poster, house, reward, bond, deadline, created, params, params_hash, model_nanos, calling) values (?, ?, 'w', 'n', 'ticketed', ?, 0, 0, 0, 'p', 0, 1, 1, 1, 1, '{}', '0x', 0, ?)");
+  const day = new Date(h.now * 1000).toISOString().slice(0, 10);
+  old.run(1, "101", day, null);
+  old.run(2, "102", day, "draft");
+  const desk = make();
   make();
-  const columns = (store.db.prepare("pragma table_info(board_auto_jobs)").all() as { name: string; dflt_value: string | null }[]);
-  assert.equal(columns.find((c) => c.name === "screened")?.dflt_value, "0");
-  make();
+  const rows = store.db.prepare("select screened, held, calling_nanos from board_auto_jobs order by job").all().map((r) => ({ ...r }));
+  const held = Number(screenReserve() + reportReserve(model) + checkReserve(model));
+  assert.deepEqual(rows, [{ screened: 0, held, calling_nanos: 0 }, { screened: 0, held, calling_nanos: Number(reportReserve(model)) }]);
+  assert.equal(desk.status().today.modelNanos, 2 * held);
 });
 
 test("filter: research on finance and business passes the text rules, which refuse only what their words leave no doubt about", () => {

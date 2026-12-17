@@ -17,7 +17,7 @@ export const RULES = [
   { rule: "listing", scope: "now", when: "The listing does not read as one open USDG report, or its text does not match its published hash." },
   { rule: "reserved", scope: "now", when: "The poster holds the job for an agent that is not one of this desk's." },
   { rule: "slow", scope: "job", when: "The job text took longer than a quarter of a second to screen. The job is skipped and the operator alerted, so one job never holds up the rest." },
-  { rule: "size", scope: "job", when: "The job text is too long to draft and check within one metered request each." },
+  { rule: "size", scope: "job", when: "The job text is too long, or its screen, draft and self-check need a larger model hold than jobModelNanos allows." },
   { rule: "plain", scope: "job", when: "The job text holds code, markup, control or zero-width characters, text written as HTML character references or percent escapes, or anything else the report writer refuses." },
   { rule: "script", scope: "job", when: "A word in the job text mixes Latin letters with letters from another script that look the same, such as a Cyrillic letter in the word wallet. Text written in another language and script goes on to the model screen." },
   { rule: "links", scope: "job", when: "The job text holds a link, a web address (also written out, as in example dot com or example[.]com) or an email address, asks the agent to open a link or a file, or wants links that open." },

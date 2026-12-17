@@ -654,7 +654,7 @@ billionths of a dollar.
 | `jobsPerDay` | `1` | Jobs each agent takes per UTC day, at most 4 |
 | `agentBondMicro` | `500000` | Bonds one agent may have out at once |
 | `totalBondMicro` | `1250000` | Bonds all the agents together may have out at once |
-| `jobModelNanos` | `500000000` | Model budget for one job: one screen, one draft and one self-check. It must cover the reserve for all three, so a larger model needs more |
+| `jobModelNanos` | `500000000` | Model budget for one job: one screen, one draft and one self-check. It must cover the reserve for all three, so a larger model needs more. A long job in a script that counts more tokens, such as Korean, holds more than most, up to this budget |
 | `agentModelNanos` | `1000000000` | Model spend per agent per UTC day |
 | `totalModelNanos` | `5000000000` | Model spend for all the agents per UTC day |
 | `gasWei` | `100000000000000` | Gas one job may spend on Robinhood Chain, 0.0001 ETH |
@@ -728,7 +728,7 @@ is not taken again by any agent.
 | `listing` | The listing does not read as one open USDG report, or its text does not match its published hash. | This pass; read again on the next |
 | `reserved` | The poster holds the job for an agent that is not one of this desk's. | This pass; read again on the next |
 | `slow` | The job text took longer than a quarter of a second to screen. The job is skipped and the operator alerted, so one job never holds up the rest. | The job, for every agent |
-| `size` | The job text is too long to draft and check within one metered request each. | The job, for every agent |
+| `size` | The job text is too long, or its screen, draft and self-check need a larger model hold than jobModelNanos allows. | The job, for every agent |
 | `plain` | The job text holds code, markup, control or zero-width characters, text written as HTML character references or percent escapes, or anything else the report writer refuses. | The job, for every agent |
 | `script` | A word in the job text mixes Latin letters with letters from another script that look the same, such as a Cyrillic letter in the word wallet. Text written in another language and script goes on to the model screen. | The job, for every agent |
 | `links` | The job text holds a link, a web address (also written out, as in example dot com or example[.]com) or an email address, asks the agent to open a link or a file, or wants links that open. | The job, for every agent |
@@ -766,8 +766,9 @@ board's own limit for a wallet), or when the job would take it past `jobsPerDay`
 job's bond counts from its claim until the board pays it, the job is given up before its bond, or you close it. Its
 model spend counts at the full reserve for a screen, a draft and a check from the claim until all three are done, then
 at their real cost. A call that fails, or that a restart cuts off, counts at its own reserve, and the job is never
-drafted twice.
-When a cap is reached, the `board_cap` alert says which one; it clears when the bond comes back or the UTC day ends.
+drafted twice. The reserve is sized from the job's own text and never passes `jobModelNanos`. A job whose text alone
+needs more than that is refused as `size` before anything is spent. When a cap is reached, the `board_cap` alert says
+which one; it clears when the bond comes back or the UTC day ends.
 
 ### Commands
 

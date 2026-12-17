@@ -17,7 +17,7 @@ import { bondOf, chainMatches, inputsOf, lengthProblem, scopeOf, screenRule, scr
 import { mayLand, refusedSend, SETTLED, takeStep, type Step, type StepResult, type StepTx } from "./settle.ts";
 import { readersOf, witness, type Witness } from "./witness.ts";
 import { poolJournals } from "./worker.ts";
-import { checkReport, checkReserve, ReportRefused, reportReserve, screenBrief, screenReserve, writeReport } from "./write.ts";
+import { checkExtra, checkReport, checkReserve, ReportRefused, reportExtra, reportReserve, screenBrief, screenExtra, screenReserve, writeReport } from "./write.ts";
 
 const positive = z.int().positive();
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((v) => getAddress(v)).refine((v) => v !== zeroAddress);
@@ -90,8 +90,11 @@ interface JobRow {
   ticket: string | null;
   report: string | null;
   model_nanos: number;
-  /** The model call under way for the job, so a restart counts it at its reserve and never repeats it. */
+  /** The most the job's model work may spend, which the caps count from its claim until that work is done. */
+  held: number;
+  /** The model call under way for the job and its reserve, so a restart counts it at that and never repeats it. */
   calling: "screen" | "draft" | "check" | null;
+  calling_nanos: number;
   /** What the model screen cost once it passed the job, or 0 before it has. */
   screened: number;
   gas: string;
@@ -119,7 +122,8 @@ create table if not exists board_auto_jobs (
   updated_at integer not null, poster text not null, house integer not null, reward integer not null, bond integer not null,
   deadline integer not null, created integer not null, params text not null, params_hash text not null, ticket text, report text,
   model_nanos integer not null, calling text, gas text not null default '[]', uploaded text, exposed integer not null default 0, note text,
-  delivered_at integer, settled_at integer, settled_block text, held_from text, screened integer not null default 0
+  delivered_at integer, settled_at integer, settled_block text, held_from text,
+  screened integer not null default 0, held integer not null default 0, calling_nanos integer not null default 0
 );
 create index if not exists board_auto_jobs_agent on board_auto_jobs(agent_id, state);
 create table if not exists board_auto_refusals (
@@ -147,6 +151,7 @@ const BUSY_FOR = 60;
 /** Refusals are kept this long after they were last seen. */
 const KEEP_REFUSALS = 7 * 86_400;
 
+const TOO_LARGE = "The job's text needs a larger model hold than jobModelNanos allows.";
 const dayOf = (t: number) => new Date(t * 1000).toISOString().slice(0, 10);
 const digest = (text: string) => keccak256(stringToBytes(text));
 const message = (error: unknown) => scrub(((error as Error)?.message ?? String(error)).slice(0, 300));
@@ -221,19 +226,35 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   const screenCost = screenReserve();
   const draftReserve = reportReserve(model);
   const checkCost = checkReserve(model);
-  const reserve = screenCost + draftReserve + checkCost;
+  /** What most jobs hold: the three calls on text that fits each request. */
+  const reserve = Number(screenCost + draftReserve + checkCost);
+  /**
+   * What one job holds for its model work, sized from its text, or null when jobModelNanos cannot cover it. `held` has
+   * room for the longest report where jobModelNanos allows it; a check is held to what is left of it either way.
+   */
+  function holdsOf(job: Pick<BoardJob, "params">) {
+    const { brief, source } = inputsOf(job);
+    const screen = screenReserve(screenExtra(brief));
+    const draft = reportReserve(model, reportExtra(brief, source));
+    const before = Number(screen + draft);
+    if (before + Number(checkReserve(model, checkExtra(brief, source, ""))) > settings.jobModelNanos) return null;
+    return { screen, draft, held: Math.min(settings.jobModelNanos, before + Number(checkReserve(model, checkExtra(brief, source)))) };
+  }
   requireBoard(!config.dev && config.chainId === CHAIN_ID && enclave.mode === "tdx" && enclave.composeHash !== zeroHash,
     "Automatic board work needs a measured desk on Robinhood Chain.");
-  requireBoard(config.model.apiKey && reserve <= BigInt(settings.jobModelNanos), "jobModelNanos must cover one metered screen, draft and check.");
+  requireBoard(config.model.apiKey && reserve <= settings.jobModelNanos, "jobModelNanos must cover one metered screen, draft and check.");
   for (const seat of settings.agents) {
     requireBoard(!pool.dedicated || (pool.dedicated.agentId !== String(seat.agentId) && !isAddressEqual(pool.dedicated.wallet, seat.wallet)),
       "The dedicated board agent cannot also take jobs automatically.");
   }
   db.exec(SCHEMA);
-  // A store from before the model screen has no column for it.
-  if (!(db.prepare("pragma table_info(board_auto_jobs)").all() as { name: string }[]).some((c) => c.name === "screened")) {
-    db.exec("alter table board_auto_jobs add column screened integer not null default 0");
+  // A store from before the model screen lacks these. Its jobs under way count at what most jobs hold.
+  const columns = new Set((db.prepare("pragma table_info(board_auto_jobs)").all() as { name: string }[]).map((c) => c.name));
+  for (const name of ["screened", "held", "calling_nanos"]) {
+    if (!columns.has(name)) db.exec(`alter table board_auto_jobs add column ${name} integer not null default 0`);
   }
+  db.prepare("update board_auto_jobs set held = ? where held = 0 and state in ('claimed', 'ticketed')").run(reserve);
+  db.prepare("update board_auto_jobs set calling_nanos = case calling when 'draft' then ? else ? end where calling is not null and calling_nanos = 0").run(Number(draftReserve), Number(checkCost));
   /** Every job is read on two chain hosts. With fewer, nothing runs and an alert says why. */
   const readable = witness.readers >= 2;
   const seats = new Map(settings.agents.map((a) => [String(a.agentId), a]));
@@ -273,7 +294,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     if (fresh) log.info("board-auto: refused a job", { job, agent: agentId || null, rule, reason });
   }
   /** The job's model spend, with a call that never returned counted at its full reserve. */
-  const spent = (row: JobRow) => row.model_nanos + Number(row.calling === "screen" ? screenCost : row.calling === "draft" ? draftReserve : row.calling === "check" ? checkCost : 0n);
+  const spent = (row: JobRow) => row.model_nanos + (row.calling ? row.calling_nanos : 0);
   function drop(row: JobRow, rule: Rule, reason: string) {
     move(row, "dropped", { exposed: 0, model_nanos: spent(get(row.job)!), calling: null, note: `${rule}: ${reason}` });
     refuse(row.job, row.agent_id, rule, reason);
@@ -298,23 +319,23 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     const sum = (sql: string, ...more: (string | number)[]) => Number(one<{ n: number | null }>(sql, ...more)?.n ?? 0);
     return {
       jobs: sum(`select count(*) as n from board_auto_jobs where day = ? and state != 'dropped'${who}`, today, ...args),
-      // A job before its draft and check are done counts at their full reserve.
-      modelNanos: sum(`select sum(case when state in ('claimed', 'ticketed') then max(model_nanos, ${Number(reserve)}) else model_nanos end) as n from board_auto_jobs where day = ?${who}`, today, ...args),
+      // A job before its model work is done counts at all it may spend.
+      modelNanos: sum(`select sum(case when state in ('claimed', 'ticketed') then max(model_nanos, held) else model_nanos end) as n from board_auto_jobs where day = ?${who}`, today, ...args),
       bondMicro: sum(`select sum(bond) as n from board_auto_jobs where ${COMMITTED}${who}`, ...args),
       bonded: sum(`select count(*) as n from board_auto_jobs where ${COMMITTED}${who}`, ...args),
       busy: agentId !== undefined && !!one(`select 1 from board_auto_jobs where agent_id = ? and state in (${list(LIVE)})`, agentId),
     };
   }
 
-  /** Why this agent cannot take a job with this bond now, or null. Only reads the store, so a claim can repeat it. */
-  function capped(agentId: string, bond: number): string | null {
+  /** Why this agent cannot take a job with this bond and model hold now, or null. Only reads the store, so a claim can repeat it. */
+  function capped(agentId: string, bond: number, held: number): string | null {
     const mine = usage(agentId);
     const total = usage();
     if (mine.busy) return "has a board job in flight";
     if (mine.bonded >= BOARD_HOLDS) return `holds ${BOARD_HOLDS} board jobs, the most the board lets one wallet hold`;
     if (mine.jobs >= settings.jobsPerDay) return `took its ${settings.jobsPerDay} board ${settings.jobsPerDay === 1 ? "job" : "jobs"} today`;
-    if (mine.modelNanos + Number(reserve) > settings.agentModelNanos) return "reached its daily model cap";
-    if (total.modelNanos + Number(reserve) > settings.totalModelNanos) return "would pass the daily model cap for all agents";
+    if (mine.modelNanos + held > settings.agentModelNanos) return "reached its daily model cap";
+    if (total.modelNanos + held > settings.totalModelNanos) return "would pass the daily model cap for all agents";
     if (mine.bondMicro + bond > settings.agentBondMicro) return "reached its cap on outstanding bonds";
     if (total.bondMicro + bond > settings.totalBondMicro) return "would pass the cap on outstanding bonds for all agents";
     return null;
@@ -430,7 +451,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
    * the provider refused for load, which never started and cost nothing.
    */
   async function metered<T extends { costNanos: bigint }>(row: JobRow, calling: "screen" | "draft" | "check", reserveNanos: bigint, call: () => Promise<T>) {
-    update(row.job, { calling });
+    update(row.job, { calling, calling_nanos: Number(reserveNanos) });
     const result = await call().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
     db.prepare("update board_auto_jobs set model_nanos = model_nanos + ?, calling = null, updated_at = ? where job = ?")
       .run(Number(result instanceof ReportRefused ? 0n : result instanceof Error ? reserveNanos : result.costNanos), now(), row.job);
@@ -481,20 +502,24 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         if (stopped()) return drop(row, "stopped", "Automatic taking was stopped before the draft.");
         if (ticketOf(row).deadline <= BigInt(now() + DRAFT_MIN)) return drop(row, "time", "Too little of the ticket was left to draft.");
         const { brief, source } = inputsOf(row);
+        const holds = holdsOf(row);
+        if (!holds) return drop(row, "size", TOO_LARGE);
         if (!row.screened) {
-          const verdict = await metered(row, "screen", screenCost, () => screenBrief({ brief, api, budgetNanos: screenCost, busyFor: BUSY_FOR }));
+          const verdict = await metered(row, "screen", holds.screen, () => screenBrief({ brief, api, budgetNanos: holds.screen, busyFor: BUSY_FOR }));
           if (verdict instanceof ReportRefused) return void update(row.job, { note: verdict.message });
           if (verdict instanceof Error) return drop(row, "screen", "The model screen did not return one clear, metered verdict.");
           if (!verdict.allowed) return drop(row, screenRule(verdict.asks), `The model screen found the job asks for more than writing (${verdict.asks}).`);
           update(row.job, { screened: Number(verdict.costNanos) });
         }
-        const draft = await metered(row, "draft", draftReserve, () => writeReport({ brief, source, model, api, budgetNanos: draftReserve, busyFor: BUSY_FOR }));
+        const draft = await metered(row, "draft", holds.draft, () => writeReport({ brief, source, model, api, budgetNanos: holds.draft, busyFor: BUSY_FOR }));
         // Nothing was spent, so a later pass may draft it while the ticket lasts.
         if (draft instanceof ReportRefused) return void update(row.job, { note: draft.message });
         if (draft instanceof Error) return drop(row, "draft", draft.message);
         const length = lengthProblem(draft.text, statedLimits(brief));
         if (length) return drop(row, "self_check", length);
-        const check = await metered(row, "check", checkCost, () => checkReport({ brief, source, text: draft.text, model, api, budgetNanos: checkCost, busyFor: BUSY_FOR }));
+        const checkHold = checkReserve(model, checkExtra(brief, source, draft.text));
+        if (get(row.job)!.model_nanos + Number(checkHold) > row.held) return drop(row, "self_check", "What is left of the job's model budget cannot cover a check of this report. The draft's spend counts.");
+        const check = await metered(row, "check", checkHold, () => checkReport({ brief, source, text: draft.text, model, api, budgetNanos: checkHold, busyFor: BUSY_FOR }));
         if (check instanceof ReportRefused) return drop(row, "self_check", "The model refused the self-check for load. The draft's spend counts.");
         if (check instanceof Error) return drop(row, "self_check", "The self-check did not return one metered verdict.");
         if (!check.pass) return drop(row, "self_check", `The draft does not meet: ${check.failed.join("; ") || "the job's criteria"}.`);
@@ -645,7 +670,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   }
 
   /** The agent for a job: its holder when the poster held it for one of ours, else the least used free one. */
-  async function choose(job: BoardJob, bond: number): Promise<{ seat: Seat; agent: Agent } | { reasons: string[] }> {
+  async function choose(job: BoardJob, bond: number, held: number): Promise<{ seat: Seat; agent: Agent } | { reasons: string[] }> {
     const holder = job.reservedFor === null ? null : names.get(job.reservedFor)!;
     const order = settings.agents.filter((a) => !holder || a === holder)
       .map((seat, i) => ({ seat, i, use: usage(String(seat.agentId)) }))
@@ -658,7 +683,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         continue;
       }
       const found = agentOf(seat);
-      const why = "why" in found ? found.why : capped(id, bond);
+      const why = "why" in found ? found.why : capped(id, bond, held);
       if (why || !("agent" in found)) {
         reasons.push(`agent ${id} ${why}`);
         continue;
@@ -681,17 +706,17 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
    * Records the claim, once. Inside one transaction the store refuses a second claim on the job and a job for an agent
    * that became busy or reached a cap since it was chosen, so two passes, or two desks on one store, cannot both win.
    */
-  function claim(job: BoardJob, at: Snapshot, seat: Seat): JobRow | { refused: Refusal } {
+  function claim(job: BoardJob, at: Snapshot, seat: Seat, held: number): JobRow | { refused: Refusal } {
     const id = String(seat.agentId);
     const t = now();
     return store.tx(() => {
       if (get(job.id)) return { refused: { rule: "taken" as const, reason: "Another agent of this desk claimed the job first." } };
-      const why = capped(id, Number(bondOf(at.reward)));
+      const why = capped(id, Number(bondOf(at.reward)), held);
       if (why) return { refused: { rule: "capacity" as const, reason: `No agent can take it now: agent ${id} ${why}.` } };
-      db.prepare(`insert into board_auto_jobs (job, agent_id, wallet, name, state, day, at, entered, updated_at, poster, house, reward, bond, deadline, created, params, params_hash, model_nanos)
-        values (?, ?, ?, ?, 'claimed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
+      db.prepare(`insert into board_auto_jobs (job, agent_id, wallet, name, state, day, at, entered, updated_at, poster, house, reward, bond, deadline, created, params, params_hash, held, model_nanos)
+        values (?, ?, ?, ?, 'claimed', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`)
         .run(job.id, id, seat.wallet, seat.name, dayOf(t), t, t, t, getAddress(at.poster), at.houseFunded ? 1 : 0, Number(at.reward), Number(bondOf(at.reward)),
-          at.deadline, at.created, job.params, job.paramsHash);
+          at.deadline, at.created, job.params, job.paramsHash, held);
       return get(job.id)!;
     });
   }
@@ -723,14 +748,19 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         refuse(job.id, "", terms.rule, terms.reason);
         continue;
       }
+      const holds = holdsOf(job);
+      if (!holds) {
+        refuse(job.id, "", "size", TOO_LARGE);
+        continue;
+      }
       const bond = Number(bondOf(at.reward));
-      const choice = await choose(job, bond);
+      const choice = await choose(job, bond, holds.held);
       if ("reasons" in choice) {
         refuse(job.id, "", "capacity", `No agent can take it now: ${choice.reasons.join("; ") || "no agent is set"}.`);
         continue;
       }
       if (!taking()) return;
-      const row = claim(job, at, choice.seat);
+      const row = claim(job, at, choice.seat, holds.held);
       if ("refused" in row) {
         refuse(job.id, "", row.refused.rule, row.refused.reason);
         continue;
@@ -794,12 +824,12 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     if (!readable) out.push({ kind: "board_stopped", key: "board:readers", detail: "Automatic board work is off: it reads every job on two chain hosts, and the desk has one. Add a second endpoint on another host to SA_RPC_URL.", since: t });
     if (c && c.running === 0) out.push({ kind: "board_stopped", key: "board:stopped", detail: `Automatic board taking is stopped: ${c.reason}. Jobs already accepted finish. Run ops board-auto start to take jobs again.`, since: c.since });
     const total = usage();
-    if (total.modelNanos + Number(reserve) > settings.totalModelNanos) out.push({ kind: "board_cap", key: "board-cap:model", detail: "The agents reached their daily model cap for board work together. They take no new board job until 00:00 UTC.", since: t });
+    if (total.modelNanos + reserve > settings.totalModelNanos) out.push({ kind: "board_cap", key: "board-cap:model", detail: "The agents reached their daily model cap for board work together. They take no new board job until 00:00 UTC.", since: t });
     if (total.bondMicro + largestBond > settings.totalBondMicro) out.push({ kind: "board_cap", key: "board-cap:bond", detail: "Outstanding board bonds reached totalBondMicro. No agent takes a new board job until bonds come back.", since: t });
     for (const seat of settings.agents) {
       const id = String(seat.agentId);
       const mine = usage(id);
-      if (mine.modelNanos + Number(reserve) > settings.agentModelNanos) out.push({ kind: "board_cap", key: `board-cap:model:${id}`, detail: `Agent ${id} reached its daily model cap for board work. It takes no new board job until 00:00 UTC.`, since: t });
+      if (mine.modelNanos + reserve > settings.agentModelNanos) out.push({ kind: "board_cap", key: `board-cap:model:${id}`, detail: `Agent ${id} reached its daily model cap for board work. It takes no new board job until 00:00 UTC.`, since: t });
       if (mine.bondMicro + largestBond > settings.agentBondMicro) out.push({ kind: "board_cap", key: `board-cap:bond:${id}`, detail: `Agent ${id}'s outstanding board bonds reached agentBondMicro. It takes no new board job until a bond comes back.`, since: t });
     }
     for (const slow of all<{ job: number; at: number }>("select job, at from board_auto_refusals where rule = 'slow' and agent_id = '' and at > ? order by job", t - 86_400)) {
@@ -831,7 +861,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       deskPaused: !!pause.state(),
       chainReaders: witness.readers,
       settings,
-      reserveNanos: Number(reserve),
+      reserveNanos: reserve,
       agents: settings.agents.map((seat) => {
         const id = String(seat.agentId);
         const found = agentOf(seat);

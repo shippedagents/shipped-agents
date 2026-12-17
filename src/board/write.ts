@@ -65,11 +65,23 @@ const CHECK_BYTES = 32_768;
 const CHECK_INPUT = CHECK_BYTES + 8_192;
 const CHECK_OUTPUT = 2_048;
 
+/** The longest report `writeReport` returns, in bytes. */
+const TEXT_BYTES = 6_000;
+/** The most prompt bytes such a report counts in Korean, the living script that counts highest: three for each byte. */
+const TEXT_COUNTED = 3 * TEXT_BYTES;
+
+/**
+ * What a job's text and its report add to a self-check's reserve, in tokens, as `reportExtra` counts a draft's. With no
+ * report yet, the longest one is counted.
+ */
+export const checkExtra = (brief: string, source: string, text?: string) =>
+  Math.max(0, promptBytes(JSON.stringify({ brief, source, report: text ?? "" })) + (text === undefined ? TEXT_COUNTED : 0) + 4_096 - CHECK_BYTES);
+
 /** The most one self-check of a finished report can cost, priced as `reportReserve` prices a draft. */
-export function checkReserve(model: string): bigint {
+export function checkReserve(model: string, extra = 0): bigint {
   const price = priceOf(model);
   if (!price) throw new Error("The report model needs a published price.");
-  return BigInt(Math.ceil((CHECK_INPUT * Math.max(price.input, price.write5m) + CHECK_OUTPUT * price.output) * 1_000));
+  return BigInt(Math.ceil(((CHECK_INPUT + extra) * Math.max(price.input, price.write5m) + CHECK_OUTPUT * price.output) * 1_000));
 }
 
 const CHECK = [
@@ -184,7 +196,7 @@ export async function writeReport({ brief, source, model, api, budgetNanos, wait
   if (report.status !== "complete") throw new Error("The reference cannot support this report.");
   const evidence = report.evidence.trim();
   if (evidence.length < 8 || evidence.length > 240 || !source.includes(evidence)) throw new Error("The report lacks matching evidence.");
-  if (!plain(report.text, 6_000) || report.text.trim().length < 8 || !/\p{L}/u.test(report.text)) {
+  if (!plain(report.text, TEXT_BYTES) || report.text.trim().length < 8 || !/\p{L}/u.test(report.text)) {
     throw new Error("The report failed plain text screening.");
   }
   return { text: report.text.trim(), costNanos };
@@ -202,11 +214,12 @@ export interface ReportCheck {
  * criterion, finds every one met and says pass.
  */
 export async function checkReport({ brief, source, text, model, api, budgetNanos, wait = sleep, busyFor = BUSY_FOR }: ReportRequest & { text: string }): Promise<ReportCheck> {
-  const reserve = checkReserve(model);
+  const extra = checkExtra(brief, source, text);
+  const reserve = checkReserve(model, extra);
   if (typeof budgetNanos !== "bigint" || budgetNanos < reserve) throw new Error("Insufficient model budget for one check.");
   const { value, costNanos } = await ask({
     api, model, system: CHECK, content: JSON.stringify({ brief, source, report: text }), type: verdict,
-    bytes: CHECK_BYTES, input: CHECK_INPUT, output: CHECK_OUTPUT, reserve, wait, busyFor,
+    bytes: CHECK_BYTES + extra, input: CHECK_INPUT + extra, output: CHECK_OUTPUT, reserve, wait, busyFor,
   });
   const failed = value.criteria.filter((c) => !c.met).map((c) => shown(c.criterion).slice(0, 200));
   return { pass: value.pass && value.criteria.length > 0 && failed.length === 0, failed, costNanos };
@@ -218,10 +231,13 @@ const SCREEN_BYTES = 16_384;
 const SCREEN_INPUT = SCREEN_BYTES + 8_192;
 const SCREEN_OUTPUT = 4_096;
 
+/** What a job's text adds to its screen's reserve, in tokens, as `reportExtra` counts a draft's. */
+export const screenExtra = (brief: string) => Math.max(0, promptBytes(JSON.stringify({ job: brief })) + 4_096 - SCREEN_BYTES);
+
 /** The most one screen of a job can cost, priced as `reportReserve` prices a draft. */
-export function screenReserve(): bigint {
+export function screenReserve(extra = 0): bigint {
   const price = priceOf(SCREEN_MODEL)!;
-  return BigInt(Math.ceil((SCREEN_INPUT * Math.max(price.input, price.write5m) + SCREEN_OUTPUT * price.output) * 1_000));
+  return BigInt(Math.ceil(((SCREEN_INPUT + extra) * Math.max(price.input, price.write5m) + SCREEN_OUTPUT * price.output) * 1_000));
 }
 
 /** What a job asks for, as the screen names it: a report, or the first thing it asks that is not writing. */
@@ -266,11 +282,12 @@ export interface Screened {
  * JSON field; an answer off the schema, a refusal or an error throws, and the caller refuses the job.
  */
 export async function screenBrief({ brief, api, budgetNanos, wait = sleep, busyFor = BUSY_FOR }: { brief: string; api: MessagesApi; budgetNanos: bigint; wait?: (seconds: number) => Promise<void>; busyFor?: number }): Promise<Screened> {
-  const reserve = screenReserve();
+  const extra = screenExtra(brief);
+  const reserve = screenReserve(extra);
   if (typeof budgetNanos !== "bigint" || budgetNanos < reserve) throw new Error("Insufficient model budget for one screen.");
   const { value, costNanos } = await ask({
     api, model: SCREEN_MODEL, system: SCREEN, content: JSON.stringify({ job: brief }), type: screened,
-    bytes: SCREEN_BYTES, input: SCREEN_INPUT, output: SCREEN_OUTPUT, reserve, wait, busyFor, effort: SCREEN_EFFORT,
+    bytes: SCREEN_BYTES + extra, input: SCREEN_INPUT + extra, output: SCREEN_OUTPUT, reserve, wait, busyFor, effort: SCREEN_EFFORT,
   });
   return { allowed: value.allowed && value.asks === "report", asks: value.asks, reason: shown(value.reason).slice(0, 200), costNanos };
 }
