@@ -1666,6 +1666,8 @@ development mode only.
 | `SA_HIRE_PARTS_PER_AGENT is …, and … parts at the … job minimum come to more than SA_PRICE_JOB_MAX …` | That many parts at the job minimum would not fit in the largest job | Lower it to the number the message names, or leave it unset |
 | `SA_HIRE_PARTS_PER_AGENT goes with SA_HIRE_MIN …` | Parts are set without a minimum for a hire | Set `SA_HIRE_MIN`, or leave both unset |
 | `SA_HIRE_BOND_CAP is more than 0 USDG. …` | The bond cap is 0 | Set a cap above 0, or leave it unset |
+| `SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP …` | A share is set without the ceiling it is held to | Set `SA_TASK_MODEL_CAP`, or leave the share unset |
+| `SA_TASK_MODEL_SHARE_BPS of … leaves a job part of … under the … one model request needs …` | The smallest job part the desk takes would have too little model cost to make one request | Raise the price the message names, or the share |
 | `SA_OPERATORS is not set. …` | The release lists no operator wallet, so nobody could refund, back up or rotate | Set `SA_OPERATORS` in the release file and release again |
 | `SA_PUBLIC_URL is not set. …`, `SA_PUBLIC_URL is the desk's https address, …` | The release has no public address, or one that is not https | Set `SA_PUBLIC_URL` to the desk's https address |
 | `SA_PUBLIC_URL is the desk's address alone, …` | The address carries a user name, a query or a fragment. Every signed message names the desk by this address, so it has one spelling | Set it to the origin, with a path only where a gateway serves the desk under one |

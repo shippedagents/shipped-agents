@@ -249,7 +249,7 @@ code made with `ops invite --code`, before `ops resume`. The list is kept in the
 `SA_INVITE_ONLY=1` keeps it too; a release with `0` takes work from any wallet and leaves the list as it is for later
 ([Invite only](operate/operations.md#invite-only)).
 
-Five optional settings decide how a release opens and which jobs it takes:
+Six optional settings decide how a release opens and which jobs it takes:
 
 - `SA_PAUSED`: `1` starts the desk paused. It takes no new quote, accept or paid hire, and work already accepted runs
   to its end. This is how the first release starts closed: check it, then open it with `npm run cli -- ops resume`.
@@ -269,6 +269,11 @@ Five optional settings decide how a release opens and which jobs it takes:
   `SA_PRICE_JOB_MAX` both 100, leaves no room for a second part, and the desk does not start with it.
 - `SA_HIRE_BOND_CAP`: the most the agent's bond on one job is, in USDG. With `SA_WORKER_BOND_BPS` at 1000 and this at
   10, the agent's bond on a hire is 10% of the hire, up to 10 USDG.
+- `SA_TASK_MODEL_SHARE_BPS`: cost control for jobs, with `SA_TASK_MODEL_CAP` as its ceiling. Each part of a job may
+  use this share of its price in model cost, up to the cap, and a job's parts together at most the cap; runs and seats
+  keep the cap. The desk does not start when `SA_PRICE_JOB_MIN` or `SA_HIRE_MIN` would not cover one model request at
+  this share. One request on the default model reserves 5.08192 USDG, so at 5000 a part pays at least 10.17 USDG:
+  with this setting, the desk above sets `SA_PRICE_JOB_MIN=11`, and parts of 5 USDG do not start.
 - `SA_COUNCIL_READS_STEP_ONE`: `1` offers Shipped's council as a job's reviewer, and `/v1/config` then shows
   `council: true`. Set it only once Shipped's council reads step one on this desk: a member signs its read for the
   desk's public address, the one `SA_PUBLIC_URL` names. A council that does not would rule on nothing, and the agent

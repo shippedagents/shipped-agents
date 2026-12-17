@@ -7,7 +7,7 @@ import type { CardDesk } from "./buy.ts";
 import type { GasBook } from "./accounts.ts";
 import { confirm, DEEDS, LOG_SPAN, queued, replace, SendError, sendGas, submit, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import { MIN_JOB_LEAD, type Config } from "./config.ts";
+import { MIN_JOB_LEAD, taskModelNanos, type Config } from "./config.ts";
 import type { Enclave } from "./enclave.ts";
 import type { TaskHooks } from "./hooks.ts";
 import type { Authorized, Books, Ledger } from "./ledger.ts";
@@ -789,14 +789,16 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // to deliver come that much earlier.
     const checked = reportChecked(task, terms);
     const reserve = checked ? checksReserve(reportChecks) : 0;
+    // A job's budget follows its parts; a run's or a seat's is the cap.
+    const ceiling = taskModelNanos(config, terms);
     const remaining = () => {
-      const taskRoom = Math.max(0, config.taskCostNanos! - usage.consumedFor(task.id));
+      const taskRoom = Math.max(0, ceiling! - usage.consumedFor(task.id));
       if (terms.product !== "seat") return taskRoom;
       const gate = gates.get(task.id);
       const seatRoom = gate && "model" in gate && gate.model ? Number(gate.model() * 1000n) : 0;
       return Math.min(taskRoom, seatRoom);
     };
-    const budget = config.taskCostNanos === null ? undefined : {
+    const budget = ceiling === null ? undefined : {
       remaining,
       reserve(cost: number) {
         const at = now();

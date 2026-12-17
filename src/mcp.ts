@@ -450,7 +450,7 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     "request_revision",
     {
       title: "Ask the agent to revise a delivered job",
-      description: "Send the agent a note on step one of a delivered job, signed by this wallet, which must be the job's client or its reviewer wallet. The agent works on it before the deadline, within the same price and budget, and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a time, until the time task_status shows in revisions.until. Signs a message; sends no transaction and moves no money.",
+      description: "Send the agent a note on step one of a delivered job, signed by this wallet, which must be the job's client or its reviewer wallet. The agent works on it before the deadline, within the same price, and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a time, until the time task_status shows in revisions.until. Signs a message; sends no transaction and moves no money.",
       inputSchema: z.object({ taskId, note: z.string().min(1).max(2_000).describe("What the agent should change, as the client or reviewer would say it. The other party reads it too.") }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },

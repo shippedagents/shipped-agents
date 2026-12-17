@@ -1,6 +1,6 @@
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { getAddress, isAddress, type Address, type Hex } from "viem";
+import { formatUnits, getAddress, isAddress, type Address, type Hex } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
@@ -79,6 +79,8 @@ export interface Config {
   /** Total non-retired seat agents, or null when the desk has no provisioning ceiling. */
   maxSeats: number | null;
   taskCostNanos: number | null;
+  /** SA_TASK_MODEL_SHARE_BPS: a job part's model budget as a share of its price, at most taskCostNanos. Null: the cap alone. */
+  taskModelShareBps: number | null;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
@@ -263,6 +265,28 @@ function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Con
   if (BigInt(parts) * jobMin > jobMax) throw new Error(`SA_HIRE_PARTS_PER_AGENT is ${parts}, and ${parts} parts at the ${say(jobMin)} job minimum come to more than SA_PRICE_JOB_MAX of ${say(jobMax)}. Lower it to at most ${jobMax / jobMin}.`);
   return { min, partsPerAgent: parts };
 }
+
+/**
+ * A job's model budget in nanos. Each part gets SA_TASK_MODEL_SHARE_BPS of its price, up to SA_TASK_MODEL_CAP; a job
+ * of one part is its price. The parts add up, and the sum is held to SA_TASK_MODEL_CAP while one agent runs every part
+ * in one run. Without a share it is SA_TASK_MODEL_CAP, and null where the desk sets no cap. Worked in USDG base units.
+ */
+export function jobModelNanos(config: Pick<Config, "taskCostNanos" | "taskModelShareBps">, price: bigint, parts: readonly { amount: string }[] = []): number | null {
+  if (config.taskCostNanos == null) return null;
+  if (config.taskModelShareBps == null) return config.taskCostNanos;
+  const cap = BigInt(config.taskCostNanos) / 1000n;
+  const bps = BigInt(config.taskModelShareBps);
+  const of = (amount: bigint) => {
+    const share = (amount * bps) / 10_000n;
+    return share < cap ? share : cap;
+  };
+  const sum = (parts.length ? parts.map((p) => BigInt(p.amount)) : [price]).reduce((total, amount) => total + of(amount), 0n);
+  return Number((sum < cap ? sum : cap) * 1000n);
+}
+
+/** A task's model budget in nanos: a job's from its parts, a run's or a seat's the cap. Null where the desk sets none. */
+export const taskModelNanos = (config: Pick<Config, "taskCostNanos" | "taskModelShareBps">, terms: { product: string; price: { amount: string }; parts?: readonly { amount: string }[] }) =>
+  terms.product === "job" ? jobModelNanos(config, BigInt(terms.price.amount), terms.parts) : config.taskCostNanos;
 
 /** SA_HIRE_BOND_CAP: the most an agent's bond on one job hire comes to, in USDG. Unset, the bond is its share of the price. */
 function bondCap(env: NodeJS.ProcessEnv): bigint | null {
@@ -498,6 +522,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const capped = bondCap(env);
   const config: Config = {
     taskCostNanos: env.SA_TASK_MODEL_CAP === undefined ? null : Number(usdg(env, "SA_TASK_MODEL_CAP", "0") * 1000n),
+    taskModelShareBps: env.SA_TASK_MODEL_SHARE_BPS === undefined ? null : int(env, "SA_TASK_MODEL_SHARE_BPS", 0, 1, 10_000),
     dataDir,
     dev,
     host,
@@ -557,9 +582,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       schedules: { max: int(env, "SA_SEAT_SCHEDULES", 5), perDay: int(env, "SA_SEAT_RUNS_PER_DAY", 12, 1), gap: int(env, "SA_SEAT_SCHEDULE_GAP", 3_600, 60), late: int(env, "SA_SEAT_SCHEDULE_LATE", 1_800, 60) },
     },
   };
+  if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {
     const minimum = boundedUsage(config.model.name, MIN_OUTPUT).costNanos;
     if (!Number.isSafeInteger(config.taskCostNanos) || config.taskCostNanos < minimum) throw new Error("SA_TASK_MODEL_CAP must cover at least one model request and fit the meter's range.");
+    // The smallest part a job may have still gets room for one model request.
+    const say = (units: bigint) => `${formatUnits(units, 6)} USDG`;
+    const least = [["SA_PRICE_JOB_MIN", config.prices.jobMin], ...(config.hire ? [["SA_HIRE_MIN", config.hire.min] as const] : [])] as const;
+    for (const [name, price] of least) {
+      const room = jobModelNanos(config, price)!;
+      if (room < minimum) throw new Error(`SA_TASK_MODEL_SHARE_BPS of ${config.taskModelShareBps} leaves a job part of ${name}, ${say(price)}, ${say(BigInt(room) / 1000n)} of model use, under the ${say((BigInt(minimum) + 999n) / 1000n)} one model request needs. Raise ${name} or SA_TASK_MODEL_SHARE_BPS.`);
+    }
     if (env.SA_REPORT_READING === "1" || env.SA_REPORT_EDIT === "1") throw new Error("SA_TASK_MODEL_CAP requires SA_REPORT_READING and SA_REPORT_EDIT to be 0.");
     const units = (BigInt(minimum) + 999n) / 1000n;
     config.seats.modelReserve = units + (units * BigInt(config.seats.markupBps) + 9_999n) / 10_000n;

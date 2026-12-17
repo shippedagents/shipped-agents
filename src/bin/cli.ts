@@ -1193,7 +1193,7 @@ Example:
        ${CLI} revise <taskId> --list
 
 Sends the agent a note on step one of a delivered job, signed by your wallet: the client's or the job's reviewer
-wallet. The agent works on it before the deadline, within the same price and budget, and delivers again. Step one stays
+wallet. The agent works on it before the deadline, within the same price, and delivers again. Step one stays
 as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a
 time, until shortly before its deadline: status shows until when. Signs a message; sends no transaction and moves no
 money.
