@@ -527,7 +527,7 @@
                       "pattern": "^\\d+$"
                     },
                     "firstBond": {
-                      "description": "Where it is set, a wallet's hires carry no bond until one is paid in full and accepted, unless Shipped's council reviews them, and a wallet has at most one more bonded hire in progress than it has such hires. A hire without a bond has a bond of 0 in its quote's terms, and its first notice says why. Absent when every hire carries the bond.",
+                      "description": "Where set, a wallet's hires carry no bond until one is paid in full and accepted, unless Shipped's council reviews them, and then at most one more bonded hire in progress than such hires. A hire without one names a bond of 0, and its quote's first notice says why. Absent when every hire carries the bond.",
                       "type": "string",
                       "const": "council"
                     },
