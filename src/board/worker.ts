@@ -17,7 +17,7 @@ import { readBoardState } from "./file.ts";
 import { boardFleet, type BoardFleet } from "./fleet.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { refusedSend, SETTLED, takeStep, type Step, type StepTx } from "./settle.ts";
-import { ReportRefused, reportReserve, validateReportInput, writeReport } from "./write.ts";
+import { ReportRefused, reportExtra, reportReserve, validateReportInput, writeReport } from "./write.ts";
 
 const digest = (text: string) => keccak256(stringToBytes(text));
 const hash = z.string().regex(/^0x[0-9a-f]{64}$/);
@@ -536,11 +536,13 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       requireBoard(!journal.reservation && req.paramsHash === row.paramsHash, "Check the brief hash and the one-report reservation.");
       const brief = [fields.t, fields.d, fields.brief, fields.s].filter(Boolean).join("\n");
       validateReportInput(brief, req.source);
-      journal.reservation = { job: req.job, paramsHash: row.paramsHash, modelNanos: Number(reserve) };
+      const held = reportReserve(model, reportExtra(brief, req.source));
+      requireBoard(held <= BigInt(s.modelNanos), "This brief and reference need a larger model reserve than modelNanos. Shorten the reference.");
+      journal.reservation = { job: req.job, paramsHash: row.paramsHash, modelNanos: Number(held) };
       save(journal);
       let written: Awaited<ReturnType<typeof writeReport>>;
       try {
-        written = await writeReport({ brief, source: req.source, api, model, budgetNanos: reserve, wait: own?.wait });
+        written = await writeReport({ brief, source: req.source, api, model, budgetNanos: held, wait: own?.wait });
       } catch (error) {
         // Refused before it started, nothing was charged: the claim goes, so the draft can be asked for again.
         if (!(error instanceof ReportRefused)) throw error;

@@ -1077,7 +1077,8 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
                         your reviewer, whose ruling decides the payment.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
   --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. You still sign and
-                        fund once. Only where the desk publishes hire in /v1/config, and at most its partsPerAgent.
+                        fund once. Each part pays at least the desk's job minimum (see /v1/config). Only where the
+                        desk publishes hire in /v1/config, and at most its partsPerAgent.
   --parts-file <path>   The same with parts of your own: a JSON list of { "amount", "title", "brief" }, the shares
                         adding up to --amount, title and brief optional.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
@@ -1230,10 +1231,10 @@ Example:
        ${CLI} revise <taskId> --list
 
 Sends the agent a note on step one of a delivered job, signed by your wallet: the client's or the job's reviewer
-wallet. The agent works on it before the deadline, within the same price and budget, and delivers again. Step one stays
-as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a
-time, until shortly before its deadline: status shows until when. Signs a message; sends no transaction and moves no
-money.
+wallet. The agent works on it before the deadline, within the same price and model budget, and delivers again.
+Step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three
+notes, one at a time, until shortly before its deadline: status shows until when. Signs a message; sends no
+transaction and moves no money.
 
   --file <path>         Read the note from a file, or - for standard input. At most 2,000 characters.
   --list                Print the job's notes and what came of each, read with your wallet when the job is private.

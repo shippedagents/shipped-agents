@@ -111,15 +111,18 @@ export function mountBriefs(app: Hono, { advise, limits, buckets, callerOf, pric
     if (request.product === "run" && request.client && request.ownPayees.includes(request.client)) throw new DeskError(400, "bad_payees", "List payees other than the client. The client's own address always counts as one of its payees.");
     const signer = await reviewer(access, c.req.raw.headers, request.client?.toLowerCase());
     const drafts = draftsOf(request, pricing);
-    // A hire in parts is read in pieces: the first decline answers, or else the answer on the first piece.
+    // A hire in parts is read in pieces: the first decline answers; else a piece only the rules read, since the hire's
+    // review is then not complete; else the answer on the first piece.
     const answer = async (access: DraftAccess) => {
       let first: Advice | null = null;
+      let partial: Advice | null = null;
       for (const draft of drafts) {
         const advice = await advise(draft, access);
         if (advice.decision === "declined") return advice;
         first ??= advice;
+        if (!advice.complete) partial ??= advice;
       }
-      return first!;
+      return partial ?? first!;
     };
     if ("code" in signer) return c.json(await answer(signer));
     const admit = (): Unreviewed | null => {

@@ -192,7 +192,8 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     // at most the published share of the price, and the minimum is not asked again.
     const cap = facts.config.bondCap === undefined ? null : BigInt(facts.config.bondCap);
     const share = bondOf(price, facts.config.workerBondBps);
-    if (signed ? bond <= 0n || bond > share : bond !== bondOf(price, facts.config.workerBondBps, cap)) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null || signed ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
+    const published = bondOf(price, facts.config.workerBondBps, cap);
+    if (signed ? bond !== published && (bond <= 0n || bond > share) : bond !== published) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null || signed ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
     const hire = facts.config.hire;
     if (hire && !signed && price < BigInt(hire.min)) fail("price", `The quote's price (${usdg(price)} USDG) is under the desk's published minimum for a hire, ${usdg(BigInt(hire.min))} USDG. Nothing was signed.`);
     // The quote holds each share in base units, the request in USDG.
