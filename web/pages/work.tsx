@@ -3,6 +3,7 @@ import type { TaskView } from "../../src/client.ts";
 import type { Hires } from "../../src/hires.ts";
 import { A, useApp, usePage } from "../app.tsx";
 import { date, short } from "../format.ts";
+import { KeptSeats } from "../kept.tsx";
 import { href } from "../routes.ts";
 import { phaseOf } from "../task.ts";
 import { Addr, Button, Field, ProblemNotice, Stamp } from "../ui.tsx";
@@ -111,7 +112,7 @@ export function WorkPage() {
   // Once the desk listed a wallet's hires, the browser's list shows only what the desk did not.
   const items = desk ? elsewhere(all, desk) : all;
   const tasks = items.filter((w) => w.kind === "task").slice(0, 30);
-  const seats = items.filter((w) => w.kind === "seat");
+  const seats = items.filter((w) => w.kind === "seat" || w.kind === "team");
   const submissions = items.filter((w) => w.kind === "submission");
   const [states, setStates] = useState<Record<string, TaskView | "gone">>({});
   const [lookup, setLookup] = useState("");
@@ -178,16 +179,7 @@ export function WorkPage() {
             <p>No seats in this browser yet.</p>
           </div>
         ) : (
-          <ul class="work-list">
-            {seats.map((s) => (
-              <li key={s.id}>
-                <A href={href.seat(s.id)} class="title">
-                  Seat {s.id}
-                </A>
-                <span class="meta">Opened {date(s.at)}</span>
-              </li>
-            ))}
-          </ul>
+          <KeptSeats items={seats} />
         )}
       </section>
 

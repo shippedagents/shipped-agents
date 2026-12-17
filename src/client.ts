@@ -1,5 +1,6 @@
 import { BaseError, createPublicClient, decodeEventLog, fallback, getAddress, http as httpTransport, isAddress, isAddressEqual, keccak256, stringToBytes, TransactionReceiptNotFoundError, type Address, type Hash, type Hex, type PublicClient, type Transport } from "viem";
 import { CallsError, canonical, createClient as createShipped, DEEDS, deedsAbi, hashJson, RPC_URLS, rpcEndpoints, USDG, usdgToUnits, type JobAgreement, type JobsClient } from "@shippedcalls/sdk";
+import type { z } from "zod";
 import { x402Client } from "@x402/core/client";
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from "@x402/core/http";
 import { toClientEvmSigner } from "@x402/evm";
@@ -9,12 +10,14 @@ import { DELIVERY_V1, DELIVERY_V2, type DeliveryDocument, type DeliveryFormat } 
 import type { Envelope } from "./envelope.ts";
 import type { Hires } from "./hires.ts";
 import { plural } from "./plural.ts";
-import type { AcceptedView, Advice, Capacity, QuoteView, RevisionsView, RosterEntry, SkillState, TaskView } from "./shapes.ts";
+import type { AcceptedView, Advice, bundleQuoteSchema, bundleViewSchema, Capacity, QuoteView, RevisionsView, RosterEntry, SkillState, TaskView } from "./shapes.ts";
 import type { Terms } from "./quote.ts";
 import type { TermsBill } from "./shapes.ts";
 import { engagementRegistryAbi } from "./abi/engagement-registry.ts";
-import { engagementTypedData, readRegistry } from "./registry.ts";
-import { checkAuthorization, checkQuote, checkRequirement, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
+import { engagementTypedData, readRegistry, type EngagementMessage } from "./registry.ts";
+import { seatTerms } from "./team.ts";
+import { TEAM_TERMS, TEAM_TERMS_HEADER } from "./terms-shape.ts";
+import { checkAuthorization, checkQuote, checkRequirement, checkTeam, formatTime, formatUsdg, sameDesk, usdgText, wordsOf, type CatalogEntry, type DeskConfig, type Facts, type Product, type QuoteInput, type Requirement, type SeatCapsView } from "./client/checks.ts";
 import { CheckFailed, Declined, DeskRefusal, OverLimit, Sealed, ShippedError, Unreachable } from "./client/errors.ts";
 import { SIGNATURE_HEADER, uploadSeconds } from "./workroom/wording.ts";
 import { http, sleep, type Http } from "./client/http.ts";
@@ -363,7 +366,7 @@ export function createClient(options: ClientOptions = {}) {
   async function quote(request: QuoteInput, signal?: AbortSignal): Promise<QuoteView> {
     const renewal = request.product === "seat" && request.agentId !== undefined && options.wallet !== undefined;
     if (!renewal) return api.post<QuoteView>("/v1/quotes", request, { signal });
-    return onRead(request.agentId!, (headers) => api.post<QuoteView>("/v1/quotes", request, { signal, headers }));
+    return onRead(request.agentId!, (headers) => api.post<QuoteView>("/v1/quotes", request, { signal, headers: { ...headers, [TEAM_TERMS_HEADER]: TEAM_TERMS } }));
   }
 
   /** Fetches the terms the quote names, from this desk, and checks the quote against them and the request. */
@@ -398,24 +401,33 @@ export function createClient(options: ClientOptions = {}) {
     const month = await registry.engagement(BigInt(renews)).catch((error: unknown) => {
       throw new Unreachable("unreachable", `The chain could not be read for engagement ${renews}, the month this renewal renews, so its caps could not be checked. Nothing was signed. Try again.`, { cause: error });
     });
-    if (month.client.toLowerCase() !== signer.toLowerCase() || month.agentId !== BigInt(agentId)) throw new CheckFailed("caps", `The renewal quote renews engagement ${renews}, which is not this wallet's month with agent ${agentId}. Nothing was signed.`);
+    const other = new CheckFailed("caps", `The renewal quote renews engagement ${renews}, which is not this wallet's month with agent ${agentId}. Nothing was signed.`);
+    if (month.client.toLowerCase() !== signer.toLowerCase()) throw other;
     const start = /^\d{1,20}$/.test(String(view.typedData.message.start)) ? BigInt(String(view.typedData.message.start)) : null;
     // From grace, the window is the grace the desk publishes in /v1/config, never what the quote being judged says.
     const grace = BigInt(f.config.seats.grace);
     const latest = start === null ? false : start === 0n ? month.end > BigInt(now()) - grace : month.end === start;
     if (!latest) throw new CheckFailed("caps", `The renewal quote renews engagement ${renews}, which is not this seat's latest month. Nothing was signed.`);
-    const document = (await api.send("GET", `/v1/terms/${month.termsHash}`)).text;
-    if (keccak256(stringToBytes(document)) !== month.termsHash) throw new CheckFailed("caps", `The terms the desk serves for engagement ${renews} do not hash to the ones on the chain. Nothing was signed.`);
+    const served = async (hash: Hash) => {
+      const text = (await api.send("GET", `/v1/terms/${hash}`)).text;
+      if (keccak256(stringToBytes(text)) !== hash) throw new CheckFailed("caps", `The terms the desk serves for engagement ${renews} do not hash to the ones on the chain. Nothing was signed.`);
+      return text;
+    };
+    // A seat taken in a bundle shares the team's engagement, whose terms name the seat and the hash of its own terms.
+    const signed = await served(month.termsHash);
+    const own = seatTerms(month, signed, agentId);
+    if (own === null) throw other;
+    const document = own === month.termsHash.toLowerCase() ? signed : await served(own);
     const published = { model: BigInt(f.config.seats.modelCap), spend: BigInt(f.config.seats.spendCap) };
-    const held = (own: { model: string; spend: string } | null): SeatCapsView => {
-      const cap = (kind: "model" | "spend") => (own && BigInt(own[kind]) < published[kind] ? BigInt(own[kind]) : published[kind]).toString();
+    const held = (caps: { model: string; spend: string } | null): SeatCapsView => {
+      const cap = (kind: "model" | "spend") => (caps && BigInt(caps[kind]) < published[kind] ? BigInt(caps[kind]) : published[kind]).toString();
       return { model: cap("model"), spend: cap("spend"), allSeats: null };
     };
     const hash = (JSON.parse(document) as { private?: unknown }).private;
     if (typeof hash !== "string") return held(null);
     const period = (await seatGet<{ periods: { taskId: string; engagementId: string | null }[] }>(agentId, "")).periods.find((p) => p.engagementId === renews);
     if (!period) throw new CheckFailed("caps", `The seat lists no month for engagement ${renews}, the one the renewal quote renews. Nothing was signed.`);
-    const part = await api.get<{ caps?: { model: string; spend: string } }>(`/v1/terms/${month.termsHash}/private`, { headers: await readHeaders(period.taskId) });
+    const part = await api.get<{ caps?: { model: string; spend: string } }>(`/v1/terms/${own}/private`, { headers: await readHeaders(period.taskId) });
     if (keccak256(stringToBytes(canonical(part))) !== hash) throw new CheckFailed("caps", `What the terms of engagement ${renews} keep private, as the desk serves it, does not hash to those terms. Nothing was signed.`);
     return held(part.caps ?? null);
   }
@@ -676,9 +688,9 @@ export function createClient(options: ClientOptions = {}) {
 
   /**
    * Takes `count` new seats as one bundle: the desk quotes an ordinary seat for each of that many free agents, every
-   * quote is checked against the request as one seat's is, one confirm step shows them all with the total and how many
-   * signatures the wallet gives, each seat's engagement is signed over its own typedData, and the total is paid once.
-   * Every seat keeps its own engagement on the Engagement Registry; no signature stands for another seat.
+   * quote is checked against the request as one seat's is, and one confirm step shows them all with the total. The
+   * wallet then signs twice, whatever the number of seats: one engagement for the team, whose terms name every seat's
+   * agent and the hash of its own terms, and one payment of the total.
    */
   async function takeSeats(request: Extract<QuoteInput, { product: "seat" }>, count: number, { maxPrice, onProgress, skillPins }: {
     maxPrice?: string;
@@ -688,15 +700,20 @@ export function createClient(options: ClientOptions = {}) {
     if (!Number.isInteger(count) || count < 2) throw new ShippedError("bad_request", "A bundle is 2 seats or more; take one seat with takeSeat. Nothing was signed.");
     if (request.agentId || request.agent) throw new ShippedError("bad_request", "A bundle takes new seats with agents the desk picks: renew a seat, or choose its agent, with takeSeat. Nothing was signed.");
     const s = await wallet();
-    const bundle = await api.post<{ bundleId: string; total: string; expiresAt: number; quotes: QuoteView[] }>("/v1/bundles", { seats: count, request });
+    const f = await facts();
+    const bundle = await api.post<z.infer<typeof bundleQuoteSchema>>("/v1/bundles", { seats: count, request });
     if (bundle.quotes.length !== count) throw new CheckFailed("terms", `The desk quoted ${bundle.quotes.length} seats, not the ${count} asked for. Nothing was signed.`);
-    const seats: { view: QuoteView; typedData: ReturnType<typeof engagementTypedData> }[] = [];
-    let f: Facts | null = null;
+    if (!bundle.team) throw new ShippedError("no_team_terms", "This desk takes one signature for each seat of a bundle, and this client signs once for all of them. Nothing was signed. Take the seats one at a time with takeSeat.");
+    const listed = request.skills?.length ? (await api.get<{ products: CatalogEntry[] }>("/v1/catalog")).products : undefined;
+    const seats: { view: QuoteView; message: EngagementMessage }[] = [];
+    const agents = new Set<string>();
     const expectedSkills = skillPins ?? bundle.quotes[0]!.terms.catalog ?? [];
     for (const view of bundle.quotes) {
-      if (seats.some((q) => q.view.terms.agentId === view.terms.agentId)) throw new CheckFailed("agent", `The bundle names agent ${view.terms.agentId} twice. Nothing was signed.`);
-      const one = await checked({ ...request, agent: view.terms.agentId }, view, s, false);
-      f = one.f;
+      if (agents.has(view.terms.agentId)) throw new CheckFailed("agent", `The bundle names agent ${view.terms.agentId} twice. Nothing was signed.`);
+      agents.add(view.terms.agentId);
+      // Each seat's terms are checked as its quote carries them, against their hash. The team's terms, fetched below from
+      // the address on chain, hold that same hash, so the signature covers exactly what was checked here.
+      const message = checkQuote(view, { request: { ...request, agent: view.terms.agentId }, document: canonical(view.terms), signer: s.address, facts: f, now: now(), catalog: listed });
       // Every seat must pin the files the buyer read, even if a listing changed during checkout.
       const pins = view.terms.catalog ?? [];
       if (pins.length !== (request.skills?.length ?? 0)) throw new CheckFailed("request", "Each seat must name a version and hash for every requested catalog skill. Nothing was signed.");
@@ -704,38 +721,60 @@ export function createClient(options: ClientOptions = {}) {
         const pin = pins[i];
         return !pin || pin.id !== skill.id || pin.version !== skill.version || pin.hash.toLowerCase() !== skill.hash.toLowerCase();
       })) throw new CheckFailed("request", "The catalog skills changed. Reload the page and review the skills again. Nothing was signed.");
-      seats.push({ view, typedData: one.typedData });
+      seats.push({ view, message });
     }
+    if (!/^0x[0-9a-fA-F]{64}$/.test(bundle.team.termsHash)) throw new CheckFailed("terms", "The bundle carries no terms hash. Nothing was signed.");
+    const document = (await api.send("GET", `/v1/terms/${bundle.team.termsHash}`)).text;
+    const engagement = checkTeam(bundle.team, { document, seats, signer: s.address, facts: f });
     const total = seats.reduce((sum, q) => sum + priceOf(q.view), 0n);
     if (total !== BigInt(bundle.total)) throw new CheckFailed("price", `The bundle's total is ${usdgText(BigInt(bundle.total))} USDG and its seats come to ${usdgText(total)} USDG. Nothing was signed.`);
     onProgress?.({ step: "checked", detail: `${count} seat quotes match your request, their terms and the desk's published facts.` });
-    const till = tillOf(f!);
+    const till = tillOf(f);
     const ceiling = maxPrice === undefined ? null : units(maxPrice, "maxPrice");
     fits(total, ceiling, "These seats");
-    const days = seats[0]!.view.terms.seatDays;
-    const caps = wordsOf(seats[0]!.view).caps;
+    const first = seats[0]!.view;
+    const caps = wordsOf(first).caps;
     await confirmed({
       kind: "hire",
       title: `Take ${count} seats`,
       lines: [
-        `Sign ${count} engagements, one for each seat, each recorded on the Engagement Registry ${f!.registry} on chain ${f!.chainId}: your wallet asks ${count} times.`,
-        ...seats.map((q) => `Seat with agent ${q.view.terms.agentId}: a ${days}-day seat for ${usdgText(priceOf(q.view))} USDG.`),
-        ...(seats[0]!.view.terms.catalog ?? []).map((p) => `Each seat loads ${p.id} at catalog version ${p.version}, hash ${p.hash}.`),
-        ...(caps ? [`For each seat: ${capLine(caps, f!)}`] : []),
-        `Then pay ${usdgText(total)} USDG once over x402 into the desk's till ${till}, for all of them. If any seat is unavailable at payment, the whole bundle is declined or refunded. After that, a failed engagement refunds that seat alone.`,
+        `Sign one engagement for all ${count} seats, recorded on the Engagement Registry ${f.registry} on chain ${f.chainId}. It names agent ${first.terms.agentId}, the first seat's, and its terms name every seat: ${bundle.team.termsURI}`,
+        `Each is a ${first.terms.seatDays}-day seat for ${usdgText(priceOf(first))} USDG. The agents: ${seats.map((q) => q.view.terms.agentId).join(", ")}.`,
+        ...(first.terms.catalog ?? []).map((p) => `Each seat loads ${p.id} at catalog version ${p.version}, hash ${p.hash}.`),
+        ...(caps ? [`For each seat: ${capLine(caps, f)}`] : []),
+        `Then pay ${usdgText(total)} USDG once over x402 into the desk's till ${till}, for all of them. If any seat is unavailable at payment, or the engagement cannot be recorded, every seat is declined or refunded.`,
       ],
       pays: total,
-      details: { bundleId: bundle.bundleId, seats: seats.map((q) => ({ quoteId: q.view.quoteId, agentId: q.view.terms.agentId, price: q.view.terms.price, termsHash: q.view.termsHash })), payTo: till },
+      details: { bundleId: bundle.bundleId, termsHash: bundle.team.termsHash, termsURI: bundle.team.termsURI, seats: seats.map((q) => ({ quoteId: q.view.quoteId, agentId: q.view.terms.agentId, price: q.view.terms.price, termsHash: q.view.termsHash })), payTo: till },
     });
-    const signatures: Hex[] = [];
-    for (const [n, q] of seats.entries()) {
-      signatures.push(await s.signTypedData(q.typedData as never));
-      onProgress?.({ step: "signed", detail: `Signed seat ${n + 1} of ${count}.` });
-    }
-    const answer = await x402(`/v1/bundles/${bundle.bundleId}/pay`, { signatures }, { amount: total, ceiling, what: "These seats", s, f: f!, till, onPaying: (detail) => onProgress?.({ step: "paying", detail }), onPaid: (detail) => onProgress?.({ step: "paid", detail }) });
+    const signature = await s.signTypedData(engagementTypedData(f.chainId, f.registry, engagement) as never);
+    onProgress?.({ step: "signed", detail: `Signed for all ${count} seats.` });
+    const answer = await x402(`/v1/bundles/${bundle.bundleId}/pay`, { signature }, { amount: total, ceiling, what: "These seats", s, f, till, onPaying: (detail) => onProgress?.({ step: "paying", detail }), onPaid: (detail) => onProgress?.({ step: "paid", detail }) }).catch((error: unknown) => {
+      // A payment still settling may yet open the seats: the caller follows the bundle by its id, never paying again.
+      if (error instanceof DeskRefusal && error.code === "settlement_pending") throw new DeskRefusal(error.status, error.code, error.message, null, { bundleId: bundle.bundleId, seats: count });
+      throw error;
+    });
     const { tasks } = api.parse<{ tasks: TaskView[] }>(answer, "pay");
     onProgress?.({ step: "accepted", detail: `${tasks.length} seats paid: ${tasks.map((t) => t.id).join(", ")}.` });
     return { bundleId: bundle.bundleId, quotes: bundle.quotes, tasks };
+  }
+
+  /**
+   * Follows a paid bundle until every seat has opened or stopped, one request for all of them at a time. Returns the
+   * seats' tasks in the bundle's order.
+   */
+  async function waitForSeats(bundleId: string, { signal, onProgress }: { signal?: AbortSignal; onProgress?: (p: Progress) => void } = {}): Promise<TaskView[]> {
+    let last = -1;
+    for (let pause = 1_000; ; pause = Math.min(10_000, Math.round(pause * 1.5))) {
+      const { paid: taken, seats } = await api.get<z.infer<typeof bundleViewSchema>>(`/v1/bundles/${id(bundleId, "bundle")}`, { signal });
+      if (!taken) throw new ShippedError("not_paid", `Bundle ${bundleId} is not paid for, so it has no seats to follow.`);
+      const tasks = seats.map((s) => s.task);
+      const open = tasks.filter((t) => t && t.state !== "paying" && t.state !== "opening").length;
+      if (open !== last) onProgress?.({ step: "state", detail: `${open} of ${tasks.length} seats have opened or stopped.` });
+      last = open;
+      if (open === tasks.length) return tasks as TaskView[];
+      await sleep(pause, signal);
+    }
   }
 
   async function paid(request: Extract<QuoteInput, { product: "run" | "seat" }>, { resume, onProgress, signal, maxPrice, beforePay, files = {} }: PayOptions): Promise<{ hire: Hire; task: TaskView }> {
@@ -799,6 +838,21 @@ export function createClient(options: ClientOptions = {}) {
       }
       release();
       throw new DeskRefusal(409, refusal.error ?? "conflict", refusal.detail ?? "Another request took this in the meantime. Nothing was charged.");
+    }
+    if (answer.status === 402 && answer.headers.get("payment-response")) {
+      // The desk took the payment and its settlement did not go through. While it waits for its receipt the money may
+      // still arrive, so it stays counted against the limit, and the desk's answer says where to follow it.
+      const failed = decodePaymentResponseHeader(answer.headers.get("payment-response")!) as { errorReason?: string };
+      const said = (() => {
+        try {
+          return api.parse<{ error?: string; detail?: string }>(answer, path);
+        } catch {
+          return {};
+        }
+      })();
+      if (failed.errorReason?.startsWith("settlement_pending")) throw new DeskRefusal(402, "settlement_pending", said.detail ?? "The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow the hire on the desk until it shows the outcome.");
+      release();
+      throw new DeskRefusal(402, "payment_not_settled", said.detail ?? "The payment did not settle. If it still lands, it goes back to the wallet that paid. Ask for a new quote to pay again.");
     }
     if (answer.status === 402) {
       release();
@@ -956,7 +1010,7 @@ export function createClient(options: ClientOptions = {}) {
     }
     const noChain = ledger ? [] : [{ name: "chain", detail: `No RPC for chain ${chainId}, so the engagement, the job's evidence and the payments were not read from the chain. Pass rpc.` }];
     const [onChain, enclave] = await Promise.all([
-      ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw }) : { checks: [], notChecked: [], warnings: [] },
+      ledger ? chainChecks(raw, envelopeRaw, offline.report, task.visibility, { reads: ledger, chainId: f.chainId, registry: f.registry, deeds: options.deeds, delivery: deliveryRaw, terms: async (hash) => (await api.send("GET", `/v1/terms/${hash}`)).text }) : { checks: [], notChecked: [], warnings: [] },
       runtimeContext(task.agentId, f, offline.report.deliverable.deliveredAt).then((context) => enclaveChecks(offline.report!, { ...context, verifyQuote: options.verifyQuote, allowUnattested })),
     ]);
     const verdict = verdictOf([...offline.checks, ...onChain.checks, ...enclave.checks], [...offline.notChecked, ...noChain, ...onChain.notChecked, ...enclave.notChecked], [...onChain.warnings, ...enclave.warnings], enclave.excused);
@@ -1743,6 +1797,7 @@ export function createClient(options: ClientOptions = {}) {
     commissionRun,
     takeSeat,
     takeSeats,
+    waitForSeats,
     task: (taskId: string) => getTask(taskId),
     waitFor,
     report,

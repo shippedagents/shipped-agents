@@ -381,6 +381,13 @@ it raise the `attestation_failing` alert. `npm run cli -- ops attest <agentId>` 
 npm run -s cli -- verify agent <agentId> --pins pins.json     # Measurement shows the new compose hash
 ```
 
+### What earlier packages can check
+
+Packages published before a release keep working with its desk, and the desk serves them the hires export in the
+version they read. They take a team hired with one signature for its first seat's hire alone, so they cannot check a
+team seat's report or renewal, and `verify ledger` cannot match a team seat's skill loads to its hire. The desk tells
+them to update when they renew a team seat. This is why the packages go out first.
+
 ### Retire the old hash
 
 Once every agent verifies, the Safe may call `removeComposeHashAtEpoch(N, 0x<old hash>)` to revoke approval

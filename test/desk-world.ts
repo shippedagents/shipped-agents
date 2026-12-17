@@ -42,6 +42,7 @@ import { seatSkills as openSeatSkills } from "../src/skills/seat.ts";
 import { openStore, type AgentKind } from "../src/store.ts";
 import { seatUsage } from "../src/usage.ts";
 import { localFacilitator } from "../src/x402.ts";
+import type { FacilitatorClient } from "@x402/core/server";
 import { openTrading, venuesFor } from "../src/trading/seat.ts";
 import type { Network } from "../src/trading/mandate.ts";
 import type { Venue } from "../src/trading/venue.ts";
@@ -67,7 +68,7 @@ export type Jobs = Record<string, (...args: never[]) => Promise<unknown>>;
  * till, x402 middleware and local facilitator. Only the agent pool is stood in for, with registered agents and plain
  * keys, and an agent's Shipped jobs client is whatever a test gives it.
  */
-export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue }: { env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue } = {}) {
+export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = [], mailProvider = null, screen, advise, needsFunds, councilMember, featuredCheck, venue, facilitator = (inner) => inner }: { facilitator?: (inner: FacilitatorClient) => FacilitatorClient; env?: Record<string, string>; submit?: (inner: Submit) => Submit; wipers?: Wiper[]; mailProvider?: MailProvider | null; screen?: Screening; advise?: Advise; needsFunds?: () => void; councilMember?: (address: Address) => Promise<boolean>; featuredCheck?: ReportCheck; venue?: (network: Network) => Venue } = {}) {
   const w = await world();
   const chain = chainOf(31337, [w.url]);
   const transport = http(w.url);
@@ -228,7 +229,7 @@ export async function deskWorld({ env = {}, submit: wrap, wipers: extraWipers = 
     seatSkills,
     staged,
     mail,
-    facilitator: localFacilitator(chains, desk),
+    facilitator: facilitator(localFacilitator(chains, desk)),
     // With no model key, the advice on a draft comes from the fixed rules alone, as on a desk that has none.
     advise: advise ?? createScreen({ db: store.db, api: null, policy }).advise,
     limits,

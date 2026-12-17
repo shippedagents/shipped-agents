@@ -295,11 +295,13 @@ export interface Store {
 }
 
 export interface WorkItem {
-  kind: "task" | "seat" | "submission";
+  kind: "task" | "seat" | "team" | "submission";
   id: string;
   product: Product | "listing";
   title: string;
   at: number;
+  /** A team's seats. A team is one entry under its bundle's id, so a large one does not push earlier work off the list. */
+  seats?: string[];
 }
 
 const HIRE = "sa:hire:";

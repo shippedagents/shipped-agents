@@ -14,7 +14,11 @@ export const bondOf = (price: bigint, bps: number, cap: bigint | null = null) =>
 };
 
 /** The protocol limit per bundle. A desk may publish a smaller limit. */
-export const BUNDLE_MAX = 25;
+export const BUNDLE_MAX = 100;
+/** The request header by which a client says it reads a team's terms, sent with a renewal quote: its value is TEAM_TERMS. */
+export const TEAM_TERMS_HEADER = "x-team-terms";
+/** The most seats of a bundle signed seat by seat. Each has an engagement of its own, whose gas the desk pays. */
+export const SEAT_BY_SEAT_MAX = 10;
 
 const text = z.string();
 const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
@@ -92,6 +96,30 @@ export const termsV2Schema = z
   .describe("Terms that keep the client's words in a private part, committed to by hash.");
 
 export const termsSchema = z.discriminatedUnion("format", [termsV1Schema, termsV2Schema]);
+
+export const TEAM_TERMS = "shipped-agents/team-terms/v1";
+
+/**
+ * What one signature for a whole bundle covers. The registry records one engagement for the team, under the first
+ * seat's agent, with this document's hash as its terms; the document names every seat by its agent and the hash of its
+ * own terms, so each seat's hire is bound to the client's one signature.
+ */
+export const teamTermsSchema = z
+  .strictObject({
+    format: z.literal(TEAM_TERMS),
+    bundleId: uuid,
+    provider: wallet,
+    client: wallet,
+    agentId: decimal.describe("The agent the engagement names on the Engagement Registry: the first seat's."),
+    total: units.describe("What the bundle's one payment comes to: every seat's price added."),
+    seats: z.array(z.strictObject({ quoteId: uuid, agentId: decimal, termsHash: hash32.describe("keccak256 of the seat's own terms, served at /v1/terms/{hash}."), price: units })).min(2).max(BUNDLE_MAX),
+    issuedAt: z.number().int(),
+    validUntil: z.number().int(),
+  })
+  .refine((t) => t.seats[0]!.agentId === t.agentId, { message: "The engagement names the first seat's agent.", path: ["agentId"] })
+  .refine((t) => new Set(t.seats.map((s) => s.agentId)).size === t.seats.length, { message: "Each seat has an agent of its own.", path: ["seats"] })
+  .describe("The terms of a team of seats hired with one signature.");
+export type TeamTerms = z.infer<typeof teamTermsSchema>;
 
 /** A file's name in a workroom's /in: letters, digits, dots, dashes and underscores, never `..`, and never `checks`, where the checks go. */
 export const inputName = z

@@ -206,7 +206,10 @@ export async function boot(config: Config, options: BootOptions) {
   if (mismatched.length) throw new Error(mismatched.join(" "));
   const store = openStore(config.dataDir);
   const gas = gasBook(store.db, { log });
-  meterSends(gas.meter);
+  // A seat agent's own payment spends its gas: once it lands the funding needs are read again (`spent`, set once the
+  // alerts exist), so a top-up is asked for before a later payment could fail for want of it.
+  let spent = (_wallet: Address) => {};
+  meterSends({ ...gas.meter, landed: (chainId, receipt) => (gas.meter.landed(chainId, receipt), spent(receipt.from)) });
   const policy = deskPolicy(config, chains.registry);
   const books = openBooks(join(config.dataDir, "ledgers"));
   const dedicated = dedicatedBoard(config.env ?? process.env);
@@ -326,6 +329,9 @@ export async function boot(config: Config, options: BootOptions) {
   /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet. */
   const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : [])];
   const backups = backupSchedule({ dataDir: config.dataDir, dir: config.backups.dir, every: config.backups.every, sealer: enclave.sealer, log });
+  spent = (wallet) => {
+    if (store.agents.byWallet(wallet)?.kind === "seat") void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error }));
+  };
   const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], paused: () => pause.state(), model: () => modelKeys?.alerts() ?? [], log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
@@ -469,9 +475,10 @@ export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto
         await booted.holdings?.tick();
         booted.staged?.sweep();
       }],
-      ["pool", () => booted.pool.keep()],
       ...(booted.gas && booted.chains ? [["gas", () => booted.gas!.reconcile(booted.chains!)] as [string, () => Promise<unknown>]] : []),
     ]),
+    // Registering or attesting a hundred agents takes minutes, and paid hires open in the desk's loop meanwhile.
+    loop([["pool", () => booted.pool.keep()]]),
     ...(refreshJobFunds ? [loop([["job-funds", refreshJobFunds]])] : []),
     ...(booted.boardAuto ? [loop([["board-auto", () => booted.boardAuto!.tick()]])] : []),
     ...(till ? [loop([["till", () => till.push()]])] : []),

@@ -108,7 +108,14 @@ expires. The desk asks for an authorization that lasts five minutes, and refuses
 3. Your wallet signs the authorization, and the client sends it again in the `PAYMENT-SIGNATURE` header.
 4. The desk verifies it, records the payment and the task, and settles: its own wallet submits your authorization and
    pays the gas. Your wallet needs no ETH. The answer is 202 with the task, and its `PAYMENT-RESPONSE` header names the
-   settlement transaction.
+   settlement transaction. If the settlement reports a failure and the chain shows your money in the till all the
+   same, the answer is still 202: the hire goes on.
+
+A payment that was taken and did not settle is answered with 402 and a reason. `settlement_pending` means the
+transaction was sent and its receipt has not come: the money may still arrive, and the hire with it, so do not pay
+again; follow the hire at the address the answer gives. `payment_not_settled` means the chain showed no payment: what it
+would have bought is free again, and a new quote can be paid. A transaction already sent can still land, and then the
+money goes back to the wallet that paid.
 
 A payment is never taken twice. Sending a quote that is already paid again returns 200 with the same task before any
 payment is asked for. A pay request racing another for the same quote answers `409 already_paying`, and the client

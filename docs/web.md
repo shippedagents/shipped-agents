@@ -279,7 +279,7 @@ more entry in `web/wallet.ts` with its own EIP-1193 provider.
   report, no secret value. Unsigned quotes are dropped an hour after they expire. Funding a job checks the job on
   chain against this saved quote, so a job whose funding stopped can be funded only from the browser that hired;
   another browser's task page says so.
-- `localStorage` `sa:work` (the list on Your work, up to 100 items) and `sa:wallet` (the wallet used last).
+- `localStorage` `sa:work` (the list on Your work, up to 100 items; a team hired at once is one) and `sa:wallet` (the wallet used last).
 - `sessionStorage` `sa:build:console` (and `sa:build:console:renew:<agentId>` for a renewal): this tab's build sheet,
   with the id of its quote, the desk's last answer on the brief, the names, versions and hashes of a seat's own
   skills, and the draft id and version its figure is drawn at. Every value read back is held to what the page

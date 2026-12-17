@@ -7,7 +7,7 @@ import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
 import { modelSettings } from "./model-settings.ts";
 import { boundedUsage, leastBudget, MIN_OUTPUT, promptBytes, START_INPUT } from "./prices.ts";
-import { bondOf } from "./terms-shape.ts";
+import { BUNDLE_MAX, bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
 import { describeDomain, sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 import type { TradingSettings } from "./trading/guard.ts";
@@ -197,8 +197,8 @@ const usdg = (env: NodeJS.ProcessEnv, key: string, fallback: string) => usdgToUn
 const DAY = 86_400;
 /** A seat's month, as SEAT_DAYS in src/quote.ts: no seat setting runs longer. */
 const SEAT_MONTH = 30 * DAY;
-const MAX_IDLE_SEATS = 25;
-const MAX_POOL_AGENTS = 25;
+/** The most agents of one kind a desk keeps ready: as many seats as one bundle takes. */
+export const MAX_AGENTS = BUNDLE_MAX;
 
 /** Prices in development mode, in USDG: small enough that nobody mistakes them for real ones. Outside it they are required. */
 export const DEV_PRICES = { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "10", SA_PRICE_RUN: "2", SA_PRICE_SEAT: "3" } as const;
@@ -562,8 +562,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     inviteOnly: inviteOnly === undefined ? null : inviteOnly === "1",
     requestAccessUrl,
     // Each kept agent is registered on chain and funded, so a mistyped count cannot start hundreds of them.
-    idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_IDLE_SEATS),
-    poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_POOL_AGENTS),
+    idleSeats: int(env, "SA_IDLE_SEATS", 1, 0, MAX_AGENTS),
+    poolAgents: int(env, "SA_POOL_AGENTS", 1, 1, MAX_AGENTS),
     maxSeats: env.SA_MAX_SEATS === undefined ? null : int(env, "SA_MAX_SEATS", 0, 0, 1_000),
     model: { apiKey: env.SA_ANTHROPIC_API_KEY ?? null, backupKeys: (env.SA_ANTHROPIC_API_KEY_BACKUP ?? "").split(",").map((key) => key.trim()).filter(Boolean), name: env.SA_MODEL ?? "claude-opus-5-5", effort: effort as Config["model"]["effort"], maxIterations: int(env, "SA_MAX_ITERATIONS", 40, 1, 200) },
     email: { provider: emailProvider, apiKey: env.SA_EMAIL_API_KEY ?? null, domain: env.SA_EMAIL_DOMAIN ?? null, webhookSecret: env.SA_EMAIL_WEBHOOK_SECRET ?? null },

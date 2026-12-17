@@ -127,19 +127,20 @@ test("the hires export and the wallet list come from the desk's own records", as
     moves: () => [{ kind: "release" as const, to_address: a(0x8e7), value: "40000000", tx: tx(78), state: "done" }, { kind: "refund" as const, to_address: a(1), value: "1", tx: null, state: "signed" }],
   };
   const index = { allEngagements: () => [{ id: 5n, provider: desk, openedAt: 1_900_000_000 }], events: () => [] } as never;
-  const hires = storeHires({ config, store, till: fakeTill, index, desk })();
+  const { hires } = storeHires({ config, store, till: fakeTill, index, desk })();
   assert.equal(hires.length, 1, "a task with no engagement is not a hire");
   assert.deepEqual(hires[0], { engagementId: "5", agentId: "1", agentWallet: a(0xa1), client: a(1), provider: desk, product: "run", openedAt: 1_900_000_000, price: { chainId: 4663, asset: USDG, amount: "40000000" }, payment: { payer: a(1), amount: "40000000", tx: tx(77) }, moves: [{ kind: "release", to: a(0x8e7), amount: "40000000", tx: tx(78) }], job: null });
 
-  // A seat of a bundle lists its own part of the payment, and the bundle's whole payment with every part.
+  // A seat of a bundle lists its own part of the payment; the bundle's whole payment, with every part, is listed once.
   const bundled = storeHires({ config, store, till: { ...fakeTill, forTask: (id: string) => (id === "t1" ? [{ id: "part1", payer: a(1), amount: "40000000", settle_tx: tx(77), state: "held", bundle: "b1" }] : []), bundle: () => [{ id: "part0", amount: "30000000" }, { id: "part1", amount: "40000000" }] }, index, desk })();
-  assert.deepEqual(bundled[0]!.payment, { payer: a(1), amount: "40000000", tx: tx(77), bundle: { id: "b1", amount: "70000000", parts: ["30000000", "40000000"], part: 1 } });
+  assert.deepEqual(bundled.hires[0]!.payment, { payer: a(1), amount: "40000000", tx: tx(77), bundle: { id: "b1", part: 1 } });
+  assert.deepEqual(bundled.bundles, [{ id: "b1", amount: "70000000", parts: ["30000000", "40000000"] }]);
 
   const wallets = shippedWallets({ config, store, desk, till, card: a(0xca) })();
   assert.deepEqual(wallets.map((w) => `${w.role}:${w.address}`).sort(), [`agent:${a(0xa1)}`, `agent:${a(0xa9)}`, `card:${a(0xca)}`, `desk:${desk}`, `operator:${a(0x0b)}`, `revenue:${a(0x8e7)}`, `till:${till}`, `treasury:${a(0x7e)}`].sort(), "only Shipped's own wallets, never a blocked payee");
 
   let jobsRead = 0;
-  const live = numbers({ config, hires: () => hires, record: { syncAll: () => 0, allPayments: () => [] }, excluded: () => wallets, jobOf: async () => (jobsRead++, null), agents: () => ["1"], desk, till });
+  const live = numbers({ config, hires: () => ({ bundles: [], hires }), record: { syncAll: () => 0, allPayments: () => [] }, excluded: () => wallets, jobOf: async () => (jobsRead++, null), agents: () => ["1"], desk, till });
   const app = new Hono();
   mountNumbers(app, live);
   const doc = (await (await app.request("/numbers.json")).json()) as { figures: { id: string; value: unknown }[]; excluded: unknown[]; ledgers: { export: string }[]; till: string };

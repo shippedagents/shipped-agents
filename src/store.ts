@@ -242,6 +242,7 @@ create table if not exists tasks (
 create index if not exists tasks_state on tasks(state);
 create index if not exists tasks_client on tasks(client);
 create index if not exists tasks_agent on tasks(agent_id);
+create index if not exists tasks_engagement on tasks(engagement_id);
 create table if not exists task_events (
   task_id text not null, at integer not null, from_state text, to_state text not null, note text
 );
@@ -266,6 +267,7 @@ create table if not exists seat_periods (
   created_at integer not null
 );
 create index if not exists seat_periods_holding on seat_periods(holding_id, start_at);
+create index if not exists seat_periods_agent on seat_periods(agent_id);
 create table if not exists seat_notices (holding_id text not null, key text not null, at integer not null, text text not null, primary key (holding_id, key));
 `;
 
@@ -454,6 +456,8 @@ export function openStore(dataDir: string) {
       openOutcomes: () => all<TaskRow>("select * from tasks where product = 'job' and job_id is not null and outcome is null and state in ('delivered', 'paid') order by created_at"),
       /** Failed jobs the registry has not shown settled yet: the agent's concede is still to land. */
       unconceded: () => all<TaskRow>("select * from tasks where state = 'failed' and product = 'job' and job_id is not null and outcome is null order by created_at"),
+      /** Whether another hire under the same engagement goes on: a team's seats share one, which ends with the last of them. */
+      engagementShared: (task: Pick<TaskRow, "id" | "engagement_id">) => one("select 1 from tasks where engagement_id = ? and id != ? and parent is null and engagement_ended_at is null", task.engagement_id, task.id) !== undefined,
       /** Failed tasks whose engagement is on chain and not ended yet. */
       unended: () => all<TaskRow>("select * from tasks where state = 'failed' and parent is null and engagement_id is not null and engagement_ended_at is null order by created_at"),
       counts: () => all<{ product: Product; state: TaskState; n: number }>("select product, state, count(*) as n from tasks group by product, state"),

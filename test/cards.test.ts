@@ -187,7 +187,7 @@ test("public copy keeps to the copy standard", () => {
 });
 
 test("publish the desk bundle limit and keep sessions visible when bundles are off", () => {
-  for (const limit of [0, 1, 5, 25, 30]) {
+  for (const limit of [0, 1, 5, 100, 130]) {
     const { cards, store } = setup({ SA_MAX_SEATS: String(limit) });
     try {
       for (const card of [cards.llmsTxt(), cards.skillMd()]) {
@@ -196,7 +196,7 @@ test("publish the desk bundle limit and keep sessions visible when bundles are o
           assert.match(card, /does not take new seat bundles/);
           assert.doesNotMatch(card, /POST [^ ]+\/v1\/bundles/);
         } else {
-          assert.ok(card.includes(`A bundle takes 2 to ${Math.min(25, limit)} seats`));
+          assert.ok(card.includes(`A bundle takes 2 to ${Math.min(100, limit)} seats`));
         }
       }
     } finally {

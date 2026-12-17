@@ -254,8 +254,8 @@ the unused part comes back to you. Then run the seat with npm run cli -- seat.
                         without a terminal; in a terminal you confirm the quoted price instead.
   --skill <name>        A catalog skill to load. Repeat for more, up to 20.
   --renew <agentId>     Renew a seat you hold.
-  --seats <n>           Take n new seats in one bundle: one engagement signed for each seat, then one payment for
-                        all of them. Every seat is taken or none is. Needs --max, the most for all of them.
+  --seats <n>           Take n new seats in one bundle, up to 100 where the desk has them free: one signature and one
+                        payment for all of them. Every seat is taken or none is. Needs --max, the most for all of them.
   --model-cap <usdg>    The most the seat's model use may come to in a month, at most the desk's own cap. Usage is
                         billed on your next renewal, so this bounds that bill. The desk's cap without it.
   --spend-cap <usdg>    The same for what the agent spends from its wallet.
