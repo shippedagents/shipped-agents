@@ -1562,10 +1562,10 @@ export function createClient(options: ClientOptions = {}) {
     trading: (agentId: string) => seatGet<Record<string, unknown>>(agentId, "/trading"),
     /**
      * Stops the seat's trading for the rest of its mandate: the desk cancels the orders the agent placed and closes the
-     * mandate's positions with reduce-only orders, then signs only cancels and reduce-only orders. Answers what it did.
+     * mandate's positions, and after that the agent can only cancel its own orders. Answers what it did.
      */
     async stopTrading(agentId: string) {
-      const proof = await seatAction(agentId, hashJson(STOP_TRADING), { title: `Stop trading on seat ${agentId}`, lines: [`Sign to stop seat ${agentId}'s trading. The desk cancels the orders the agent placed and closes the positions in the mandate's markets with reduce-only orders. From then on it signs only cancels and orders that reduce a position. To end the key's access on the venue as well, revoke it there.`] });
+      const proof = await seatAction(agentId, hashJson(STOP_TRADING), { title: `Stop trading on seat ${agentId}`, lines: [`Sign to stop seat ${agentId}'s trading. The desk cancels the orders the agent placed and closes the positions in the mandate's markets with immediate orders. Spot balances stay as they are. From then on the agent can only cancel its own orders. To end the key's access on the venue as well, revoke it there.`] });
       return api.post<Record<string, unknown>>(`/v1/seats/${agentId}/trading/stop`, proof);
     },
     /** Takes back a paid renewal whose month has not started; its fee is refunded. Nothing renews by itself. */

@@ -539,8 +539,8 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       return c.json(await trading.record(h), 200, { "cache-control": "private, no-store" });
     });
 
-    // Stop trading: from now on the guard signs only cancels and reduce-only orders for this month's mandate, then it
-    // cancels the agent's resting orders and closes the mandate's positions. Signed by the holder, like every action.
+    // Stop trading: from now on the guard signs only the agent's cancels for this month's mandate, then it cancels the
+    // agent's resting orders and closes the mandate's positions. Signed by the holder, like every action.
     app.post("/:agentId/trading/stop", async (c) => {
       const agentId = c.req.param("agentId");
       const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");

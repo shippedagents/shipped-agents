@@ -62,7 +62,7 @@ export const mandateRequest = z
     maxOrdersHour: z.number().int().min(1).max(MAX_ORDERS_HOUR).describe("The most orders the agent may place in any 60 minutes. Cancels and reduce-only orders are not counted."),
     ends: z.number().int().describe("When the mandate ends, in unix seconds: from then on the agent may only cancel and reduce."),
   })
-  .describe("A trading mandate for the seat: the agent trades your own account on the venue, within these limits, through a key you approve there that can place and cancel orders and cannot withdraw or transfer.");
+  .describe("A trading mandate for the seat: the agent trades your own account on the venue, within these limits, through a key you approve there. The key cannot withdraw, and the desk signs only orders, cancels and leverage changes with it.");
 
 export type MandateRequest = z.infer<typeof mandateRequest>;
 
@@ -83,7 +83,7 @@ export const mandateSchema = z
     maxOrdersHour: z.number().int().min(1).max(MAX_ORDERS_HOUR),
     ends: z.number().int(),
   })
-  .describe("A seat's trading mandate. The desk signs an order for the agent only when it fits; cancels and reduce-only orders always pass.");
+  .describe("A seat's trading mandate. The desk signs an order for the agent only when it fits. Past a limit or the mandate's end the agent may still cancel and reduce; once the client stops trading it may only cancel its own orders.");
 
 export type Mandate = z.infer<typeof mandateSchema>;
 
@@ -175,13 +175,13 @@ export function mandateLines(m: Mandate): { label: string; text: string }[] {
   const venue = venueName(m.venue);
   return [
     { label: "Account", text: `Your ${venue} account ${m.account}${m.network === "testnet" ? ", on the testnet" : ""}. Your funds stay in it.` },
-    { label: "Agent key", text: `${m.agent}. Approve it in ${venue} as an API wallet: it can place and cancel orders for the account, and cannot withdraw or transfer.` },
+    { label: "Agent key", text: `${m.agent}. Approve it on ${venue}'s API page as an API wallet, valid until the mandate ends or later. The key cannot withdraw, and the desk signs only orders, cancels and leverage changes with it.` },
     { label: "Markets", text: m.markets.map(marketWords).join("; ") },
     { label: "Largest position", text: `${usdcText(m.maxPosition)} USDC in one market, ${usdcText(m.maxTotal)} USDC across all positions and resting orders.` },
     { label: "Leverage", text: m.maxLeverage === 1 ? "None: positions and orders together stay within the account's value." : `At most ${m.maxLeverage}x the account's value, positions and resting orders together.` },
     { label: "Loss limits", text: `${usdcText(m.maxLossDay)} USDC a day (UTC) and ${usdcText(m.maxLossMonth)} USDC in the seat's month, measured from the account's value. At either limit the agent opens nothing new until the period ends.` },
-    { label: "Orders", text: `At most ${m.maxOrdersHour} an hour. Cancels and orders that only reduce a position are always allowed.` },
+    { label: "Orders", text: `At most ${m.maxOrdersHour} an hour. Cancels and orders that only reduce a position are not counted. A price more than 10% worse than the market's price now, or 0.05 on an outcome, is refused.` },
     { label: "Ends", text: `${day(m.ends)}. After that the agent may only cancel orders and reduce positions.` },
-    { label: "To stop", text: `Revoke the key in ${venue} at any time, or use Stop trading on the seat page, the CLI or MCP: it cancels open orders, closes positions with reduce-only orders and stops the agent trading.` },
+    { label: "To stop", text: `Use Stop trading on the seat page, the CLI or MCP: the desk cancels the agent's open orders, closes positions in these markets with immediate orders, leaves spot balances as they are, and signs nothing more for the agent. Revoking the key in ${venue} stops every signature, at any time.` },
   ];
 }

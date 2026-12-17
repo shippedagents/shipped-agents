@@ -1240,9 +1240,9 @@ Example:
   cancel-renewal <agentId>              Take back a paid renewal before its month starts.
   trading <agentId>                     The seat's trading: its mandate, every order, cancel and refusal, the
                                         agent's fills, and the account read now.
-  stop-trading <agentId>                Stop the seat's trading: cancel the agent's orders, close the mandate's
-                                        positions with reduce-only orders, and sign nothing but cancels and
-                                        reduce-only orders after. Revoke the key on the venue to end its access too.
+  stop-trading <agentId>                Stop the seat's trading: cancel the agent's orders and close the mandate's
+                                        positions. After that the agent can only cancel its own orders. Revoke the
+                                        key on the venue to end its access too.
   delete-data <agentId>                 Wipe what the seat holds now: notes, memory, mail and mail contacts,
                                         skills, secrets, schedules, and the text and results of its messages.
                                         The seat keeps running, empty, until its month ends.
