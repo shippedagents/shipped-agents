@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { ReportRefused, reportExtra, reportReserve, validateReportInput, writeReport } from "../src/board/write.ts";
+import { ReportRefused, reportExtra, reportReserve, screenBrief, screenReserve, validateReportInput, writeReport } from "../src/board/write.ts";
 import { ModelKeysOut } from "../src/deskkey.ts";
 import type { MessagesApi } from "../src/model.ts";
 import { priceOf, PRICED_MODELS, promptBytes } from "../src/prices.ts";
@@ -120,8 +120,9 @@ test("a long Korean job passes on its own length, and its draft is held at what 
 test("a report no model key could pay for is refused uncharged, so its reserve is not kept", async () => {
   let calls = 0;
   const api: MessagesApi = { stream: () => ({ finalMessage: async () => (calls++, Promise.reject(new ModelKeysOut())) }) };
-  await assert.rejects(writeReport({ ...request, api }), (error: unknown) => error instanceof ReportRefused && /no model key with credit.*Nothing was charged/.test(error.message));
-  assert.equal(calls, 1, "it does not wait for a key");
+  await assert.rejects(writeReport({ ...request, api }), (error: unknown) => error instanceof ReportRefused && /no model key it can use.*Nothing was charged/.test(error.message));
+  await assert.rejects(screenBrief({ brief: request.brief, api, budgetNanos: screenReserve() }), ReportRefused, "nor is a screen's");
+  assert.equal(calls, 2, "neither waits for a key");
 });
 
 test("provider, format and metering failures never retry or expose private data", async () => {
