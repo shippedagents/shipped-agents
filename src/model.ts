@@ -32,9 +32,42 @@ export interface RunLimits {
 export interface ModelBudget {
   /** Nanodollars left after measured use and all outstanding requests. */
   remaining: () => number;
-  /** Holds one request before it starts; only a recorded response releases it. */
-  reserve: (costNanos: number) => ((turn: number, used: TurnUsage) => void) | null;
+  /**
+   * Holds one request before it starts; only a recorded response settles it. `release` frees the hold of a request the
+   * service refused before it started, which it never charges.
+   */
+  reserve: (costNanos: number) => (((turn: number, used: TurnUsage) => void) & { release?: () => void }) | null;
 }
+
+/** The longest wait between tries of a refused request, in seconds, and the longest `retry-after` the desk honours. */
+const MAX_BACKOFF = 60;
+const MAX_RETRY_AFTER = 300;
+
+/**
+ * Seconds to wait before trying a request again that the service refused for load (429 or 529), or null for any other
+ * failure. Those statuses come back before the request starts, so nothing was charged. A spent monthly limit is not
+ * load: retrying cannot help until it resets.
+ */
+export function busyWait(error: unknown, tries: number, random = Math.random): number | null {
+  if (!(error instanceof Anthropic.APIError) || (error.status !== 429 && error.status !== 529)) return null;
+  const details = (error.error as { error?: { details?: { error_code?: string } } } | undefined)?.error?.details;
+  if (details?.error_code === "enforced_spend_limit_reached") return null;
+  const after = Number(error.headers?.get("retry-after"));
+  if (Number.isFinite(after) && after > 0) return Math.min(after, MAX_RETRY_AFTER);
+  const ceiling = Math.min(MAX_BACKOFF, 2 ** tries);
+  return ceiling / 2 + random() * (ceiling / 2);
+}
+
+const pauseFor = (seconds: number, signal?: AbortSignal) => new Promise<void>((resolve) => {
+  if (signal?.aborted) return resolve();
+  const timer = setTimeout(done, seconds * 1000);
+  signal?.addEventListener("abort", done, { once: true });
+  function done() {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", done);
+    resolve();
+  }
+});
 
 export interface Checkpoint {
   load: () => RunState | null;
@@ -74,6 +107,8 @@ export interface Run {
   onState?: (state: RunState) => void;
   delivered?: () => boolean;
   now?: () => number;
+  /** Waits between tries of a request the service refused for load. */
+  wait?: (seconds: number, signal?: AbortSignal) => Promise<void>;
   /** What the runtime asks for when it asks the model to deliver, in the hire's own terms. */
   asks?: { nudge: string; final: string };
 }
@@ -373,13 +408,40 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         if (!settle) return { text: "", stop: "allowance", refusal: null };
       }
       const signals = [run.signal, limits ? AbortSignal.timeout(Math.max(1, limits.cutoff - at) * 1000) : undefined].filter((s): s is AbortSignal => s !== undefined);
+      const signal = signals.length ? AbortSignal.any(signals) : undefined;
+      // Under an allowance the SDK does not retry, so every try is held and metered here: a request the service refused
+      // for load is released, waited out and held again, until the run's cutoff.
+      const send = async (): Promise<BetaMessage | "allowance"> => {
+        for (let tries = 0; ; tries++) {
+          try {
+            return await api.stream(params, { signal, ...(budget ? { maxRetries: 0 } : {}) }).finalMessage();
+          } catch (error) {
+            const wait = budget && settle?.release ? busyWait(error, tries) : null;
+            if (wait === null || run.signal?.aborted || (limits && now() + wait >= limits.cutoff)) throw error;
+            settle!.release!();
+            settle = null;
+            run.log?.(`The model service is busy (${(error as InstanceType<typeof Anthropic.APIError>).status}). Trying again in ${Math.ceil(wait)} s.`, "warn");
+            await (run.wait ?? pauseFor)(wait, signal);
+            if (signal?.aborted) throw error;
+            settle = budget!.reserve(bound!.costNanos);
+            if (!settle) return "allowance";
+          }
+        }
+      };
       let message: BetaMessage;
       try {
-        message = await api.stream(params, { signal: signals.length ? AbortSignal.any(signals) : undefined, ...(budget ? { maxRetries: 0 } : {}) }).finalMessage();
+        const sent = await send();
+        if (sent === "allowance") return { text: "", stop: "allowance", refusal: null };
+        message = sent;
         parseFailures = 0;
       } catch (error) {
         if (run.signal?.aborted) return { text: "", stop: "aborted", refusal: null };
         if (limits && now() >= limits.cutoff) return { text: "", stop: "deadline", refusal: null };
+        if (budget && settle?.release && busyWait(error, 0) !== null) {
+          // Refused for load until too little time was left for another try: the request never started.
+          settle?.release?.();
+          return { text: "", stop: "deadline", refusal: null };
+        }
         if (budget) {
           run.log?.("The model request ended without a usable response. Its allowance remains reserved.", "error");
           return { text: "", stop: "unmetered", refusal: null };

@@ -1,4 +1,5 @@
 import { erc20Abi, formatUnits, getAddress, keccak256, stringToBytes, type Address, type Hex } from "viem";
+import { boardReserve } from "./board/fleet.ts";
 import type { Agent, AgentPool } from "./agents.ts";
 import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas } from "./agents.ts";
 import { BUNDLE_MAX } from "./bundles.ts";
@@ -142,12 +143,16 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   const registration = REGISTRATION_GAS * fee;
   for (const { wallet, kind } of waiting) await homeGas(wallet, registration > MIN_GAS ? registration : MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
   const { bondFloor, bonds, bond, cap } = poolFloor(config);
+  // A pool agent that may also work on Tokyo's board keeps that board's bond and gas budget beside its desk floors.
+  const board = boardReserve(config.env ?? process.env);
   for (const agent of agents) {
     // A pool agent takes a job only with the gas for everything that job and its other funded jobs can need of it
     // (src/desk.ts), so its floor covers as many jobs as its bonds do, each with the longest brief, at what gas costs now.
     const jobs = agent.row.kind === "pool" ? poolGas(bonds, fee) : 0n;
     const room = agent.row.evidence === null && registration > jobs ? registration : jobs;
-    await gas(agent.account.address, room > MIN_GAS ? room : MIN_GAS, jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`);
+    const onBoard = board !== null && agent.row.kind === "pool";
+    const floor = (room > MIN_GAS ? room : MIN_GAS) + (onBoard ? board.gas : 0n);
+    await gas(agent.account.address, floor, `${jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`}${onBoard ? " and the board's gas budget" : ""}`);
     if (agent.row.kind === "seat" && store && usage) {
       const h = store.seats.live(agent.row.agent_id);
       const period = h?.state === "active" ? store.seats.periods(h.id).find((p) => p.start_at <= Date.now() / 1000 && Date.now() / 1000 < p.end_at && p.ended_at === null) : undefined;
@@ -172,7 +177,8 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
       && await lockedToday(agent, store, books, bond, config.chainId);
     const jobMax = `${formatUnits(config.prices.jobMax, 6)} USDG`;
     const why = bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as it may bond in a day` : `the worker bond on a job of ${jobMax} and one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
-    await short(tokenOf(chains.reads, USDG, agent.account.address), locked ? bondFloor - bond : bondFloor, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: ${why}` });
+    const boardBond = board ? board.bond : 0n;
+    await short(tokenOf(chains.reads, USDG, agent.account.address), (locked ? bondFloor - bond : bondFloor) + boardBond, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: ${why}${board ? ", and one board bond" : ""}` });
     await float(agent.account.address, `agent ${agent.id}`);
   }
   return needs;

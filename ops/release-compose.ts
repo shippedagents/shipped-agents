@@ -10,6 +10,7 @@
 // they hold a double quote, as JSON settings do. It prints the file's sha256; the compose hash itself is the one
 // `phala deploy --prepare-only` prints for this file, recorded next to it as compose-hash.txt.
 import { boardSettings, dedicatedBoard } from "../src/board/chain.ts";
+import { boardFleet } from "../src/board/fleet.ts";
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
@@ -76,7 +77,10 @@ export function renderCompose(template: string, release: Release): string {
   const values = Object.fromEntries(settings);
   const config = loadConfig({ ...values, ...fixed });
   dedicatedBoard(values);
-  if (values.SA_REPORT_BOARD !== undefined) {
+  if (values.SA_REPORT_BOARD !== undefined && boardFleet(values.SA_REPORT_BOARD)) {
+    // The board open to the pool runs beside an open desk: each agent keeps the board's bond and gas apart from its desk floors.
+    if (!config.paused || config.operators.length !== 1) throw new Error("SA_REPORT_BOARD for the pool needs one operator and SA_PAUSED.");
+  } else if (values.SA_REPORT_BOARD !== undefined) {
     boardSettings(values.SA_REPORT_BOARD);
     if (!config.inviteOnly || !config.paused || config.operators.length !== 1) throw new Error("SA_REPORT_BOARD needs one operator, SA_INVITE_ONLY and SA_PAUSED.");
   }

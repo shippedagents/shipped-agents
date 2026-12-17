@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import type { PublicClient } from "viem";
+import { parseEther, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import type { AgentPool } from "../src/agents.ts";
 import { BUNDLE_MAX } from "../src/bundles.ts";
@@ -58,6 +58,26 @@ test("the pool agent's floor covers a bond on the largest job for every job it m
   const [need] = await fundingNeeds({ config, chains, pool, desk });
   assert.deepEqual({ address: need!.address, amount: need!.amount, token: need!.token }, { address: agent, amount: "47", token: "USDG" }, "50 bonds of 1 USDG, less the 3 it holds");
   assert.match(need!.why, /worker bonds on 50 jobs of 10 USDG, as many as it may bond in a day/);
+});
+
+test("with the board open to the pool, each pool agent keeps one board bond and the board's gas budget above its desk floors", async () => {
+  const board = JSON.stringify({
+    origin: "https://agents.tokyofuturo.xyz", site: "tokyofuturo.xyz", title: "Tokyo Futuro", poster: "0x" + "12".repeat(20),
+    rewardMicro: 5_000_000, totalMicro: 5_250_000, maxBondMicro: 250_000, gasWei: "30000000000000", modelNanos: 500_000_000, names: ["Reader 2"],
+  });
+  const settings = { ...DEV_PRICES, SA_DATA_DIR: "/tmp/sa-funding", SA_PRICE_JOB_MAX: "5", SA_PRICE_JOB_MIN: "5", SA_BOND_DAY: "0.5", SA_CAPS: "[]" };
+  const account = privateKeyToAccount(generatePrivateKey());
+  const agent = { id: 1n, row: { agent_id: "1", kind: "pool", status: "active", evidence: "{}" }, account };
+  const pool = { waiting: () => [], all: () => [agent] } as unknown as AgentPool;
+  const chains = { reads: { getBalance: async () => 0n, readContract: async () => 0n, estimateFeesPerGas: async () => ({ maxFeePerGas: 24_002_400n }) } } as unknown as Chains;
+  const needs = async (env: Record<string, string>) => (await fundingNeeds({ config: loadConfig({ ...settings, ...env }), chains, pool, desk })).filter((n) => n.address === account.address);
+  const [gas, usdg] = await needs({ SA_REPORT_BOARD: board });
+  const [deskGas, deskUsdg] = await needs({});
+  assert.deepEqual([deskUsdg!.amount, usdg!.amount], ["0.5", "0.75"], "a 0.50 job bond and a 0.25 board bond");
+  assert.equal(parseEther(gas!.amount!) - parseEther(deskGas!.amount!), 30_000_000_000_000n, "and the board's 0.00003 ETH");
+  assert.deepEqual([deskGas!.amount, gas!.amount], ["0.00007791659088", "0.00010791659088"], "3,246,200 gas a job at 0.0240024 gwei");
+  assert.match(usdg!.why, /one board bond/);
+  assert.match(gas!.why, /board's gas budget/);
 });
 
 test("a daily cap below one bond still asks for the one bond the next job needs, and a task's purchases beside it", async () => {

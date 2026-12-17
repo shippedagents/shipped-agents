@@ -260,7 +260,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (!agent) throw new DeskError(503, "no_agent", "No seat is free right now. Ask again in a few minutes.", 300);
       return agent;
     }
-    const row = price !== null && byLoad(store, store.agents.list()).find(available);
+    const row = price !== null && byLoad(store, store.agents.list().filter(available))[0];
     if (!row && blocked.length) refuseJob(blocked);
     const agent = price === null ? pool.pick("pool") : row && pool.get(row.agent_id);
     if (!agent) throw new DeskError(503, "no_agent", "No agent is free for this right now. Ask again in a few minutes.", 300);

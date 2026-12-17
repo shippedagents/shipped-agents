@@ -63,6 +63,21 @@ test("an unfinished request survives reopening the meter and is never added to a
   db.close();
 });
 
+test("a released hold leaves no usage, and the try after it is metered once", () => {
+  const db = new DatabaseSync(":memory:");
+  const usage = openUsage(db);
+  const refused = usage.reserve("task", "7", 5_000_000, 100);
+  refused.release();
+  assert.equal(usage.consumedFor("task"), 0, "a request the service refused before it started costs nothing");
+  assert.throws(() => refused(1, turn(1)), /already settled/);
+  assert.throws(() => refused.release(), /already settled/);
+  const sent = usage.reserve("task", "7", 5_000_000, 100);
+  sent(1, turn(1_000_000));
+  assert.equal(usage.consumedFor("task"), 1_000_000);
+  assert.equal(usage.usageFor("task").turns, 1);
+  db.close();
+});
+
 test("forget removes a task's sealed checkpoint, delivery and evidence, and nothing of other tasks", () => {
   const db = new DatabaseSync(":memory:");
   const runs = openRuns(db, SEALER, { publicUrl: "https://desk.example" });

@@ -12,21 +12,24 @@ import { claudeMessages, type MessagesApi } from "../model.ts";
 import type { Pause } from "../pause.ts";
 import { writeAtomic } from "../seal.ts";
 import { LIVE, type Store } from "../store.ts";
-import { boardChain, boardIdentity, boardSettings, dedicatedBoard, requireBoard, type BoardChain, type BoardIdentity, type BoardSettings, type Call, type Operation } from "./chain.ts";
+import { board, boardChain, boardIdentity, boardSettings, dedicatedBoard, requireBoard, type BoardChain, type BoardIdentity, type BoardSettings, type Call, type Operation } from "./chain.ts";
 import { readBoardState } from "./file.ts";
+import { boardFleet, type BoardFleet } from "./fleet.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { reportReserve, validateReportInput, writeReport } from "./write.ts";
 
 const digest = (text: string) => keccak256(stringToBytes(text));
 const hash = z.string().regex(/^0x[0-9a-f]{64}$/);
 const job = z.int().positive();
+/** Which pool agent a request is for, when the board is open to the pool. */
+const agent = { agentId: z.string().regex(/^[1-9]\d{0,15}$/).optional() };
 export const boardRequest = z.discriminatedUnion("action", [
-  z.strictObject({ action: z.literal("status") }),
-  z.strictObject({ action: z.literal("enroll") }),
-  z.strictObject({ action: z.literal("revoke"), wallet: z.string().regex(/^0x[0-9a-fA-F]{40}$/) }),
-  z.strictObject({ action: z.literal("inspect"), job }),
-  z.strictObject({ action: z.literal("draft"), job, paramsHash: hash, source: z.string().max(12_000) }),
-  z.strictObject({ action: z.enum(["accept", "deliver"]), job, reviewHash: hash }),
+  z.strictObject({ action: z.literal("status"), ...agent }),
+  z.strictObject({ action: z.literal("enroll"), ...agent }),
+  z.strictObject({ action: z.literal("revoke"), wallet: z.string().regex(/^0x[0-9a-fA-F]{40}$/), ...agent }),
+  z.strictObject({ action: z.literal("inspect"), job, ...agent }),
+  z.strictObject({ action: z.literal("draft"), job, paramsHash: hash, source: z.string().max(12_000), ...agent }),
+  z.strictObject({ action: z.enum(["accept", "deliver"]), job, reviewHash: hash, ...agent }),
 ]);
 type Request = z.infer<typeof boardRequest>;
 type Report = {
@@ -49,7 +52,15 @@ interface Journal {
 }
 
 type Context = { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause };
-export type BoardWorker = { agentId: string; run: (request: Request) => Promise<object>; canResume?: (funded: () => Promise<boolean>) => Promise<boolean> };
+export type BoardWorker = {
+  agentId: string;
+  run: (request: Request) => Promise<object>;
+  canResume?: (funded: () => Promise<boolean>) => Promise<boolean>;
+  /** Whether this agent holds a board identity, so its wallet must not change. */
+  holds?: (agentId: string) => boolean;
+};
+/** A pool agent's own board journal when the board is open to the pool, and the time it first signed in under an earlier release. */
+type Own = { path: string; enrolled?: number };
 
 export function boardFloor(config: Config) {
   const floor = poolFloor(config);
@@ -61,10 +72,112 @@ export function openBoard(ctx: Context, chains: Chains): BoardWorker | undefined
   const { config, pool, enclave } = ctx;
   const raw = (config.env ?? process.env).SA_REPORT_BOARD;
   if (raw === undefined) return;
+  const pooled = boardFleet(raw);
+  if (pooled) return fleetWorker(ctx, chains, pooled);
   const s = boardSettings(raw);
   if ("mode" in s) return enrollmentWorker(ctx, s, boardIdentity(chains, pool, s, enclave.composeHash), createGateway(s).login);
   const chain = boardChain(chains, pool, s, enclave.composeHash, boardFloor(config));
   return boardWorker(ctx, s, chain, createGateway(s), claudeMessages(config));
+}
+
+const boundNames = z.record(z.string().regex(/^[1-9]\d{0,15}$/), z.string());
+
+/**
+ * The board open to every pool agent of the desk, beside its desk work. Each agent has its own journal and signs in
+ * under the first free name of the settings; that name stays with it. Requests name the agent they are for.
+ */
+export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
+  chain?: (s: BoardSettings) => BoardChain; gateway?: (s: BoardSettings) => Gateway; api?: MessagesApi; now?: () => number;
+} = {}): BoardWorker {
+  const { config, enclave, pool } = ctx;
+  requireBoard(!config.dev && config.operators.length === 1 && config.paused && config.chainId === CHAIN_ID
+    && enclave.mode === "tdx" && enclave.composeHash !== zeroHash && !dedicatedBoard(config.env ?? process.env) && !pool.dedicated,
+    "The board needs a single operator and a measured desk without a dedicated board agent.");
+  for (const address of [f.poster, board, ...f.signedIn.map((a) => a.wallet)]) {
+    requireBoard(config.blockedWallets && config.blocked && ![...config.blockedWallets, ...config.blocked].some((w) => isAddressEqual(w, address)),
+      "Check the board wallet policy.");
+  }
+  const { names: _names, signedIn: _signedIn, ...terms } = f;
+  const path = join(config.dataDir, "board-names.sealed");
+  const label = "board/names/v1/" + digest(JSON.stringify(f));
+  const earlier = new Map(f.signedIn.map((a) => [String(a.agentId), a]));
+  function bound(): Record<string, string> {
+    const sealed = readBoardState(path);
+    const names = sealed === null ? {} : boundNames.parse(JSON.parse(enclave.sealer.open(sealed, label).toString()));
+    return { ...names, ...Object.fromEntries([...earlier].map(([id, a]) => [id, a.name])) };
+  }
+  const api = make.api ?? claudeMessages(config);
+  const workers = new Map<string, BoardWorker>();
+
+  function workerFor(agentId: string, name: string) {
+    const agent = pool.get(agentId);
+    requireBoard(agent && agent.id === BigInt(agentId) && agent.row.kind === "pool" && agent.row.status !== "retired",
+      "Name a pool agent of this desk.");
+    const known = earlier.get(agentId);
+    requireBoard(!known || isAddressEqual(known.wallet, agent.account.address), "The agent's wallet differs from the one that signed in.");
+    const s = boardSettings(JSON.stringify({ ...terms, agentId: Number(agentId), wallet: agent.account.address, name, reservedOnly: false }));
+    requireBoard(!("mode" in s), "Check the board settings.");
+    const chain = make.chain?.(s) ?? boardChain(chains, pool, s, enclave.composeHash, boardFloor(config));
+    return boardWorker(ctx, s, chain, make.gateway?.(s) ?? createGateway(s), api, make.now, { path: join(config.dataDir, `board-${agentId}.sealed`), enrolled: known?.enrolled });
+  }
+
+  function summary(agentId: string, status: Record<string, unknown> | null) {
+    const agent = pool.get(agentId);
+    if (!status) return { agentId, wallet: agent?.account.address ?? null, name: null, enrolled: null };
+    const { enrolled, verified, allowance, reservation, transactions, paymentConfirmed } = status as Record<string, unknown>;
+    const settings = status.settings as BoardSettings;
+    return { agentId, wallet: settings.wallet, name: settings.name, enrolled, verified, allowance, reservation: reservation ?? null,
+      transactions: Array.isArray(transactions) ? transactions.length : 0, paymentConfirmed };
+  }
+
+  let enrolling = false;
+  async function run(req: Request): Promise<object> {
+    const names = bound();
+    if (req.action === "status" && req.agentId === undefined) {
+      const ids = pool.all().filter((a) => a.row.kind === "pool" && a.row.status !== "retired").map((a) => String(a.id));
+      const agents = [];
+      for (const id of ids) agents.push(summary(id, names[id] ? await (workers.get(id) ?? workerFor(id, names[id])).run({ action: "status" }) as Record<string, unknown> : null));
+      return { names: f.names, free: f.names.filter((n) => !Object.values(names).includes(n)), agents };
+    }
+    requireBoard(req.agentId !== undefined, "Name the agent this board request is for: add agentId.");
+    const id = req.agentId;
+    const name = names[id];
+    if (name) {
+      let worker = workers.get(id);
+      if (!worker) workers.set(id, worker = workerFor(id, name));
+      return worker.run(req);
+    }
+    if (req.action === "status") return summary(id, null);
+    requireBoard(req.action === "enroll", "This agent has not signed in on the board. Enroll it first.");
+    requireBoard(!enrolling, "Another board sign-in is in progress.");
+    enrolling = true;
+    try {
+      const next = f.names.find((n) => !Object.values(names).includes(n));
+      requireBoard(next, "Every board name is taken.");
+      const worker = workerFor(id, next);
+      const result = await worker.run(req);
+      const own = readBoardState(path);
+      const saved = own === null ? {} : boundNames.parse(JSON.parse(enclave.sealer.open(own, label).toString()));
+      writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify({ ...saved, [id]: next })), label));
+      workers.set(id, worker);
+      return { ...result, name: next };
+    } finally {
+      enrolling = false;
+    }
+  }
+
+  return {
+    agentId: "pool",
+    async run(req) {
+      try {
+        return await run(boardRequest.parse(req));
+      } catch (error) {
+        if (error instanceof DeskError) throw error;
+        throw new DeskError(409, "board_hold", "Board operation stopped. Check status and any outstanding allowance before proceeding.");
+      }
+    },
+    holds: (agentId) => bound()[agentId] !== undefined,
+  };
 }
 
 function exclusive(agentId: string, run: BoardWorker["run"]): BoardWorker {
@@ -73,6 +186,7 @@ function exclusive(agentId: string, run: BoardWorker["run"]): BoardWorker {
     agentId,
     async run(req) {
       requireBoard(!busy, "Another board operation is in progress.");
+      requireBoard(req.agentId === undefined || req.agentId === agentId, "This board request is for another agent.");
       busy = true;
       try {
         return await run(boardRequest.parse(req));
@@ -173,14 +287,14 @@ export function enrollmentWorker(ctx: Context, s: BoardIdentity, chain: ReturnTy
 }
 
 export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
-  gateway: Gateway, api: MessagesApi, now = () => Math.floor(Date.now() / 1000)): BoardWorker {
-  checkRelease(ctx, s);
+  gateway: Gateway, api: MessagesApi, now = () => Math.floor(Date.now() / 1000), own?: Own): BoardWorker {
+  if (!own) checkRelease(ctx, s);
   const { config, enclave, pool } = ctx;
   const agentId = String(s.agentId);
   const model = config.model.name;
   const reserve = reportReserve(model);
   requireBoard(config.model.apiKey && reserve <= BigInt(s.modelNanos), "Board work needs one metered report in budget.");
-  const path = join(config.dataDir, "board.sealed");
+  const path = own?.path ?? join(config.dataDir, "board.sealed");
   const label = "board/" + digest(JSON.stringify(s));
   function read(): Journal | null {
     const sealed = readBoardState(path);
@@ -189,7 +303,10 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
   }
   const save = (journal: Journal) => writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify(journal)), label));
   const bond = s.rewardMicro / 20;
-  const receipt = identityReceipt(ctx, s, now);
+  const receipt = own ? null : identityReceipt(ctx, s, now);
+  const ready = (agent: Agent) => own
+    ? requireBoard(agent.row.status !== "retired" && pool.ready(agent.row), "The board wallet must be a registered pool agent with evidence for this release.")
+    : idleAgent(ctx, agent);
 
   async function run(req: Request) {
     const existing = read();
@@ -234,17 +351,22 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     }
 
     requireBoard(!invalidTime, "Check the sealed enrollment time.");
-    idleAgent(ctx, agent);
+    ready(agent);
     const evidenceHash = await chain.identity(agent);
     const login = () => gateway.login({ wallet: s.wallet, agentId: agent.id, name: s.name, sign: (message) => agent.account.signMessage({ message }) });
     if (req.action === "enroll") {
-      if (enrolled === null) {
+      if (enrolled === null && receipt) {
         // An existing journal always wins, including after an interrupted or failed job.
         const original = existing ? null : receipt.read();
         if (original === null) await login();
         journal.enrolled = original ?? now();
         save(journal);
         if (original !== null) receipt.save(original, true);
+      } else if (enrolled === null) {
+        // An agent that signed in under an earlier release keeps that time: Tokyo counts its day from it.
+        if (own?.enrolled === undefined) await login();
+        journal.enrolled = own?.enrolled ?? now();
+        save(journal);
       }
       return { agentId, wallet: s.wallet, enrolled: journal.enrolled };
     }
@@ -357,7 +479,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
   }
 
   const worker = exclusive(agentId, run);
-  if (pool.dedicated) {
+  if (pool.dedicated && !own) {
     const target = () => {
       const agent = boardAgent(pool, s);
       const other = pool.pick("pool");

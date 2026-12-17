@@ -7,6 +7,7 @@ import { poolGas, type poolFloor } from "../funding.ts";
 import { gasFee, MIN_GAS, type Agent, type AgentPool } from "../agents.ts";
 import { evidenceHashOf } from "../evidence.ts";
 import { DeskError } from "../errors.ts";
+import { boardFleet } from "./fleet.ts";
 import { createGateway } from "./gateway.ts";
 
 export const board = getAddress("0x77d33320f782be4d84c7931f102d99228beff5c4");
@@ -67,6 +68,7 @@ export function dedicatedBoard(env: NodeJS.ProcessEnv) {
     return;
   }
   requireBoard(flag === "1" && raw && amount, "Parallel work needs SA_BOARD_PARALLEL=1, SA_REPORT_BOARD and SA_BOARD_RESERVE_USDG.");
+  requireBoard(boardFleet(raw) === null, "SA_BOARD_PARALLEL dedicates one agent to the board. Turn it off to open the board to the pool.");
   const s = boardSettings(raw);
   requireBoard(!("mode" in s) && s.reservedOnly, "Parallel work requires a reservation for the board agent.");
   const reserve = usdgToUnits(amount, "SA_BOARD_RESERVE_USDG");

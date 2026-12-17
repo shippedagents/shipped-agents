@@ -8,7 +8,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import type { BetaMessage, BetaMessageParam, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
 import { createHash } from "node:crypto";
-import { loopDriver, METER_NOTE, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
+import { busyWait, loopDriver, METER_NOTE, READ_KEPT, scriptedDriver, type MessagesApi, type Run, type RunLimits } from "../src/model.ts";
 import { verifyLines } from "../src/lines.ts";
 import { boundedUsage, past, Unmetered, usageOf, worstUsage, type TurnUsage } from "../src/prices.ts";
 import type { RunState } from "../src/runs.ts";
@@ -92,7 +92,13 @@ function allowance(cap = 8_000_000_000) {
       reserve(cost: number) {
         if (cost > cap - spent - held) return null;
         held += cost;
-        return () => { held -= cost; };
+        let open = true;
+        const free = () => {
+          assert.ok(open, "a hold is settled or released once");
+          open = false;
+          held -= cost;
+        };
+        return Object.assign(() => free(), { release: free });
       },
     },
     record: (_turn: number, _message: BetaMessage, used: TurnUsage) => { spent += used.costNanos; },
@@ -142,6 +148,59 @@ test("a failed bounded request keeps its hold and is never retried implicitly", 
   assert.equal((await run.go({ onTurn: room.record })).stop, "unmetered");
   assert.equal(run.requests.length, 1);
   assert.equal(room.held(), boundedUsage(settings.model, settings.maxTokens).costNanos);
+});
+
+const refused = (status: 429 | 529, after?: string, code?: string) => () => Promise.reject(new Anthropic.APIError(status,
+  { type: "error", error: { type: status === 429 ? "rate_limit_error" : "overloaded_error", message: "busy", ...(code ? { details: { error_code: code } } : {}) } },
+  "busy", new Headers(after ? { "retry-after": after } : {})));
+
+test("a bounded request refused for load is released, waited out and sent again, and metered once", async () => {
+  const room = allowance(24_000_000_000);
+  let clock = 2_000;
+  const waits: number[] = [];
+  const run = setup([refused(429, "7"), refused(529), { content: [use("d", "deliver", { summary: "Done." })], usage: usage(1_000, 100), stop_reason: "tool_use" }],
+    { limits: limits({ budget: room.budget }), now: () => clock });
+  const stream = run.api.stream;
+  run.api.stream = (params, options) => {
+    assert.ok(room.held() > 0, "each try is held before the API receives it");
+    return stream(params, options);
+  };
+  const outcome = await run.go({ onTurn: room.record, wait: async (seconds) => { waits.push(seconds); clock += Math.ceil(seconds); } });
+  assert.equal(outcome.stop, "delivered");
+  assert.equal(run.requests.length, 3);
+  assert.equal(waits[0], 7, "retry-after is honoured");
+  assert.ok(waits[1]! >= 0.5 && waits[1]! <= 2, "then exponential backoff with jitter");
+  assert.equal(room.held(), 0);
+  assert.equal(room.budget.remaining(), 24_000_000_000 - usageOf(message({ content: [], usage: usage(1_000, 100) }), settings.model).costNanos);
+});
+
+test("a bounded request refused for load until the cutoff stops at the deadline with nothing held or charged", async () => {
+  const room = allowance(24_000_000_000);
+  let clock = 2_000;
+  const run = setup(Array.from({ length: 400 }, () => refused(529)), { limits: limits({ budget: room.budget }), now: () => clock });
+  const outcome = await run.go({ onTurn: room.record, wait: async (seconds) => { clock += seconds; } });
+  assert.equal(outcome.stop, "deadline");
+  assert.ok(run.requests.length > 5);
+  assert.ok(clock < 10_000, "it never waits past the cutoff");
+  assert.equal(room.held(), 0);
+  assert.equal(room.budget.remaining(), 24_000_000_000);
+});
+
+test("a spent monthly limit is not retried", async () => {
+  const room = allowance(24_000_000_000);
+  const run = setup([refused(429, undefined, "enforced_spend_limit_reached")], { limits: limits({ budget: room.budget }), now: () => 2_000 });
+  assert.equal((await run.go({ onTurn: room.record, wait: async () => assert.fail("no wait") })).stop, "unmetered");
+  assert.equal(run.requests.length, 1);
+});
+
+test("busyWait backs off exponentially with jitter, capped, and honours retry-after", () => {
+  assert.equal(busyWait(new Error("x"), 0), null);
+  const busy = new Anthropic.APIError(529, undefined, "busy", new Headers());
+  assert.equal(busyWait(busy, 0, () => 0), 0.5);
+  assert.equal(busyWait(busy, 3, () => 1), 8);
+  assert.equal(busyWait(busy, 20, () => 1), 60);
+  assert.equal(busyWait(new Anthropic.APIError(429, undefined, "busy", new Headers({ "retry-after": "9000" })), 0), 300);
+  assert.equal(busyWait(new Anthropic.APIError(400, undefined, "bad", new Headers()), 0), null);
 });
 
 test("requests carry adaptive thinking, explicit effort, fallbacks, compaction and caching, and no forced tool choice", async () => {

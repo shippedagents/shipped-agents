@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { getAddress, keccak256, numberToHex, toHex, zeroHash, type Address, type PrivateKeyAccount } from "viem";
 import { agentPool, byLoad } from "../src/agents.ts";
+import { openRevisions } from "../src/revisions.ts";
 import { DEEDS, IDENTITY_REGISTRY, USDG, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig } from "../src/config.ts";
 import type { Enclave } from "../src/enclave.ts";
@@ -22,7 +23,8 @@ function setup(t: TestContext, env: Record<string, string>) {
   const store = openStore(dir);
   t.after(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
   const desk = { type: "local", address: address(0xdd) } as PrivateKeyAccount;
-  const config = loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: dir, SA_ENGAGEMENT_REGISTRY: address(0xee), SA_IDLE_SEATS: "0", ...env });
+  const configOf = (over: Record<string, string>) => loadConfig({ ...DEV_PRICES, SA_DEV: "1", SA_DATA_DIR: dir, SA_ENGAGEMENT_REGISTRY: address(0xee), SA_IDLE_SEATS: "0", ...over });
+  const config = configOf(env);
   const evidence = JSON.stringify({ composeHash: zeroHash, createdAt: Math.floor(Date.now() / 1000) });
   const enclave = { mode: "tdx", composeHash: zeroHash, evidence: async () => evidence } as unknown as Enclave;
   const accounts = new Map<string, Address>();
@@ -48,7 +50,8 @@ function setup(t: TestContext, env: Record<string, string>) {
     store.agents.add({ agent_id: id, wallet: address(Number(id)), key_name: `agent-${id}`, kind: "pool", status: "idle" });
     store.agents.setEvidence(id, evidence);
   };
-  return { store, add, pool: agentPool({ config, chains, keys, enclave, store, desk }) };
+  const poolWith = (over: Record<string, string>) => agentPool({ config: configOf(over), chains, keys, enclave, store, desk });
+  return { store, add, pool: agentPool({ config, chains, keys, enclave, store, desk }), poolWith };
 }
 
 const quoted = (store: Store, agentId: string) => {
@@ -57,10 +60,12 @@ const quoted = (store: Store, agentId: string) => {
   return id;
 };
 
-const working = (store: Store, agentId: string) => {
+const working = (store: Store, agentId: string, state: "working" | "delivered" = "working") => {
   const quoteId = quoted(store, agentId);
   store.quotes.accept(quoteId);
-  store.tasks.add({ id: randomUUID(), product: "run", quote_id: quoteId, engagement_id: null, agent_id: agentId, client: address(0xcc), job_id: null, payment_key: null, signature: "0x", parent: null, brief: null, state: "working" });
+  const id = randomUUID();
+  store.tasks.add({ id, product: "run", quote_id: quoteId, engagement_id: null, agent_id: agentId, client: address(0xcc), job_id: null, payment_key: null, signature: "0x", parent: null, brief: null, state });
+  return id;
 };
 
 test("the desk keeps SA_POOL_AGENTS pool agents, with a wallet waiting for gas for each one missing and no more", async (t) => {
@@ -77,6 +82,17 @@ test("the desk keeps SA_POOL_AGENTS pool agents, with a wallet waiting for gas f
   store.agents.setStatus("8", "retired");
   await pool.keep();
   assert.equal(pool.waiting().length, 4, "a retired agent is replaced");
+});
+
+test("a lower SA_POOL_AGENTS, or an earlier release's count, lists no waiting wallet it would never register", async (t) => {
+  const { add, pool, poolWith } = setup(t, { SA_POOL_AGENTS: "5" });
+  add("7");
+  add("8");
+  await pool.keep();
+  assert.equal(pool.waiting().length, 3);
+  assert.equal(poolWith({ SA_POOL_AGENTS: "3" }).waiting().length, 1);
+  assert.deepEqual(poolWith({ SA_POOL_AGENTS: "2" }).waiting(), []);
+  assert.deepEqual(poolWith({}).waiting(), [], "the default of one asks for none while two agents exist");
 });
 
 test("one pool agent stays the default", async (t) => {
@@ -101,6 +117,18 @@ test("a run goes to the least busy pool agent, then to the one with the fewest o
   quoted(store, "8");
   assert.equal(pool.pick("pool")?.row.agent_id, "9");
   assert.deepEqual(byLoad(store, store.agents.list()).map((r) => r.agent_id), ["9", "8", "7"]);
+});
+
+test("a revision under way counts as work, and an expired quote does not", async (t) => {
+  const { store, add } = setup(t, {});
+  for (const id of ["7", "8"]) add(id);
+  const revisions = openRevisions(store.db);
+  const delivered = working(store, "7", "delivered");
+  assert.deepEqual(byLoad(store, store.agents.list()).map((r) => r.agent_id), ["7", "8"], "a delivered task is not work");
+  revisions.ask({ task_id: delivered, n: 1, wallet: address(0xcc), role: "client", note: "Add the sources.", signed_at: 1, signature: "0x" });
+  assert.deepEqual(byLoad(store, store.agents.list()).map((r) => r.agent_id), ["8", "7"], "a revision asked for is");
+  store.quotes.add({ id: randomUUID(), product: "run", agent_id: "8", client: address(0xcc), caller: "test", terms: "{}", terms_hash: keccak256(toHex(randomUUID())), message: "{}", price: "0", expires_at: 1 });
+  assert.deepEqual(byLoad(store, store.agents.list()).map((r) => r.agent_id), ["8", "7"], "an expired quote counts for nothing");
 });
 
 test("five pool agents each take a 5 USDG job on the same day, and a sixth waits for a day's room", async (t) => {

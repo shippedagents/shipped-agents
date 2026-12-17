@@ -2208,6 +2208,38 @@ Answers:
 - `502` A step failed; run it again.
 - `503` The desk is restarting. Try again in a few seconds.
 
+### `POST /v1/ops/agents/{id}/sweep`
+
+Move a pool agent's USDG above its floors to the Safe. Without an amount it only shows the surplus; with the amount shown it sends it.
+
+Use **operator**.
+
+| Parameter | In | Type | Required |
+| --- | --- | --- | --- |
+| `id` | path | string | yes |
+| `X-Wallet` | header | string | yes |
+| `X-Wallet-At` | header | string | yes |
+| `X-Wallet-Nonce` | header | string | yes |
+
+Body:
+
+| Field | Type | Required | Notes |
+| --- | --- | --- | --- |
+| `amount` | string | no | Matches `^\d{1,12}(\.\d{1,6})?$`. |
+
+Answers:
+
+- `200` The agent, wallet, Safe, balance, floor and surplus, with the transfer once sent.
+- `401` Not signed by an operator, or the signature is stale or used.
+- `403` Not an operator.
+- `404` No agent has that id.
+- `409` The desk is not paused, the agent is busy or not a pool agent, the surplus changed or there is none.
+- `413` The body is over the size this route reads.
+- `429` Too many requests from this address. Wait for Retry-After seconds.
+- `500` Something went wrong on the desk's side. Try again in a minute.
+- `502` The transfer was not confirmed. Read the balance before trying again.
+- `503` The desk is restarting. Try again in a few seconds.
+
 ### `POST /v1/ops/backup`
 
 A sealed archive of the data directory, streamed: the store and every file as they were at one moment. It opens only in a CVM of the same app.
@@ -2546,12 +2578,14 @@ With `action` "status":
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `action` | "status" | yes |  |
+| `agentId` | string | no | Matches `^[1-9]\d{0,15}$`. |
 
 With `action` "enroll":
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
 | `action` | "enroll" | yes |  |
+| `agentId` | string | no | Matches `^[1-9]\d{0,15}$`. |
 
 With `action` "revoke":
 
@@ -2559,6 +2593,7 @@ With `action` "revoke":
 | --- | --- | --- | --- |
 | `action` | "revoke" | yes |  |
 | `wallet` | address | yes |  |
+| `agentId` | string | no | Matches `^[1-9]\d{0,15}$`. |
 
 With `action` "inspect":
 
@@ -2566,6 +2601,7 @@ With `action` "inspect":
 | --- | --- | --- | --- |
 | `action` | "inspect" | yes |  |
 | `job` | integer | yes |  |
+| `agentId` | string | no | Matches `^[1-9]\d{0,15}$`. |
 
 With `action` "draft":
 
@@ -2575,6 +2611,7 @@ With `action` "draft":
 | `job` | integer | yes |  |
 | `paramsHash` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
 | `source` | string | yes | At most 12,000 characters. |
+| `agentId` | string | no | Matches `^[1-9]\d{0,15}$`. |
 
 One of:
 
@@ -2583,6 +2620,7 @@ One of:
 | `action` | "accept" \| "deliver" | yes |  |
 | `job` | integer | yes |  |
 | `reviewHash` | string | yes | Matches `^0x[0-9a-f]{64}$`. |
+| `agentId` | string | no | Matches `^[1-9]\d{0,15}$`. |
 
 Answers:
 
