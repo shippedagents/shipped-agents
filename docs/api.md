@@ -691,7 +691,7 @@ Answers:
 
 ### `POST /v1/tasks/{id}/revisions`
 
-Ask the agent to revise a delivered job: a note of 1 to 2,000 characters from the client or the job's reviewer wallet, signed by it. Taken once step one is on the job and until the job's revisions.until, at most three a job and one at a time. The agent works on it within the same deadline and model budget and delivers again; its new step one is posted on the job and is in force once its hash is there. Until then step one stays as it is, and the reviewer can accept it. A revision that finds no time or budget left, or a job already ruled on, ends without a new delivery, and the job is as it was.
+Ask the agent to revise a delivered job: a note of 1 to 2,000 characters from the client or the job's reviewer wallet, signed by it. Taken once step one is on the job and until the job's revisions.until, at most three a job and one at a time. The agent works on it within the same price, deadline and model budget and delivers again; its new step one is posted on the job and is in force once its hash is there. Until then step one stays as it is, and the reviewer can accept it. A revision the agent cannot work before the deadline or within what is left of the job's model budget, or a job already ruled on, ends without a new delivery, and the job is as it was.
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |

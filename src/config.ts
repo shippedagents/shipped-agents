@@ -1,14 +1,15 @@
 import { isIP } from "node:net";
 import { join } from "node:path";
-import { getAddress, isAddress, type Address, type Hex } from "viem";
+import { formatUnits, getAddress, isAddress, type Address, type Hex } from "viem";
 import { usdgToUnits } from "@shippedcalls/sdk";
 import { CHAIN_ID, USDG } from "./chain.ts";
 import { BASE, USDC_BASE } from "./chains.ts";
 import type { AssetRule } from "./policy.ts";
-import { boundedUsage, MIN_OUTPUT } from "./prices.ts";
+import { modelSettings } from "./model-settings.ts";
+import { boundedUsage, leastBudget, MIN_OUTPUT, promptBytes, START_INPUT } from "./prices.ts";
 import { bondOf } from "./terms-shape.ts";
 import { deskName } from "./signing.ts";
-import { sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
+import { describeDomain, sameDomain, SIGN_DOMAIN_FIELDS, structsOfType, type SignDomain } from "./typed-data.ts";
 import type { TradingSettings } from "./trading/guard.ts";
 
 /** A desk's address as an address parser writes it: what Shipped's council compares the desk's links against. */
@@ -80,6 +81,8 @@ export interface Config {
   /** Total non-retired seat agents, or null when the desk has no provisioning ceiling. */
   maxSeats: number | null;
   taskCostNanos: number | null;
+  /** SA_TASK_MODEL_SHARE_BPS: a job part's model budget as a share of its price, at most taskCostNanos. Null: the cap alone. */
+  taskModelShareBps: number | null;
   model: { apiKey: string | null; name: string; effort: "low" | "medium" | "high" | "xhigh" | "max"; maxIterations: number };
   email: { provider: "resend" | "mailgun" | null; apiKey: string | null; domain: string | null; webhookSecret: string | null };
   /** Whether agents buy prepaid cards: a card seller is set, as src/buy.ts's cardSettings reads it. */
@@ -267,6 +270,29 @@ function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Con
   return { min, partsPerAgent: parts };
 }
 
+/**
+ * A job's model budget in nanos. Each part gets SA_TASK_MODEL_SHARE_BPS of its price, up to SA_TASK_MODEL_CAP; a job
+ * of one part is its price. The parts add up, and the sum is held to SA_TASK_MODEL_CAP while one agent runs every part
+ * in one run. Without a share it is SA_TASK_MODEL_CAP, and null where the desk sets no cap. Worked in USDG base units.
+ * Board work never reads it: a board report keeps the board's own model limits.
+ */
+export function jobModelBudget(config: Pick<Config, "taskCostNanos" | "taskModelShareBps">, price: bigint, parts: readonly { amount: string }[] = []): number | null {
+  if (config.taskCostNanos == null) return null;
+  if (config.taskModelShareBps == null) return config.taskCostNanos;
+  const cap = BigInt(config.taskCostNanos) / 1000n;
+  const bps = BigInt(config.taskModelShareBps);
+  const of = (amount: bigint) => {
+    const share = (amount * bps) / 10_000n;
+    return share < cap ? share : cap;
+  };
+  const sum = (parts.length ? parts.map((p) => BigInt(p.amount)) : [price]).reduce((total, amount) => total + of(amount), 0n);
+  return Number((sum < cap ? sum : cap) * 1000n);
+}
+
+/** A task's model budget in nanos: a job's from its parts, a run's or a seat's the cap. Null where the desk sets none. */
+export const taskModelNanos = (config: Pick<Config, "taskCostNanos" | "taskModelShareBps">, terms: { product: string; price: { amount: string }; parts?: readonly { amount: string }[] }) =>
+  terms.product === "job" ? jobModelBudget(config, BigInt(terms.price.amount), terms.parts) : config.taskCostNanos;
+
 /** SA_HIRE_BOND_CAP: the most an agent's bond on one job hire comes to, in USDG. Unset, the bond is its share of the price. */
 function bondCap(env: NodeJS.ProcessEnv): bigint | null {
   if (!env.SA_HIRE_BOND_CAP) return null;
@@ -395,6 +421,12 @@ const SIGN_ENTRY_FIELDS = [...SIGN_DOMAIN_FIELDS, "types"] as const;
  * SA_SIGN_DOMAINS: a JSON array of domains, each with exactly a name, a version, a salt and the message types it signs,
  * each type by its EIP-712 type string. Unset or empty: none.
  */
+/**
+ * What the signing domains a desk lists add to a request's tools at most, in prompt bytes: \`sign_typed_data\` names
+ * the domains an active skill declares, and at most every one listed.
+ */
+export const signingInput = (domains: readonly SignDomain[]) => (domains.length ? promptBytes(domains.map(describeDomain).join("; ")) : 0);
+
 function signDomainsOf(value: string | undefined): SignDomain[] {
   if (!value) return [];
   const shape = `a JSON array of EIP-712 domains, each with exactly ${SIGN_ENTRY_FIELDS.join(", ")}`;
@@ -501,6 +533,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const capped = bondCap(env);
   const config: Config = {
     taskCostNanos: env.SA_TASK_MODEL_CAP === undefined ? null : Number(usdg(env, "SA_TASK_MODEL_CAP", "0") * 1000n),
+    taskModelShareBps: env.SA_TASK_MODEL_SHARE_BPS === undefined ? null : int(env, "SA_TASK_MODEL_SHARE_BPS", 0, 1, 10_000),
     dataDir,
     dev,
     host,
@@ -561,11 +594,24 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     trading: tradingOf(env),
   };
+  if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {
-    const minimum = boundedUsage(config.model.name, MIN_OUTPUT).costNanos;
-    if (!Number.isSafeInteger(config.taskCostNanos) || config.taskCostNanos < minimum) throw new Error("SA_TASK_MODEL_CAP must cover at least one model request and fit the meter's range.");
+    // Every job and run gets room for one model request of work at the least output and two at full output to deliver
+    // after it, at the first request's size, with the signing domains this desk lists. A quote and a task as it starts
+    // are held to their own first request.
+    const model = modelSettings(env);
+    const least = leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), START_INPUT + signingInput(config.signDomains));
+    const say = (units: bigint) => `${formatUnits(units, 6)} USDG`;
+    const needs = `the ${say((BigInt(least) + 999n) / 1000n)} a task needs for one model request of work and two to deliver after it`;
+    if (!Number.isSafeInteger(config.taskCostNanos)) throw new Error("SA_TASK_MODEL_CAP must fit the meter's range.");
+    if (config.taskCostNanos < least) throw new Error(`SA_TASK_MODEL_CAP is under ${needs}. Raise it, or lower SA_MAX_TOKENS_PER_TURN.`);
+    const parts = [["SA_PRICE_JOB_MIN", config.prices.jobMin], ...(config.hire ? [["SA_HIRE_MIN", config.hire.min] as const] : [])] as const;
+    for (const [name, price] of parts) {
+      const room = jobModelBudget(config, price)!;
+      if (room < least) throw new Error(`SA_TASK_MODEL_SHARE_BPS of ${config.taskModelShareBps} leaves a job part of ${name}, ${say(price)}, ${say(BigInt(room) / 1000n)} of model use, under ${needs}. Raise ${name} or SA_TASK_MODEL_SHARE_BPS, or lower SA_MAX_TOKENS_PER_TURN.`);
+    }
     if (env.SA_REPORT_READING === "1" || env.SA_REPORT_EDIT === "1") throw new Error("SA_TASK_MODEL_CAP requires SA_REPORT_READING and SA_REPORT_EDIT to be 0.");
-    const units = (BigInt(minimum) + 999n) / 1000n;
+    const units = (BigInt(boundedUsage(config.model.name, MIN_OUTPUT).costNanos) + 999n) / 1000n;
     config.seats.modelReserve = units + (units * BigInt(config.seats.markupBps) + 9_999n) / 10_000n;
     if (config.seats.modelReserve > config.seats.modelCap) throw new Error("SA_SEAT_MODEL_CAP does not cover one model request including the handling fee.");
   }

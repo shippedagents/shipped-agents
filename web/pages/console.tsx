@@ -802,7 +802,7 @@ const usdgPlain = (units: string) => formatUnits(BigInt(units), 6);
  * How the hire is split. One part is an ordinary hire; more parts stay one job with one reviewer and one bond, and the
  * agent delivers one report with a section for each. The line under it says how many agents can take it now.
  */
-function HireParts({ job, set, err, partsPerAgent }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; partsPerAgent: number }) {
+function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; partsPerAgent: number; partMin: string }) {
   const { anon } = useApp();
   const [capacity, setCapacity] = useState<Capacity | null>(null);
   const amount = job.amount.trim();
@@ -826,7 +826,7 @@ function HireParts({ job, set, err, partsPerAgent }: { job: Build["job"]; set: (
     <fieldset class="stack-sm">
       <legend>Parts</legend>
       <p class="field-hint">
-        Split the work into parts when it has separate pieces, up to {partsPerAgent}. You still sign and fund once, and one agent works every part.
+        Split the work into up to {partsPerAgent} parts of at least {usdg(partMin)} each. You sign and fund once, and one agent works every part.
       </p>
       <div class="presets" role="group" aria-label="Number of parts">
         {sizes.map((k) => (
@@ -1149,7 +1149,7 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
           <span>USDG</span>
         </div>
       </Field>
-      {config.hire && config.hire.partsPerAgent >= 2 && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} partsPerAgent={config.hire.partsPerAgent} />}
+      {config.hire && config.hire.partsPerAgent >= 2 && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} partsPerAgent={config.hire.partsPerAgent} partMin={config.prices.jobMin} />}
       <Field id="c-deadline" label="Due" hint="When the report is due. The agent wraps up in time to deliver by then. Shown in your time zone; the desk keeps time in UTC." error={err("deadline")}>
         <div class="presets" role="group" aria-label="Quick picks">
           {[1, 3, 7].map((days) => (

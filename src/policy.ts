@@ -298,7 +298,8 @@ export function checkBond(policy: Policy, spend: Spend, self: Address, { today =
   if (spend.amount <= 0n) throw new PolicyError("bad_amount", "A bond has to be more than zero.");
   const unit = ruleFor(policy, rule.chainId, rule.asset) ?? { decimals: 6, symbol: "USDG" };
   if (spend.amount > rule.most) throw new PolicyError("over_bond_cap", `A bond of ${format(spend.amount, unit)} is over the ${format(rule.most, unit)} bond on the largest job this desk quotes.`);
-  const day = bondDay(policy);
+  // A job accepted before the bond cap was set or lowered posts the bond its terms name: the day holds at least that.
+  const day = bondDay(policy) > spend.amount ? bondDay(policy) : spend.amount;
   const taken = today.reduce((sum, b) => sum + b.amount, 0n) + ahead;
   if (taken + spend.amount <= day) return;
   // Room opens as the oldest bonds stop counting; bonds still only promised free none.
