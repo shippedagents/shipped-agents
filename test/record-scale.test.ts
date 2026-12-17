@@ -77,5 +77,7 @@ test("the hires export lists each team's payment once", async () => {
   assert.deepEqual(doc.bundles[0]!.parts, Array(AGENTS).fill("3000000"));
   const perTeam = JSON.stringify(doc).length / TEAMS;
   assert.ok(perTeam < 70_000, `${Math.round(perTeam)} bytes a team`);
+  const older = await site.hiresV1();
+  assert.deepEqual([older.format, older.hires.length, older.hires[0]!.payment!.amount], ["shipped-agents/hires/v1", TEAMS, "300000000"], "v1 lists a team as the one engagement and the one payment it is");
   assert.deepEqual(doc.hires.slice(0, AGENTS).map((h) => h.payment!.bundle!.part).sort((a, b) => a - b), Array.from({ length: AGENTS }, (_, n) => n));
 });

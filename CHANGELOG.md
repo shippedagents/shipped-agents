@@ -23,16 +23,24 @@ All notable changes to this project are recorded here. The format follows
   spends the address's quote limit once for every ten seats, so 100 seats fit the default limit and can be asked for
   again. New agents register, and every agent's evidence is renewed after a release, eight at a time and apart from the
   loop that opens paid hires. The balances of every wallet the desk funds or offers for jobs are read in one call where
-  the chain has Multicall3. A new seat agent's wallet is funded at the current cost of 600,000 gas in place of 0.00005
-  ETH and kept at 200,000 from then on, so a hire asks for no gas, and the desk's floor covers recording every agent's
-  evidence again.
+  the chain has Multicall3. A new seat agent's wallet is funded at the current cost of 1,000,000 gas in place of 0.00005
+  ETH and kept at 600,000 from then on, ten payments, so a hire asks for no gas. It is topped up once it holds less than
+  half that, and the desk reads the needs again whenever a seat agent's payment lands. The desk's floor covers recording
+  every agent's evidence again.
 - One `funding` alert for all the seat agents short of one token on a chain, and one for the pool agents, in place of one
   for each wallet. Webhook events that wait for the receiver are kept in three sorts with room of their own, so funding
   alerts no longer push out one about a client's refund.
 - A failed opening is tried again without holding up other clients' hires or payment checks. A payment that cannot
-  settle frees the agents it held at once; they used to wait for its authorization to lapse, about six minutes.
-- The hires export is `shipped-agents/hires/v2`: it lists each bundle's payment once, under `bundles`, where every seat
-  used to repeat it. Verifiers from before it cannot read a bundle in it: update them.
+  settle frees the agents it held at once; they used to wait for its authorization to lapse, about six minutes. One
+  whose settlement reports a failure although the money reached the till is answered as paid. A payment still waiting
+  for its receipt is answered with `settlement_pending` and where to follow it, and the client keeps it counted and says
+  not to pay again; it used to say the authorization was not used. Each seat of a bundle refunded at settlement says so,
+  with its part, as a seat paid alone does.
+- The hires export lists each bundle's payment once, under `bundles`, where every seat used to repeat it:
+  `shipped-agents/hires/v2`, at `/numbers/hires.json?format=v2`. Without the query the desk serves v1, one hire for each
+  engagement, which verifiers published before v2 read. The repeat rate counts a team hired with one signature as one
+  hire.
+- A `funding` alert for several wallets is sent again when the wallets in it change, at most every ten minutes.
 - Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS` bounds a job's model spend by its price, with `SA_TASK_MODEL_CAP` as
   the ceiling. Runs and seats keep the cap, and board jobs their own model limits. The desk does not start with a
   value that leaves the smallest job it takes too little for one model request of work and two to deliver after it.

@@ -835,6 +835,21 @@ export function createClient(options: ClientOptions = {}) {
       release();
       throw new DeskRefusal(409, refusal.error ?? "conflict", refusal.detail ?? "Another request took this in the meantime. Nothing was charged.");
     }
+    if (answer.status === 402 && answer.headers.get("payment-response")) {
+      // The desk took the payment and its settlement did not go through. While it waits for its receipt the money may
+      // still arrive, so it stays counted against the limit, and the desk's answer says where to follow it.
+      const failed = decodePaymentResponseHeader(answer.headers.get("payment-response")!) as { errorReason?: string };
+      const said = (() => {
+        try {
+          return api.parse<{ error?: string; detail?: string }>(answer, path);
+        } catch {
+          return {};
+        }
+      })();
+      if (failed.errorReason?.startsWith("settlement_pending")) throw new DeskRefusal(402, "settlement_pending", said.detail ?? "The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow the hire on the desk until it shows the outcome.");
+      release();
+      throw new DeskRefusal(402, "payment_not_settled", said.detail ?? "The payment did not settle, so nothing was charged. Ask for a new quote and pay again.");
+    }
     if (answer.status === 402) {
       release();
       const why = answer.headers.get("payment-required");

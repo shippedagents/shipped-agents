@@ -32,14 +32,16 @@ export const MIN_GAS = 50_000_000_000_000n;
 export const REGISTRATION_GAS = 400_000n;
 /** The least a unit of gas is reckoned at for a seat agent's wallet, 0.01 gwei, so a cheap hour leaves none short after it. */
 const SEAT_MIN_FEE = 10_000_000n;
-/** Three payments a seat agent sends itself, at 57,000 gas for a USDG transfer on Robinhood Chain, with a margin. */
-const SEAT_GAS = 200_000n;
+/** Ten payments a seat agent sends itself, at 56,952 gas for a USDG transfer on Robinhood Chain, with a margin. */
+const SEAT_GAS = 600_000n;
 /**
- * What a seat agent's wallet is kept at, at what gas costs now. A new one gets its registration and half as much again.
- * What registering leaves of that is more than it is kept at from then on, idle or hired, so a hire of a hundred seats
- * asks for no top-up: the wallets fall short only once they have paid for something, or gas costs a third more.
+ * What a seat agent's wallet is kept at, at what gas costs now: a new one its registration and ten payments, a
+ * registered one, idle or hired, ten payments. Registering takes 335,900 gas of the 400,000 allowed, so a hire of a
+ * hundred seats asks for no top-up. `low` is when a registered seat is topped up again: at five payments left, so the
+ * gas comes before a payment can fail for want of it.
  */
-export const seatGas = (stage: "new" | "registered", fee: bigint) => (stage === "new" ? (REGISTRATION_GAS * 3n) / 2n : SEAT_GAS) * (fee > SEAT_MIN_FEE ? fee : SEAT_MIN_FEE);
+export const seatGas = (stage: "new" | "registered", fee: bigint) => (stage === "new" ? REGISTRATION_GAS + SEAT_GAS : SEAT_GAS) * (fee > SEAT_MIN_FEE ? fee : SEAT_MIN_FEE);
+export const seatGasLow = (fee: bigint) => seatGas("registered", fee) / 2n;
 /** Agents registered or attested at a time: each waits on its own transactions, and the desk's sends keep their order. */
 const AT_ONCE = 8;
 

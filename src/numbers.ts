@@ -12,8 +12,12 @@ import { format } from "./policy.ts";
 import type { Outcome, Store } from "./store.ts";
 
 export const NUMBERS_FORMAT = "shipped-agents/numbers/v1";
-/** In v1 every seat of a bundle repeated the whole payment; in v2 the export lists each bundle's payment once. */
+/**
+ * The hires export lists each bundle's payment once, under `bundles`, and a team's seats each as a hire. It is served to
+ * a reader that asks for it with `?format=v2`; any other gets v1, which verifiers published before v2 read.
+ */
 export const HIRES_FORMAT = "shipped-agents/hires/v2";
+export const HIRES_V1 = "shipped-agents/hires/v1";
 
 /** A wallet Shipped Agents runs, and why it is on the list. None of them counts toward any demand figure. */
 export interface ShippedWallet {
@@ -63,6 +67,38 @@ export interface BundlePayment {
 export interface HireList {
   bundles: BundlePayment[];
   hires: Hire[];
+}
+
+/** A hire as v1 of the export lists it: a seat of a bundle carries the bundle's whole payment with its parts. */
+export type HireV1 = Omit<Hire, "payment"> & { payment: (Omit<NonNullable<Hire["payment"]>, "bundle"> & { bundle?: BundlePayment & { part: number } }) | null };
+
+/**
+ * The export as v1 lists it, one hire per engagement. A team hired with one signature is one engagement: it is one hire
+ * under the agent the engagement names, the team's first seat, with the whole payment and every seat's movements, which
+ * is what the registry and the chain show of it. A seat of a bundle signed seat by seat has an engagement of its own,
+ * and carries the bundle's payment as v1 always did. The figures come out the same from either version.
+ */
+export function hiresV1({ bundles, hires }: HireList): HireV1[] {
+  const payments = new Map(bundles.map((b) => [b.id, b]));
+  const out: HireV1[] = [];
+  for (const [engagementId, seats] of Map.groupBy(hires, (h) => h.engagementId)) {
+    const claim = seats[0]!.payment?.bundle;
+    const whole = claim ? payments.get(claim.id) : undefined;
+    if (seats.length === 1 || !whole) {
+      for (const h of seats) out.push({ ...h, payment: h.payment && { payer: h.payment.payer, amount: h.payment.amount, tx: h.payment.tx, ...(h.payment.bundle ? { bundle: { ...payments.get(h.payment.bundle.id)!, part: h.payment.bundle.part } } : {}) } });
+      continue;
+    }
+    const first = seats.find((h) => h.payment?.bundle?.part === 0) ?? seats[0]!;
+    out.push({
+      ...first,
+      engagementId,
+      openedAt: Math.min(...seats.map((h) => h.openedAt)),
+      price: { ...first.price, amount: seats.reduce((sum, h) => sum + BigInt(h.price.amount), 0n).toString() },
+      payment: { payer: first.payment!.payer, amount: whole.amount, tx: first.payment!.tx },
+      moves: seats.flatMap((h) => h.moves),
+    });
+  }
+  return out;
 }
 
 /** What Shipped's job registry says about a job. */
@@ -180,10 +216,11 @@ export function figures({ hires, jobs, payments, excluded }: { hires: readonly H
   const shipped = new Set(excluded.map((w) => lower(w.address)));
   const outside = (h: Hire) => !shipped.has(lower(h.client)) && !(h.payment && shipped.has(lower(h.payment.payer)));
   const paid = hires.filter(outside).map((h) => ({ hire: h, kept: keptOf(h, h.job ? (jobs.get(h.job.id) ?? null) : null) })).filter((x) => x.kept > 0n);
-  const perClient = new Map<string, number>();
-  for (const { hire } of paid) perClient.set(lower(hire.client), (perClient.get(lower(hire.client)) ?? 0) + 1);
+  // A hire is an engagement: a team of seats hired with one signature is one, whatever its number of seats.
+  const perClient = new Map<string, Set<string>>();
+  for (const { hire } of paid) perClient.set(lower(hire.client), (perClient.get(lower(hire.client)) ?? new Set()).add(hire.engagementId));
   const hirers = perClient.size;
-  const repeat = [...perClient.values()].filter((n) => n >= 2).length;
+  const repeat = [...perClient.values()].filter((engagements) => engagements.size >= 2).length;
   const repeatShare = share(repeat, hirers);
 
   const ended = hires
@@ -218,7 +255,7 @@ export function figures({ hires, jobs, payments, excluded }: { hires: readonly H
       title: "Repeat rate",
       value: { repeat, of: hirers, percent: repeatShare },
       display: of(repeat, hirers, hirers === 1 ? "paying hirer" : "paying hirers", repeatShare),
-      method: "Paying hirers with two or more paid hires, out of all paying hirers. The percentage is cut to one decimal, never rounded up.",
+      method: "Paying hirers with two or more paid hires, out of all paying hirers. A team of seats hired with one signature is one hire. The percentage is cut to one decimal, never rounded up.",
     },
     {
       id: "accepted_jobs",
@@ -396,6 +433,10 @@ export function numbers({ config, hires, record, excluded, jobOf, agents, desk, 
       const { doc, list } = await current();
       return { format: HIRES_FORMAT, asOf: doc.asOf, ...list };
     },
+    async hiresV1() {
+      const { doc, list } = await current();
+      return { format: HIRES_V1, asOf: doc.asOf, hires: hiresV1(list) };
+    },
     page: async () => numbersPage((await current()).doc),
   };
 }
@@ -448,5 +489,5 @@ export function mountNumbers(app: Hono, figures: Numbers) {
   const send = (c: Context, body: string, type: string) => c.body(body, 200, { ...RECORD_HEADERS, "content-type": type, "cache-control": "public, max-age=60, stale-while-revalidate=300", "access-control-allow-origin": "*" });
   app.get("/numbers", async (c) => send(c, await figures.page(), "text/html; charset=utf-8"));
   app.get("/numbers.json", async (c) => send(c, JSON.stringify(await figures.document()), "application/json; charset=utf-8"));
-  app.get("/numbers/hires.json", async (c) => send(c, JSON.stringify(await figures.hires()), "application/json; charset=utf-8"));
+  app.get("/numbers/hires.json", async (c) => send(c, JSON.stringify(await (c.req.query("format") === "v2" ? figures.hires() : figures.hiresV1())), "application/json; charset=utf-8"));
 }

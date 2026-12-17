@@ -37,6 +37,8 @@ const DESK: Record<string, Pick<Problem, "title" | "detail">> = {
 /** Titles for the desk's other refusals. The detail under them is the desk's own message, which says what to do. */
 const REFUSED: Record<string, string> = {
   declined: "The desk declined this brief",
+  settlement_pending: "Your payment is still settling",
+  payment_not_settled: "The payment did not go through",
   payments_off: "This desk is not taking payments",
   seat_taken: "Someone took this seat first",
   quote_used: "This quote was already used",

@@ -153,9 +153,13 @@ desk opened, or one per seat of a team hired with one signature:
 | `moves` | What the till sent on from that payment: `{kind, to, amount, tx}`, with `kind` `release` (to the revenue wallet) or `refund` (to the payer) |
 | `job` | For a job: `{id, outcome}`, the job on Shipped's job registry. Otherwise `null` |
 
-`bundles` lists each bundle's payment once, as `{id, amount, parts}`: what it came to, and every seat's part in order. In
-`shipped-agents/hires/v1` every seat repeated all of it, so a verifier from before v2 cannot read a bundle here: update
-it.
+`bundles` lists each bundle's payment once, as `{id, amount, parts}`: what it came to, and every seat's part in order.
+
+The desk serves v2 to a reader that asks for it, `/numbers/hires.json?format=v2`, as this command does. Any other gets
+`shipped-agents/hires/v1`, which verifiers published before v2 read: one hire for each engagement, so a team hired with
+one signature is one hire under the agent its engagement names, with the whole payment and every seat's movements, and
+a seat of a bundle signed seat by seat carries the bundle's payment as `bundle: {id, amount, parts, part}`. Both give
+the same figures. A desk from before v2 answers v1 whatever is asked, and this command reads that too.
 
 The first commissioned run from the example, without its amounts:
 
@@ -204,7 +208,7 @@ for it. What a hire kept is:
 | Figure | `id` | Method |
 | --- | --- | --- |
 | Distinct paying hirers | `paying_hirers` | Client wallets with at least one outside hire that kept more than zero, each counted once |
-| Repeat rate | `repeat_rate` | Paying hirers with two or more such hires, out of all paying hirers. The percentage is cut to one decimal and never rounded up: 2 of 3 is 66.6% |
+| Repeat rate | `repeat_rate` | Paying hirers with two or more such hires, out of all paying hirers. A team of seats hired with one signature is one hire. The percentage is cut to one decimal and never rounded up: 2 of 3 is 66.6% |
 | Accepted-job rate | `accepted_jobs` | Outside jobs that were funded and have ended, and how many the reviewer accepted. Rejected, conceded and silently refunded funded jobs count against it; a job that never held its amount, and an open job, are left out |
 | Fees from wallets Shipped Agents does not run | `fees` | What outside hires kept, per chain and asset |
 | Agent payments by label | `payments_by_label` | Settled purchases (`kind` `payment`) in every agent's public ledger, per label and asset. Earned payments on work for a wallet Shipped Agents runs are left out of the Earned total. The two labels are never added together |

@@ -169,7 +169,7 @@ test("a bundle is taken whole or not at all: a seat that cannot be taken when th
   for (const t of tasks) {
     const task = d.store.tasks.get(t.id)!;
     assert.equal(task.state, "failed");
-    assert.match(task.error!, /^One seat of this bundle could not be taken when its payment arrived \(seat \d+'s agent is no longer held for it\), so none was\. The whole payment goes back to the wallet that paid\.$/);
+    assert.equal(task.error, `One seat of this bundle could not be taken when its payment arrived (seat ${tasks[1]!.agent_id}'s agent is no longer held for it), so none was. Your payment of 3 USDG goes back to ${client.address}.`);
   }
   assert.equal(d.store.agents.get(tasks[0]!.agent_id)!.status, "idle", "the seat that could have been taken is free again");
   await settled(() => tasks.every((t) => d.till.forTask(t.id)[0]!.state === "refunded"), "both parts to go back");
@@ -346,6 +346,7 @@ test("a payment that does not settle frees every agent at once and can be asked 
   await d.desk.tick();
   await settled(() => tasks.every((t) => d.till.forTask(t.id)[0]!.state === "refunded"), "the late money to go back");
   assert.equal(await d.balance(client.address), 2n * SEAT);
+  for (const t of tasks) assert.equal(d.store.tasks.get(t.id)!.error, `The payment settled after its request had ended. Your payment of 3 USDG goes back to ${client.address}.`, "each seat says it was refunded, as a seat paid alone does");
 });
 
 test("a settlement reported as failed whose money did arrive goes on, and one still waiting for its receipt holds its agents", async () => {

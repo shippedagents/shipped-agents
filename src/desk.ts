@@ -45,6 +45,9 @@ export const RENEWAL_CAPS = "This renewal quote carries the caps the request sen
 /** Why a team seat's renewal is not quoted to a client that cannot check it: `outdated` says which those are. */
 export const CLIENT_OUTDATED = "This seat was hired in a team, and version 0.1.0 of the Shipped Agents packages on npm cannot check its renewal. Update yours and ask again, or set the seat's caps yourself, with both caps.model and caps.spend in the request. Nothing was signed.";
 
+/** Whether x402 reports a settlement whose transaction was sent and has no receipt yet: it can still land. */
+export const pendingSettlement = (reason: string | undefined) => /^settlement_pending\b/.test(reason ?? "");
+
 /** What a bundle's client signed: one signature over the team's engagement, or one over each seat's own. */
 export type Consent = Hex | Hex[];
 
@@ -901,8 +904,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /**
    * A bundle's payment arrived: every seat is taken, or none is. A seat whose task has left paying, or whose agent is
    * no longer held for it, takes every seat down with it, and each seat's part of the payment goes back to the wallet
-   * that paid through the till's refund, so the whole payment comes back. Runs inside the transaction that marked the
-   * parts settled.
+   * that paid through the till's refund, so the whole payment comes back. Each seat then says so, with its own part, as a
+   * seat paid alone does. Runs inside the transaction that marked the parts settled.
    */
   function takeBundle(parts: PaymentRow[]) {
     const tasks = parts.map((p) => store.tasks.get(p.task_id)!);
@@ -913,10 +916,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       for (const t of tasks) store.tasks.move(t.id, "paying", "opening");
       return true;
     }
-    const reason = `One seat of this bundle could not be taken when its payment arrived (${blocked}), so none was. The whole payment goes back to the wallet that paid.`;
+    // A bundle called off before its money arrived is answered as a seat paid alone is (`returnLate`).
+    const late = tasks.every((t) => t.state !== "paying");
+    const reason = late ? "The payment settled after its request had ended." : `One seat of this bundle could not be taken when its payment arrived (${blocked}), so none was.`;
     for (const t of tasks) {
       if (store.tasks.move(t.id, "paying", "failed", { error: reason })) releaseSeat(t);
-      till.decide(t.id, "refund", reason);
+      const decided = till.decide(t.id, "refund", reason);
+      if (decided) store.tasks.update(t.id, { error: `${reason}${refundLine(decided)}` });
     }
     log.warn("desk: a bundle was refused at settlement", { bundle: parts[0]?.bundle, why: blocked });
     return false;
@@ -988,21 +994,29 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /**
    * Settlement failed. While x402 still waits for its transaction's receipt (`settlement_pending`) the money may be on
    * its way, so the hire waits for the chain. After any other failure the chain is asked once: a payment that did arrive
-   * goes on, and otherwise the work is called off now, so a payment that cannot settle holds no agent.
+   * goes on, and its transaction is returned, so the client is told it paid; otherwise the work is called off now, so a
+   * payment that cannot settle holds no agent.
    */
-  async function settleFailed(payload: unknown, reason: string) {
+  async function settleFailed(payload: unknown, reason: string): Promise<Hash | null> {
     const key = paymentKeyOf(payload);
     const payments = paymentsOf(key);
-    if (!payments.length) return;
+    if (!payments.length) return null;
     const why = scrub(reason).slice(0, 200);
     store.tx(() => {
       for (const payment of payments) store.tasks.note(payment.task_id, `Settlement not confirmed: ${why}`);
     });
-    if (/^settlement_pending\b/.test(reason)) return void log.warn("desk: settlement not confirmed; the chain decides", { payment: key, reason: why });
+    if (pendingSettlement(reason)) {
+      log.warn("desk: settlement not confirmed; the chain decides", { payment: key, reason: why });
+      return null;
+    }
     const transaction = await till.arrived(payments[0]!.id).catch((error: Error) => (log.warn("till: payment not checked against the chain yet", { payment: key, error }), null));
-    if (transaction) return settled(payload, { transaction });
+    if (transaction) {
+      settled(payload, { transaction });
+      return transaction;
+    }
     log.warn("desk: a payment did not settle, so its work is called off", { payment: key, reason: why });
     callOff(key);
+    return null;
   }
 
   /** The request ended before settlement was attempted, so its work is called off now. */

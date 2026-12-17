@@ -16,7 +16,7 @@ import { bundleCost, bundleLimit } from "./bundles.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
 import { deadlineMargin, publicView, type Bucket, type Config } from "./config.ts";
-import type { Consent, Desk } from "./desk.ts";
+import { pendingSettlement, type Consent, type Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
 import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
 import type { Featured } from "./featured.ts";
@@ -346,10 +346,29 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     await next();
   });
 
+  /**
+   * What a client is told when its payment was taken and did not settle. While the transaction waits for its receipt the
+   * money may still arrive, and the hire with it, so the client follows it and does not pay again. After any other
+   * failure the chain showed no payment, and what it would have bought is free again.
+   */
+  const unsettled = (follow: (path: string) => string, what: "quote" | "bundle" | "top-up") => async ({ path }: { path: string }, failure: { errorReason?: string }) => {
+    const pending = pendingSettlement(failure.errorReason);
+    const body = pending
+      ? { error: "settlement_pending", detail: `The payment was sent and is not confirmed yet. It may still settle, so do not pay again: follow ${config.publicUrl}${follow(path)} until it shows the outcome. If it never settles, nothing is charged.` }
+      : { error: "payment_not_settled", detail: `The payment did not settle, so nothing was charged. ${what === "top-up" ? "Ask for a new top-up" : `Ask for a new ${what}`} and pay again.` };
+    return { contentType: "application/json", body };
+  };
+
   if (facilitator && config.revenueWallet) {
     const server = resourceServer(chains, facilitator)
       .onAfterSettle(async ({ paymentPayload, result }) => desk.settled(paymentPayload.payload, result))
-      .onSettleFailure(async ({ paymentPayload, error }) => desk.settleFailed(paymentPayload.payload, error.message))
+      .onSettleFailure(async ({ paymentPayload, requirements, error }) => {
+        // The money arrived although settlement reported a failure: the hire goes on, so the client is answered as paid.
+        const transaction = await desk.settleFailed(paymentPayload.payload, error.message);
+        if (!transaction) return;
+        const payer = (paymentPayload.payload as { authorization?: { from?: string } }).authorization?.from;
+        return { recovered: true as const, result: { success: true, transaction, network: requirements.network, ...(payer ? { payer } : {}) } };
+      })
       .onVerifiedPaymentCanceled(async ({ paymentPayload, reason }) => desk.canceled(paymentPayload.payload, reason));
     app.use(
       paymentMiddleware(
@@ -368,6 +387,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
             },
             description: "Shipped Agents: a commissioned run or a monthly seat, as quoted.",
             mimeType: "application/json",
+            settlementFailedResponseBody: unsettled((path) => `/v1/quotes/${path.split("/")[3]}`, "quote"),
           },
           "POST /v1/bundles/*/pay": {
             accepts: {
@@ -382,6 +402,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
             },
             description: "Shipped Agents: a bundle of monthly seats, as quoted, one payment for all of them.",
             mimeType: "application/json",
+            settlementFailedResponseBody: unsettled((path) => `/v1/bundles/${path.split("/")[3]}`, "bundle"),
           },
           "POST /v1/seats/*/topups/*/pay": {
             accepts: {
@@ -397,6 +418,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
             },
             description: "Shipped Agents: usage paid in advance for a seat you hold.",
             mimeType: "application/json",
+            settlementFailedResponseBody: unsettled((path) => `/v1/seats/${path.split("/")[3]}/usage`, "top-up"),
           },
         },
         server,

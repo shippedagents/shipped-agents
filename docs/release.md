@@ -366,9 +366,12 @@ npm run -s cli -- verify agent <agentId> --pins pins.json     # Measurement show
 
 ### Publish the npm packages
 
-Release the desk first, then the packages on npm. A package can rely on what the desk of its release answers, such as
-the one signature a team of seats is hired with, and it refuses to sign on an older desk. The desk keeps answering
-packages published before it, and tells one that can no longer check an answer to update.
+The desk and the packages on npm can go out in either order. Packages published before a desk keep working with it,
+and it serves them the hires export in the version they read. What they cannot do is check a team hired with one
+signature, whose engagement they read as its first seat's alone: a team seat's report or renewal. The desk tells them to
+update when they renew one.
+A package can rely on what the desk of its release answers, such as the one signature a team of seats is hired with,
+and until that desk runs it stops before anything is signed, saying the desk does not offer it yet.
 
 Once every agent verifies, run the `Publish` workflow on `main` with `publish` on. It builds and checks the four
 packages, then waits for a reviewer before it publishes them.

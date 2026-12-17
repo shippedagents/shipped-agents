@@ -35,7 +35,7 @@ const ROTATION_STOPPED = 900;
 const CHECKPOINT_FAILURES = 3;
 /** Funding needs read the chain for every wallet, so while none is open they are read at most this often. */
 const FUNDING_EVERY = 600;
-/** A funding alert for several wallets is sent again when more of them fall short, at most this often. */
+/** A funding alert for several wallets is sent again when the wallets in it change, at most this often. */
 const FUNDING_AGAIN = 600;
 /** Alerts about a client's money that has not moved as decided. */
 const MONEY = new Set<string>(["movement_stuck", "job_made_good", "concede_failing"] satisfies AlertKind[]);
@@ -48,6 +48,8 @@ const sortOf = (kind: string): keyof typeof PENDING => (kind === "funding" ? "fu
 const EVENTS = "create table if not exists alert_events (id integer primary key autoincrement, body text not null)";
 /** What the last pass found raised, kept beside the events so a restart neither repeats nor forgets them. */
 const RAISED = "create table if not exists alert_raised (key text primary key, alert text not null)";
+/** Which wallets each alert for several was last sent for, and when, so a restart neither repeats nor forgets a change. */
+const TOLD = "create table if not exists alert_told (key text primary key, wallets text not null, at integer not null)";
 
 /**
  * Empties the webhook's waiting events, as a restore does: they describe the desk the backup was taken from. A raised
@@ -68,10 +70,11 @@ export function dropWaitingEvents(db: DatabaseSync): number {
  * Funding needs as alerts. The desk's wallet and the card wallet each have their own. Agents of one kind short of one
  * token on one chain share one: a hire of a hundred seats, or a rise in what gas costs, is one thing to act on.
  */
-function fundingAlerts(needs: readonly Need[], since: (key: string) => number): Alert[] {
+function fundingAlerts(needs: readonly Need[], since: (key: string) => number, members: Map<string, string>): Alert[] {
   const groups = Map.groupBy(needs, (n) => `funding:${n.chain}:${n.token}:${n.agent === undefined ? n.address : n.agent === "seat" ? "seats" : "pool"}`);
   return [...groups].map(([key, list]) => {
     const [n] = list as [Need];
+    if (n.agent !== undefined) members.set(key, [...new Set(list.map((x) => x.address.toLowerCase()))].sort().join(","));
     const unread = list.filter((x) => x.units === null).length;
     const total = formatUnits(list.reduce((sum, x) => sum + BigInt(x.units ?? 0), 0n), n.decimals);
     const detail =
@@ -120,6 +123,7 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
   const started = now();
   store.db.exec(EVENTS);
   store.db.exec(RAISED);
+  store.db.exec(TOLD);
   // A condition raised before a restart that cleared meanwhile is sent as cleared; one that still holds is not raised again.
   let raised = new Map((store.db.prepare("select alert from alert_raised").all() as { alert: string }[]).map((r) => JSON.parse(r.alert) as Alert).map((a) => [a.key, a]));
   let needs: { at: number; list: Need[] } | null = null;
@@ -152,7 +156,8 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
       needs = { at, list: await funding().catch((error: Error) => (log.warn("alerts: funding needs not read", { error }), prior)) };
     }
     const read = needs.at;
-    alerts.push(...fundingAlerts(needs.list, (key) => raised.get(key)?.since ?? read));
+    members.clear();
+    alerts.push(...fundingAlerts(needs.list, (key) => raised.get(key)?.since ?? read, members));
     for (const j of jobs()) alerts.push(j);
     for (const w of workrooms()) alerts.push(w);
     for (const b of board()) alerts.push({ ...b, since: raised.get(b.key)?.since ?? b.since });
@@ -200,29 +205,43 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
     store.db.prepare("insert into alert_events (body) values (?)").run(JSON.stringify({ event: state, alert, desk: config.publicUrl, at: now() }));
   }
 
-  /** How many wallets each shared funding alert was last sent for, and when. */
-  const told = new Map<string, { wallets: number; at: number }>();
-  /** Whether more wallets fell short since the alert was last sent, long enough ago to send it again. */
-  function grown({ key, wallets }: Alert) {
-    if (wallets === undefined) return false;
-    const last = told.get(key) ?? { wallets: raised.get(key)?.wallets ?? 0, at: 0 };
-    if (wallets > last.wallets) return now() - last.at >= FUNDING_AGAIN;
-    told.set(key, { ...last, wallets });
-    return false;
+  /** The wallets short in each alert for several, as the last pass found them. */
+  const members = new Map<string, string>();
+  const tell = (key: string) => store.db.prepare("insert into alert_told (key, wallets, at) values (?, ?, ?) on conflict (key) do update set wallets = excluded.wallets, at = excluded.at").run(key, members.get(key)!, now());
+  /**
+   * Whether an alert for several wallets now names other wallets than it was last sent for, long enough ago to send it
+   * again: some short then may be met and others short now. One raised before its wallets were kept is taken as sent for
+   * those it names now.
+   */
+  function changed({ key }: Alert) {
+    const short = members.get(key);
+    if (short === undefined) return false;
+    const last = store.db.prepare("select wallets, at from alert_told where key = ?").get(key) as { wallets: string; at: number } | undefined;
+    if (!last) {
+      tell(key);
+      return false;
+    }
+    return last.wallets !== short && now() - last.at >= FUNDING_AGAIN;
   }
 
   let passing: Promise<void> = Promise.resolve();
+  /** A recheck waiting for the pass before it: however many are asked for meanwhile, one pass reads the needs again. */
+  let rechecking: Promise<void> | null = null;
   function pass(): Promise<void> {
     const next = passing.catch(() => {}).then(async () => {
       try {
         const found = new Map((await current()).map((a) => [a.key, a]));
         store.tx(() => {
           for (const [key, alert] of found) {
-            if (raised.has(key) && !grown(alert)) continue;
+            if (raised.has(key) && !changed(alert)) continue;
             event("raised", alert);
-            if (alert.wallets !== undefined) told.set(key, { wallets: alert.wallets, at: now() });
+            if (members.has(key)) tell(key);
           }
-          for (const [key, alert] of raised) if (!found.has(key)) event("cleared", alert);
+          for (const [key, alert] of raised) {
+            if (found.has(key)) continue;
+            event("cleared", alert);
+            store.db.prepare("delete from alert_told where key = ?").run(key);
+          }
           store.db.exec("delete from alert_raised");
           for (const [key, alert] of found) store.db.prepare("insert into alert_raised (key, alert) values (?, ?)").run(key, JSON.stringify(alert));
         });
@@ -257,8 +276,13 @@ export function attention({ config, store, till, mail, pool, funding, indexer, b
      * are read again and a pass runs now, rather than at the next scheduled read.
      */
     recheck() {
-      needs = null;
-      return pass();
+      if (rechecking) return rechecking;
+      rechecking = passing.catch(() => {}).then(() => {
+        rechecking = null;
+        needs = null;
+        return pass();
+      });
+      return rechecking;
     },
     /** What needed a person at the last pass. */
     list: () => ({ alerts: [...raised.values()], checkedAt }),

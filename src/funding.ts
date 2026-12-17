@@ -1,7 +1,7 @@
 import { erc20Abi, formatUnits, getAddress, keccak256, stringToBytes, type Address, type Hex } from "viem";
 import { boardReserve } from "./board/fleet.ts";
 import type { Agent, AgentPool } from "./agents.ts";
-import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas, REGISTRATION_GAS, seatGas } from "./agents.ts";
+import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas, REGISTRATION_GAS, seatGas, seatGasLow } from "./agents.ts";
 import { balancesOf } from "./balances.ts";
 import { BUNDLE_MAX, SEAT_BY_SEAT_MAX } from "./bundles.ts";
 import { on, USDG, type Chains } from "./chain.ts";
@@ -100,8 +100,11 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   const needs: Need[] = [...extra];
   const registry: Registry = chains.registry ?? { chains: new Map(), pay: [] };
   const home = chainName(registry, config.chainId);
-  /** The shortfall below `floor`; a balance that cannot be read is listed with no amount, so the other needs still show. */
-  const short = async (read: () => Promise<bigint>, floor: bigint, need: Omit<Need, "amount" | "floor" | "units">) => {
+  /**
+   * What brings a balance below `low`, the floor itself unless a wallet is topped up early, back up to `floor`. A balance
+   * that cannot be read is listed with no amount, so the other needs still show.
+   */
+  const short = async (read: () => Promise<bigint>, floor: bigint, need: Omit<Need, "amount" | "floor" | "units">, low = floor) => {
     let balance: bigint;
     try {
       balance = await read();
@@ -109,7 +112,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
       needs.push({ ...need, amount: null, floor: floor.toString(), units: null });
       return;
     }
-    if (balance < floor) needs.push({ ...need, amount: formatUnits(floor - balance, need.decimals), floor: floor.toString(), units: (floor - balance).toString() });
+    if (balance < low) needs.push({ ...need, amount: formatUnits(floor - balance, need.decimals), floor: floor.toString(), units: (floor - balance).toString() });
   };
   const tokenOf = (reads: Pick<Chains["reads"], "readContract">, token: Address, address: Address) => () => reads.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [address] });
   const usdgOf = (address: Address) => async () => held?.get(address)?.token ?? tokenOf(chains.reads, USDG, address)();
@@ -118,10 +121,10 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   const agents = pool.all().filter((a) => a.row.status !== "retired");
   // Every wallet on the home chain is read at once. If that read fails, each is read on its own, so a need still lists.
   const held = await balancesOf(chains.reads, [desk, ...waiting.map((w) => w.wallet), ...agents.map((a) => a.account.address)], USDG).catch(() => null);
-  const homeGas = (address: Address, floor: bigint, why: string, agent?: AgentKind) => short(async () => held?.get(address)?.eth ?? chains.reads.getBalance({ address }), floor, { address, token: "ETH", chain: home, why, chainId: config.chainId, asset: null, decimals: 18, ...(agent ? { agent } : {}) });
+  const homeGas = (address: Address, floor: bigint, why: string, agent?: AgentKind, low = floor) => short(async () => held?.get(address)?.eth ?? chains.reads.getBalance({ address }), floor, { address, token: "ETH", chain: home, why, chainId: config.chainId, asset: null, decimals: 18, ...(agent ? { agent } : {}) }, low);
   /** Gas on the home chain at `floor`, and on every other connected chain where agents send their own transactions. */
-  const gas = async (address: Address, floor: bigint, why: string, agent: AgentKind) => {
-    await homeGas(address, floor, why, agent);
+  const gas = async (address: Address, floor: bigint, why: string, agent: AgentKind, low = floor) => {
+    await homeGas(address, floor, why, agent, low);
     for (const [id, net] of chains.networks ?? []) {
       if (id === config.chainId || !net.spec?.gas) continue;
       await short(() => net.reads.getBalance({ address }), net.spec.minGas, { address, token: "ETH", chain: net.spec.name, why: `${why} on ${net.spec.name}`, chainId: id, asset: null, decimals: 18, agent });
@@ -161,9 +164,10 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
     const jobs = agent.row.kind === "pool" ? poolGas(bonds, fee) : 0n;
     const room = agent.row.evidence === null && registration > jobs ? registration : jobs;
     const onBoard = board !== null && agent.row.kind === "pool";
-    const seat = agent.row.kind === "seat" ? seatGas(agent.row.evidence === null ? "new" : "registered", fee) : null;
+    const registered = agent.row.kind === "seat" && agent.row.evidence !== null;
+    const seat = agent.row.kind === "seat" ? seatGas(registered ? "registered" : "new", fee) : null;
     const floor = seat ?? (room > MIN_GAS ? room : MIN_GAS) + (onBoard ? board.gas : 0n);
-    await gas(agent.account.address, floor, `${jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`}${onBoard ? " and the board's gas budget" : ""}`, agent.row.kind);
+    await gas(agent.account.address, floor, `${seat ? `seat agent ${agent.id}: gas for ten payments it sends itself` : jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`}${onBoard ? " and the board's gas budget" : ""}`, agent.row.kind, registered ? seatGasLow(fee) : floor);
     if (agent.row.kind === "seat" && store && usage) {
       const h = store.seats.live(agent.row.agent_id);
       const period = h?.state === "active" ? store.seats.periods(h.id).find((p) => p.start_at <= Date.now() / 1000 && Date.now() / 1000 < p.end_at && p.ended_at === null) : undefined;

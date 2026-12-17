@@ -599,6 +599,11 @@ test("verify numbers lets a bundle's one payment back every seat of it, each cla
     assert.match((await payments()).detail, /its bundle bundle-1's parts come to \d+, not the \d+ it was paid/);
     bundles.length = 0;
     assert.match((await payments()).detail, /the export lists no payment for its bundle bundle-1/);
+    // A desk from before v2 answers v1, where each seat carries the bundle's payment.
+    as(own);
+    const whole = bundles.splice(0)[0]!;
+    for (const { n } of seats) hires[n] = { ...hires[n]!, payment: { ...hires[n]!.payment!, bundle: { ...hires[n]!.payment!.bundle!, amount: whole.amount, parts: whole.parts } as never } };
+    assert.equal((await payments()).ok, true, "a v1 export from an older desk still checks");
   } finally {
     bundles.length = 0;
     hires.splice(0, hires.length, ...original);

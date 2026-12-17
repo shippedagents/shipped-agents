@@ -579,7 +579,7 @@ out of the till has to be a refund or a release the hires export lists:
 ```sh
 cast logs --rpc-url $RPC --address 0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168 --from-block $FROM \
   'Transfer(address indexed from, address indexed to, uint256 value)' $TILL --json | jq -c '.[] | {tx: .transactionHash, to: .topics[2]}'
-curl -s $DESK/numbers/hires.json | jq -c '.hires[] | select(.payment) | .moves[] | {kind, to, tx}'
+curl -s "$DESK/numbers/hires.json?format=v2" | jq -c '.hires[] | select(.payment) | .moves[] | {kind, to, tx}'
 ```
 
 ```text

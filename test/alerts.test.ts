@@ -258,7 +258,7 @@ const ETH = { token: "ETH", chain: "Robinhood Chain", chainId: 4663, asset: null
 const seatNeed = (n: number): Need => ({ ...ETH, address: `0x${n.toString(16).padStart(40, "0")}`, amount: "0.000008", why: `agent ${n}: gas`, floor: "8000000000000", units: "8000000000000", agent: "seat" });
 
 test("a hundred seats short of gas are one alert that names the total, apart from the desk's own and the pool's", async () => {
-  const { alerts, sent, state } = setup();
+  const { alerts, sent, state, store } = setup();
   const seats = Array.from({ length: 99 }, (_, i) => seatNeed(i + 1));
   const desk: Need = { ...ETH, address: "0x00000000000000000000000000000000000000d1", amount: "0.0001", why: "desk: opens engagements", floor: "100000000000000", units: "100000000000000" };
   state.needs = [desk, ...seats, { ...seatNeed(200), agent: "pool" }];
@@ -270,17 +270,25 @@ test("a hundred seats short of gas are one alert that names the total, apart fro
   ]);
   assert.equal(sent.length, 3);
 
-  // One met, then more short than were told of: sent again, and no more than once in ten minutes.
-  state.needs = [desk, ...seats.slice(1)];
-  await alerts.pass();
-  state.needs = [desk, ...seats, seatNeed(300)];
+  // One met and another short in its place: the same count, other wallets. Sent again, no more than once in ten minutes.
+  state.needs = [desk, ...seats.slice(1), seatNeed(300)];
   await alerts.pass();
   assert.equal(sent.length, 4, "the pool's cleared; the seats' is not repeated within ten minutes");
   state.clock += 600;
   await alerts.pass();
   await alerts.pass();
   const last = JSON.parse(sent.at(-1)!.body) as { event: string; alert: Alert };
-  assert.deepEqual([sent.length, last.event, last.alert.wallets, last.alert.since], [5, "raised", 100, NOW], "then once, with the new count");
+  assert.deepEqual([sent.length, last.event, last.alert.wallets, last.alert.since], [5, "raised", 99, NOW], "then once, for the wallets short now");
+
+  // A restart remembers what was sent: the same wallets are not sent again, and a change still is.
+  const restarted = setup({ store });
+  restarted.state.clock = state.clock + 600;
+  restarted.state.needs = state.needs;
+  await restarted.alerts.pass();
+  assert.equal(restarted.sent.length, 0);
+  restarted.state.needs = [desk, ...seats];
+  await restarted.alerts.pass();
+  assert.deepEqual(restarted.sent.map((s) => (JSON.parse(s.body) as { alert: Alert }).alert.key), ["funding:Robinhood Chain:ETH:seats"]);
 });
 
 test("with the webhook down, wallets short of money never push out an alert about a client's refund", async () => {

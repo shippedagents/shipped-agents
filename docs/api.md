@@ -353,7 +353,7 @@ Answers:
 - `202` Paid. The engagement opens once the payment settles. Fields: `task`.
 - `400` Not a run or seat quote, or a bad body.
 - `401` Not the client's signature.
-- `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error.
+- `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error. A payment taken that did not settle answers with error settlement_pending (it may still land, so do not pay again) or payment_not_settled (the chain shows no payment), and detail says what to do.
 - `403` This wallet gets no new work.
 - `404` No quote has that id.
 - `409` The quote was used, a catalog skill it names is no longer offered at its version, another client took the seat first, a seat's own skills its terms name were not sent first (skills_not_staged), or a workroom run's files were not all uploaded first (inputs_missing).
@@ -458,7 +458,7 @@ Answers:
 - `202` Paid. The seats open once the payment settles and the engagement is recorded. Fields: `tasks`.
 - `400` Neither one signature nor one for each seat, a payment that is not exactly the total, or a bad body.
 - `401` A signature is not the client's over the engagement it is sent for.
-- `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error.
+- `402` The x402 layer's answer: { "error": "Payment required" } with the requirements in the PAYMENT-REQUIRED header, or the reason a payment was refused in error. A payment taken that did not settle answers with error settlement_pending (it may still land, so do not pay again) or payment_not_settled (the chain shows no payment), and detail says what to do.
 - `403` This wallet gets no new work.
 - `404` No bundle has that id.
 - `409` A seat was taken by another client or paid on its own, or the bundle's total is not its seats' (bundle_changed): nothing was charged.

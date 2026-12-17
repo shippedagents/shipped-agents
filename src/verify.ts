@@ -958,7 +958,7 @@ const hireSchema = z.object({
   product: z.enum(["job", "run", "seat"]),
   openedAt: z.number(),
   price: z.object({ chainId: z.number(), asset: z.string(), amount: z.string() }),
-  payment: z.object({ payer: z.string(), amount: z.string(), tx: z.string(), bundle: z.object({ id: z.string(), part: z.number().int() }).optional() }).nullable(),
+  payment: z.object({ payer: z.string(), amount: z.string(), tx: z.string(), bundle: z.object({ id: z.string(), part: z.number().int(), amount: z.string().optional(), parts: z.array(z.string()).optional() }).optional() }).nullable(),
   moves: z.array(z.object({ kind: z.enum(["release", "refund"]), to: z.string(), amount: z.string(), tx: z.string() })),
   job: z.object({ id: z.string(), outcome: z.string().nullable() }).nullable(),
 });
@@ -1045,7 +1045,9 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   let bundled: BundlePayment[];
   try {
     doc = JSON.parse(await fetchText(get, `${base}/numbers.json`, "The numbers")) as NumbersDocument;
-    ({ hires, bundles: bundled } = hiresSchema.parse(JSON.parse(await fetchText(get, `${base}${doc.hires}`, "The hires export", EXPORT_LIMITS))) as HireList);
+    // v2 lists each bundle's payment once. A desk from before it answers v1, where each seat of a bundle carries it.
+    const path = `${doc.hires}${doc.hires.includes("?") ? "&" : "?"}format=v2`;
+    ({ hires, bundles: bundled } = hiresSchema.parse(JSON.parse(await fetchText(get, `${base}${path}`, "The hires export", EXPORT_LIMITS))) as HireList);
   } catch (error) {
     if (error instanceof Unreached) throw error;
     add("exports", false, `The numbers or the hires export could not be downloaded: ${reasonOf(error)}`);
@@ -1128,7 +1130,8 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
       if (!till) throw new Error("the numbers name no till");
       const claim = hire.payment.bundle;
       if (claim) {
-        const bundle = payments.get(claim.id);
+        const inline = claim as typeof claim & Partial<BundlePayment>;
+        const bundle = payments.get(claim.id) ?? (inline.amount !== undefined && inline.parts ? { id: claim.id, amount: inline.amount, parts: inline.parts } : undefined);
         if (!bundle) throw new Error(`the export lists no payment for its bundle ${claim.id}`);
         const sum = bundle.parts.reduce((total, part) => total + BigInt(part), 0n);
         if (sum !== BigInt(bundle.amount)) throw new Error(`its bundle ${bundle.id}'s parts come to ${sum}, not the ${bundle.amount} it was paid`);

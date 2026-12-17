@@ -7,17 +7,30 @@ import { CLIENT_OUTDATED } from "../src/desk.ts";
 import { chainChecks, type Report } from "../src/client/report.ts";
 import { indexer, type Indexer } from "../src/indexer.ts";
 import { bundleQuoteSchema, bundleViewSchema } from "../src/hiring.ts";
-import { storeHires, type Hire } from "../src/numbers.ts";
+import { figures, hiresV1, storeHires, type Hire } from "../src/numbers.ts";
 import { pages } from "../src/pages.ts";
 import { seatTerms, teamIn } from "../src/team.ts";
 import { verifyNumbers } from "../src/verify.ts";
+import { z } from "zod";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
 /** Teams of seats hired with one signature: what the registry records, and how each seat is still found from it. */
 let d: DeskWorld;
 let index: Indexer;
+/** How the next settlement goes wrong: its answer lost after the money landed, or its receipt not seen yet. */
+const settling = { next: null as "lost" | "pending" | null };
 before(async () => {
-  d = await deskWorld();
+  d = await deskWorld({
+    facilitator: (inner) => ({
+      ...inner,
+      async settle(payload, requirements) {
+        const how = settling.next;
+        if (!how) return inner.settle(payload, requirements);
+        const result = await inner.settle(payload, requirements);
+        return how === "lost" ? { success: false, errorReason: "transaction_failed", errorMessage: "The request took too long to respond.", transaction: "", network: result.network } : { success: false, errorReason: "settlement_pending", errorMessage: "No receipt yet.", transaction: result.transaction, network: result.network };
+      },
+    }),
+  });
   index = indexer({ db: d.store.db, reads: d.w.reads, registry: d.w.registry, confirmations: 0n });
 });
 after(() => d.stop());
@@ -53,6 +66,15 @@ async function hired(client: PrivateKeyAccount, seats: number) {
   return { b, tasks, engagement: BigInt(d.store.tasks.get(tasks[0]!.id)!.engagement_id!) };
 }
 
+/** Runs the till and the seats until every decided movement has reached the chain. */
+async function settledTill() {
+  await until(async () => {
+    await d.holdings.tick();
+    await d.till.push();
+    return d.till.list(undefined, 10_000).every((p) => p.state !== "held" || !p.want);
+  }, "the till to finish what it decided", 30_000);
+}
+
 /** The public record as it stands on chain now. */
 async function record() {
   await index.sync();
@@ -60,7 +82,8 @@ async function record() {
 }
 /** An agent's hires on its public page, as [client, engagement, active]. */
 const hiresOn = async (agentId: string) => (await (await record()).agentData(agentId))!.hirers.flatMap((h) => h.engagements.map((e) => [h.client, e.id, e.active] as const));
-const exported = () => storeHires({ config: d.config, store: d.store, till: d.till as never, index, desk: d.w.accounts.desk.address })().hires;
+const listed = () => storeHires({ config: d.config, store: d.store, till: d.till as never, index, desk: d.w.accounts.desk.address })();
+const exported = () => listed().hires;
 
 /** What `verify numbers` says about a hires export against the chain. */
 async function complete(list: Hire[]) {
@@ -381,4 +404,58 @@ test("the first agent of a team whose own seat ended early works for a new clien
   await d.holdings.end(first, { reason: "The client asked to stop.", grace: false });
   assert.deepEqual([(await d.w.reader.engagement(engagement)).end > at, (await d.w.reader.engagement(BigInt(own))).end <= BigInt(now() + 1)], [true, true], "ending the new seat leaves the team's engagement alone");
   assert.equal(d.store.tasks.get(tasks[1]!.id)!.state, "working");
+});
+
+test("a payment whose money landed though its settlement was reported failed is answered as paid, and one still settling says not to pay again", async () => {
+  const account = await d.client(40_000_000n);
+  while (d.store.agents.idle("seat").length < 4) await d.addAgent("seat");
+  const { client } = library(account);
+  settling.next = "lost";
+  let team;
+  try {
+    team = await client.takeSeats(seatOf(account.address), 2, { maxPrice: "6" });
+  } finally {
+    settling.next = null;
+  }
+  assert.equal(await d.balance(account.address), 34_000_000n, "charged once");
+  assert.deepEqual((await client.waitForSeats(team.bundleId)).map((t) => t.state), ["working", "working"], "and told so: the seats it paid for are its own");
+
+  settling.next = "pending";
+  let refused: unknown;
+  try {
+    await client.takeSeats(seatOf(account.address), 2, { maxPrice: "6" });
+  } catch (error) {
+    refused = error;
+  } finally {
+    settling.next = null;
+  }
+  const { code, message } = refused as { code: string; message: string };
+  assert.equal(code, "settlement_pending");
+  assert.match(message, /^The payment was sent and is not confirmed yet\. It may still settle, so do not pay again: follow http:\/\/desk\.test\/v1\/bundles\/[0-9a-f-]{36} until it shows the outcome\./);
+  assert.equal(await d.balance(account.address), 28_000_000n);
+  d.store.db.prepare("update till_payments set created_at = created_at - 600 where state = 'pending'").run();
+  await d.desk.tick();
+  const id = /bundles\/([0-9a-f-]{36})/.exec(message)![1]!;
+  await until(() => d.desk.bundleTasks(id).every((t) => t?.state === "working"), "the seats to open once the chain shows the payment", 30_000);
+});
+
+test("readers from before v2 get the hires as v1, a team as the one engagement and payment it is, with the same figures", async () => {
+  const account = await d.client(20_000_000n);
+  const { b, tasks, engagement } = await hired(account, 3);
+  await d.holdings.end(tasks[2]!.agentId, { reason: "The client asked to stop.", grace: false });
+  await settledTill();
+  await index.sync();
+  const now2 = listed();
+  const older = hiresV1(now2);
+  // The shape 0.1.0 of the verifier parses: a seat of a bundle carries the bundle's whole payment and its parts.
+  const v1 = z.array(z.object({ engagementId: z.string(), agentId: z.string(), payment: z.object({ payer: z.string(), amount: z.string(), tx: z.string(), bundle: z.object({ id: z.string(), amount: z.string(), parts: z.array(z.string()), part: z.number().int() }).optional() }).nullable(), moves: z.array(z.object({ kind: z.string(), amount: z.string(), tx: z.string() })) }));
+  assert.ok(v1.safeParse(older).success);
+  const team = older.filter((h) => h.engagementId === engagement.toString());
+  assert.equal(team.length, 1, "one hire for the one engagement");
+  assert.deepEqual([team[0]!.agentId, team[0]!.payment!.amount, team[0]!.payment!.bundle], [b.quotes[0]!.terms.agentId, b.total, undefined], "under the agent it names, with the payment the chain shows");
+  assert.deepEqual(team[0]!.moves.map((m) => m.tx).sort(), now2.hires.filter((h) => h.engagementId === engagement.toString()).flatMap((h) => h.moves.map((m) => m.tx)).sort(), "and every seat's movement");
+  const values = (hires: Hire[]) => figures({ hires, jobs: new Map(), payments: [], excluded: [] }).map((f) => f.value);
+  assert.deepEqual(values(older as Hire[]), values(now2.hires), "the published figures read the same from either");
+  const repeat = figures({ hires: now2.hires.filter((h) => h.client === account.address), jobs: new Map(), payments: [], excluded: [] }).find((f) => f.id === "repeat_rate")!.value;
+  assert.deepEqual(repeat, { repeat: 0, of: 1, percent: 0 }, "a team bought at once is one hire, so no repeat");
 });
