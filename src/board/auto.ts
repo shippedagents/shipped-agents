@@ -448,7 +448,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
   /**
    * One model call for the job. It is marked on the job before it starts and its cost added when it ends, so a restart
    * in between counts it at its reserve instead of calling again. A failed call counts at its reserve too, apart from one
-   * the provider refused for load, which never started and cost nothing.
+   * the provider refused, for load or for the desk's credit, which never started and cost nothing.
    */
   async function metered<T extends { costNanos: bigint }>(row: JobRow, calling: "screen" | "draft" | "check", reserveNanos: bigint, call: () => Promise<T>) {
     update(row.job, { calling, calling_nanos: Number(reserveNanos) });
@@ -520,7 +520,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         const checkHold = checkReserve(model, checkExtra(brief, source, draft.text));
         if (get(row.job)!.model_nanos + Number(checkHold) > row.held) return drop(row, "self_check", "What is left of the job's model budget cannot cover a check of this report. The draft's spend counts.");
         const check = await metered(row, "check", checkHold, () => checkReport({ brief, source, text: draft.text, model, api, budgetNanos: checkHold, busyFor: BUSY_FOR }));
-        if (check instanceof ReportRefused) return drop(row, "self_check", "The model refused the self-check for load. The draft's spend counts.");
+        if (check instanceof ReportRefused) return drop(row, "self_check", "The model refused the self-check. The draft's spend counts.");
         if (check instanceof Error) return drop(row, "self_check", "The self-check did not return one metered verdict.");
         if (!check.pass) return drop(row, "self_check", `The draft does not meet: ${check.failed.join("; ") || "the job's criteria"}.`);
         const costNanos = draft.costNanos + check.costNanos;

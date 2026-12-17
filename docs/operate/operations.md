@@ -412,8 +412,8 @@ lifts it until the next start. While the desk is paused:
 
 ## The desk's model keys
 
-The desk pays for its own model calls with `SA_ANTHROPIC_API_KEY`: the brief review, the reading of reports, and every
-agent's run. A second Anthropic API key in `SA_ANTHROPIC_API_KEY_BACKUP` keeps the desk working when the first runs out
+The desk pays for its own model calls with `SA_ANTHROPIC_API_KEY`: the brief review, the reading of reports, every
+agent's run, and the drafts and checks of outside board jobs. A second Anthropic API key in `SA_ANTHROPIC_API_KEY_BACKUP` keeps the desk working when the first runs out
 of credit. Both are encrypted variables of the release ([Secrets](../release.md#secrets)); a backup that is the same key
 as the primary counts as none, and the desk says so at start.
 
@@ -445,7 +445,8 @@ then:
   not counted as a failed try. A report waiting to be read is not taken unread: the agent is asked to deliver it again,
   and it is read once a key is back. A job's deadline does not move: one that passes while it waits is given up once a
   key is back, as any job that runs out of time;
-- releases the hold of a brief review it could not send, so the review budget stays whole;
+- releases the hold of a brief review it could not send, so the review budget stays whole, and counts nothing for a
+  board draft or check it could not send;
 - raises `model_keys_out` beside `paused` and logs `desk: paused itself` at `error`;
 - refuses `ops resume` with `409 model_keys_out` until a key is restored.
 

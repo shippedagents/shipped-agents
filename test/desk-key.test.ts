@@ -79,7 +79,7 @@ function keysWith(answers: Record<string, Answer>, { backup = BACKUP as string |
   const lines: string[] = [];
   let outs = 0;
   const keys = deskKeys({ primary: PRIMARY, backup, model: MODEL, fetch: api.fetch, log: (message, level) => lines.push(`${level} ${message}`), onOut: () => void outs++ });
-  return { keys, ...api, lines, outs: () => outs };
+  return { keys, ...api, lines, outs: () => outs, answer: (key: "primary" | "backup", next: Answer) => void (answers[key] = next) };
 }
 
 const messagesOf = (keys: DeskKeys, retries = 0) => keys.client(retries).beta.messages as unknown as MessagesApi;
@@ -162,14 +162,28 @@ test("a rate limit or an overload stays on the key it came from", async () => {
   assert.deepEqual(k.keys.alerts(), []);
 });
 
-/** The agent loop on the desk's keys under a model allowance, as the live desk runs it, with every hold counted. */
-function boundedRun(keys: DeskKeys) {
-  const held = { reserved: 0, settled: [] as TurnUsage[], released: 0 };
+/**
+ * The agent loop on the desk's keys under a model allowance, as the live desk runs it, with every hold counted. `cap` is
+ * the allowance, and `job` says it is the task's whole budget, as a job's or a run's is and a seat's is not.
+ */
+function boundedRun(keys: DeskKeys, { cap = 8_000_000_000, job = false, wait }: { cap?: number; job?: boolean; wait?: (seconds: number) => Promise<void> } = {}) {
+  const held = { reserved: 0, settled: [] as TurnUsage[], released: 0, sizes: [] as number[], open: 0 };
+  const left = () => cap - held.open - held.settled.reduce((sum, used) => sum + used.costNanos, 0);
   const budget: ModelBudget = {
-    remaining: () => 8_000_000_000,
+    ...(job ? { total: cap } : {}),
+    remaining: left,
     reserve(cost) {
+      if (cost > left()) return null;
       held.reserved++;
-      return Object.assign((_turn: number, used: TurnUsage) => void held.settled.push(used), { release: () => void held.released++ });
+      held.sizes.push(cost);
+      held.open += cost;
+      let open = true;
+      const free = () => {
+        assert.ok(open, "a hold is settled or released once");
+        open = false;
+        held.open -= cost;
+      };
+      return Object.assign((_turn: number, used: TurnUsage) => (free(), void held.settled.push(used)), { release: () => (free(), void held.released++) });
     },
   };
   let delivered = false;
@@ -188,8 +202,9 @@ function boundedRun(keys: DeskKeys) {
     now: () => 2_000,
     delivered: () => delivered,
     onTurn: (turn) => turns.push(turn),
+    ...(wait ? { wait } : {}),
   });
-  return { run, held, turns };
+  return { run, held, turns, left, state: () => state };
 }
 
 test("a run's turn the primary cannot pay for is answered on the backup and metered once", async () => {
@@ -229,6 +244,43 @@ test("with no key left a run stops before its next call, frees its hold, and the
   assert.deepEqual(k.keys.use("backup").out, false);
   assert.deepEqual(k.keys.alerts().map((a) => a.kind), ["model_key_backup"]);
   for (const line of [...k.lines, alert!.detail]) noKey(line);
+});
+
+const DELIVER: Block[] = [{ type: "tool_use", id: "toolu_1", name: "deliver", input: { summary: "Done." } }];
+
+test("a job's model budget pays for a turn moved to the backup once, also when the backup is busy first", async () => {
+  let busy = 1;
+  const waits: number[] = [];
+  const k = keysWith({ primary: NO_CREDIT, backup: () => (busy-- > 0 ? refusal(529, "overloaded_error", "Overloaded.") : streamed(DELIVER, { input: 1_200, output: 300 })) });
+  const r = boundedRun(k.keys, { job: true, wait: async (seconds) => void waits.push(seconds) });
+  assert.equal((await r.run()).stop, "delivered");
+  assert.deepEqual(k.calls(), ["primary", "backup", "backup"], "the wait goes back to the backup, never to the spent key");
+  assert.equal(waits.length, 1);
+  assert.deepEqual([r.held.reserved, r.held.released, r.held.settled.length], [2, 1, 1], "let go while it waits, taken again, settled once");
+  assert.equal(r.held.sizes[0], r.held.sizes[1], "at the same size");
+  assert.equal(r.held.open, 0);
+  assert.equal(r.left(), 8_000_000_000 - r.held.settled[0]!.costNanos, "charged the one answer alone");
+});
+
+test("a job stopped for want of a key on its way to deliver keeps the room left for its delivery, and then sends what it would have sent", async () => {
+  // Too little room for another turn of work beside the delivery, so the run is told to deliver at once.
+  const cap = 400_000_000;
+  const sound = keysWith({ primary: () => streamed(DELIVER), backup: () => streamed(DELIVER) });
+  const plain = boundedRun(sound.keys, { cap, job: true });
+  assert.equal((await plain.run()).stop, "delivered");
+
+  const k = keysWith({ primary: NO_CREDIT, backup: () => streamed(DELIVER) }, { backup: null });
+  const r = boundedRun(k.keys, { cap, job: true });
+  for (let i = 0; i < 3; i++) assert.ok(keysOut(await r.run().then(() => null, (error: unknown) => error)));
+  assert.deepEqual([r.held.open, r.left(), r.held.settled.length], [0, cap, 0], "nothing is held or charged while it waits");
+  assert.equal(r.state()!.finalTurns, 0, "and no final turn is spent");
+  k.answer("primary", () => streamed(DELIVER));
+  k.keys.use("primary");
+  assert.equal((await r.run()).stop, "delivered");
+  const body = k.sent.filter((s) => !s.probe).at(-1)!.body;
+  assert.match(body, /Only deliver is accepted from here on/);
+  assert.equal(body, sound.sent.at(-1)!.body, "the same request, at the same output");
+  assert.deepEqual([r.held.sizes.at(-1), r.left()], [plain.held.sizes[0], plain.left()]);
 });
 
 test("a desk with no backup key is out once its key is refused, and says it has no backup", async () => {
