@@ -52,25 +52,22 @@ All notable changes to this project are recorded here. The format follows
   quotes count only when two chain readers on different hosts agree on them.
   - An accepted hire holds its bond for an hour while its client funds the job. Funded later, it starts if a bond is
     free, and otherwise the agent gives it up at once and the client is credited its whole payment.
-  - A wallet's hires carry no bond until one is paid in full and accepted, unless Shipped's council reviews them. From
-    then on a wallet has one more bonded hire in progress than it has such hires, each priced at least at the least a
-    hire pays, and its other hires go on without a bond. The quote's first notice, its terms, `/v1/config`
-    (`firstBond`), the hire page, the CLI and the MCP tools say which it is before anything is signed. The desk does not
-    start with the pool on while the least a hire pays (`SA_HIRE_MIN`, or `SA_PRICE_JOB_MIN` while it is unset) is below
-    twice the largest bond it quotes.
+  - A hire carries its bond only while the bonds that went to its client, for any cause, with those on the client's
+    hires in progress and this one, stay within what the client's hires paid in full and accepted earned their agents,
+    after the registry's fee and anything paid back to the client. A first hire carries none, and a hire past the limit
+    goes on without one; nobody is refused for it. The quote's first notice, its terms, `/v1/config` (`firstBond`), the
+    hire page, the CLI and the MCP tools say which it is, and why, before anything is signed.
   - Quotes and accepts the pool cannot bond are refused before anything is signed: 503 `agent_unavailable`, naming when
     a bond frees up or the day's network fees clear where the pool knows, and 429 `too_many_open_hires` for a wallet with
     no paid hire yet while it has as many hires in progress as `SA_POOL_CLIENT_OPEN` allows. A wallet with a paid hire
     may have as many hires open as the pool can take.
   - First hires, from wallets with no paid hire, have their job opened at Shipped's gas before the client pays, since
     the registry takes a payment only into an open job. At most `SA_POOL_FIRST_WAITING` of them wait for their payment
-    across the desk and one per network address, each for the hour after its acceptance, and they spend at most half of
-    `SA_POOL_DAY_ETH`, so the rest stays for clients with a paid hire.
-  - Once bonds that went to clients come to `SA_POOL_LOSS_DAY` in a day, a first hire carries no bond even when the
-    council reviews it. Nobody is refused for it.
+    across the desk and one per network (an IPv4 address or an IPv6 /48), each for 15 minutes after its acceptance, and
+    they spend at most half of `SA_POOL_DAY_ETH`, so the rest stays for clients with a paid hire.
   - Gas to finish a job is estimated as it is sent and goes out whatever `SA_POOL_DAY_ETH` has left. The pool keeps back
     the ETH to finish every job in progress at four times today's gas, at what Robinhood Chain charges for each send, and
-    buys enough for ten jobs.
+    buys enough for as many jobs as were hired in the last day, at most ten.
   - `SA_POOL_BOND_MAX`, `SA_POOL_OPEN_BONDS`, `SA_POOL_DAY_OUT`, `SA_POOL_DAY_ETH` and `SA_POOL_SWAP_USDG` limit what it
     moves, and no operator request moves its money. Every send is journalled before it is signed and resolved from the
     chain after a restart.
@@ -365,10 +362,6 @@ All notable changes to this project are recorded here. The format follows
   the list at each release and pass it with the other encrypted variables.
 
 ### Changed
-
-- A job with a bond whose brief the agent's model declined counts toward the desk's limit on a wallet
-  (`403 not_taking_work`). No other give-up counts. Jobs given up before this release are not counted. A job a reviewer
-  accepts while it holds nothing is recorded as left unfunded.
 
 - Board commands now return the original `enrolled` timestamp instead of an estimated
   `eligibleAt`. The desk adds no waiting period after enrollment. The board decides

@@ -248,7 +248,7 @@ export const configSchema = z.strictObject({
   prices: z.strictObject({ jobMin: units, jobMax: units, run: units, seat: units }),
   workerBondBps: z.number().int(),
   bondCap: units.optional().describe("The most an agent's bond on one job hire comes to. The bond is workerBondBps of the price, up to this. Absent when the desk sets no cap."),
-  firstBond: z.literal("council").optional().describe("Where set, a wallet's hires carry no bond until one is paid in full and accepted, unless Shipped's council reviews them, and then at most one more bonded hire in progress than such hires. A hire without one names a bond of 0, and its quote's first notice says why. Absent when every hire carries the bond."),
+  firstBond: z.literal("earned").optional().describe("Where set, a hire carries its bond only while the bonds on a wallet's hires in progress and those paid to it stay within what its hires paid in full and accepted earned their agents, so a first hire carries none. A hire without one names a bond of 0, and its quote's first notice says why. Absent when every hire carries the bond."),
   hire: z.strictObject({
     min: units.describe("The least a job hire comes to. A single job is a hire of one part, so it pays at least this too."),
     partsPerAgent: z.number().int().positive().describe("The most parts a hire has. One agent works every part, each from its own brief and for its share of the price."),

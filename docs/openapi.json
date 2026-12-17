@@ -527,9 +527,9 @@
                       "pattern": "^\\d+$"
                     },
                     "firstBond": {
-                      "description": "Where set, a wallet's hires carry no bond until one is paid in full and accepted, unless Shipped's council reviews them, and then at most one more bonded hire in progress than such hires. A hire without one names a bond of 0, and its quote's first notice says why. Absent when every hire carries the bond.",
+                      "description": "Where set, a hire carries its bond only while the bonds on a wallet's hires in progress and those paid to it stay within what its hires paid in full and accepted earned their agents, so a first hire carries none. A hire without one names a bond of 0, and its quote's first notice says why. Absent when every hire carries the bond.",
                       "type": "string",
-                      "const": "council"
+                      "const": "earned"
                     },
                     "hire": {
                       "description": "Job hires in parts: one job on Shipped's job registry, one engagement for the client to sign and one payment, split into parts. Absent when the desk sets no minimum for a hire, and then a job takes no parts.",

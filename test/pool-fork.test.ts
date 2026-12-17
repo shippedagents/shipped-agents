@@ -89,7 +89,7 @@ before(async () => {
   await fund(deployer.address, "1", "0");
   const deployed = await createWalletClient({ account: deployer, chain, transport: http(LOCAL) }).deployContract({ abi: engagementRegistryAbi, bytecode: engagementRegistryBytecode, args: [IDENTITY_REGISTRY] });
   const registry = (await pub.waitForTransactionReceipt({ hash: deployed })).contractAddress!;
-  const config = loadConfig({ SA_DATA_DIR: dataDir, SA_DEV: "1", SA_RPC_URL: DESK_RPC, SA_ENGAGEMENT_REGISTRY: registry, SA_REVENUE_WALLET: revenue, SA_PUBLIC_URL: "http://desk.test", SA_IDLE_SEATS: "0", SA_CAPS: "[]", SA_PRICE_JOB_MIN: "20", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "30", SA_BOND_POOL: "1", SA_POOL_HEADROOM: "10" });
+  const config = loadConfig({ SA_DATA_DIR: dataDir, SA_DEV: "1", SA_RPC_URL: DESK_RPC, SA_ENGAGEMENT_REGISTRY: registry, SA_REVENUE_WALLET: revenue, SA_PUBLIC_URL: "http://desk.test", SA_IDLE_SEATS: "0", SA_CAPS: "[]", SA_PRICE_JOB_MIN: "10", SA_PRICE_JOB_MAX: "100", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "30", SA_BOND_POOL: "1", SA_POOL_HEADROOM: "10" });
   const stub: Views = { agentPage: async () => null, agentData: async () => null, agentsIndex: async () => "", registration: () => null, domainRegistration: () => ({}), agentCard: () => ({}), llmsTxt: () => "", skillMd: () => "" };
   const driver = scriptedDriver(() => [{ tool: "deliver", input: { summary: "Delivered on the fork.", body: "# Result\n\nThe pool bonded this hire.", stuck: [] } }]);
   const quiet = { info: () => {}, warn: () => {}, error: () => {}, child: () => quiet };
@@ -193,9 +193,9 @@ test("from gas alone the pool sees a first hire through without a bond, bonds th
   assert.equal(left[0], 0n, "the swap used its whole approval");
   assert.equal(await pub.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [pool.address, ROBINHOOD_ROUTE.permit2] }), 0n, "and the token's own");
   assert.equal(await usdg(pool.address), 10_000_000n, "the pool keeps its target: no hires open, 10 USDG of headroom");
-  // The swap bought gas toward finishing ten jobs at four times today's price, spending at most SA_POOL_SWAP_USDG.
+  // The swap bought gas toward finishing the one job hired that day at four times today's price, not ten.
   const swapped = parseUnits(pool.status().day.out, 6);
-  assert.ok(swapped > 0n && swapped <= 5_000_000n, `the swap spent ${swapped}`);
+  assert.ok(swapped > 0n && swapped <= 2_000_000n, `the swap spent ${swapped}`);
   assert.equal(await usdg(revenue), 99_000_000n - 10_000_000n - swapped, "revenue gets the rest, less what the swap spent");
 
   // From its first paid hire on, the client's hires are bonded, from the pool.

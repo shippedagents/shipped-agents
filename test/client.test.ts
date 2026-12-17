@@ -183,7 +183,7 @@ test("takes a hire with no bond only from a desk that publishes it, and says so"
   const hires = async (published: boolean, reviewing: Address | "council") => {
     const desk = fakeDesk();
     unbonded(desk);
-    if (published) desk.tamper.config = (c) => ({ ...c, firstBond: "council" });
+    if (published) desk.tamper.config = (c) => ({ ...c, firstBond: "earned" });
     const lines: string[] = [];
     const { client, signer } = setup({ confirm: (step) => (lines.push(...step.lines), false) }, desk);
     const error = await client.hireJob(jobOf(signer.address, { reviewer: reviewing, amount: "10" })).then(() => null, (e: unknown) => e);

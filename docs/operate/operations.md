@@ -344,8 +344,9 @@ An agent holds gas only for jobs it has. The pool sends it the gas to open a job
 and the rest with the bond, each time only what its wallet lacks. What finishing a job takes, posting its evidence,
 collecting and sending on its money, paying a client back or giving it up, is estimated as it is sent and topped up at
 the gas price of that moment, whatever `SA_POOL_DAY_ETH` has left. The pool keeps back the ETH for that, for every job in
-progress, at four times today's price and at the gas Robinhood Chain charges for each of those sends, and when it buys
-ETH it buys enough to finish ten jobs that way. `ops pool` shows what it keeps as `ethKept`. Every five minutes the pool
+progress, at four times today's price and at the gas Robinhood Chain charges for each of those sends. When it buys ETH
+it buys enough to finish as many jobs that way as were hired in the last day, at most ten, so its reserve follows the
+desk's hires. `ops pool` shows what it keeps as `ethKept`. Every five minutes the pool
 also tops up the gas
 floors `ops funding` would list for the desk, the seat agents and each wallet waiting to register, and each pool
 agent's board bond. Under `SA_BOARD_AUTO` it keeps the bonds and gas budget each named agent's automatic board work
@@ -354,8 +355,8 @@ above its floor, and buys ETH with USDG when its own runs low.
 
 `ops funding` lists what the pool itself lacks to take one hire: the gas for it and for buying its own ETH after it, and
 the bond on the largest one the desk quotes, less what it holds and the bonds still out. While no client has a hire paid
-in full and accepted and the desk does not offer the council, no hire carries a bond, so its seed is the gas alone: the
-first hire paid brings the pool more than a bond. After bonds were lost it lists the missing amount.
+in full and accepted, no hire carries a bond, so its seed is the gas alone: the first hire paid brings the pool more than
+a bond. After bonds were lost it lists the missing amount.
 
 An accepted hire holds its bond for an hour while its client funds the job, and five minutes more for the desk to see
 the payment. After that the bond is free for other hires. A client that funds later is served if a bond is free at that
@@ -368,36 +369,29 @@ A quote or an accept that the pool cannot bond is refused before anything is sig
   or its balance could not be read on two chain readers. The refusal names when a bond frees up where the pool knows,
   and says so when the pool has none left to come back;
 - 429 `too_many_open_hires` when a client wallet with no paid hire yet already has `SA_POOL_CLIENT_OPEN` hires in
-  progress, from acceptance until each job ends, or when a first hire asked for from the same network address waits for
-  its payment;
+  progress, from acceptance until each job ends, or when a first hire asked for from the same network (an IPv4 address,
+  or an IPv6 /48) waits for its payment;
 - 503 `agent_unavailable` when `SA_POOL_FIRST_WAITING` first hires wait for their payment across the desk;
 - 409 `bond_changed` on an accept whose quote names a bond the hire no longer carries. A new quote says what it carries.
 
-A paid hire is one that held its whole price and the bond its terms name, was accepted whole, paid its agent and was
-priced at least at the least a hire pays (`SA_HIRE_MIN`, or `SA_PRICE_JOB_MIN` while it is unset). A wallet with one has
-no limit on open hires but the pool's own.
+A paid hire is one that held its whole price and the bond its terms name, was accepted whole and paid its agent. A
+wallet with one has no limit on open hires but the pool's own.
 
-A wallet may have one more bonded hire in progress than it has paid hires; its other hires go on without a bond. Before
-its first paid hire that is one bonded hire, and only where Shipped's council reviews it. `/v1/config` publishes
-`firstBond`, and the quote's first notice, its terms (`review.workerBond` of 0), the hire page, the CLI and the MCP
-tools say which it is before anything is signed. Clients from before this rule refuse a quote with a bond of 0 and sign
-nothing. Since a paid hire lets one more hire be bonded, the desk does not start with the pool on while the least a
-hire pays is below twice the largest bond it quotes.
+A hire carries its bond only while the bonds that went to its client, for any cause, with those on the client's hires
+in progress and this one, stay within what the client's paid hires earned their agents: each job's pay as its
+settlement booked it, after the registry's fee and any share paid back to the client. Past that its hires go on without
+a bond, and nobody is refused for it. A first hire therefore carries none, whoever reviews it. `/v1/config` publishes
+`firstBond` (`"earned"`), and the quote's first notice, its terms (`review.workerBond` of 0), the hire page, the CLI and
+the MCP tools say which it is, and why, before anything is signed. Clients from before this rule refuse a quote with a
+bond of 0 and sign nothing. How a job ended counts toward the desk's permanent limit on a wallet (`silences` in
+`SA_LIMITS`) exactly as without the pool: a job the agent gave up never does.
 
 A first hire, from a wallet with no paid hire, has its job opened on chain at Shipped's gas before its client pays: the
 registry takes a client's payment only into a job that exists, and the agent that opens the job has to be its creator to
-give it up. So first hires that wait for their payment are held to `SA_POOL_FIRST_WAITING` across the desk and one per
-network address, each for the hour after its acceptance, and first hires spend at most half of `SA_POOL_DAY_ETH`: the
-rest stays for clients with a paid hire.
-
-`SA_POOL_LOSS_DAY` refuses nobody. Once the bonds that went to clients in the last 24 hours come to it, a first hire
-carries no bond even when the council reviews it, until they fall below it. Every bond that went to a client counts: a
-rejection by any reviewer, a ruling overturned on appeal, and a job the agent gave up for any reason, from the moment it
-gave up. Of the give-ups, only a brief the model declined on a job with a bond also counts toward the desk's permanent
-limit on a wallet (`silences` in `SA_LIMITS`). Everything else the agent gives up for is the desk's to answer for: its
-model service or its account there, its chain endpoints, its own code or database, time or budget running out, a model
-that stopped without delivering, a restart that lost the work, a report it could not send, or `ops fail`. The task's
-`gave_up` says which it was: `declined` or `ours`.
+give it up, so accepting and paying cannot be one step. First hires that wait for their payment are held to
+`SA_POOL_FIRST_WAITING` across the desk and one per network, each for 15 minutes after its acceptance (the client's
+library and page fund a job as soon as it opens), and first hires spend at most half of `SA_POOL_DAY_ETH`: the rest
+stays for clients with a paid hire. The job itself stays open to its fund-by time.
 
 Every send is written to the pool's journal
 (`<SA_DATA_DIR>/pool/journal.jsonl`) before it is signed, so a restart resolves it from the chain and never sends it
@@ -413,10 +407,9 @@ twice. No operator request moves the pool's money; its limits are measured setti
 | `SA_POOL_HEADROOM` | What the pool keeps beyond the bonds of hires accepted and not yet bonded |
 | `SA_POOL_CLIENT_OPEN` | The most hires in progress at once for a client wallet with no paid hire yet |
 | `SA_POOL_FIRST_WAITING` | The most first hires waiting for their payment at once across the desk |
-| `SA_POOL_LOSS_DAY` | The bonds that went to clients in a rolling day from which a first hire the council reviews carries no bond either |
 
 Unset, they are 10 USDG per bond, 10 bonds open, 100 USDG and 0.001 ETH a day, 30 USDG of headroom and swaps of up
-to 5 USDG. The client limit, the first-hire limit and the loss limit take the defaults in `src/pool/settings.ts`.
+to 5 USDG. The client limit and the first-hire limit take the defaults in `src/pool/settings.ts`.
 
 Balances, Chainlink's prices and the swap's quote each count only when two chain readers on different hosts give the
 same answer at the same block. Each read is given up on after 2.5 seconds and the readers are asked at once, so an

@@ -49,10 +49,11 @@ export interface Config {
   /** The most an agent's bond on one job hire comes to, in USDG units (SA_HIRE_BOND_CAP); null for no cap. */
   bondCap: bigint | null;
   /**
-   * "council" on a desk that runs the bond pool: a client's hires carry no bond until one was paid and accepted, unless
-   * Shipped's council reviews them, and the quote and its terms then name a bond of 0. Null: every hire is bonded.
+   * "earned" on a desk that runs the bond pool: a hire carries its bond only while the bonds on its client's hires in
+   * progress and those that went to the client stay within what the client's hires paid in full and accepted earned,
+   * and the quote and its terms otherwise name a bond of 0. Null: every hire is bonded.
    */
-  firstBond: "council" | null;
+  firstBond: "earned" | null;
   /**
    * The least time to a job's deadline at which its agent still takes it: the client funds it by the deadline less
    * this, or the agent posts no bond and gives the job up.
@@ -274,9 +275,6 @@ function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Con
   if (BigInt(parts) * jobMin > jobMax) throw new Error(`SA_HIRE_PARTS_PER_AGENT is ${parts}, and ${parts} parts at the ${say(jobMin)} job minimum come to more than SA_PRICE_JOB_MAX of ${say(jobMax)}. Lower it to at most ${jobMax / jobMin}.`);
   return { min, partsPerAgent: parts };
 }
-
-/** The least a job hire pays on this desk: SA_HIRE_MIN, or SA_PRICE_JOB_MIN where that is unset or more. */
-export const leastHire = (config: Pick<Config, "hire" | "prices">) => (config.hire && config.hire.min > config.prices.jobMin ? config.hire.min : config.prices.jobMin);
 
 /**
  * A job's model budget in nanos. Each part gets SA_TASK_MODEL_SHARE_BPS of its price, up to SA_TASK_MODEL_CAP; a job
@@ -559,7 +557,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     bondDay: bondDay(env, priced, bondShare, capped),
     hire: hire(env, priced),
     bondCap: capped,
-    firstBond: env.SA_BOND_POOL === "1" ? "council" : null,
+    firstBond: env.SA_BOND_POOL === "1" ? "earned" : null,
     minWorkSeconds: minWork(env, fundByGrace),
     fundByGrace,
     reviewWindow: int(env, "SA_REVIEW_WINDOW", 3 * 86_400, 3_600, MAX_REVIEW_WINDOW),

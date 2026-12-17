@@ -16,7 +16,7 @@ const hires: Hire[] = [];
 let d: DeskWorld;
 let agentId: string;
 before(async () => {
-  d = await deskWorld({ env: { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "11" }, quick: (reads) => ({ ...reads, getBalance: (args: never) => (quickly++, reads.getBalance(args)) }) as PublicClient, bondPool: { room: (bond, hire = {}) => (asked.push(bond), hires.push(hire), room), networkFee: () => fee, promised: () => kept, fuel: async () => true, firstBonds: () => true, bonding: () => ({ bonds: true, paid: 1, bonded: 0 }) } });
+  d = await deskWorld({ env: { SA_PRICE_JOB_MIN: "1", SA_PRICE_JOB_MAX: "100", SA_HIRE_MIN: "10", SA_HIRE_BOND_CAP: "10", SA_BOND_DAY: "11" }, quick: (reads) => ({ ...reads, getBalance: (args: never) => (quickly++, reads.getBalance(args)) }) as PublicClient, bondPool: { room: (bond, hire = {}) => (asked.push(bond), hires.push(hire), room), networkFee: () => fee, promised: () => kept, fuel: async () => true, bonding: () => ({ bonds: true, earned: 100_000_000n, held: 0n }) } });
   agentId = await d.addAgent("pool");
 });
 after(() => d.stop());
@@ -33,7 +33,7 @@ test("with the bond pool on, an agent without USDG takes a hire, and the pool's 
   const first = await d.quote(request);
   assert.equal(first.typedData.message.agentId, agentId, "the agent holds gas and no USDG, and the pool holds the bond");
   assert.ok(asked.length && asked.every((b) => b === 1_000_000n), "the pool is asked for the hire's own bond");
-  assert.ok(hires.some((h) => h.client === client.address && h.council === false), "and told whose hire it is and that a wallet reviews it");
+  assert.ok(hires.some((h) => h.client === client.address), "and told whose hire it is");
 
   const refused = async (why: Room, retry: string | null, detail: RegExp, status = 503, code = "agent_unavailable") => {
     room = why;

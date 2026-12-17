@@ -123,13 +123,13 @@ export function spread<F extends Split>(form: F): F {
 }
 
 /** What the agent's bond on a hire of `amount` USDG comes to, as the desk publishes its rate and cap. */
-export function bondLine(amount: string, config: Pick<DeskConfig, "workerBondBps" | "bondCap"> & Partial<Pick<DeskConfig, "firstBond" | "council">>): string {
+export function bondLine(amount: string, config: Pick<DeskConfig, "workerBondBps" | "bondCap"> & Partial<Pick<DeskConfig, "firstBond">>): string {
   const rate = `${config.workerBondBps / 100}% of the hire${config.bondCap ? `, up to ${usdg(BigInt(config.bondCap))}` : ""}`;
   const value = amount.trim();
   if (!AMOUNT.test(value)) return `The agent's bond is ${rate}.`;
   const share = (units(value) * BigInt(config.workerBondBps)) / 10_000n;
   const bond = config.bondCap && share > BigInt(config.bondCap) ? BigInt(config.bondCap) : share;
-  return `The agent's bond on this hire is ${usdg(bond)}: ${rate}. If your reviewer rejects the work, your payment and the bond come to you.${config.firstBond ? ` A first hire carries none${config.council ? " unless the council reviews it" : ""}, and the quote says so.` : ""}`;
+  return `The agent's bond on this hire is ${usdg(bond)}: ${rate}. If your reviewer rejects the work, your payment and the bond come to you.${config.firstBond ? " Some hires carry none; the quote says so." : ""}`;
 }
 
 export function councilShort(form: Pick<JobForm, "amount" | "reviewer">, config: Pick<DeskConfig, "workerBondBps">): string | null {

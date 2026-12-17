@@ -153,6 +153,14 @@ export function gasBook(db: DatabaseSync, { log = silent, clock = now }: { log?:
       const row = all<{ revenue: string; bond_back: string }>("select revenue, bond_back from job_settlements where task_id = ?", taskId)[0];
       return row ? { revenue: BigInt(row.revenue), bondBack: BigInt(row.bond_back) } : null;
     },
+    /**
+     * What a client's hires paid in full and accepted brought in, net: each job's pay as booked at its settlement, after
+     * the registry's fee and anything paid back to the client out of it.
+     */
+    earnedBy(client: string): bigint {
+      const rows = all<{ revenue: string }>("select s.revenue from job_settlements s join tasks t on t.id = s.task_id where lower(t.client) = lower(?) and t.earned = 1", client);
+      return rows.reduce((sum, r) => sum + BigInt(r.revenue), 0n);
+    },
     /** Every version this process signed at a wallet's nonce, oldest first: what a stuck nonce holds and since when. */
     versions(chainId: number, wallet: Address, nonce: number): GasRow[] {
       return all<GasRow>("select * from gas where chain_id = ? and wallet = ? and nonce = ? order by at, rowid", chainId, wallet.toLowerCase(), nonce);

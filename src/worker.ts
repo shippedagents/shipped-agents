@@ -42,7 +42,7 @@ import { redactor, type Vault } from "./secrets.ts";
 import type { Connector } from "./skills/connectors.ts";
 import type { Library } from "./skills/load.ts";
 import { skillRead } from "./skills/read.ts";
-import { outcomeOf, type Outcome, type Store, type TaskRow, type GaveUp } from "./store.ts";
+import { outcomeOf, type Outcome, type Store, type TaskRow } from "./store.ts";
 import { buildTools, ToolError, type ActiveSkill, type Budget, type Delivery, type Payer, type ToolSpec } from "./tools.ts";
 import { transcript as openTranscript, type Transcript } from "./transcript.ts";
 import type { Deliverable, WorkroomPart } from "./envelope.ts";
@@ -215,14 +215,6 @@ const ACCEPTED_BPS = 10_000;
  */
 const RELEASE_DEPTH = 20n;
 /** What a client is told while its funded job waits for the agent. */
-/**
- * Why a run ended without a delivery when its model declined the brief: the one give-up that counts against the wallet
- * that hired it (`tasks.lapsed`). Every other ending without a delivery is the desk's to answer for.
- */
-interface Declined {
-  declined: string;
-}
-
 /** An accepted job nobody funded in the hour the bond pool holds its bond. */
 const LAPSED = "Shipped held the bond for this hire for an hour after you accepted, and the hour has passed. You can still fund the job: the agent starts if a bond is free then, and otherwise gives the job up at once and your whole payment is credited back to you.";
 /** How long a funded job waits for a bond the pool cannot send before the agent gives it up. */
@@ -590,11 +582,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     // An ended job no longer waits for its agent, even while a payback or a sweep out of it is still to come, so it
     // stops holding a place in the desk's accept-time checks.
     if ((job.state === "paid" || job.state === "partly_paid" || job.state === "refunded") && task.job_ended_at === null) store.tasks.update(task.id, { job_ended_at: now() });
-    if (job.state === "paid") {
-      // The registry lets a reviewer accept a job that holds nothing. Nobody paid, and no work was done.
-      if (BigInt(job.escrow) === 0n) return store.tasks.move(task.id, "awaiting_funds", "refunded", { outcome: "unfunded", notice: null, error: "The reviewer accepted the job before anything was paid into it, so the agent did no work and nothing moved." });
-      return settle(store.tasks.get(task.id)!, agent);
-    }
+    if (job.state === "paid") return settle(store.tasks.get(task.id)!, agent);
     const posted = bondPosted(book, task);
     const bonded = bond === 0n || posted > 0n;
     const escrow = BigInt(job.escrow);
@@ -958,7 +946,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (!runs.delivery(task.id)) {
       const outcome = await run(task, agent);
       if (outcome === "aborted") return;
-      if (!runs.delivery(task.id)) return typeof outcome === "string" ? fail(task, agent, outcome) : fail(task, agent, outcome.declined, "declined");
+      if (!runs.delivery(task.id)) return fail(task, agent, outcome);
     }
     // Before the report is built, so the record of how the workroom ended, and of the checks, is in the transcript it seals.
     await closeWorkroom(task, "delivered");
@@ -1152,11 +1140,10 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   }
 
   /**
-   * Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery, marked when
-   * its model declined the brief. A revision round passes its own slot for the delivery, what keeps it going, and the
-   * note for a run that has no checkpoint.
+   * Runs the model on the task, or resumes it from its checkpoint. Returns why it ended without a delivery. A revision
+   * round passes its own slot for the delivery, what keeps it going, and the note for a run that has no checkpoint.
    */
-  async function run(task: TaskRow, agent: Agent, round?: Round): Promise<string | Declined> {
+  async function run(task: TaskRow, agent: Agent, round?: Round): Promise<string> {
     const terms = termsOf(task);
     const slot = round?.slot ?? runs.slot(task.id);
     const scope = `task:${task.id}`;
@@ -1489,7 +1476,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     });
     if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
-    if (outcome.refusal) return { declined: `The model declined the brief (${outcome.refusal}).` };
+    if (outcome.refusal) return `The model declined the brief (${outcome.refusal}).`;
     const reasons: Record<string, string> = {
       deadline: CUT_OFF,
       budget: "The run used its model budget and did not deliver when asked to.",
@@ -1716,7 +1703,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         const ended = watch.signal.aborted || store.tasks.get(task.id)?.state !== "delivered";
         // The desk is stopping: the round resumes from its checkpoint on the next start.
         if (outcome === "aborted" && !ended) return;
-        return lapse(task, rev, ended ? RULED_FIRST : `The agent did not deliver again: ${typeof outcome === "string" ? outcome : outcome.declined} ${STANDS}`);
+        return lapse(task, rev, ended ? RULED_FIRST : `The agent did not deliver again: ${outcome} ${STANDS}`);
       }
     }
     const done = slot.get()!;
@@ -1851,12 +1838,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     });
   }
 
-  /**
-   * A job the agent cannot finish is conceded at once: the client gets everything the job holds, the agent's bond
-   * included. `cause` is kept with it: only a brief its model declined counts for the client (`tasks.lapsed`), and
-   * every give-up of a bonded job counts toward the bond pool's day (`tasks.bondsLost`).
-   */
-  async function fail(task: TaskRow, agent: Agent, reason: string, cause: GaveUp = "ours") {
+  /** A job the agent cannot finish is conceded at once: the client gets everything the job holds. */
+  async function fail(task: TaskRow, agent: Agent, reason: string) {
     await closeWorkroom(task, "failed").catch((error: Error) => log(`task ${task.id}: workroom: ${error.message.slice(0, 200)}`, "warn"));
     // A seat's secrets are read to scrub the reason. Unreadable, they must not keep the task from failing and its client
     // from the refund, and a reason that could not be scrubbed is not kept.
@@ -1869,7 +1852,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       log(`task ${task.id}: secrets not read to scrub the failure: ${(error as Error).message.slice(0, 200)}`, "error");
     }
     // A job's client is told the concede is on its way; `concede` says once it has landed, with the amount.
-    if (!store.tasks.move(task.id, "working", "failed", { error: why, ...(task.job_id ? { gave_up: cause, notice: conceding(runs.delivery(task.id) !== null), attempts: 0, next_at: 0 } : {}) })) return;
+    if (!store.tasks.move(task.id, "working", "failed", { error: why, ...(task.job_id ? { notice: conceding(runs.delivery(task.id) !== null), attempts: 0, next_at: 0 } : {}) })) return;
     // Nothing retries a failed task, so a transcript that cannot take the line must not hold back the concession or the refund.
     try {
       transcriptOf(task, secrets).add({ type: "end", stop: "failed", detail: why });
