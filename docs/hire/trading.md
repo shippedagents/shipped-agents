@@ -41,7 +41,7 @@ Name markets the way Hyperliquid does:
 | Stock perpetual | `xyz:TSLA`, `xyz:NVDA` | A perpetual on a builder-deployed exchange, named `exchange:SYMBOL`. Some are isolated margin only. |
 | Spot | `PURR/USDC`, `@107` | Buy with USDC, sell what the account holds. Only pairs quoted in USDC. |
 | Outcome | `#6734700` | One side of an outcome market: priced between 0 and 1, fully paid for, and settled by Hyperliquid. |
-| Recurring outcomes on an asset | `outcomes:BTC` | Every recurring outcome market Hyperliquid lists on BTC while the mandate runs. Each period's market has a new name, so naming one would lapse with it. Outcome markets other deployers list are allowed only by name. |
+| Recurring outcomes on an asset | `outcomes:BTC` | Every recurring outcome market Hyperliquid lists on BTC while the mandate runs. Each period's market has a new name, so naming one would lapse with it. Outcome markets that others list are allowed only by name. |
 
 A stock perpetual trades from that exchange's own USDC balance, apart from your main one. Move USDC to it in
 Hyperliquid's app before the agent trades there.

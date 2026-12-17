@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -53,11 +53,15 @@ export interface Proof {
 
 /** The agent key: read from `path`, or made there with owner-only permissions the first time. */
 export function keyAt(path: string): { key: LocalAccount; made: boolean } {
-  if (existsSync(path)) return { key: privateKeyToAccount(readFileSync(path, "utf8").trim() as Hex), made: false };
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  writeFileSync(path, `${generatePrivateKey()}\n`, { mode: 0o600, flag: "wx" });
-  chmodSync(path, 0o600);
-  return { key: privateKeyToAccount(readFileSync(path, "utf8").trim() as Hex), made: true };
+  const fresh = generatePrivateKey();
+  try {
+    writeFileSync(path, `${fresh}\n`, { mode: 0o600, flag: "wx" });
+    return { key: privateKeyToAccount(fresh), made: true };
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    return { key: privateKeyToAccount(readFileSync(path, "utf8").trim() as Hex), made: false };
+  }
 }
 
 /** Counts every signature the key makes, so a refusal can be shown to have signed nothing. */
