@@ -66,7 +66,7 @@ const seatCaps = z
 
 const trading = mandateRequest
   .optional()
-  .describe("Seats only. Attaches the trade skill with a trading mandate: the agent trades the client's own account on the venue within it, through a key the client approves there that can place and cancel orders and cannot withdraw. Amounts in USDC as decimal strings, ends in unix seconds. Show the mandate the quote answers with, in words, to the user before anything is signed. A seat that trades is private to its client.");
+  .describe("Seats only. Attaches the trade skill with a trading mandate: the agent trades the client's own account on the venue within it, through a key the client approves there. The key cannot withdraw, and the desk signs only orders, cancels and margin settings with it. Amounts in USDC as decimal strings, ends in unix seconds. Show the mandate the quote answers with, in words, to the user before anything is signed. A seat that trades is private to its client.");
 
 /** A quote as MCP answers it: with a seat's trading mandate in words, to show before anything is signed. */
 const withMandate = (quote: { private?: { trading?: Mandate } | null }) => (quote.private?.trading ? { ...quote, mandate: mandateLines(quote.private.trading) } : quote);

@@ -492,7 +492,7 @@ function briefFor(terms: Reviewed, ctx: ScreenContext): string {
     terms.skills.length ? `Skills the client named: ${terms.skills.join(", ")}` : null,
     `One run of the agent takes at most ${Math.round(ctx.maxSeconds / 60)} minutes.`,
     `The agent pays in: ${assets.join("; ")}.`,
-    terms.product === "seat" && terms.trading ? `The client signed a trading mandate with this seat: the agent trades the client's own ${venueName(terms.trading.venue)} account, in ${terms.trading.markets.join(", ")} only, through a key the client approved there. The desk signs only orders, cancels and leverage changes with it, each checked against the mandate's limits on position size, leverage and loss. Trading that account within the mandate is work the agent can do; trading anything else is not.` : null,
+    terms.product === "seat" && terms.trading ? `The client signed a trading mandate with this seat: the agent trades the client's own ${venueName(terms.trading.venue)} account, in ${terms.trading.markets.join(", ")} only, through a key the client approved there. The desk signs only orders, cancels and margin settings with it, each checked against the mandate's limits on position size, leverage and loss. Trading that account within the mandate is work the agent can do; trading anything else is not.` : null,
     "",
     "<brief>",
     terms.brief.replace(/<(\s*\/?\s*brief)/gi, "&lt;$1"),

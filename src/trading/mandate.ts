@@ -38,7 +38,7 @@ export function allows(markets: readonly string[], market: { name: string; kind:
 }
 
 /** How a list entry reads to the client. */
-export const marketWords = (entry: string) => (entry.startsWith(FAMILY) ? `${entry.slice(FAMILY.length)} outcome markets, every one listed while the mandate runs` : entry);
+export const marketWords = (entry: string) => (entry.startsWith(FAMILY) ? `Hyperliquid's recurring ${entry.slice(FAMILY.length)} outcome markets, every one listed while the mandate runs` : entry);
 const wallet = z.string().regex(/^0x[0-9a-fA-F]{40}$/);
 const units = z.string().regex(/^[1-9]\d{0,17}$/).describe("USDC in base units: 6 decimals, so 1 USDC is 1000000.");
 const dollars = z.string().regex(/^\d{1,12}(\.\d{1,6})?$/, 'Give an amount in USDC as a decimal string, such as "500" or "250.5".');
@@ -49,7 +49,7 @@ export const mandateRequest = z
     venue: z.enum(VENUES).describe("Where the agent trades. hyperliquid is the only venue so far."),
     account: wallet.describe("Your account on the venue: the address whose funds the agent trades. You approve the agent's key for it there, and you can revoke that approval at any time."),
     markets: z
-      .array(z.string().regex(MARKET, "Name each market as the venue does, such as BTC, xyz:TSLA or PURR/USDC, or a family of outcome markets such as outcomes:BTC."))
+      .array(z.string().regex(MARKET, "Name each market as the venue does, such as BTC, xyz:TSLA or PURR/USDC, or Hyperliquid's recurring outcome markets on one asset, such as outcomes:BTC."))
       .min(1, "Allow at least one market.")
       .max(MAX_MARKETS, `Allow at most ${MAX_MARKETS} markets.`)
       .refine((list) => new Set(list).size === list.length, "List each market once.")
@@ -62,7 +62,7 @@ export const mandateRequest = z
     maxOrdersHour: z.number().int().min(1).max(MAX_ORDERS_HOUR).describe("The most orders the agent may place in any 60 minutes. Cancels and reduce-only orders are not counted."),
     ends: z.number().int().describe("When the mandate ends, in unix seconds: from then on the agent may only cancel and reduce."),
   })
-  .describe("A trading mandate for the seat: the agent trades your own account on the venue, within these limits, through a key you approve there. The key cannot withdraw, and the desk signs only orders, cancels and leverage changes with it.");
+  .describe("A trading mandate for the seat: the agent trades your own account on the venue, within these limits, through a key you approve there. The key cannot withdraw, and the desk signs only orders, cancels and margin settings with it.");
 
 export type MandateRequest = z.infer<typeof mandateRequest>;
 
@@ -175,13 +175,13 @@ export function mandateLines(m: Mandate): { label: string; text: string }[] {
   const venue = venueName(m.venue);
   return [
     { label: "Account", text: `Your ${venue} account ${m.account}${m.network === "testnet" ? ", on the testnet" : ""}. Your funds stay in it.` },
-    { label: "Agent key", text: `${m.agent}. Approve it on ${venue}'s API page as an API wallet, valid until the mandate ends or later. The key cannot withdraw, and the desk signs only orders, cancels and leverage changes with it.` },
+    { label: "Agent key", text: `${m.agent}. Approve it on ${venue}'s API page as an API wallet, valid until the mandate ends or later. The key cannot withdraw, and the desk signs only orders, cancels and margin settings with it.` },
     { label: "Markets", text: m.markets.map(marketWords).join("; ") },
     { label: "Largest position", text: `${usdcText(m.maxPosition)} USDC in one market, ${usdcText(m.maxTotal)} USDC across all positions and resting orders.` },
     { label: "Leverage", text: m.maxLeverage === 1 ? "None: positions and orders together stay within the account's value." : `At most ${m.maxLeverage}x the account's value, positions and resting orders together.` },
     { label: "Loss limits", text: `${usdcText(m.maxLossDay)} USDC a day (UTC) and ${usdcText(m.maxLossMonth)} USDC in the seat's month, measured from the account's value. At either limit the agent opens nothing new until the period ends.` },
     { label: "Orders", text: `At most ${m.maxOrdersHour} an hour. Cancels and orders that only reduce a position are not counted. A price more than 10% worse than the market's price now, or 0.05 on an outcome, is refused.` },
     { label: "Ends", text: `${day(m.ends)}. After that the agent may only cancel orders and reduce positions.` },
-    { label: "To stop", text: `Use Stop trading on the seat page, the CLI or MCP: the desk cancels the agent's open orders, closes positions in these markets with immediate orders, leaves spot balances as they are, and signs nothing more for the agent. Revoking the key in ${venue} stops every signature, at any time.` },
+    { label: "To stop", text: `Use Stop trading from the CLI or MCP: the desk cancels the agent's open orders, closes positions in these markets with immediate orders, leaves spot balances as they are, and signs nothing more for the agent. Revoking the key in ${venue} stops every signature, at any time.` },
   ];
 }

@@ -5,7 +5,7 @@ description: Trade the client's own account on Hyperliquid within the mandate th
 
 # Trade
 
-The client signed a trading mandate with this seat. You trade the client's own account on the venue, through a key the client approved there. That key cannot withdraw, and the desk signs only orders, cancels and leverage changes with it. The desk holds it, and every order goes through the desk's guard, which reads the account and checks the mandate before the key signs. You never sign anything yourself, and nothing you write can change the mandate.
+The client signed a trading mandate with this seat. You trade the client's own account on the venue, through a key the client approved there. That key cannot withdraw, and the desk signs only orders, cancels and margin settings with it. The desk holds it, and every order goes through the desk's guard, which reads the account and checks the mandate before the key signs. You never sign anything yourself, and nothing you write can change the mandate.
 
 ## Tools
 
@@ -52,5 +52,5 @@ Until the client stops trading, cancels of your own orders and `reduceOnly` orde
 ## Rules
 
 - Trade only for what the client asked. Never trade to make up a loss, and never say or suggest that a trade will make money.
-- The client can stop trading from the seat page, the command line or MCP, and can revoke your key on the venue at any time. After a stop you can only cancel your own orders; once the key is revoked, nothing is signed.
+- The client can stop trading from the command line or MCP, and can revoke your key on the venue at any time. After a stop you can only cancel your own orders; once the key is revoked, nothing is signed.
 - Every order, refusal and fill is in the seat's record, which only the client reads. In your reply, list the orders you placed, what each one did, and every refusal with its code.
