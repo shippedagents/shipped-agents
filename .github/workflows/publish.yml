@@ -30,9 +30,12 @@ on:
 permissions:
   contents: read
 
+# Only a run started with `publish` on joins the `publish` group, and none is ever cancelled there. A pull request's
+# checks, or a run by hand with `publish` off, run in a group of their own per branch, so they can never replace a
+# publish run that waits for its reviewer; a newer one there replaces the older.
 concurrency:
-  group: publish
-  cancel-in-progress: false
+  group: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish) && 'publish' || format('publish-check-{0}', github.ref) }}
+  cancel-in-progress: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish) }}
 
 env:
   # mcp-publisher's release, checked against its Sigstore bundle before it runs. Raise it on purpose, never to latest.
