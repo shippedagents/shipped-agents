@@ -228,6 +228,9 @@ test("a local wallet signs only the six exact calls, with explicit fees reserved
   await worker.send(agent, cases[4]![0], () => {}, (hash) => taken.push(hash));
   assert.equal(await worker.standing(unsent, nonce), "passed");
   assert.equal(await worker.standing(taken[0]!, nonce), "held", "a node has the one that took the nonce");
+  // Journalled before nonces were: only whether the node has it.
+  assert.equal(await worker.standing(unsent), "free");
+  assert.equal(await worker.standing(taken[0]!), "held");
 
   // A wallet with too little ETH for the gas signs nothing.
   await client.setBalance({ address: account.address, value: 1n });
