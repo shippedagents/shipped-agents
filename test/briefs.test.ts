@@ -64,6 +64,15 @@ test("a brief the fixed rules decline gets the reason and what to change, and ne
   assert.equal(d.reviewed.length, 1, "only the seat's brief, which the rules pass, was reviewed");
 });
 
+test("a hire in parts read in pieces is complete only when the model read every piece", async () => {
+  const d = desk({ limits: { briefClient: { burst: 1, perMinute: 0.001 } } });
+  const long = (n: number) => ({ amount: "10", title: `Section ${n}`, brief: "Collect and cite the figures for this market. ".repeat(30).slice(0, 1400) });
+  const res = await d.check(job(BRIEF, { amount: "100", parts: Array.from({ length: 10 }, (_, i) => long(i + 1)) }));
+  assert.equal(res.status, 200);
+  assert.equal(d.reviewed.length, 1, "the wallet's one review went to the first piece");
+  assert.deepEqual([res.body.decision, res.body.by, res.body.complete, res.body.unreviewed?.code], ["accepted", "rules", false, "check_limit"], "a later piece the rules alone read leaves the hire's review incomplete");
+});
+
 test("money a brief names at the job's own price or bond is not a purchase; money it asks the agent to spend is held to the caps", async () => {
   const d = desk({ api: "scripted" });
   const priced = "We pay 1,500 USDG for this report: compare the three cheapest x402 data sellers for token prices on Base, with links.";

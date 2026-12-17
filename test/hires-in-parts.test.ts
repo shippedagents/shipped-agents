@@ -295,6 +295,10 @@ test("a job accepted before the bond cap was set still posts the bond its signed
   assert.doesNotThrow(() => checkBond(policy, bond(BigInt(signed)), self, { today: [] }), "the cap lowers new quotes' bonds, not the one this job signed");
   assert.throws(() => checkBond(policy, bond(100n * USDG + 1n), self), /over_bond_cap|over the/, "still at most the share of the largest job");
   assert.equal(bondDay(policy), 50n * USDG, "unset, a day of bonds is the USDG day cap or one capped bond, whichever is more");
+  const tight = deskPolicy(loadConfig({ ...BASE, ...HIRES, SA_BOND_DAY: "10" }));
+  assert.equal(bondDay(tight), 10n * USDG);
+  assert.doesNotThrow(() => checkBond(tight, bond(BigInt(signed)), self, { today: [] }), "a day holds the one bond a job signed before the cap, over the day's figure");
+  assert.throws(() => checkBond(tight, bond(BigInt(signed)), self, { today: [{ amount: 10n * USDG, freesAt: 1 }] }), /all the bonds it may lock in a day/, "and only that one: other bonds that day still count");
   assert.equal(bondDay(deskPolicy(loadConfig({ ...BASE, ...HIRES, SA_CAPS: JSON.stringify([{ chainId: after.chainId, asset: USDG_TOKEN, symbol: "USDG", decimals: 6, perPayment: "1000000", perJob: "2000000", perDay: "3000000" }]) }))), 10n * USDG, "one capped bond, not one uncapped");
 });
 
@@ -310,4 +314,19 @@ test("a hire signed before the desk raised its minimum or set its bond cap resum
   const check = (signed: boolean) => checkQuote(view as never, { request: request as never, document, signer: signer.address, facts, now: Math.floor(Date.now() / 1000), signed });
   assert.throws(() => check(false), (e: unknown) => e instanceof CheckFailed && e.check === "review", "a new quote is held to the cap");
   assert.doesNotThrow(() => check(true), "a signed one is held to the terms it signed");
+});
+
+test("a hire signed on a desk that takes no bond resumes", async () => {
+  const desk = fakeDesk({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_WORKER_BOND_BPS: "0" } });
+  const signer = recording(privateKeyToAccount(generatePrivateKey()));
+  const shipped = createClient({ desk: "https://desk.test", chainId: 4663, wallet: signer.wallet, fetch: desk.fetch, jobs: fakeJobs().jobs, limit: "1000", maxWait: 5 });
+  const request = hireOf(signer.address, { amount: "200" });
+  const view = await shipped.quote(request);
+  assert.equal(view.terms.review!.workerBond, "0");
+  const document = await (await desk.fetch(view.termsURI)).text();
+  const config = loadConfig({ ...BASE, SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_WORKER_BOND_BPS: "0", SA_CHAIN_ID: "4663" });
+  const facts = { chainId: 4663, registry: REGISTRY, publicUrl: "https://desk.test", usdg: USDG_TOKEN, config: publicView(config) as never };
+  const check = (signed: boolean) => checkQuote(view as never, { request: request as never, document, signer: signer.address, facts, now: Math.floor(Date.now() / 1000), signed });
+  assert.doesNotThrow(() => check(false));
+  assert.doesNotThrow(() => check(true), "a zero bond is the published bond, signed or not");
 });
