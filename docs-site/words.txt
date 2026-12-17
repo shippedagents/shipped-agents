@@ -41,3 +41,4 @@ UUPS
 viem
 WCAG
 xhigh
+Hyperliquid

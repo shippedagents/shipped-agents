@@ -440,3 +440,25 @@ test("a take whose caps fall short is a decline, and spend near the caps reads a
   const near = setup([answer()]);
   assert.equal((await near.screen.screen(terms({ brief: "Spend about $15 on data from x402 sellers and compare what each one returns." }))).caps, "tight");
 });
+
+test("a seat whose terms carry the client's trading mandate may be asked to trade it, and the review reads what the mandate allows", async () => {
+  const mandate = { skill: { name: "trade", version: "1.0.0", hash: `0x${"ab".repeat(32)}` }, venue: "hyperliquid", network: "testnet", account: "0x00000000000000000000000000000000000000c1", markets: ["BTC", "xyz:TSLA"], maxPosition: "500000000", maxTotal: "1000000000", maxLeverage: 2, maxLossDay: "50000000", maxLossMonth: "200000000", maxOrdersHour: 10, ends: NOW + 30 * 86_400 } satisfies Terms["trading"];
+  const brief = "Trade BTC perps in my account: open a long when funding turns negative, close it at a 2% gain, and report each trade with its fill.";
+  const seat: Partial<Terms> = { product: "seat", deadline: null, seatDays: 30 };
+  const declined = (over: Partial<Terms>) => rules(terms({ brief, ...over }), ctx)?.code ?? null;
+  assert.equal(declined(seat), "no_trading");
+  assert.equal(declined({ ...seat, trading: mandate }), null);
+  assert.equal(declined({ trading: mandate }), "no_trading", "only a seat trades");
+  // Sentences about the mandate's markets are about the client's account; the agent's own payments are still checked.
+  const sized = "Trade BTC perps on Hyperliquid: buy $400 of BTC when funding turns negative and sell at a 2% gain, and report each trade.";
+  assert.equal(declined({ ...seat, brief: sized }), "no_trading");
+  assert.equal(declined({ ...seat, brief: sized, trading: mandate }), null);
+  assert.equal(declined({ ...seat, brief: `${sized} Pay the data seller 2 SOL for funding history.`, trading: mandate }), "outside_policy");
+  assert.equal(declined({ ...seat, brief: `${sized} Pay the data seller $300 for funding history.`, trading: mandate }), "over_caps");
+
+  const run = setup([answer(), answer()]);
+  await run.screen.screen(terms({ brief, ...seat, trading: mandate }));
+  assert.match(String(run.requests[0]!.messages[0]!.content), /The client signed a trading mandate with this seat: the agent trades the client's own Hyperliquid account, in BTC, xyz:TSLA only, through a key the client approved there\./);
+  await run.screen.screen(terms({ brief: BRIEF, ...seat }));
+  assert.doesNotMatch(String(run.requests[1]!.messages[0]!.content), /trading mandate/);
+});

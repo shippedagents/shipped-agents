@@ -124,6 +124,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_cursor` | That page cursor is not one this desk gave out. Start from the first page. | `/v1/seats` |
 | `bad_deadline` | The deadline is the last unix second the desk takes the statement: in the future and at most … days ahead. Sign again with a new one. (and 4 more) | `/v1/catalog`; `POST /v1/quotes` |
 | `bad_event` | The webhook body is not a Resend event. (and 1 more) | `POST /v1/inbound/email` |
+| `bad_mandate` | The account is a wallet of this desk or one of its agents. An agent only trades its client's own account. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `bad_name` | Varies. | `/v1/seats/{agentId}/secrets` |
 | `bad_parts` | A hire with a workroom is one part. Leave parts out, or ask without a workroom. (and 2 more) | `POST /v1/quotes` |
 | `bad_payees` | List payees other than the client. The client's own address always counts as one of its payees. | `POST /v1/briefs/check`; `POST /v1/quotes` |
@@ -152,6 +153,8 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `skill_needs_secrets` | … which only a monthly seat can hold. Take a seat to use …, or pick other skills for the job. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `too_many_parts` | One agent works every part of a hire on this desk, so a hire has at most … parts, and this one has …. Ask for … parts or fewer. Nothing was quoted. | `POST /v1/quotes` |
 | `too_often` | Times in a schedule are at least … apart. | `/v1/seats` |
+| `trading_off` | This desk does not take trading mandates. Ask without trading. | `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes` |
+| `trading_private` | A seat that trades is private to its client: its mandate and record are never public. Ask again with visibility parties, or leave visibility out. | `POST /v1/quotes` |
 | `unknown_skills` | Nothing is listed in the catalog as …. Pick skills from …/v1/catalog…. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `workroom_needed` | … go with a workroom. Ask again with workroom: true. | `POST /v1/quotes` |
 | `workroom_private` | A hire with a workroom is private to its parties. Ask again with visibility parties, or leave visibility out. | `POST /v1/quotes` |
@@ -201,6 +204,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_found` | Not found. (and 24 more) | Signed requests: private reports, seat reads, `/v1/ops`; Any route; `/v1/ops/board-auto`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/ops/featured`; `/v1/tasks`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `not_in_terms` | This quote's terms name no file called …. Upload each file under the name you gave it in the quote request. | `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
 | `not_listed` | Nothing is listed in the catalog as …. (and 1 more) | `/v1/seats/{agentId}/skills` |
+| `trading_off` | This desk does not take trading mandates. | `/v1/seats` |
 | `unavailable` | No external board is enabled. (and 1 more) | `/v1/ops` |
 | `unknown_bundle` | No bundle has that id. Ask for one first. | `/v1/bundles/{bundleId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `unknown_quote` | No quote has that id. Ask for a quote first. (and 1 more) | `/v1/quotes/{quoteId}` routes; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status`; `PUT /v1/quotes/{quoteId}/inputs/{name}`, `GET /v1/quotes/{quoteId}/inputs` |
@@ -232,6 +236,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `movement_under_way` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `name_taken` | This seat uses the catalog skill …. Remove it first, or give your skill another name. (and 2 more) | `/v1/seats/{agentId}/skills` |
 | `needs_gas` | Varies. | `/v1/ops` |
+| `no_mandate` | This seat has carried no trading mandate, so there is nothing to stop. (and 1 more) | `/v1/seats` |
 | `no_renewal` | This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `no_treasury` | No Safe is set: SA_TREASURY names the Safe that receives the surplus. (and 1 more) | `/v1/ops` |
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -248,6 +253,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_releasing` | This seat is …, not being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `not_revisable` | Varies. | `/v1/tasks/{taskId}/revisions` |
 | `not_started` | This seat's next month starts on …. | `/v1/seats`, renewal quotes, `/v1/ops` |
+| `not_stopped` | Trading on this seat is not stopped. | `/v1/seats` |
 | `note_unreadable` | This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it again. | `/v1/seats` |
 | `nothing_to_move` | The agent holds … USDG, no more than its … USDG floor. | `/v1/ops` |
 | `nothing_to_retry` | Nothing to retry: the task is ….… | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

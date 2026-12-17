@@ -7,7 +7,7 @@ import type { Conflict } from "./catalog.ts";
 import type { Report } from "./skills.ts";
 
 /** The skills every agent loads. A seat refuses an upload with one of these names. */
-export const BUILTIN_SKILLS = ["buy", "deliver", "email", "notes", "pay", "research", "shipped"] as const;
+export const BUILTIN_SKILLS = ["buy", "deliver", "email", "notes", "pay", "research", "shipped", "trade"] as const;
 
 export interface Staged {
   name: string;

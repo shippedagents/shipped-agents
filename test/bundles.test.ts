@@ -78,6 +78,7 @@ test("a bundle quotes one ordinary seat for each of as many free agents as asked
     [26, {}, 400, "bad_request", /at most 25 seats/],
     [2, { agentId: "1" }, 400, "bad_request", /A bundle takes new seats/],
     [2, { agent: "1" }, 400, "bad_request", /A bundle takes new seats/],
+    [2, { trading: { venue: "hyperliquid", account: client.address, markets: ["BTC"], maxPosition: "100", maxTotal: "100", maxLeverage: 1, maxLossDay: "10", maxLossMonth: "50", maxOrdersHour: 5, ends: Math.floor(Date.now() / 1000) + 86_400 } }, 400, "bad_request", /A bundle takes seats that do not trade/],
   ] as const) {
     const refused = await ask(client.address, seats, extra);
     const problem = (await refused.json()) as { error: string; detail: string };

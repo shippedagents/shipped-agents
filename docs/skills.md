@@ -168,6 +168,8 @@ format does not have is refused.
 | `secrets` | no | Names of secrets the seat's client stores for this skill, at most 10: capital letters, digits and underscores, starting with a letter, at most 64 characters. |
 | `mcp` | no | Remote MCP servers the agent may call, at most 5. |
 | `limits` | no | `{ "requests": n }`: the most HTTP requests one task makes under the skill, 1 to 10,000. `requests` is the only limit. |
+| `sign` | no | EIP-712 domains the skill signs typed data under ([sign](#sign)). |
+| `trade` | no | Only in a skill that comes with Shipped Agents: the venues it trades and the mandate that attaches it ([trade](#trade)). |
 
 Write `[]` for a list the skill does not need. A skill that spends names at least one payee, and a skill that names a
 secret declares at least one host.
@@ -211,6 +213,23 @@ hosts. `mcp` connects remote MCP servers:
 and `salt` (32 bytes in hex), as `{ "name": "Example Record", "version": "1", "salt": "0x…" }`. A domain with
 `chainId`, `verifyingContract` or any other field is refused. The agent signs under a declared domain only on a desk that
 lists it in `SA_SIGN_DOMAINS`, which also fixes the message types it signs there.
+
+### trade
+
+`trade` says that the skill trades a client's own account on a venue, and that a seat's trading mandate attaches it.
+Only the built-in `trade` skill may declare it: an uploaded or catalog skill that does is refused with
+`manifest-trade-runtime`. It names each venue with its networks and kinds of market, and lists exactly the mandate's
+fields:
+
+```json
+"trade": {
+  "venues": [{ "name": "hyperliquid", "networks": ["testnet", "mainnet"], "markets": ["perp", "spot", "outcome"] }],
+  "mandate": ["markets", "maxPosition", "maxTotal", "maxLeverage", "maxLossDay", "maxLossMonth", "maxOrdersHour", "ends"]
+}
+```
+
+The skill loads only on a seat whose current month's terms carry a mandate, with its tools, and never on a job or a
+run. Every order it asks for goes through the desk's guard ([Trading on a seat](hire/trading.md)).
 
 ### Schema versions
 
@@ -329,6 +348,8 @@ YAML parse error, a link, a host or a secret the files mention), and the check t
 | `manifest-mcp-tools` | Problem | An MCP server's tools are tool names, listed once, none a built-in tool's. |
 | `manifest-limits` | Problem | limits holds requests only, a whole number from 1 to 10,000. |
 | `manifest-sign` | Problem | Each sign entry is an EIP-712 domain of exactly name, version and salt, listed once, at most five. |
+| `manifest-trade` | Problem | trade names venues the runtime trades on and every mandate field. |
+| `manifest-trade-runtime` | Problem | Only a skill that comes with Shipped Agents declares trade. |
 | `link-escape` | Problem | A link's percent-escapes decode. |
 | `link-outside` | Warning | Links stay inside the skill. |
 | `link-missing` | Warning | Each link points to a file in the skill. |
