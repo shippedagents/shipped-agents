@@ -1,30 +1,17 @@
 import { usdgToUnits } from "@shippedcalls/sdk";
-import { encodeFunctionData, erc20Abi, getAddress, isAddressEqual, keccak256, parseAbi, TransactionReceiptNotFoundError, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
+import { encodeFunctionData, erc20Abi, getAddress, isAddressEqual, keccak256, TransactionReceiptNotFoundError, zeroAddress, zeroHash, type Address, type Hash, type Hex } from "viem";
 import { z } from "zod";
 import { CHAIN_ID, IDENTITY_REGISTRY, sendGas, submit, USDG, type Chains } from "../chain.ts";
 import { bindingOf, identityAbi } from "../registry.ts";
 import { poolGas, type poolFloor } from "../funding.ts";
 import { gasFee, MIN_GAS, type Agent, type AgentPool } from "../agents.ts";
 import { evidenceHashOf } from "../evidence.ts";
-import { DeskError } from "../errors.ts";
+import { abi, board, codeHash, requireBoard } from "./contract.ts";
 import { boardFleet } from "./fleet.ts";
 import { createGateway } from "./gateway.ts";
+import { readersOf, witness, type Witness } from "./witness.ts";
 
-export const board = getAddress("0x77d33320f782be4d84c7931f102d99228beff5c4");
-export const codeHash = "0xefcc2ee1e1ed2c646fd98f3b03505e6eb31155b7c9ac2f4b308ff99ba5a6eee0";
-export const abi = parseAbi([
-  "function jobOf(uint256) view returns (address,address,uint256,uint256,uint64,uint64,uint64,uint8,uint8,bytes32,bytes32,address)",
-  "function houseFunded(address) view returns (bool)",
-  "function paused() view returns (bool)",
-  "function bondBps() view returns (uint256)",
-  "function feeBps() view returns (uint256)",
-  "function accept(uint256 id,uint64 voucherDeadline,bytes sig)",
-  "function deliver(uint256 id,bytes32 deliverable)",
-]);
-
-export function requireBoard(condition: unknown, detail: string): asserts condition {
-  if (!condition) throw new DeskError(409, "board_hold", detail);
-}
+export { abi, board, codeHash, requireBoard };
 
 const positive = z.int().positive();
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((v) => getAddress(v)).refine((v) => v !== zeroAddress);
@@ -76,11 +63,12 @@ export function dedicatedBoard(env: NodeJS.ProcessEnv) {
   return { agentId: String(s.agentId), wallet: s.wallet, reserve };
 }
 
-export type Operation = "approve" | "accept" | "deliver" | "revoke";
+export type Operation = "approve" | "accept" | "deliver" | "revoke" | "claim" | "appeal";
 export type Call =
   | { operation: "approve" | "revoke" }
   | { operation: "accept"; job: number; ticket: { deadline: bigint; signature: Hex } }
-  | { operation: "deliver"; job: number; reportHash: Hash };
+  | { operation: "deliver"; job: number; reportHash: Hash }
+  | { operation: "claim" | "appeal"; job: number };
 
 function transaction(call: Call, bond: bigint) {
   switch (call.operation) {
@@ -91,6 +79,10 @@ function transaction(call: Call, bond: bigint) {
       return { to: board, data: encodeFunctionData({ abi, functionName: "accept", args: [BigInt(call.job), call.ticket.deadline, call.ticket.signature] }) };
     case "deliver":
       return { to: board, data: encodeFunctionData({ abi, functionName: "deliver", args: [BigInt(call.job), call.reportHash] }) };
+    case "claim":
+      return { to: board, data: encodeFunctionData({ abi, functionName: "claimAfterSilence", args: [BigInt(call.job)] }) };
+    case "appeal":
+      return { to: board, data: encodeFunctionData({ abi, functionName: "escalate", args: [BigInt(call.job)] }) };
   }
 }
 
@@ -178,6 +170,7 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
   const { checkChain, identity } = boardIdentity(chains, pool, s, measurement);
   const bond = BigInt(s.rewardMicro / 20);
   const worker = boardWallet(chains, s.wallet, floor);
+  let readers: Witness | undefined;
 
   async function job(jobId: number) {
     const blockNumber = await reads.getBlockNumber({ cacheTime: 0 });
@@ -198,7 +191,9 @@ export function boardChain(chains: Chains, pool: AgentPool, s: BoardSettings, me
   }
 
   return {
-    checkChain, reverted: worker.reverted, identity, job, allowance: worker.allowance,
+    checkChain, reverted: worker.reverted, receipt: worker.receipt, identity, job, allowance: worker.allowance,
+    /** The job as two chain readers on different hosts agree on it, for the steps an operator takes after a delivery. */
+    agreed: (jobId: number) => (readers ??= witness(readersOf(chains.urls))).job(jobId),
     funded: () => worker.funded(bond, BigInt(s.gasWei)),
     send: (agent: Agent, call: Call, reserve: (wei: bigint) => void, record: (tx: Hash) => void) => worker.send(agent, call, bond, reserve, record),
   };

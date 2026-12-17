@@ -69,6 +69,8 @@ function setup(t: TestContext, reservedOnly = false) {
     funded: async () => { if (state.failed === "funds") throw new Error("funding"); },
     allowance: async () => state.approved,
     reverted: async () => state.reverted,
+    receipt: async () => (state.reverted ? "reverted" : "success"),
+    agreed: async () => { throw new Error("Not read in these tests."); },
     send: async (_, call, reserve, signed) => {
       reserve(state.gas);
       state.calls.push(call.operation);

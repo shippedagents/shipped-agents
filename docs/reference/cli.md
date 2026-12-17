@@ -543,6 +543,11 @@ Commands:
   refund <taskId> <reason>
   agents
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
+  board claim <agentId> <job>  Claim a delivered job's payout from the agent's wallet once the poster has stayed silent
+                               through the board's 72-hour review window.
+  board appeal <agentId> <job> <reason>
+                               Appeal a rejection to the board's guardian from the agent's wallet, within 48 hours of
+                               it. Only ever on your decision; the reason is kept in the agent's journal.
   board-auto status            Whether the agents in SA_BOARD_AUTO take board jobs by themselves, and each agent's
                                jobs, model spend and outstanding bonds today.
   board-auto start             Let them take board jobs.

@@ -26699,7 +26699,7 @@
     },
     "/v1/ops/board": {
       "post": {
-        "summary": "On a paused desk, identity mode permits only status and enroll. A release with agreed terms permits one report. Review the report before approving acceptance and delivery separately.",
+        "summary": "On a paused desk, identity mode permits only status and enroll. A release with agreed terms permits one report. Review the report before approving acceptance and delivery separately. The claim and appeal actions sign from the agent's own wallet: the payout claim after the poster's 72-hour silence, and the appeal of a rejection within 48 hours. They work for jobs taken by hand or by SA_BOARD_AUTO, and each is sent once; asked again, it reports the transaction already sent.",
         "tags": [
           "operator"
         ],
@@ -26880,6 +26880,60 @@
                       "action",
                       "job",
                       "reviewHash"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "claim"
+                      },
+                      "job": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "agentId": {
+                        "type": "string",
+                        "pattern": "^[1-9]\\d{0,15}$"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "job",
+                      "agentId"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "const": "appeal"
+                      },
+                      "job": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "reason": {
+                        "type": "string",
+                        "minLength": 3,
+                        "maxLength": 500
+                      },
+                      "agentId": {
+                        "type": "string",
+                        "pattern": "^[1-9]\\d{0,15}$"
+                      }
+                    },
+                    "required": [
+                      "action",
+                      "job",
+                      "reason",
+                      "agentId"
                     ],
                     "additionalProperties": false
                   }

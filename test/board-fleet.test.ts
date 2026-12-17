@@ -36,12 +36,18 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     signedIn: [{ agentId: 7, wallet: accounts.get("7")!.address, name: "Reader", enrolled: SIGNED_IN }],
     ...over,
   };
-  const state = { now: 1_800_000_000, paused: null as object | null, calls: [] as string[], approved: 0n, failLogin: false, refusals: [] as number[], waited: [] as number[], loginGate: null as Promise<void> | null };
+  const state = {
+    now: 1_800_000_000, paused: null as object | null, calls: [] as string[], approved: 0n, failLogin: false, refusals: [] as number[], waited: [] as number[], loginGate: null as Promise<void> | null,
+    /** Receipts by hash; a hash missing here has none yet. */
+    receipts: new Map<Hash, "success" | "reverted">(),
+    /** Sends of this kind reach no block until mine() runs, and the send itself fails as a dropped connection would. */
+    unmined: null as null | string, pending: [] as (() => void)[], sent: 0,
+  };
   const jobs = new Map<number, Record<string, unknown> & { status: number; worker: Address; deadline: number }>();
   const rowOf = (job: number) => {
     if (!jobs.has(job)) jobs.set(job, {
       block: "101", job, paramsHash, created: state.now, deadline: state.now + 200_000, worker: zeroAddress as Address,
-      status: 0, deliverable: zeroHash as Hash, locked: "0", paused: false, termsMatch: true, houseFunded: false,
+      status: 0, deliverable: zeroHash as Hash, locked: "0", paused: false, termsMatch: true, houseFunded: false, delivered: 0, disputed: 0,
     });
     return jobs.get(job)!;
   };
@@ -68,16 +74,47 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     funded: async () => {},
     allowance: async () => state.approved,
     reverted: async () => false,
+    receipt: async (hash) => state.receipts.get(hash) ?? null,
+    // The two readers' view, in the shape the board's jobOf and disputeAt give it.
+    agreed: async (job) => {
+      const at = rowOf(job);
+      return {
+        block: 101n, poster: poster as Address, worker: at.worker, reward: 1_000_000n, locked: BigInt(at.locked as string), created: at.created as number,
+        deadline: at.deadline, delivered: at.delivered as number, disputed: at.disputed as number, kind: 255, status: at.status, paramsHash,
+        deliverable: at.deliverable as Hash, token: zeroAddress, paused: false, bondBps: 500n, feeBps: 500n, houseFunded: at.houseFunded as boolean, code: true,
+      };
+    },
     send: async (_, call, reserve, signed) => {
       reserve(10n);
       state.calls.push(`${s.agentId}:${call.operation}`);
-      signed(digest(call.operation));
-      if (call.operation === "approve") state.approved = 50_000n;
-      if (call.operation === "accept") {
-        state.approved = 0n;
-        Object.assign(rowOf(call.job), { status: 1, worker: s.wallet, locked: "50000" });
+      const hash = digest(`${call.operation}:${state.sent++}`);
+      signed(hash);
+      const effect = () => {
+        state.receipts.set(hash, "success");
+        if (call.operation === "approve") state.approved = 50_000n;
+        if (call.operation === "accept") {
+          state.approved = 0n;
+          Object.assign(rowOf(call.job), { status: 1, worker: s.wallet, locked: "50000" });
+        }
+        if (call.operation === "deliver") Object.assign(rowOf(call.job), { status: 2, deliverable: call.reportHash, delivered: state.now });
+        // The board's own conditions: a call that breaks one would revert.
+        if (call.operation === "claim") {
+          const at = rowOf(call.job);
+          assert.ok(at.status === 2 && !at.houseFunded && state.now >= (at.delivered as number) + 72 * 3_600, "claimAfterSilence reverts");
+          Object.assign(at, { status: 3 });
+        }
+        if (call.operation === "appeal") {
+          const at = rowOf(call.job);
+          assert.ok(at.status === 7 && at.worker === s.wallet && state.now <= (at.disputed as number) + 48 * 3_600, "escalate reverts");
+          Object.assign(at, { status: 8 });
+        }
+      };
+      if (state.unmined === call.operation) {
+        state.unmined = null;
+        state.pending.push(effect);
+        throw new Error("The connection dropped after the broadcast.");
       }
-      if (call.operation === "deliver") Object.assign(rowOf(call.job), { status: 2, deliverable: call.reportHash });
+      effect();
     },
   });
   const gateway = (s: BoardSettings): Gateway => ({
@@ -104,7 +141,8 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
   const wait = async (seconds: number) => { state.waited.push(seconds); };
   const open = (settings: Record<string, unknown> = raw) =>
     fleetWorker(ctx as never, { reads: {} } as never, boardFleet(JSON.stringify(settings))!, { chain, gateway, api: api as never, now: () => state.now, wait });
-  return { open, state, ctx, raw, rows, dataDir, accounts, rowOf };
+  const mine = () => state.pending.splice(0).forEach((effect) => effect());
+  return { open, state, ctx, raw, rows, dataDir, accounts, rowOf, mine };
 }
 
 test("an agent signed in under an earlier release keeps its name and time and never signs in again", async (t) => {
@@ -317,4 +355,50 @@ test("the desk resumes beside held board jobs, but not while a sign-in runs or a
     "Agent 7 has a board allowance outstanding. Finish its accept or revoke it, then resume.",
     "A board sign-in is under way. Resume once it ends.",
   ]);
+});
+
+test("the operator claims a silent poster's payout and appeals a rejection from the agent's own wallet, once each", async (t) => {
+  const { open, state, rowOf, mine } = setup(t);
+  const board = open();
+  await board.run({ action: "enroll", agentId: "8" });
+  const draft = await board.run({ action: "draft", job: 1, paramsHash, source, agentId: "8" }) as { reviewHash: Hash };
+  await board.run({ action: "accept", job: 1, reviewHash: draft.reviewHash, agentId: "8" });
+  await board.run({ action: "deliver", job: 1, reviewHash: draft.reviewHash, agentId: "8" });
+  const claim = () => board.run({ action: "claim", job: 1, agentId: "8" }) as Promise<{ state: string; status: number | null; hash: Hash | null }>;
+
+  // Inside the poster's 72 hours, on a job the agent does not hold, or on another agent, nothing is sent.
+  await assert.rejects(claim(), /has until .* to decide/);
+  state.now += 72 * 3_600 + 600;
+  await assert.rejects(board.run({ action: "claim", job: 2, agentId: "8" }), /no report for that job/);
+  await assert.rejects(board.run({ action: "claim", job: 1, agentId: "9" }), /not signed in/);
+  rowOf(1).houseFunded = true;
+  await assert.rejects(claim(), /house-funded/);
+  rowOf(1).houseFunded = false;
+
+  // The connection drops after the broadcast: asked again, the desk waits for that transaction and sends no other.
+  state.unmined = "claim";
+  await assert.rejects(claim());
+  assert.equal((await claim()).state, "waiting");
+  assert.equal(state.calls.filter((c) => c === "8:claim").length, 1);
+  mine();
+  assert.deepEqual(await claim().then((r) => [r.state, r.status]), ["done", 3]);
+  const kept = await board.run({ action: "status", agentId: "8" }) as { paymentConfirmed: boolean; transactions: { operation: string; hash?: Hash }[] };
+  assert.equal(kept.paymentConfirmed, true);
+  assert.deepEqual(kept.transactions.map((x) => x.operation), ["approve", "accept", "deliver", "claim"]);
+
+  // The next job is rejected: the appeal goes out once, with the operator's reason in the journal.
+  const next = await board.run({ action: "draft", job: 2, paramsHash, source, agentId: "8" }) as { reviewHash: Hash };
+  await board.run({ action: "accept", job: 2, reviewHash: next.reviewHash, agentId: "8" });
+  await board.run({ action: "deliver", job: 2, reviewHash: next.reviewHash, agentId: "8" });
+  const appeal = (reason = "The report meets every stated criterion.") => board.run({ action: "appeal", job: 2, reason, agentId: "8" }) as Promise<{ state: string; status: number | null }>;
+  await assert.rejects(appeal(), /status 2\. Only a rejection still open to appeal/);
+  Object.assign(rowOf(2), { status: 7, disputed: state.now });
+  await assert.rejects(board.run({ action: "appeal", job: 2, reason: " ", agentId: "8" }), /Board operation stopped/, "an appeal needs a reason");
+  assert.deepEqual(await appeal().then((r) => [r.state, r.status]), ["sent", 8]);
+  assert.deepEqual(await appeal().then((r) => [r.state, r.status]), ["done", 8]);
+  assert.equal(state.calls.filter((c) => c === "8:appeal").length, 1);
+  const journal = await board.run({ action: "status", agentId: "8" }) as { transactions: { operation: string; reason?: string }[] };
+  assert.equal(journal.transactions.find((x) => x.operation === "appeal")?.reason, "The report meets every stated criterion.");
+
+  assert.equal(state.calls.filter((c) => c === "8:appeal").length, 1);
 });

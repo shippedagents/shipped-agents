@@ -14,8 +14,9 @@ import type { Store } from "../store.ts";
 import { board, boardIdentity, boardWallet, requireBoard, type BoardWallet, type Call } from "./chain.ts";
 import { boardGateway, type BoardGateway, type BoardJob } from "./gateway.ts";
 import { bondOf, chainMatches, inputsOf, lengthProblem, scopeOf, screenTerms, screenText, statedLimits, type Refusal, type Rule, type Snapshot } from "./rules.ts";
+import { SETTLED, takeStep, type Step } from "./settle.ts";
 import { readersOf, witness, type Witness } from "./witness.ts";
-import { checkReport, checkReserve, reportReserve, writeReport } from "./write.ts";
+import { checkReport, checkReserve, ReportRefused, reportReserve, writeReport } from "./write.ts";
 
 const positive = z.int().positive();
 const address = z.string().regex(/^0x[0-9a-fA-F]{40}$/).transform((v) => getAddress(v)).refine((v) => v !== zeroAddress);
@@ -62,17 +63,14 @@ const LIVE: State[] = ["claimed", "ticketed", "drafted", "bonding", "accepted", 
 /** Problems before the bond give the job up; after it, the job waits for the next pass or for the operator. */
 const BEFORE_BOND: State[] = ["claimed", "ticketed", "drafted"];
 const ENDED: State[] = ["paid", "dropped", "closed"];
-/**
- * Board statuses where a job is over and holds nothing of its worker's: 3 is paid, and 4, 5 and 6 are the other end
- * states the board records. Any other status, such as a rejection or an appeal still open, can still hold the bond.
- */
-const SETTLED = [3, 4, 5, 6];
 
 interface Tx {
   operation: Call["operation"];
   wei: string;
   hash?: Hash;
   at: number;
+  /** The operator's, for an appeal. */
+  reason?: string;
 }
 
 interface JobRow {
@@ -146,6 +144,8 @@ const DRAFT_MIN = 300;
 const STUCK = 900;
 /** After this long a delivered job with no decision is the operator's to look at. */
 const DECISION = 72 * 3_600;
+/** Seconds a model call refused for load waits before the job tries again on a later pass, so one pass never stalls long. */
+const BUSY_FOR = 60;
 /** Refusals are kept this long after they were last seen. */
 const KEEP_REFUSALS = 7 * 86_400;
 
@@ -351,10 +351,10 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
    * Sends one transaction for the job within its gas budget, keeping room for the steps after it. The journal holds the
    * transaction before it is signed and its hash before it is broadcast. An operator's revoke is not held to the budget.
    */
-  async function send(row: JobRow, agent: Agent, call: Call, { budget = true } = {}) {
+  async function send(row: JobRow, agent: Agent, call: Call, { budget = true, reason }: { budget?: boolean; reason?: string } = {}) {
     // The journal as stored now: the row passed in may predate a transaction sent earlier in this step.
     const txs = txsOf(get(row.job)!);
-    const tx: Tx = { operation: call.operation, wei: "0", at: now() };
+    const tx: Tx = { operation: call.operation, wei: "0", at: now(), ...(reason && { reason }) };
     const limit = BigInt(settings.gasWei);
     await deps.wallet(row.wallet as Address).send(agent, call, BigInt(row.bond), (wei) => {
       const used = txs.reduce((sum, t) => sum + BigInt(t.wei), 0n);
@@ -367,6 +367,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       tx.hash = hash;
       update(row.job, { gas: JSON.stringify(txs) });
     });
+    return tx.hash ?? null;
   }
 
   /** The last transaction sent for this job that no later block holds yet, or null. */
@@ -396,20 +397,23 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     if (at.status === 3 && isAddressEqual(at.worker, row.wallet as Address) && at.deliverable === hash) {
       return move(row, "paid", { settled_at: now(), settled_block: String(at.block), note: null });
     }
-    if (row.state === "delivered" && at.status !== 2) {
+    if (row.state === "delivered" && at.status === 7) {
+      hold(row, `The poster rejected the report. To appeal, run ops board appeal ${row.agent_id} ${row.job} <reason> within 48 hours of the rejection; otherwise it stands.`);
+    } else if (row.state === "delivered" && at.status !== 2) {
       hold(row, `The job is at status ${at.status} after delivery: rejected, disputed, expired or settled another way. The operator handles it.`);
     }
   }
 
   /**
    * One model call for the job. It is marked on the job before it starts and its cost added when it ends, so a restart
-   * in between counts it at its reserve instead of calling again, and a failed call counts at its reserve too.
+   * in between counts it at its reserve instead of calling again. A failed call counts at its reserve too, apart from one
+   * the provider refused for load, which never started and cost nothing.
    */
   async function metered<T extends { costNanos: bigint }>(row: JobRow, calling: "draft" | "check", reserveNanos: bigint, call: () => Promise<T>) {
     update(row.job, { calling });
     const result = await call().catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))));
     db.prepare("update board_auto_jobs set model_nanos = model_nanos + ?, calling = null, updated_at = ? where job = ?")
-      .run(Number(result instanceof Error ? reserveNanos : result.costNanos), now(), row.job);
+      .run(Number(result instanceof ReportRefused ? 0n : result instanceof Error ? reserveNanos : result.costNanos), now(), row.job);
     return result;
   }
 
@@ -457,11 +461,14 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
         if (stopped()) return drop(row, "stopped", "Automatic taking was stopped before the draft.");
         if (ticketOf(row).deadline <= BigInt(now() + DRAFT_MIN)) return drop(row, "time", "Too little of the ticket was left to draft.");
         const { brief, source } = inputsOf(row);
-        const draft = await metered(row, "draft", draftReserve, () => writeReport({ brief, source, model, api, budgetNanos: draftReserve }));
+        const draft = await metered(row, "draft", draftReserve, () => writeReport({ brief, source, model, api, budgetNanos: draftReserve, busyFor: BUSY_FOR }));
+        // Nothing was spent, so a later pass may draft it while the ticket lasts.
+        if (draft instanceof ReportRefused) return void update(row.job, { note: draft.message });
         if (draft instanceof Error) return drop(row, "draft", draft.message);
         const length = lengthProblem(draft.text, statedLimits(brief));
         if (length) return drop(row, "self_check", length);
-        const check = await metered(row, "check", checkCost, () => checkReport({ brief, source, text: draft.text, model, api, budgetNanos: checkCost }));
+        const check = await metered(row, "check", checkCost, () => checkReport({ brief, source, text: draft.text, model, api, budgetNanos: checkCost, busyFor: BUSY_FOR }));
+        if (check instanceof ReportRefused) return drop(row, "self_check", "The model refused the self-check for load. The draft's spend counts.");
         if (check instanceof Error) return drop(row, "self_check", "The self-check did not return one metered verdict.");
         if (!check.pass) return drop(row, "self_check", `The draft does not meet: ${check.failed.join("; ") || "the job's criteria"}.`);
         const costNanos = draft.costNanos + check.costNanos;
@@ -705,6 +712,8 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     }
   }
 
+  /** Jobs with a claim or appeal under way, so two operator requests never send one twice. */
+  const stepping = new Set<number>();
   let lastScan = 0;
   let lastPrune = 0;
   /** The last read of the board or the chain that failed, until one succeeds: every pass fails with it meanwhile. */
@@ -768,7 +777,7 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
     for (const row of all<JobRow>(`select * from board_auto_jobs where state in ('held', 'bonding', 'accepted', 'delivering', 'delivered') order by job`)) {
       if (row.state === "held") out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) needs the operator: ${row.note}`, since: row.entered });
       else if (row.state === "delivered" && row.delivered_at !== null && t - row.delivered_at > DECISION) {
-        out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) was delivered 72 hours ago with no decision. Claims, disputes and appeals are the operator's to make.`, since: row.delivered_at + DECISION });
+        out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) was delivered 72 hours ago with no decision. Once the board's review window has passed, claim the payout with ops board claim ${row.agent_id} ${row.job}.`, since: row.delivered_at + DECISION });
       } else if (row.state !== "delivered" && t - row.entered > STUCK) {
         out.push({ kind: "board_job", key: `board-job:${row.job}`, detail: `Board job ${row.job} (agent ${row.agent_id}) has been ${row.state} for more than 15 minutes${row.note ? `: ${row.note}` : "."}`, since: row.entered });
       }
@@ -881,6 +890,33 @@ export function boardAuto(settings: AutoSettings, deps: AutoDeps) {
       if (left !== 0n) throw new DeskError(409, "board_hold", "The allowance is still set. Check the revoke transaction.");
       log.info("board-auto: allowance cleared", { job, agent: row.agent_id });
       return view(get(job)!);
+    },
+    /**
+     * A claim after the poster's silence or an appeal of a rejection, sent from the wallet that delivered the job, only
+     * when the operator asks for it. Taken once: asked again, it reports the transaction already sent.
+     */
+    async step({ action, agentId, job, reason }: { action: Step; agentId: string; job: number; reason?: string }) {
+      const row = jobOf(job);
+      if (row.agent_id !== agentId) throw new DeskError(409, "board_hold", `Agent ${row.agent_id} took board job ${job}, not agent ${agentId}.`);
+      if (!["delivered", "held"].includes(row.state) || !row.report) throw new DeskError(409, "board_hold", "Only a delivered job that is not settled can be claimed or appealed.");
+      const agent = holderOf(row);
+      if (!agent) throw new DeskError(409, "board_hold", "The agent no longer has the wallet this job was taken with.");
+      if (stepping.has(job)) throw new DeskError(409, "board_hold", "A claim or appeal for this job is under way.");
+      stepping.add(job);
+      try {
+        const result = await takeStep({
+          step: action, job, txs: txsOf(row), receipt: (hash) => deps.wallet(row.wallet as Address).receipt(hash), read: witness.job,
+          mine: { wallet: row.wallet as Address, reportHash: reportOf(row).statement.reportHash, now: now() },
+          send: () => send(row, agent, { operation: action, job }, { budget: false, reason }),
+        });
+        if (result.state === "sent") log.info(`board-auto: ${action} sent by the operator`, { job, agent: agentId, ...(reason && { reason }) });
+        // The next pass settles the job if the readers lag behind the transaction now.
+        await settle(get(job)!).catch((error: unknown) => log.warn("board-auto: could not read a delivered job", { job, error }));
+        if (action === "appeal" && result.state === "sent") update(job, { note: `Appealed by the operator: ${reason}. The guardian rules within 7 days.` });
+        return { ...result, row: view(get(job)!) };
+      } finally {
+        stepping.delete(job);
+      }
     },
     alerts,
     /** Whether the agent has a board job that is not paid, closed or given up: it must keep its wallet until then. */

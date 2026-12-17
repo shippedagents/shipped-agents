@@ -148,6 +148,12 @@ test("the registry must bind the agent wallet and current hardware evidence on t
   }
 });
 
+test("a claim or appeal reads the job on two hosts or not at all", async () => {
+  const one = { reads: {}, chain: { id: CHAIN_ID }, urls: ["https://one.example/a", "https://one.example/b"] } as unknown as Chains;
+  const worker = boardChain(one, {} as AgentPool, settings, measurement, { bondFloor: floor, bonds: 2n });
+  await assert.rejects(worker.agreed(41), /two hosts/);
+});
+
 test("only a matching revert below the chain head can be retried", async () => {
   const { values, chain } = fixture();
   const hash = digest("sent");
@@ -159,7 +165,7 @@ test("only a matching revert below the chain head can be retried", async () => {
   assert.equal(await chain.reverted(hash), false);
 });
 
-test("a local wallet signs only the four exact calls, with explicit fees reserved before broadcast", async (t) => {
+test("a local wallet signs only the six exact calls, with explicit fees reserved before broadcast", async (t) => {
   const port = await freePort();
   const node = spawn(tool("anvil"), ["--host", "127.0.0.1", "--port", String(port), "--chain-id", "31337", "--silent"], { stdio: "ignore" });
   t.after(() => { node.kill(); });
@@ -189,6 +195,9 @@ test("a local wallet signs only the four exact calls, with explicit fees reserve
     [{ operation: "accept", job: 41, ticket }, board, encodeFunctionData({ abi: calls, functionName: "accept", args: [41n, ticket.deadline, ticket.signature] })],
     [{ operation: "deliver", job: 41, reportHash }, board, encodeFunctionData({ abi: calls, functionName: "deliver", args: [41n, reportHash] })],
     [{ operation: "revoke" }, USDG, encodeFunctionData({ abi: erc20Abi, functionName: "approve", args: [board, 0n] })],
+    // The selectors the deployed board answers to, read from its code.
+    [{ operation: "claim", job: 41 }, board, `0x7467d771${"0".repeat(62)}29`],
+    [{ operation: "appeal", job: 41 }, board, `0x038dcf14${"0".repeat(62)}29`],
   ];
   await assert.rejects(worker.send(agent, cases[0]![0], () => { throw new Error("over budget"); }, () => assert.fail()), /over budget/);
   assert.equal(await reads.getTransactionCount({ address: account.address }), 0);

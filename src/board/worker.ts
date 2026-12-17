@@ -16,6 +16,7 @@ import { board, boardChain, boardIdentity, boardSettings, dedicatedBoard, requir
 import { readBoardState } from "./file.ts";
 import { boardFleet, type BoardFleet } from "./fleet.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
+import { SETTLED, takeStep } from "./settle.ts";
 import { ReportRefused, reportReserve, validateReportInput, writeReport } from "./write.ts";
 
 const digest = (text: string) => keccak256(stringToBytes(text));
@@ -30,6 +31,8 @@ export const boardRequest = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("inspect"), job, ...agent }),
   z.strictObject({ action: z.literal("draft"), job, paramsHash: hash, source: z.string().max(12_000), ...agent }),
   z.strictObject({ action: z.enum(["accept", "deliver"]), job, reviewHash: hash, ...agent }),
+  z.strictObject({ action: z.literal("claim"), job, agentId: agent.agentId.unwrap() }),
+  z.strictObject({ action: z.literal("appeal"), job, reason: z.string().trim().min(3).max(500), agentId: agent.agentId.unwrap() }),
 ]);
 type Request = z.infer<typeof boardRequest>;
 type Report = {
@@ -47,7 +50,8 @@ interface Journal {
   enrolled?: number;
   reservation?: { job: number; paramsHash: Hash; modelNanos: number };
   report?: Report;
-  transactions: { operation: Operation; wei: string; hash?: Hash }[];
+  /** `reason` is the operator's, for an appeal. */
+  transactions: { operation: Operation; wei: string; hash?: Hash; reason?: string }[];
   uploaded?: { hash: Hash; confirmed: boolean };
   /** A pool agent's earlier jobs, kept once nothing of the agent's was at stake on them any more. */
   done?: { job: number; status: number; reportHash: Hash | null; transactions: Journal["transactions"] }[];
@@ -83,13 +87,6 @@ export function openBoard(ctx: Context, chains: Chains): BoardWorker | undefined
 }
 
 const boundNames = z.record(z.string().regex(/^[1-9]\d{0,15}$/), z.string());
-
-/**
- * Tokyo's final job statuses: 3 paid, 4 refunded, 5 cancelled, 6 rejected. Matched on 17 December 2026 against
- * Tokyo's job API for jobs in each state (0 open, 1 accepted, 2 delivered, 7 rejection under appeal). A worker's bond
- * stays held under appeal (7), escalation and any status not listed here.
- */
-const SETTLED: readonly number[] = [3, 4, 5, 6];
 
 /**
  * The board open to every pool agent of the desk, beside its desk work. Each agent has its own journal and signs in
@@ -354,13 +351,14 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       };
     }
 
-    async function send(call: Call) {
-      const tx: Journal["transactions"][number] = { operation: call.operation, wei: "0" };
+    /** A claim or appeal the operator starts after the delivery is not held to the job's gas budget. */
+    async function send(call: Call, { budget = true, reason }: { budget?: boolean; reason?: string } = {}) {
+      const tx: Journal["transactions"][number] = { operation: call.operation, wei: "0", ...(reason && { reason }) };
       await chain.send(agent!, call, (wei) => {
         const used = journal.transactions.reduce((sum, item) => sum + BigInt(item.wei), 0n);
         const limit = BigInt(s.gasWei);
         const keep = call.operation === "approve" ? limit * 2n / 3n : call.operation === "accept" ? limit / 3n : 0n;
-        requireBoard(wei > 0n && used + wei + keep <= limit, "The board gas budget is too low for this transaction.");
+        requireBoard(wei > 0n && (!budget || used + wei + keep <= limit), "The board gas budget is too low for this transaction.");
         tx.wei = String(wei);
         journal.transactions.push(tx);
         save(journal);
@@ -368,6 +366,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
         tx.hash = hash;
         save(journal);
       });
+      return tx.hash ?? null;
     }
 
     if (req.action === "revoke") {
@@ -375,6 +374,17 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       await send({ operation: "revoke" });
       requireBoard(await chain.allowance() === 0n, "Verify outstanding allowance.");
       return { revoked: true, transactions: journal.transactions };
+    }
+
+    if (req.action === "claim" || req.action === "appeal") {
+      const report = journal.report;
+      requireBoard(journal.reservation?.job === req.job && report?.statement.job === req.job, "This agent's journal holds no report for that job.");
+      const reason = req.action === "appeal" ? req.reason : undefined;
+      return await takeStep({
+        step: req.action, job: req.job, txs: journal.transactions, receipt: chain.receipt, read: chain.agreed,
+        mine: { wallet: s.wallet, reportHash: report.statement.reportHash, now: now() },
+        send: () => send({ operation: req.action, job: req.job }, { budget: false, reason }),
+      });
     }
 
     requireBoard(!invalidTime, "Check the sealed enrollment time.");

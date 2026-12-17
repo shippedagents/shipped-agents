@@ -83,7 +83,7 @@ const schemaOf = (type: z.ZodType) => {
 /** The model refused the request before it started, so nothing was charged. */
 export class ReportRefused extends Error {}
 
-/** How long a request refused for load is tried again, in seconds of waiting. */
+/** How long a request refused for load is tried again by default, in seconds of waiting. */
 const BUSY_FOR = 600;
 
 const sleep = (seconds: number) => new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000));
@@ -99,6 +99,7 @@ interface Ask<T> {
   output: number;
   reserve: bigint;
   wait: (seconds: number) => Promise<void>;
+  busyFor: number;
 }
 
 /**
@@ -106,7 +107,7 @@ interface Ask<T> {
  * refused with a status never started: it is tried again after a wait while it is refused for load, and then ends in
  * ReportRefused, which charged nothing.
  */
-async function ask<T>({ api, model, system, content, type, bytes, input, output, reserve, wait }: Ask<T>): Promise<{ value: T; costNanos: bigint }> {
+async function ask<T>({ api, model, system, content, type, bytes, input, output, reserve, wait, busyFor }: Ask<T>): Promise<{ value: T; costNanos: bigint }> {
   const params: Parameters<MessagesApi["stream"]>[0] = {
     ...STANDARD_REQUEST,
     model,
@@ -126,7 +127,7 @@ async function ask<T>({ api, model, system, content, type, bytes, input, output,
       } catch (error) {
         if (!(error instanceof Anthropic.APIError) || typeof error.status !== "number") throw error;
         const pause = busyWait(error, tries);
-        if (pause === null || waited + pause > BUSY_FOR) throw new ReportRefused("The model refused the report request. Nothing was charged; draft again later.");
+        if (pause === null || waited + pause > busyFor) throw new ReportRefused("The model refused the report request. Nothing was charged; draft again later.");
         waited += pause;
         await wait(pause);
       }
@@ -157,15 +158,17 @@ interface ReportRequest {
   api: MessagesApi;
   budgetNanos: bigint;
   wait?: (seconds: number) => Promise<void>;
+  /** Seconds of waiting a request refused for load may take before it ends in ReportRefused. */
+  busyFor?: number;
 }
 
-export async function writeReport({ brief, source, model, api, budgetNanos, wait = sleep }: ReportRequest): Promise<{ text: string; costNanos: bigint }> {
+export async function writeReport({ brief, source, model, api, budgetNanos, wait = sleep, busyFor = BUSY_FOR }: ReportRequest): Promise<{ text: string; costNanos: bigint }> {
   validateReportInput(brief, source);
   const reserve = reportReserve(model);
   if (typeof budgetNanos !== "bigint" || budgetNanos < reserve) throw new Error("Insufficient model budget for one report.");
   const { value: report, costNanos } = await ask({
     api, model, system: SYSTEM, content: JSON.stringify({ brief, source }), type: response,
-    bytes: REQUEST_BYTES, input: INPUT, output: OUTPUT, reserve, wait,
+    bytes: REQUEST_BYTES, input: INPUT, output: OUTPUT, reserve, wait, busyFor,
   });
   if (report.status !== "complete") throw new Error("The reference cannot support this report.");
   const evidence = report.evidence.trim();
@@ -187,12 +190,12 @@ export interface ReportCheck {
  * Reads a finished report against the criteria its job states. It passes only when the model lists at least one
  * criterion, finds every one met and says pass.
  */
-export async function checkReport({ brief, source, text, model, api, budgetNanos, wait = sleep }: ReportRequest & { text: string }): Promise<ReportCheck> {
+export async function checkReport({ brief, source, text, model, api, budgetNanos, wait = sleep, busyFor = BUSY_FOR }: ReportRequest & { text: string }): Promise<ReportCheck> {
   const reserve = checkReserve(model);
   if (typeof budgetNanos !== "bigint" || budgetNanos < reserve) throw new Error("Insufficient model budget for one check.");
   const { value, costNanos } = await ask({
     api, model, system: CHECK, content: JSON.stringify({ brief, source, report: text }), type: verdict,
-    bytes: CHECK_BYTES, input: CHECK_INPUT, output: CHECK_OUTPUT, reserve, wait,
+    bytes: CHECK_BYTES, input: CHECK_INPUT, output: CHECK_OUTPUT, reserve, wait, busyFor,
   });
   const failed = value.criteria.filter((c) => !c.met).map((c) => shown(c.criterion).slice(0, 200));
   return { pass: value.pass && value.criteria.length > 0 && failed.length === 0, failed, costNanos };

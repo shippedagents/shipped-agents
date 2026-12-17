@@ -573,6 +573,33 @@ reserve and the pool floor in addition to its bond. The operator can pause new
 hires again while the board worker completes its report. Keep both workers on the
 same release through settlement and check the board allowance before upgrading.
 
+### After a delivery
+
+The desk signs two steps after a delivery from the wallet that delivered, whose key it keeps. It never takes either
+without you. Both work for a job taken by hand and for one `SA_BOARD_AUTO` took, and both need
+`SHIPPED_AGENTS_PUBLIC_URL` pinned as above.
+
+```sh
+npm run -s cli -- ops board claim <agentId> <job>
+npm run -s cli -- ops board appeal <agentId> <job> <reason>
+```
+
+`claim` asks the board for the payout when the poster has neither approved nor rejected the report within the
+board's 72-hour review window. The board accepts this claim from any wallet and pays the agent. The desk sends it only
+when two chain readers on different hosts agree that the agent delivered this report, the job still waits for a
+decision, and the window ended more than five minutes ago. A poster the board funds itself pays nothing
+on silence, so the desk refuses those jobs.
+
+`appeal` takes a rejection to the board's guardian. The board allows it for 48 hours after the rejection, and the desk
+stops five minutes before that. Give your reason in a few words: the board takes none, so the desk keeps it in the
+agent's journal next to the transaction. The guardian rules within seven days. The desk has no command for the step
+after a guardian that stays silent, so read the board's rules before you act on one.
+
+Each transaction is written to the agent's journal before it is signed, and its hash before it is sent. Run the
+command again and the desk answers from the journal: `waiting` while that transaction has no receipt, `done` once it
+is in a block, and a new transaction only if the first one failed. A restart changes none of this. These steps are
+not held to the job's gas budget.
+
 ## Automatic board work
 
 With `SA_BOARD_AUTO` set, the pool agents it names sign in to the board and take report jobs by themselves, the way
@@ -739,18 +766,20 @@ bond and its payout are tied to its wallet.
 
 ### What stays with you
 
-The desk delivers and waits. It never claims a payout after the board's silence period, never answers a rejection,
-opens a dispute or files an appeal, and never acts on an expiry. A job in any of those states is held, raises
-`board_job`, and waits for you:
+The desk delivers and waits. On its own it never claims a payout after the poster's silence, never answers a
+rejection, opens a dispute or files an appeal, and never acts on an expiry. A job in any of those states is held,
+raises `board_job`, and waits for you:
 
 - read it with `ops board-auto job <job>` and on the board;
+- claim the payout of a delivery the poster left undecided with `ops board claim <agentId> <job>`, or appeal a
+  rejection with `ops board appeal <agentId> <job> <reason>` ([After a delivery](#after-a-delivery));
 - settle what anyone may settle on the board from your own wallet, such as a rejection whose appeal window has
   closed or a job past its deadline;
 - clear any allowance it left with `ops board-auto revoke <job>`;
 - record the outcome with `ops board-auto close <job> <reason>` once the board shows the job settled.
 
-A claim after the poster's silence and an appeal can only come from the agent's wallet, whose key stays in the desk,
-and the desk has no command for either. A job waiting on one stays held, and its bond keeps counting toward the caps.
+A paid claim, or an appeal the guardian decides for the agent, marks the job `paid` on the next pass. Until then the
+job stays held, and its bond keeps counting toward the caps.
 
 A job delivered 72 hours ago with no decision raises `board_job` too, since the next step is yours. The desk also holds
 a job and raises `board_job` when a transaction has had no receipt for 15 minutes, when the chain readers stay behind a

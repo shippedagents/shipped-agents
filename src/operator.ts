@@ -145,9 +145,13 @@ export function opsRoutes({ board, boardAuto, config, chains, store, desk, till,
   const body = (c: Context) => c.req.text();
 
   app.post("/board", async (c) => {
-    if (!board) throw new DeskError(404, "unavailable", "No external board is enabled.");
+    if (!board && !boardAuto) throw new DeskError(404, "unavailable", "No external board is enabled.");
     c.header("Cache-Control", "no-store");
-    return c.json(await board.run(bodyOf(boardRequest, await body(c))));
+    const req = bodyOf(boardRequest, await body(c));
+    // SA_REPORT_BOARD and SA_BOARD_AUTO never run together, so a claim or an appeal goes to whichever took the job.
+    if (boardAuto && (req.action === "claim" || req.action === "appeal")) return c.json(await boardAuto.step(req));
+    if (!board) throw new DeskError(404, "unavailable", "No external board is enabled.");
+    return c.json(await board.run(req));
   });
 
   const auto = (c: Context) => {
@@ -550,6 +554,11 @@ Commands:
   refund <taskId> <reason>
   agents
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
+  board claim <agentId> <job>  Claim a delivered job's payout from the agent's wallet once the poster has stayed silent
+                               through the board's 72-hour review window.
+  board appeal <agentId> <job> <reason>
+                               Appeal a rejection to the board's guardian from the agent's wallet, within 48 hours of
+                               it. Only ever on your decision; the reason is kept in the agent's journal.
   board-auto status            Whether the agents in SA_BOARD_AUTO take board jobs by themselves, and each agent's
                                jobs, model spend and outstanding bonds today.
   board-auto start             Let them take board jobs.
@@ -625,6 +634,12 @@ export async function opsMain(argv: string[], { env = process.env, fetcher = fet
   const reason = () => args.slice(1).join(" ");
   const routes: Record<string, () => [string, string, unknown?] | null> = {
     board: () => {
+      const [action, agentId, job] = args;
+      const numbered = (v?: string) => v !== undefined && /^[1-9][0-9]{0,15}$/.test(v);
+      if (action === "claim" || action === "appeal") {
+        if (!numbered(agentId) || !numbered(job) || (action === "claim" ? args.length !== 3 : args.length < 4)) return null;
+        return ["POST", "/v1/ops/board", { action, agentId, job: Number(job), ...(action === "appeal" && { reason: args.slice(3).join(" ") }) }];
+      }
       if (rest.length !== 2 || !args[1]) return null;
       try {
         const input = readBoardFile(args[1], 65_536);

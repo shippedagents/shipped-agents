@@ -102,6 +102,10 @@ export interface Snapshot {
   locked: bigint;
   created: number;
   deadline: number;
+  /** When the worker delivered, or 0. */
+  delivered: number;
+  /** When the poster rejected the delivery, or 0. */
+  disputed: number;
   kind: number;
   status: number;
   paramsHash: Hash;

@@ -5,10 +5,12 @@ import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { keccak256, stringToBytes, verifyMessage, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+import Anthropic from "@anthropic-ai/sdk";
 import { autoSettings, boardAuto, openBoardAuto, type AutoSettings } from "../src/board/auto.ts";
 import { board, codeHash, type Call } from "../src/board/chain.ts";
 import { boardGateway, createGateway } from "../src/board/gateway.ts";
 import { RULES, lengthProblem, screenTerms, screenText, statedLimits, type Snapshot } from "../src/board/rules.ts";
+import { APPEAL, SILENCE, stepState } from "../src/board/settle.ts";
 import { witness } from "../src/board/witness.ts";
 import { checkReserve, reportReserve } from "../src/board/write.ts";
 import { CHAIN_ID, USDG } from "../src/chain.ts";
@@ -66,6 +68,8 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
     onModel: (_: string) => {},
     /** A model call of this kind that never returns, as when the desk stops in the middle of it. */
     hang: null as null | "draft" | "check",
+    /** Model calls of these kinds the provider refuses for load, longer than a pass waits. */
+    busy: new Set<string>(),
     /** Gas each kind of transaction takes, 0.000000001 ETH unless set. */
     wei: {} as Partial<Record<Call["operation"], bigint>>,
     draft: { status: "complete", text: report, evidence: "from 120 units in March to 150 units in April" } as Record<string, unknown>,
@@ -97,7 +101,7 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
     h.chain.set(l.id, {
       poster, worker: zeroAddress, reward: l.reward, locked: 0n, created: h.now - 60, deadline: l.deadline, kind: 255, status: 0,
       paramsHash: digest(JSON.stringify({ d: l.d, t: l.t })), deliverable: zeroHash, token: USDG, paused: false,
-      bondBps: 500n, feeBps: 500n, houseFunded: false, code: true, ...chain,
+      bondBps: 500n, feeBps: 500n, houseFunded: false, code: true, delivered: 0, disputed: 0, ...chain,
     });
     return l;
   }
@@ -170,7 +174,15 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
               break;
             case "deliver":
               assert.ok(at && at.status === 1 && at.worker === address, "deliver reverts");
-              Object.assign(at, { status: 2, deliverable: call.reportHash });
+              Object.assign(at, { status: 2, deliverable: call.reportHash, delivered: h.now });
+              break;
+            case "claim":
+              assert.ok(at && at.status === 2 && !at.houseFunded && h.now >= at.delivered + 72 * HOUR, "claimAfterSilence reverts");
+              Object.assign(at, { status: 3 });
+              break;
+            case "appeal":
+              assert.ok(at && at.status === 7 && at.worker === address && h.now <= at.disputed + 48 * HOUR, "escalate reverts");
+              Object.assign(at, { status: 8 });
               break;
           }
           h.receipts.set(hash, "success");
@@ -199,6 +211,9 @@ function harness(t: TestContext, { agents = 2, settings = {} }: { agents?: numbe
         h.model.push(kind);
         h.onModel(kind);
         if (h.hang === kind) return new Promise(() => {});
+        if (h.busy.has(kind)) {
+          throw new Anthropic.APIError(529, { type: "error", error: { type: "overloaded_error", message: "busy" } }, "busy", new Headers({ "retry-after": "120" }));
+        }
         return {
           model, usage: { ...h.usage, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }, stop_reason: "end_turn",
           content: [{ type: "text", text: JSON.stringify(kind === "check" ? h.verdict : h.draft) }],
@@ -451,7 +466,7 @@ test("text rules, stated limits and terms read as documented", () => {
   assert.equal(lengthProblem("one two three", { maxWords: 2 }), "The report has 3 words; the job allows 2.");
   assert.equal(lengthProblem("one two three", { minWords: 2, maxChars: 13 }), null);
   const at: Snapshot = {
-    block: 1n, poster, worker: zeroAddress, reward: 5_000_000n, locked: 0n, created: T0 - 60, deadline: T0 + 48 * HOUR, kind: 255, status: 0,
+    block: 1n, poster, worker: zeroAddress, reward: 5_000_000n, locked: 0n, created: T0 - 60, deadline: T0 + 48 * HOUR, delivered: 0, disputed: 0, kind: 255, status: 0,
     paramsHash: digest("p"), deliverable: zeroHash, token: USDG, paused: false, bondBps: 500n, feeBps: 500n, houseFunded: false, code: true,
   };
   const listing = { reward: 5_000_000n, deadline: T0 + 48 * HOUR, paramsHash: digest("p") };
@@ -500,7 +515,7 @@ test("two chain readers must agree at one block, on the board's own code", async
       getBlock: async ({ blockNumber }: { blockNumber?: bigint } = {}) => ({ number: blockNumber ?? height, timestamp: BigInt(change.time ?? T0), hash: change.hash ?? digest(`block ${blockNumber ?? height}`) }),
       getCode: async () => change.code ?? "0x00",
       readContract: async ({ functionName }: { functionName: string }) => ({
-        jobOf: [...row.slice(0, 2), change.reward ?? row[2], ...row.slice(3)], paused: false, bondBps: 500n, feeBps: 500n, houseFunded: false,
+        jobOf: [...row.slice(0, 2), change.reward ?? row[2], ...row.slice(3)], disputeAt: 0n, paused: false, bondBps: 500n, feeBps: 500n, houseFunded: false,
       })[functionName],
     } as unknown as PublicClient;
   };
@@ -693,7 +708,7 @@ test("a rejection, dispute or expiry after delivery goes to the operator, with n
   Object.assign(h.chain.get(121)!, { status: 7 });
   await minute();
   assert.equal(job(auto, 121)!.state, "held");
-  assert.match(job(auto, 121)!.note!, /rejected, disputed, expired/);
+  assert.match(job(auto, 121)!.note!, /ops board appeal \d+ 121 <reason> within 48 hours/);
   const alert = auto.alerts().find((a) => a.key === "board-job:121");
   assert.equal(alert?.kind, "board_job");
   assert.equal(sent().length, done, "no claim, appeal or dispute is sent");
@@ -925,6 +940,28 @@ test("model spend: each call counts once, and a job whose draft was paid for is 
     else assert.ok(dropped.modelNanos > Number(checkReserve(model)) && dropped.modelNanos < Number(reportReserve(model) + checkReserve(model)));
     assert.deepEqual(cut.sent(), []);
   }
+
+  // The provider refuses for load: a draft costs nothing and is tried again on a later pass; a check refused after a
+  // paid draft drops the job with the draft's spend.
+  const busy = harness(t);
+  busy.post({ id: 193 });
+  busy.h.busy.add("draft");
+  busy.auto.start();
+  await busy.auto.tick();
+  const waiting = job(busy.auto, 193)!;
+  assert.equal(waiting.state, "ticketed");
+  assert.equal(waiting.modelNanos, 0);
+  assert.equal(busy.auto.status().today.modelNanos, Number(reportReserve(model) + checkReserve(model)), "its reserve stays held for the next try");
+  assert.match(waiting.note!, /refused the report request/);
+  busy.h.busy.delete("draft");
+  busy.h.busy.add("check");
+  await busy.minute();
+  const checked = job(busy.auto, 193)!;
+  assert.deepEqual(busy.h.model, ["draft", "draft", "check"]);
+  assert.deepEqual([checked.state, refusal(busy.auto, 193)], ["dropped", ["self_check"]]);
+  assert.ok(checked.modelNanos > 0 && checked.modelNanos < Number(reportReserve(model)));
+  assert.equal(busy.auto.status().today.modelNanos, checked.modelNanos);
+  assert.deepEqual(busy.sent(), []);
 });
 
 test("an agent that leaves the setting or stops being ready finishes a bonded job, and gives up one it has not bonded", async (t) => {
@@ -962,6 +999,70 @@ test("an agent that leaves the setting or stops being ready finishes a bonded jo
   assert.equal(early.h.allowance.get(early.crew[0]!.wallet), 0n);
   assert.equal(job(unready, 202)!.state, "dropped");
   assert.deepEqual(refusal(unready, 202), ["agent"]);
+});
+
+test("the operator claims a silent poster's payout and appeals a rejection, once each and never by the loop", async (t) => {
+  const { h, auto, post, make, sent, mine, minute, crew } = harness(t);
+  post({ id: 301 });
+  post({ id: 302 });
+  auto.start();
+  await auto.tick();
+  assert.deepEqual([301, 302].map((id) => job(auto, id)!.state), ["delivered", "delivered"]);
+  const [one, two] = crew.map((c) => String(c.agentId));
+  const claim = (desk = auto, agentId = one!) => desk.step({ action: "claim", agentId, job: 301 });
+
+  await assert.rejects(claim(), /has until .* to decide/);
+  h.now += 72 * HOUR + 600;
+  await assert.rejects(claim(auto, two), /Agent 101 took board job 301, not agent 102/);
+  await assert.rejects(auto.step({ action: "claim", agentId: one!, job: 999 }), /No automatic board job/);
+
+  // The connection drops after the broadcast. After a restart the desk waits for that transaction and sends no other.
+  h.crash = { operation: "claim", mined: false };
+  await assert.rejects(claim());
+  const restarted = make();
+  assert.equal((await claim(restarted)).state, "waiting");
+  assert.deepEqual(sent("claim"), ["claim"]);
+  mine();
+  const done = await claim(restarted);
+  assert.deepEqual([done.state, done.status, done.row.state, done.row.earnedMicro], ["done", 3, "paid", 5_000_000]);
+  assert.deepEqual(done.row.transactions.map((x) => x.operation), ["approve", "accept", "deliver", "claim"]);
+  await assert.rejects(claim(restarted), /Only a delivered job that is not settled/);
+
+  // A rejection: the loop holds the job and points to the appeal, but never sends one.
+  Object.assign(h.chain.get(302)!, { status: 7, disputed: h.now });
+  for (let i = 0; i < 5; i++) await minute(restarted);
+  assert.equal(job(restarted, 302)!.state, "held");
+  assert.match(job(restarted, 302)!.note!, /ops board appeal 102 302 <reason> within 48 hours/);
+  assert.deepEqual(sent("appeal"), []);
+  const appeal = () => restarted.step({ action: "appeal", agentId: two!, job: 302, reason: "Every stated criterion is met." });
+  const appealed = await appeal();
+  assert.deepEqual([appealed.state, appealed.status, appealed.row.state], ["sent", 8, "held"]);
+  assert.equal(appealed.row.transactions.at(-1)?.reason, "Every stated criterion is met.");
+  assert.match(appealed.row.note!, /Appealed by the operator/);
+  assert.equal((await appeal()).state, "done");
+  assert.deepEqual(sent("appeal"), ["appeal"]);
+  await assert.rejects(restarted.close(302, "Appealed"), /status 8, where it can still hold the bond/);
+});
+
+test("a claim waits out the poster's review window and an appeal stops before the rejection's window closes", () => {
+  const wallet = `0x${"56".repeat(20)}` as Address;
+  const reportHash = digest(report);
+  const at: Snapshot = {
+    block: 1n, poster, worker: wallet, reward: 5_000_000n, locked: 250_000n, created: T0, deadline: T0 + 96 * HOUR, delivered: T0 + HOUR, disputed: 0, kind: 255,
+    status: 2, paramsHash: digest("p"), deliverable: reportHash, token: USDG, paused: false, bondBps: 500n, feeBps: 500n, houseFunded: false, code: true,
+  };
+  const claim = (now: number, change: Partial<Snapshot> = {}) => stepState("claim", { ...at, ...change }, { wallet, reportHash, now });
+  assert.match(claim(T0 + HOUR + SILENCE)!, /has until/, "a margin for the chain's clock");
+  assert.equal(claim(T0 + HOUR + SILENCE + 300), null);
+  assert.equal(claim(T0 + HOUR + SILENCE + 300, { status: 3 }), "done");
+  assert.match(claim(T0 + 100 * HOUR, { worker: poster })!, /does not show this agent's delivery/);
+  assert.match(claim(T0 + 100 * HOUR, { deliverable: digest("other") })!, /does not show this agent's delivery/);
+  assert.match(claim(T0 + 100 * HOUR, { status: 7 })!, /status 7/);
+  const appeal = (now: number, change: Partial<Snapshot> = {}) => stepState("appeal", { ...at, status: 7, disputed: T0 + 2 * HOUR, ...change }, { wallet, reportHash, now });
+  assert.equal(appeal(T0 + 2 * HOUR + APPEAL - 300), null);
+  assert.match(appeal(T0 + 2 * HOUR + APPEAL - 299)!, /appeal window closed/);
+  assert.match(appeal(T0 + 3 * HOUR, { status: 8 })!, /status 8/);
+  assert.match(appeal(T0 + 3 * HOUR, { paused: true })!, /paused/);
 });
 
 test("with one chain host automatic work stays off and says why", async (t) => {
@@ -1025,6 +1126,11 @@ test("operator: routes and commands, and an agent with board work keeps its wall
   assert.deepEqual(await retire.json(), { code: "board_hold" });
   const rotate = await call(`/agents/${crew[0]!.agentId}/rotate`, { reason: "New key" });
   assert.equal(rotate.status, 409);
+  const step = await call("/board", { action: "claim", job: 161, agentId: String(crew[0]!.agentId) });
+  assert.equal(step.status, 409, "the claim reaches the automatic job, inside the poster's window");
+  assert.deepEqual(await step.json(), { code: "board_hold" });
+  assert.equal((await call("/board", { action: "appeal", job: 161, agentId: String(crew[0]!.agentId) })).status, 400, "an appeal needs a reason");
+  assert.equal((await call("/board", { action: "status" })).status, 404, "manual board work stays off beside SA_BOARD_AUTO");
 
   const unset = opsRoutes({ config: loadConfig({ ...DEV_PRICES, SA_DEV: "1" }), store: { tasks: { forAgent: () => [] } }, gas: {}, chains: {}, till: {}, log: { info: () => {}, warn: () => {} } } as never, gate as never);
   unset.onError((error, c) => c.json({}, Reflect.get(error, "status") ?? 500));
@@ -1033,7 +1139,7 @@ test("operator: routes and commands, and an agent with board work keeps its wall
   const sent: [string, string, unknown][] = [];
   const fetcher = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input));
-    if (url.pathname === "/v1/config") return Response.json({ publicUrl: "http://desk.test" });
+    if (url.pathname === "/v1/config") return Response.json({ publicUrl: url.origin });
     sent.push([init?.method ?? "GET", url.pathname + url.search, init?.body ? JSON.parse(String(init.body)) : undefined]);
     return Response.json({});
   }) as typeof fetch;
@@ -1051,4 +1157,17 @@ test("operator: routes and commands, and an agent with board work keeps its wall
     assert.equal(await opsMain(["board-auto", ...argv], io), 2, argv.join(" "));
   }
   assert.equal(sent.length, 9);
+
+  // Board requests go only to the HTTPS origin the operator pinned.
+  const pinned = { ...io, env: { ...io.env, SHIPPED_AGENTS_URL: "https://desk.test", SHIPPED_AGENTS_PUBLIC_URL: "https://desk.test" } };
+  for (const argv of [["claim", "101", "161"], ["appeal", "101", "161", "Every", "criterion", "is", "met."]]) assert.equal(await opsMain(["board", ...argv], pinned), 0, `${argv.join(" ")}: ${errors.join("\n")}`);
+  assert.equal(await opsMain(["board", "claim", "101", "161"], io), 1, "not without the pinned origin");
+  assert.deepEqual(sent.slice(9), [
+    ["POST", "/v1/ops/board", { action: "claim", agentId: "101", job: 161 }],
+    ["POST", "/v1/ops/board", { action: "appeal", agentId: "101", job: 161, reason: "Every criterion is met." }],
+  ]);
+  for (const argv of [["claim", "101"], ["claim", "101", "161", "extra"], ["claim", "x", "161"], ["appeal", "101", "161"], ["appeal", "101", "0", "Reason"]]) {
+    assert.equal(await opsMain(["board", ...argv], pinned), 2, argv.join(" "));
+  }
+  assert.equal(sent.length, 11);
 });
