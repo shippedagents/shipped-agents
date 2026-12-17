@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import type { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import type { Address } from "viem";
 import type { Keystore } from "../keystore.ts";
@@ -16,6 +17,7 @@ import { tradeStore, type ActionRow, type FillRow } from "./store.ts";
 import { tradeTools } from "./tools.ts";
 import type { Market, Venue } from "./venue.ts";
 import { createHyperliquid } from "./hyperliquid/venue.ts";
+import { requestBudget, storedLedger, type RequestBudget } from "./budget.ts";
 import type { SkillSource } from "../worker.ts";
 
 /** The trade skill as the runtime ships it: its version and the checker's hash over its files. */
@@ -59,7 +61,7 @@ export function fillView(f: FillRow, link: (hash: `0x${string}`) => string) {
 export function openTrading({ settings, store, keys, venues, builtinDir, now = () => Date.now(), pause, log = silent }: {
   settings: TradingSettings;
   store: Store;
-  keys: Pick<Keystore, "load" | "loadOrCreate" | "has" | "retire">;
+  keys: Pick<Keystore, "load" | "loadOrCreate" | "has" | "destroy">;
   venues: (network: Network) => Venue | null;
   builtinDir?: string;
   now?: () => number;
@@ -101,10 +103,10 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
   /**
    * Which of the agent's resting orders a mandate keeps: under a live one, every order in its markets until it ends,
    * and after that, or in a market only an earlier mandate named, reduce-only orders. Under a mandate no longer live,
-   * none.
+   * or on a stopped seat, none.
    */
   const keeps = (m: SeatMandate & { live: boolean }) => (order: Resting, market: Market | undefined) =>
-    m.live && market !== undefined && allows(scopeOf(m), market) && (order.reduceOnly || (allows(m.mandate.markets, market) && seconds() < m.mandate.ends));
+    m.live && !trades.stopped(m.holdingId) && market !== undefined && allows(scopeOf(m), market) && (order.reduceOnly || (allows(m.mandate.markets, market) && seconds() < m.mandate.ends));
 
   const held = (agentId: string) => {
     const h = store.seats.live(agentId);
@@ -152,7 +154,7 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
       mandate: seat ? { ...seat.mandate, words: mandateLines(seat.mandate) } : null,
       // Made for a live mandate, only read for a past one.
       key: seat && settings.on ? (current ? guard.keyOf(current) : guard.keyIfMade(seat)) : null,
-      stopped: trades.stopped(h.id),
+      stopped: ((s) => (s ? { at: s.at, by: s.by, flatAt: s.flat_at, runs: s.tries, error: s.error } : null))(trades.stopOf(h.id)),
       actions: trades.actions(h.id).map(actionView),
       fills: trades.fills(h.id).map((f) => fillView(f, link)),
       links: seat && venue ? { account: venue.links.account(seat.mandate.account as Address) } : null,
@@ -163,7 +165,7 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
     if (!current) return { ...base, resting: resting(), live: null, error: null };
     try {
       await guard.sync(current).catch(() => 0);
-      const view = await guard.view(h.agent_id, "desk");
+      const view = await guard.view(h.agent_id, "holder");
       const pnl = (p: { from: number; start: bigint; moved: bigint; change: bigint } | undefined) => (p ? { from: p.from, start: usdcText(p.start), movedIn: usdcText(p.moved), change: usdcText(p.change) } : null);
       const closed = trades.fills(h.id, current.month.start * 1000).reduce((sum, f) => sum + usdc(fixed(f.closed_pnl)) - usdc(fixed(f.fee)), 0n);
       return { ...base, resting: resting(), live: { approved: view.approved, value: view.state.value, unvalued: view.state.unvalued, positions: view.state.positions, orders: view.state.orders, room: view.room, pnl: { day: pnl(view.pnl?.day), month: pnl(view.pnl?.month), closedOnAgentFills: usdcText(closed) } }, error: null };
@@ -173,20 +175,32 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
   }
 
   /**
-   * Every seat held, once a minute. A live mandate gets its key, its value marks from each period's first minute, and
-   * its fills. Under every key the seat has signed with, the agent's resting orders its mandate no longer keeps are
-   * cancelled: all of them once the mandate is not live (its month ended with no renewal carrying it, the seat is in
-   * grace, or a renewal names another account), opening ones once it has ended, and those in markets a renewal dropped.
+   * Every seat held, once a minute. A stop that has not ended flat is run again. A live mandate gets its key, its value
+   * marks from each period's first minutes, and its fills. Under every key the seat has signed with, the agent's
+   * resting orders its mandate no longer keeps are cancelled: all of them once the mandate is not live (its month ended
+   * with no renewal carrying it, the seat is in grace, or a renewal names another account) or the seat is stopped,
+   * opening ones once it has ended, and those in markets a renewal dropped.
    */
   let ticked = 0;
   async function tick() {
     if (!settings.on || now() - ticked < 60_000) return;
     ticked = now();
     for (const h of store.seats.inState("active", "grace")) {
+      const stop = trades.stopOf(h.id);
+      if (stop && stop.flat_at === null) await guard.retryStop(h.agent_id).catch(() => null);
       const all = mandates(h);
       if (all.some((m) => m.live)) await guard.tick(h.agent_id).catch(() => {});
       for (const m of byKey(all)) await guard.tidy(m, keeps(m)).catch(() => null);
     }
+  }
+
+  /** A stop that has run twice without ending flat needs the operator: the desk keeps trying every minute. */
+  function alerts() {
+    return trades.unfinished().flatMap((s) => {
+      const h = store.seats.get(s.holding_id) ?? null;
+      if (s.tries < 2 || !h || (h.state !== "active" && h.state !== "grace")) return [];
+      return [{ kind: "stop_failing" as const, key: `stop:${h.agent_id}`, detail: `Stop trading on seat ${h.agent_id} has not closed everything after ${s.tries} runs, the last at ${new Date((s.tried_at ?? s.at) * 1000).toISOString()}: ${s.error ?? "no reason recorded"}. The desk tries again every minute.`, since: s.at }];
+    });
   }
 
   /**
@@ -208,7 +222,7 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
    * delete leaves it; the release wipes it. At release the desk first cancels whatever the agent may still have
    * resting. Until the venue confirms that, the record and the keys stay and the release is tried again, as for any
    * part not yet wiped. Only when the client has revoked the key, so the desk can cancel nothing, does the release go
-   * on, with the orders left in the client's account logged for the operator. Then the keys are retired.
+   * on, with the orders left in the client's account logged for the operator. Then the keys are deleted.
    */
   const wiper: Wiper = {
     name: "trading",
@@ -223,7 +237,7 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
       }
       const resting = trades.resting(holding.id).length;
       if (resting && !settings.on) log.warn("trading: trading is off, so the agent's resting orders were not cancelled at release", { seat: holding.agent_id, orders: resting });
-      for (const m of mandates(holding)) guard.retire(m);
+      for (const m of mandates(holding)) guard.destroy(m);
       trades.wipe(holding.id);
     },
     left: ({ holding }) => {
@@ -232,22 +246,25 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
       return [
         ...(resting ? [`${resting} of the agent's orders may still rest on the venue; the desk cancels them before the seat is released`] : []),
         ...trades.left(holding.id),
-        ...mandates(holding).filter((m) => guard.keyIfMade(m) !== null).map(() => "a trading key not retired"),
+        ...mandates(holding).filter((m) => guard.keyIfMade(m) !== null).map(() => "a trading key not deleted"),
       ];
     },
   };
 
-  return { settings, skill, trades, guard, seatOf, lastOf, mandateFor, toolsFor, prompt, record, tick, wiper };
+  return { settings, skill, trades, guard, seatOf, lastOf, mandateFor, toolsFor, prompt, record, tick, alerts, wiper };
 }
 
 export type Trading = ReturnType<typeof openTrading>;
 
-/** The venue for each network a desk trades on, made once; none for a network it does not trade on. */
-export function venuesFor(settings: TradingSettings, make: (network: Network) => Venue = (network) => createHyperliquid({ network })): (network: Network) => Venue | null {
+/**
+ * The venue for each network a desk trades on, made once; none for a network it does not trade on. With a `db`, each
+ * venue's request count and any wait Hyperliquid asked for are kept in it, so a restart does not forget them.
+ */
+export function venuesFor(settings: TradingSettings, make: (network: Network, budget: RequestBudget) => Venue = (network, budget) => createHyperliquid({ network, budget }), db: DatabaseSync | null = null): (network: Network) => Venue | null {
   const made = new Map<Network, Venue>();
   return (network) => {
     if (!settings.on || network !== settings.network || (network === "mainnet" && !settings.mainnet)) return null;
-    if (!made.has(network)) made.set(network, make(network));
+    if (!made.has(network)) made.set(network, make(network, requestBudget({ ledger: db ? storedLedger(db, network) : null })));
     return made.get(network)!;
   };
 }

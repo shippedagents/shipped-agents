@@ -243,7 +243,7 @@ export async function boot(config: Config, options: BootOptions) {
   // The alerts are built further down; by the time a seat starts they exist.
   // Workroom hires' files live outside the data folder (SA_SHELL_DIR): the clients' inputs and the delivered archives.
   const files = shell.on ? workroomFiles({ settings: shell, sealer: enclave.sealer, store }) : null;
-  const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue), log });
+  const trading = openTrading({ settings: config.trading, store, keys, venues: venuesFor(config.trading, options.venue, store.db), log });
   wipers.push(trading.wiper);
   const desk = createDesk({ config, chains, store, pool, books, policy, provider: deskAccount.address, till, limits, holdings, usage, catalog, screen, log, trading: config.trading.on ? trading : null, unstaged: (quoteId) => staged.unstaged(quoteId), inputsUnsent: (quoteId, route) => files?.unsent(quoteId, route) ?? null, needsFunds: () => void alerts.recheck().catch((error: Error) => log.warn("alerts: funding recheck failed", { error })), run: { maxSeconds, margin }, pause, invited });
   const parts: Parts = { ...early, desk };
@@ -307,7 +307,7 @@ export async function boot(config: Config, options: BootOptions) {
   /** Every wallet the desk runs that a funding batch may pay: the desk, its agents, wallets waiting to register, the card wallet. */
   const wallets = (): Address[] => [deskAccount.address, ...store.agents.list().filter((a) => a.status !== "retired").map((a) => getAddress(a.wallet)), ...pool.waiting().map((w) => w.wallet), ...(cards ? [cards.wallet] : [])];
   const backups = backupSchedule({ dataDir: config.dataDir, dir: config.backups.dir, every: config.backups.every, sealer: enclave.sealer, log });
-  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], paused: () => pause.state(), log });
+  const alerts = attention({ config, store, till, mail, pool, funding, indexer: () => probes.get("indexer")?.() ?? Promise.resolve({ ok: true, detail: "No indexer." }), backups, jobs: () => worker.jobAlerts(), workrooms: () => rooms?.alerts() ?? [], board: () => boardAuto?.alerts() ?? [], trading: () => trading.alerts(), paused: () => pause.state(), log });
 
   const chain = chainProbes(chains.reads, config.engagementRegistry);
   async function ready(): Promise<Readiness> {

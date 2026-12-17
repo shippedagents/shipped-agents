@@ -76,6 +76,8 @@ export function hyperliquidStandIn({
   const markPxs = new Map<string, string>();
   /** How much an immediate order fills in a market, where a test sets it; the rest is cancelled, as with a thin book. */
   const depths = new Map<string, bigint>();
+  /** Each book level's size where a test sets it; otherwise about $10,000 a level, and at least 1.5. */
+  const levelSizes = new Map<string, bigint>();
   /** Each account's mode, as userAbstraction names it; "default" keeps perp and spot balances apart. */
   const modes = new Map<string, string>();
   for (const o of outcomes) {
@@ -106,6 +108,11 @@ export function hyperliquidStandIn({
   let oid = 1_000;
   let tid = 1;
   let down = false;
+  /** How far the venue's clock is ahead of the desk's: its time is the desk's plus this. */
+  let skew = 0;
+  /** Requests still to answer with 429, and the Retry-After they carry. */
+  let limited = { left: 0, retryAfter: null as string | null };
+  const venueNow = () => now() + skew;
   const hashOf = (n: number) => `0x${n.toString(16).padStart(64, "0")}` as Hex;
 
   const accountOf = (user: string): Account => {
@@ -144,6 +151,8 @@ export function hyperliquidStandIn({
         if (!universe) return null;
         return [{ universe: universe.map((p) => ({ ...p })), marginTables: [] }, universe.map((p) => ({ funding: "0.0", openInterest: "0.0", prevDayPx: "0.0", dayNtlVlm: "0.0", premium: null, oraclePx: marks.get(p.name) ?? null, markPx: markPxs.get(p.name) ?? marks.get(p.name) ?? null, midPx: marks.get(p.name) ?? null, impactPxs: null, dayBaseVlm: "0.0" }))];
       }
+      case "exchangeStatus":
+        return { specialStatuses: null, time: venueNow() };
       case "userAbstraction":
         return modes.get(user.toLowerCase()) ?? "default";
       case "subAccounts":
@@ -197,9 +206,11 @@ export function hyperliquidStandIn({
         if (!px) return assets.size && [...assets.values()].some((a) => a.coin === body.coin) ? { coin: body.coin, time: now(), levels: [[], []] } : null;
         const mid = fixed(px);
         const step = mid / 1000n;
+        const deep = (10_000n * ONE * ONE) / mid;
+        const size = levelSizes.get(String(body.coin)) ?? (deep > fixed("1.5") ? deep - (deep % ONE) : fixed("1.5"));
         // Two levels each side of the mid, with every resting order in the market at its price.
         const side = (buy: boolean) => {
-          const at = new Map<bigint, bigint>([1n, 2n].map((n) => [buy ? mid - step * n : mid + step * n, fixed("1.5")]));
+          const at = new Map<bigint, bigint>([1n, 2n].map((n) => [buy ? mid - step * n : mid + step * n, size]));
           for (const o of resting.filter((o) => o.coin === body.coin && o.buy === buy)) at.set(o.px, (at.get(o.px) ?? 0n) + o.sz);
           return [...at].sort(([a], [b]) => (buy ? (b > a ? 1 : -1) : a > b ? 1 : -1)).map(([p, sz]) => ({ px: text(p), sz: text(sz), n: 1 }));
         };
@@ -260,7 +271,7 @@ export function hyperliquidStandIn({
 
   /** Hyperliquid's nonce rule for one signer: unused, above the lowest of its 100 highest, from two days back to one ahead. */
   function nonceProblem(signer: string, nonce: number): string | null {
-    const t = now();
+    const t = venueNow();
     if (nonce <= t - 2 * DAY || nonce >= t + DAY) return `Nonce ${nonce} is outside the allowed range.`;
     const set = nonces.get(signer) ?? [];
     if (set.includes(nonce)) return `Invalid nonce: duplicate nonce ${nonce}`;
@@ -275,7 +286,7 @@ export function hyperliquidStandIn({
     const action = body.action as Record<string, unknown>;
     if (!action || typeof action.type !== "string") return err("Failed to deserialize the JSON body into the target type");
     const nonce = body.nonce as number;
-    if (typeof body.expiresAfter === "number" && now() > body.expiresAfter) return err("Action already expired");
+    if (typeof body.expiresAfter === "number" && venueNow() > body.expiresAfter) return err("Action already expired");
     const signer = (await signerOf(action, body)).toLowerCase();
     const problem = nonceProblem(signer, nonce);
     if (problem) return err(problem);
@@ -289,6 +300,8 @@ export function hyperliquidStandIn({
         return { status: "ok", response: { type: "order", data: { statuses: (action.orders as Record<string, unknown>[]).map((o) => order(user, o)) } } };
       case "cancel":
         return { status: "ok", response: { type: "cancel", data: { statuses: (action.cancels as { a: number; o: number }[]).map((c) => cancel(user, c)) } } };
+      case "cancelByCloid":
+        return { status: "ok", response: { type: "cancel", data: { statuses: (action.cancels as { asset: number; cloid: string }[]).map((c) => cancelByCloid(user, c)) } } };
       case "updateLeverage": {
         const asset = assets.get(action.asset as number);
         if (!asset || asset.kind !== "perp") return err("Invalid asset.");
@@ -413,10 +426,21 @@ export function hyperliquidStandIn({
     return "success";
   }
 
+  function cancelByCloid(user: string, c: { asset: number; cloid: string }) {
+    const at = resting.findIndex((o) => o.cloid === c.cloid && o.asset === c.asset && o.user === user);
+    if (at < 0) return { error: `Order was never placed, already canceled, or filled. asset=${c.asset}` };
+    resting.splice(at, 1);
+    return "success";
+  }
+
   const handler = async (url: string, init: RequestInit): Promise<Response> => {
     if (down) throw new TypeError("fetch failed");
     const path = new URL(url).pathname as "/info" | "/exchange";
     const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    if (limited.left > 0) {
+      limited.left -= 1;
+      return new Response("Too Many Requests", { status: 429, headers: limited.retryAfter === null ? {} : { "retry-after": limited.retryAfter } });
+    }
     sent.push({ path, body });
     if (init.method !== "POST" || (path !== "/info" && path !== "/exchange")) return new Response("Not Found", { status: 404 });
     if (path === "/info") {
@@ -437,12 +461,22 @@ export function hyperliquidStandIn({
     down: (value: boolean) => {
       down = value;
     },
+    /** The venue's clock runs `ms` ahead of the desk's (behind when negative). */
+    setSkew: (ms: number) => {
+      skew = ms;
+    },
+    /** The next `count` requests are answered 429, with this Retry-After when given; nothing reaches the venue. */
+    limit: (count: number, retryAfter: string | null = null) => {
+      limited = { left: count, retryAfter };
+    },
     setMark: (coin: string, px: string) => marks.set(coin, px),
     /** A perp's mark price apart from its mid, as Hyperliquid's own price for it. */
     setMarkPx: (coin: string, px: string) => markPxs.set(coin, px),
     setMode: (user: Address, mode: string) => modes.set(user.toLowerCase(), mode),
     /** An immediate order in `coin` fills at most `size` from now on; "0" fills nothing. */
     setDepth: (coin: string, size: string) => depths.set(coin, fixed(size)),
+    /** Each of the two levels a side of `coin`'s book holds `size`, as a thin book does. */
+    setLevelSize: (coin: string, size: string) => levelSizes.set(coin, fixed(size)),
     /** The market has no mid and an empty book. */
     clearMark: (coin: string) => marks.delete(coin),
     /** The client withdraws from its main perp balance, as withdraw3 does, with the venue's $1 fee. */

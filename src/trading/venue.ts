@@ -60,12 +60,14 @@ export interface OpenOrder {
 export interface Account {
   /**
    * What the mandate's limits count, in USDC: its USDC, its perps' equity on the main market and the builder dexes the
-   * markets named fall in, and its holdings in those markets at the best bid other than the account's own. Tokens
-   * outside them count as nothing. Null when the account is in a mode the venue's reader cannot value; `unvalued`
+   * markets named fall in, and its holdings in those markets at what selling them into the book's bids would fetch,
+   * the account's own bids left out. Tokens outside them count as nothing. Null when the account is in a mode the venue's reader cannot value; `unvalued`
    * says why.
    */
   value: string | null;
   unvalued: string | null;
+  /** The venue's mode for the account, as read with the value: a valuation holds only while it stays the same. */
+  mode: string | null;
   /** Its perp positions on the dexes read, and its holdings in the markets named. */
   positions: Position[];
   orders: OpenOrder[];
@@ -111,10 +113,13 @@ export interface OrderIntent {
   cloid?: `0x${string}`;
 }
 
+/** One order to cancel: by the venue's id, or by the client order id it was placed with. */
+export type CancelIntent = { market: Market; oid: number } | { market: Market; cloid: `0x${string}` };
+
 /** The only actions a venue signs, and only for the guard. */
 export type Action =
   | { kind: "order"; orders: OrderIntent[] }
-  | { kind: "cancel"; cancels: { market: Market; oid: number }[] }
+  | { kind: "cancel"; cancels: CancelIntent[] }
   | { kind: "leverage"; market: Market; leverage: number; cross: boolean };
 
 export type Status =
@@ -141,8 +146,18 @@ export interface Venue {
   /** Every market without a price, from the venue's kept list: no request most of the time. */
   catalog(): Promise<Market[]>;
   book(market: Market, depth?: number): Promise<{ bids: { price: string; size: string }[]; asks: { price: string; size: string }[] }>;
-  /** The account as the venue reports it now, read for a mandate's `markets`: see Account. */
+  /**
+   * The account as the venue reports it now, read for a mandate's `markets`: see Account. Its mode may be kept from a
+   * read up to a minute old.
+   */
   account(user: Address, markets: readonly string[]): Promise<Account>;
+  /** The account's mode, read now; reads of the account just after use it. */
+  mode(user: Address): Promise<string>;
+  /**
+   * How far the venue's clock is ahead of the desk's, in milliseconds, as read at most a minute ago: what the venue's
+   * time is now is the desk's time plus this.
+   */
+  clock(): Promise<number>;
   /** The account `agent` is approved to trade for now, or null when no account has approved it. */
   principal(agent: Address): Promise<Address | null>;
   /** Whether `account` has approved `agent` to trade for it now. */

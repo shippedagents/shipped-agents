@@ -119,8 +119,8 @@ With `product` "seat":
 | `trading.maxLeverage` | integer | yes | The most the total may be, as a multiple of the account's value. 1 means no borrowing. |
 | `trading.maxLossDay` | string | yes | The loss in a UTC day, in USDC, measured from the account's value, at which no new position opens until the next day. Positions already open stay open and can lose more. |
 | `trading.maxLossMonth` | string | yes | The loss in the seat's month, in USDC, measured from the account's value, at which no new position opens until the next month. Positions already open stay open and can lose more. |
-| `trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted. |
-| `trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions. |
+| `trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted. |
+| `trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders. |
 | `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 | `figure.seed` | string | yes | Matches `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. |
 | `figure.version` | integer | yes |  |
@@ -395,8 +395,8 @@ Body:
 | `request.trading.maxLeverage` | integer | yes | The most the total may be, as a multiple of the account's value. 1 means no borrowing. |
 | `request.trading.maxLossDay` | string | yes | The loss in a UTC day, in USDC, measured from the account's value, at which no new position opens until the next day. Positions already open stay open and can lose more. |
 | `request.trading.maxLossMonth` | string | yes | The loss in the seat's month, in USDC, measured from the account's value, at which no new position opens until the next month. Positions already open stay open and can lose more. |
-| `request.trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot sales included. Cancels, reduce-only orders and outcome sales up to the holding are not counted. |
-| `request.trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and reduce positions. |
+| `request.trading.maxOrdersHour` | integer | yes | The most orders the agent may place in any 60 minutes, spot and outcome sales included. Cancels and reduce-only orders are not counted. |
+| `request.trading.ends` | integer | yes | When the mandate ends, in unix seconds: from then on the agent may only cancel its orders and send reduce-only orders. |
 | `request.figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 | `request.figure.seed` | string | yes | Matches `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. |
 | `request.figure.version` | integer | yes |  |
