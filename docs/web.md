@@ -208,7 +208,7 @@ to the client as `runCheck`. It carries the check and the renderer's own files a
 stops on any other import. A report without a run part, and every other page, never fetches it.
 
 The first load includes the script and the stylesheet. `test/webapp.test.ts` limits their combined size to
-1,159,168 bytes and 281,600 with brotli. The figure, workroom controls, team controls, skill checker and run
+1,160,192 bytes and 281,600 with brotli. The figure, workroom controls, team controls, skill checker and run
 check load only when needed. zod (pulled in by `@x402/core`) and viem are the script's
 largest parts, and `node ops/build-web.ts --audit` lists the bytes each package adds. zod re-exports its error messages
 in some fifty languages; the build answers that re-export with English alone, the language the app speaks, which keeps
