@@ -68,3 +68,16 @@ test("ops sweep prints a dry run by default and moves the confirmed amount with 
   assert.equal(await cli(["sweep"]), 2);
   assert.equal(await cli(["resume"]), 0);
 });
+
+test("two sweeps of one agent at once move the surplus once", async () => {
+  const wallet = d.store.agents.get(poolId)!.wallet as Address;
+  assert.equal((await post("/v1/ops/pause", { reason: "Moving a surplus to the Safe." })).status, 200);
+  await d.mint(wallet, 1_000_000n);
+  const before = await d.balance(safe);
+  const sweep = `/v1/ops/agents/${poolId}/sweep`;
+  const answers = await Promise.all([post(sweep, { amount: "1" }), post(sweep, { amount: "1" })]);
+  const bodies = await Promise.all(answers.map(async (r) => [r.status, ((await r.json()) as { error?: string }).error ?? "sent"] as const));
+  assert.deepEqual(bodies.map(([status, error]) => `${status} ${error}`).sort(), ["200 sent", "409 busy"]);
+  assert.equal(await d.balance(safe) - before, 1_000_000n);
+  assert.equal((await post("/v1/ops/resume", {})).status, 200);
+});

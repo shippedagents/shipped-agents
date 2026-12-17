@@ -1,4 +1,5 @@
 import { test, type TestContext } from "node:test";
+import Anthropic from "@anthropic-ai/sdk";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,11 +35,16 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
     signedIn: [{ agentId: 7, wallet: accounts.get("7")!.address, name: "Reader", enrolled: SIGNED_IN }],
     ...over,
   };
-  const state = { now: 1_800_000_000, paused: null as object | null, calls: [] as string[], approved: 0n };
-  const row = {
-    block: "101", job: 1, paramsHash, created: state.now, deadline: state.now + 200_000, worker: zeroAddress as Address,
-    status: 0, deliverable: zeroHash as Hash, locked: "0", paused: false, termsMatch: true, houseFunded: false,
+  const state = { now: 1_800_000_000, paused: null as object | null, calls: [] as string[], approved: 0n, failLogin: false, refusals: [] as number[], waited: [] as number[] };
+  const jobs = new Map<number, Record<string, unknown> & { status: number; worker: Address; deadline: number }>();
+  const rowOf = (job: number) => {
+    if (!jobs.has(job)) jobs.set(job, {
+      block: "101", job, paramsHash, created: state.now, deadline: state.now + 200_000, worker: zeroAddress as Address,
+      status: 0, deliverable: zeroHash as Hash, locked: "0", paused: false, termsMatch: true, houseFunded: false,
+    });
+    return jobs.get(job)!;
   };
+  const row = rowOf(1);
   const model = PRICED_MODELS[0]!;
   const config = {
     dev: false, operators: [accounts.get("7")!.address], chainId: CHAIN_ID, inviteOnly: false, paused: true, dataDir,
@@ -57,7 +63,7 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
   const chain = (s: BoardSettings): BoardChain => ({
     checkChain: async () => {},
     identity: async () => digest("evidence"),
-    job: async () => ({ ...row }),
+    job: async (job: number) => ({ ...rowOf(job) }) as never,
     funded: async () => {},
     allowance: async () => state.approved,
     reverted: async () => false,
@@ -68,15 +74,16 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
       if (call.operation === "approve") state.approved = 50_000n;
       if (call.operation === "accept") {
         state.approved = 0n;
-        Object.assign(row, { status: 1, worker: s.wallet, locked: "50000" });
+        Object.assign(rowOf(call.job), { status: 1, worker: s.wallet, locked: "50000" });
       }
-      if (call.operation === "deliver") Object.assign(row, { status: 2, deliverable: call.reportHash });
+      if (call.operation === "deliver") Object.assign(rowOf(call.job), { status: 2, deliverable: call.reportHash });
     },
   });
   const gateway = (s: BoardSettings): Gateway => ({
-    job: async (id) => ({ id, deadline: row.deadline, status: "open", params, paramsHash, reward: 1_000_000n, reservedFor: null }),
+    job: async (id) => ({ id, deadline: rowOf(id).deadline, status: "open", params, paramsHash, reward: 1_000_000n, reservedFor: null }),
     login: async (who) => {
       assert.equal(who.name, s.name);
+      if (state.failLogin) throw new Error("connection reset");
       state.calls.push(`${s.agentId}:login:${s.name}`);
       return {
         ticket: async () => ({ deadline: BigInt(state.now + 900), signature: "0x01" as Hex }),
@@ -84,13 +91,18 @@ function setup(t: TestContext, over: Record<string, unknown> = {}) {
       };
     },
   });
-  const api = { stream: () => ({ finalMessage: async () => ({
-    model, usage: { input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
-    stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ status: "complete", text, evidence: source }) }],
-  }) }) };
-  const fleet = boardFleet(JSON.stringify(raw))!;
-  const open = () => fleetWorker(ctx as never, { reads: {} } as never, fleet, { chain, gateway, api: api as never, now: () => state.now });
-  return { open, state, ctx, raw, rows, dataDir, accounts };
+  const api = { stream: () => ({ finalMessage: async () => {
+    const refusal = state.refusals.shift();
+    if (refusal) throw new Anthropic.APIError(refusal, { type: "error", error: { type: "overloaded_error", message: "busy" } }, "busy", new Headers());
+    return {
+      model, usage: { input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ status: "complete", text, evidence: source }) }],
+    };
+  } }) };
+  const wait = async (seconds: number) => { state.waited.push(seconds); };
+  const open = (settings: Record<string, unknown> = raw) =>
+    fleetWorker(ctx as never, { reads: {} } as never, boardFleet(JSON.stringify(settings))!, { chain, gateway, api: api as never, now: () => state.now, wait });
+  return { open, state, ctx, raw, rows, dataDir, accounts, rowOf };
 }
 
 test("an agent signed in under an earlier release keeps its name and time and never signs in again", async (t) => {
@@ -169,4 +181,66 @@ test("openBoard opens the pool form on an open desk and refuses it beside a dedi
   assert.equal(board?.agentId, "pool");
   assert.throws(() => openBoard({ ...ctx, config: { ...ctx.config, env: { ...ctx.config.env, SA_BOARD_PARALLEL: "1", SA_BOARD_RESERVE_USDG: "1" } } } as never, { reads: {} } as never),
     /Turn it off to open the board to the pool/);
+});
+
+test("a pool agent takes its next job once the last one is paid, and a draft never accepted stops holding it once the job is gone", async (t) => {
+  const { open, state, rowOf } = setup(t);
+  const board = open();
+  await board.run({ action: "enroll", agentId: "8" });
+  const first = await board.run({ action: "draft", job: 1, paramsHash, source, agentId: "8" }) as { reviewHash: Hash };
+  await board.run({ action: "accept", job: 1, reviewHash: first.reviewHash, agentId: "8" });
+  await board.run({ action: "deliver", job: 1, reviewHash: first.reviewHash, agentId: "8" });
+  await assert.rejects(board.run({ action: "draft", job: 2, paramsHash, source, agentId: "8" }), /one-report reservation/, "not while job 1 waits for approval");
+  rowOf(1).status = 3;
+  const second = await board.run({ action: "draft", job: 2, paramsHash, source, agentId: "8" }) as { reviewHash: Hash; statement: { job: number } };
+  assert.equal(second.statement.job, 2);
+  await board.run({ action: "accept", job: 2, reviewHash: second.reviewHash, agentId: "8" });
+  assert.deepEqual(state.calls.filter((c) => !c.includes("login")), ["8:approve", "8:accept", "8:deliver", "8:approve", "8:accept"]);
+  const status = await board.run({ action: "status", agentId: "8" }) as { done: { job: number; status: number; transactions: unknown[] }[]; reservation: { job: number } };
+  assert.deepEqual(status.done.map((d) => [d.job, d.status, d.transactions.length]), [[1, 3, 3]]);
+  assert.equal(status.reservation.job, 2);
+
+  await board.run({ action: "enroll", agentId: "9" });
+  await board.run({ action: "draft", job: 3, paramsHash, source, agentId: "9" });
+  await assert.rejects(board.run({ action: "draft", job: 4, paramsHash, source, agentId: "9" }), /one-report reservation/, "job 3 is still open to it");
+  Object.assign(rowOf(3), { status: 1, worker: "0x" + "77".repeat(20) });
+  await board.run({ action: "draft", job: 4, paramsHash, source, agentId: "9" });
+});
+
+test("a report refused for load is waited out, and one refused to the end leaves the job unclaimed and nothing charged", async (t) => {
+  const { open, state } = setup(t);
+  const board = open();
+  await board.run({ action: "enroll", agentId: "8" });
+  state.refusals.push(529, 429);
+  const report = await board.run({ action: "draft", job: 1, paramsHash, source, agentId: "8" }) as { statement: { job: number } };
+  assert.equal(report.statement.job, 1);
+  assert.equal(state.waited.length, 2);
+  await board.run({ action: "enroll", agentId: "9" });
+  state.refusals.push(...Array.from({ length: 40 }, () => 529));
+  await assert.rejects(board.run({ action: "draft", job: 2, paramsHash, source, agentId: "9" }), /not claimed/);
+  assert.ok(state.waited.slice(2).reduce((a, b) => a + b, 0) <= 600, "it gives up within ten minutes of waiting");
+  state.refusals.length = 0;
+  const again = await board.run({ action: "draft", job: 2, paramsHash, source, agentId: "9" }) as { statement: { job: number } };
+  assert.equal(again.statement.job, 2, "the job was not left claimed");
+});
+
+test("a sign-in cut short keeps its name, and a later release with other terms and names keeps names and journals", async (t) => {
+  const { open, state, raw } = setup(t);
+  const board = open();
+  state.failLogin = true;
+  await assert.rejects(board.run({ action: "enroll", agentId: "8" }), /Board operation stopped/);
+  state.failLogin = false;
+  const restarted = open();
+  await restarted.run({ action: "enroll", agentId: "9" });
+  const retried = await restarted.run({ action: "enroll", agentId: "8" }) as { enrolled: number };
+  assert.ok(retried.enrolled);
+  assert.deepEqual(state.calls, ["9:login:Reader 3", "8:login:Reader 2"], "8 kept Reader 2 though its sign-in failed and 9 came next");
+  await restarted.run({ action: "draft", job: 1, paramsHash, source, agentId: "8" });
+
+  const later = open({ ...raw, gasWei: "20000000", names: ["Reader 2", "Reader 3", "Reader 4"] });
+  const status = await later.run({ action: "status" }) as { free: string[]; agents: { agentId: string; name: string | null }[] };
+  assert.deepEqual(status.free, ["Reader 4"]);
+  assert.deepEqual(status.agents.filter((a) => a.name).map((a) => [a.agentId, a.name]), [["7", "Reader"], ["8", "Reader 2"], ["9", "Reader 3"]]);
+  const journal = await later.run({ action: "status", agentId: "8" }) as { reservation: { job: number } };
+  assert.equal(journal.reservation.job, 1, "the agent's journal still reads");
 });

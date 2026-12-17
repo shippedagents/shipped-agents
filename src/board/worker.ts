@@ -16,7 +16,7 @@ import { board, boardChain, boardIdentity, boardSettings, dedicatedBoard, requir
 import { readBoardState } from "./file.ts";
 import { boardFleet, type BoardFleet } from "./fleet.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
-import { reportReserve, validateReportInput, writeReport } from "./write.ts";
+import { ReportRefused, reportReserve, validateReportInput, writeReport } from "./write.ts";
 
 const digest = (text: string) => keccak256(stringToBytes(text));
 const hash = z.string().regex(/^0x[0-9a-f]{64}$/);
@@ -49,6 +49,8 @@ interface Journal {
   report?: Report;
   transactions: { operation: Operation; wei: string; hash?: Hash }[];
   uploaded?: { hash: Hash; confirmed: boolean };
+  /** A pool agent's earlier jobs, kept once nothing of the agent's was at stake on them any more. */
+  done?: { job: number; status: number; reportHash: Hash | null; transactions: Journal["transactions"] }[];
 }
 
 type Context = { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause };
@@ -60,7 +62,7 @@ export type BoardWorker = {
   holds?: (agentId: string) => boolean;
 };
 /** A pool agent's own board journal when the board is open to the pool, and the time it first signed in under an earlier release. */
-type Own = { path: string; enrolled?: number };
+type Own = { path: string; enrolled?: number; wait?: (seconds: number) => Promise<void> };
 
 export function boardFloor(config: Config) {
   const floor = poolFloor(config);
@@ -88,6 +90,7 @@ const boundNames = z.record(z.string().regex(/^[1-9]\d{0,15}$/), z.string());
  */
 export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
   chain?: (s: BoardSettings) => BoardChain; gateway?: (s: BoardSettings) => Gateway; api?: MessagesApi; now?: () => number;
+  wait?: (seconds: number) => Promise<void>;
 } = {}): BoardWorker {
   const { config, enclave, pool } = ctx;
   requireBoard(!config.dev && config.operators.length === 1 && config.paused && config.chainId === CHAIN_ID
@@ -99,7 +102,8 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
   }
   const { names: _names, signedIn: _signedIn, ...terms } = f;
   const path = join(config.dataDir, "board-names.sealed");
-  const label = "board/names/v1/" + digest(JSON.stringify(f));
+  // Names belong to the board, not to its terms: a later release may change the reward, gas or names and keep them.
+  const label = "board/names/v1/" + digest(JSON.stringify({ origin: f.origin, site: f.site }));
   const earlier = new Map(f.signedIn.map((a) => [String(a.agentId), a]));
   function bound(): Record<string, string> {
     const sealed = readBoardState(path);
@@ -118,7 +122,7 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
     const s = boardSettings(JSON.stringify({ ...terms, agentId: Number(agentId), wallet: agent.account.address, name, reservedOnly: false }));
     requireBoard(!("mode" in s), "Check the board settings.");
     const chain = make.chain?.(s) ?? boardChain(chains, pool, s, enclave.composeHash, boardFloor(config));
-    return boardWorker(ctx, s, chain, make.gateway?.(s) ?? createGateway(s), api, make.now, { path: join(config.dataDir, `board-${agentId}.sealed`), enrolled: known?.enrolled });
+    return boardWorker(ctx, s, chain, make.gateway?.(s) ?? createGateway(s), api, make.now, { path: join(config.dataDir, `board-${agentId}.sealed`), enrolled: known?.enrolled, wait: make.wait });
   }
 
   function summary(agentId: string, status: Record<string, unknown> | null) {
@@ -155,12 +159,12 @@ export function fleetWorker(ctx: Context, chains: Chains, f: BoardFleet, make: {
       const next = f.names.find((n) => !Object.values(names).includes(n));
       requireBoard(next, "Every board name is taken.");
       const worker = workerFor(id, next);
-      const result = await worker.run(req);
+      // The name is kept before Tokyo hears it, so a sign-in cut short is tried again under the same name.
       const own = readBoardState(path);
       const saved = own === null ? {} : boundNames.parse(JSON.parse(enclave.sealer.open(own, label).toString()));
       writeAtomic(path, enclave.sealer.seal(Buffer.from(JSON.stringify({ ...saved, [id]: next })), label));
       workers.set(id, worker);
-      return { ...result, name: next };
+      return { ...await worker.run(req), name: next };
     } finally {
       enrolling = false;
     }
@@ -295,7 +299,10 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
   const reserve = reportReserve(model);
   requireBoard(config.model.apiKey && reserve <= BigInt(s.modelNanos), "Board work needs one metered report in budget.");
   const path = own?.path ?? join(config.dataDir, "board.sealed");
-  const label = "board/" + digest(JSON.stringify(s));
+  // A pool agent's journal is bound to its board identity, so a later release may change the terms and still read it.
+  const label = own
+    ? "board/agent/v1/" + digest(JSON.stringify({ chainId: CHAIN_ID, board: s.board, agentId: s.agentId, wallet: s.wallet, name: s.name, origin: s.origin, site: s.site }))
+    : "board/" + digest(JSON.stringify(s));
   function read(): Journal | null {
     const sealed = readBoardState(path);
     if (sealed === null) return null;
@@ -424,12 +431,31 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     }
 
     if (req.action === "draft") {
+      if (own && journal.reservation && await finished(journal)) {
+        const last = await chain.job(journal.reservation.job);
+        journal.done = [...journal.done ?? [], { job: journal.reservation.job, status: last.status, reportHash: journal.report?.statement.reportHash ?? null, transactions: journal.transactions }];
+        delete journal.reservation;
+        delete journal.report;
+        delete journal.uploaded;
+        journal.transactions = [];
+        save(journal);
+      }
       requireBoard(!journal.reservation && req.paramsHash === row.paramsHash, "Check the brief hash and the one-report reservation.");
       const brief = [fields.t, fields.d, fields.brief, fields.s].filter(Boolean).join("\n");
       validateReportInput(brief, req.source);
       journal.reservation = { job: req.job, paramsHash: row.paramsHash, modelNanos: Number(reserve) };
       save(journal);
-      const { text, costNanos } = await writeReport({ brief, source: req.source, api, model, budgetNanos: reserve });
+      let written: Awaited<ReturnType<typeof writeReport>>;
+      try {
+        written = await writeReport({ brief, source: req.source, api, model, budgetNanos: reserve, wait: own?.wait });
+      } catch (error) {
+        // Refused before it started, nothing was charged: the claim goes, so the draft can be asked for again.
+        if (!(error instanceof ReportRefused)) throw error;
+        delete journal.reservation;
+        save(journal);
+        throw new DeskError(409, "board_hold", "The model refused the report request. Nothing was charged and the job is not claimed: draft it again later.");
+      }
+      const { text, costNanos } = written;
       const statement = {
         format: "shipped-agents/board/v1", chainId: CHAIN_ID, board: s.board, job: req.job, poster: s.poster, houseFunded: row.houseFunded,
         agentId: s.agentId, wallet: s.wallet, measurement: enclave.composeHash, evidenceHash, paramsHash: row.paramsHash,
@@ -476,6 +502,18 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     requireBoard(result.status === 1 && result.worker === s.wallet && result.locked === String(bond)
       && await chain.allowance() === 0n, "Check acceptance and remaining allowance on chain.");
     return { row: result, transactions: journal.transactions };
+  }
+
+  /**
+   * Whether a pool agent's job is behind it: nothing of its own is at stake any more, so its next job may be drafted.
+   * One it accepted must have left accepted and delivered (paid, refunded or expired) with no allowance left; a draft
+   * never accepted, once the job is no longer open to it.
+   */
+  async function finished(journal: Journal) {
+    if (!journal.reservation || await chain.allowance() !== 0n) return false;
+    const row = await chain.job(journal.reservation.job);
+    if (row.worker === s.wallet) return ![0, 1, 2].includes(row.status);
+    return journal.transactions.length > 0 || row.status !== 0 || row.deadline <= now() + 1800;
   }
 
   const worker = exclusive(agentId, run);

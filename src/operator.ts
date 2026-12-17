@@ -237,36 +237,44 @@ export function opsRoutes({ board, config, chains, store, desk, till, pool, book
    * to the pool) to the Safe in SA_TREASURY. Without an amount it only says what would move; with one it moves exactly
    * that, and only if it is still the surplus. The desk must be paused and the agent free of work and open quotes.
    */
+  const sweeping = new Set<string>();
   app.post("/agents/:id/sweep", async (c) => {
     const { amount } = bodyOf(sweepBody, await body(c));
     const id = c.req.param("id");
     const agent = /^\d+$/.test(id) ? pool.get(id) : null;
     if (!agent) throw new DeskError(404, "not_found", "No agent has that id.");
-    if (!config.treasury) throw new DeskError(409, "no_treasury", "No Safe is set: SA_TREASURY names the Safe that receives the surplus.");
-    if (agent.row.kind !== "pool" || agent.row.status === "retired") throw new DeskError(409, "not_pool", "Only a pool agent's surplus moves to the Safe this way.");
-    if (!pause?.state()) throw new DeskError(409, "not_paused", "Pause the desk first, so no new job counts on this balance.");
-    if (store.tasks.forAgent(agent.row.agent_id).some((t) => LIVE.includes(t.state)) || store.quotes.openFor(agent.row.agent_id).length) {
-      throw new DeskError(409, "busy", "The agent has work under way or open quotes. Try again once they end.");
-    }
-    const wallet = agent.account.address;
-    const reserve = boardReserve(config.env ?? process.env);
-    if (reserve && await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, boardContract] }) > 0n) {
-      throw new DeskError(409, "board_hold", "The agent has a board allowance outstanding. Finish or revoke it first.");
-    }
-    const floor = poolFloor(config).bondFloor + (reserve?.bond ?? 0n);
-    const balance = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] });
-    const surplus = balance > floor ? balance - floor : 0n;
-    const view = { agentId: agent.row.agent_id, from: wallet, to: config.treasury, asset: USDG, balance: formatUnits(balance, 6), floor: formatUnits(floor, 6), amount: formatUnits(surplus, 6) };
-    if (amount === undefined) return c.json({ ...view, tx: null });
-    if (surplus === 0n) throw new DeskError(409, "nothing_to_move", `The agent holds ${view.balance} USDG, no more than its ${view.floor} USDG floor.`);
-    if (usdgToUnits(amount, "amount") !== surplus) throw new DeskError(409, "changed", `The surplus is now ${view.amount} USDG, not ${amount}. Run it again without --send to see the amount.`);
-    log.warn("ops: moving an agent's surplus to the treasury", { agent: view.agentId, amount: view.amount, to: view.to });
-    const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [config.treasury, surplus] });
+    // One sweep per agent at a time: a second would read the balance before the first transfer lands.
+    if (sweeping.has(id)) throw new DeskError(409, "busy", "A sweep for this agent is under way. Wait for it, then run the dry run again.");
+    sweeping.add(id);
     try {
-      const tx = await spending({ purpose: "sweep", agentId: view.agentId }, () => submit(chains.writer(agent.account), agent.account, { to: USDG, data }));
-      return c.json({ ...view, tx: (await confirm(chains.reads, tx)).transactionHash });
-    } catch (error) {
-      throw new DeskError(502, "transfer_unconfirmed", `${(error as Error).message.slice(0, 300)} Read the agent's balance before running it again.`);
+      if (!config.treasury) throw new DeskError(409, "no_treasury", "No Safe is set: SA_TREASURY names the Safe that receives the surplus.");
+      if (agent.row.kind !== "pool" || agent.row.status === "retired") throw new DeskError(409, "not_pool", "Only a pool agent's surplus moves to the Safe this way.");
+      if (!pause?.state()) throw new DeskError(409, "not_paused", "Pause the desk first, so no new job counts on this balance.");
+      if (store.tasks.forAgent(agent.row.agent_id).some((t) => LIVE.includes(t.state)) || store.quotes.openFor(agent.row.agent_id).length) {
+        throw new DeskError(409, "busy", "The agent has work under way or open quotes. Try again once they end.");
+      }
+      const wallet = agent.account.address;
+      const reserve = boardReserve(config.env ?? process.env);
+      if (reserve && await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "allowance", args: [wallet, boardContract] }) > 0n) {
+        throw new DeskError(409, "board_hold", "The agent has a board allowance outstanding. Finish or revoke it first.");
+      }
+      const floor = poolFloor(config).bondFloor + (reserve?.bond ?? 0n);
+      const balance = await chains.reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [wallet] });
+      const surplus = balance > floor ? balance - floor : 0n;
+      const view = { agentId: agent.row.agent_id, from: wallet, to: config.treasury, asset: USDG, balance: formatUnits(balance, 6), floor: formatUnits(floor, 6), amount: formatUnits(surplus, 6) };
+      if (amount === undefined) return c.json({ ...view, tx: null });
+      if (surplus === 0n) throw new DeskError(409, "nothing_to_move", `The agent holds ${view.balance} USDG, no more than its ${view.floor} USDG floor.`);
+      if (usdgToUnits(amount, "amount") !== surplus) throw new DeskError(409, "changed", `The surplus is now ${view.amount} USDG, not ${amount}. Run it again without --send to see the amount.`);
+      log.warn("ops: moving an agent's surplus to the treasury", { agent: view.agentId, amount: view.amount, to: view.to });
+      const data = encodeFunctionData({ abi: erc20Abi, functionName: "transfer", args: [config.treasury, surplus] });
+      try {
+        const tx = await spending({ purpose: "sweep", agentId: view.agentId }, () => submit(chains.writer(agent.account), agent.account, { to: USDG, data }));
+        return c.json({ ...view, tx: (await confirm(chains.reads, tx)).transactionHash });
+      } catch (error) {
+        throw new DeskError(502, "transfer_unconfirmed", `${(error as Error).message.slice(0, 300)} Read the agent's balance before running it again.`);
+      }
+    } finally {
+      sweeping.delete(id);
     }
   });
 
