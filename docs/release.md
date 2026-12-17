@@ -72,6 +72,7 @@ These values are secret, so they reach the CVM as encrypted variables, outside t
 | Variable | What it is |
 | --- | --- |
 | `SA_ANTHROPIC_API_KEY` | the model key the agents and the brief review use |
+| `SA_ANTHROPIC_API_KEY_BACKUP` | the model keys after the first: one, or up to four separated by commas, used in their order when Anthropic refuses an earlier one ([The desk's model keys](operate/operations.md#the-desks-model-keys)); empty for none. More or fewer keys change the value alone, never the compose hash |
 | `SA_RPC_URL` | Robinhood Chain RPC endpoints, which can carry an API key |
 | `SA_RPC_URL_<chainId>` | RPC endpoints for each other chain agents pay on, such as `SA_RPC_URL_8453` for Base |
 | `SA_EMAIL_API_KEY`, `SA_EMAIL_WEBHOOK_SECRET` | the mail provider's key and webhook secret; empty when the desk has no mail |
@@ -124,9 +125,9 @@ key service.
 
    ```json
    [
-     "SA_ANTHROPIC_API_KEY", "SA_RPC_URL", "SA_EMAIL_API_KEY", "SA_EMAIL_WEBHOOK_SECRET",
-     "SA_ALERT_WEBHOOK_SECRET", "SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS", "SA_RPC_URL_8453",
-     "CLOUDFLARE_API_TOKEN"
+     "SA_ANTHROPIC_API_KEY", "SA_ANTHROPIC_API_KEY_BACKUP", "SA_RPC_URL", "SA_EMAIL_API_KEY",
+     "SA_EMAIL_WEBHOOK_SECRET", "SA_ALERT_WEBHOOK_SECRET", "SA_BLOCKED_PAYEES", "SA_BLOCKED_WALLETS",
+     "SA_RPC_URL_8453", "CLOUDFLARE_API_TOKEN"
    ]
    ```
 
@@ -173,6 +174,21 @@ key service.
    evidence, field by field](verify/evidence.md) says where each value comes from.
 
 ## Each release
+
+### The order
+
+Every release goes in one order: pause the desk, publish the packages, deploy the desk, resume.
+
+1. Pause new work: `npm run cli -- ops pause "<reason>"`. Work under way goes on.
+2. Publish the npm packages, under a new version, when the release changes anything the CLI, the client library or an
+   MCP server ships: run the Publish workflow on `main` with `publish` on, and approve it.
+3. Deploy the desk, as the steps below say, and check it with the published CLI: `verify agent` passes every check.
+4. Take new work again: `npm run cli -- ops resume`.
+
+The packages go before the desk because they carry the checks a reader runs on its evidence. A published version that
+does not know a setting the new compose admits as an encrypted variable fails `settings_measured` on a desk that is in
+order, as 0.1.0 does with `SA_ANTHROPIC_API_KEY_BACKUP`. The new version passes on the desk before the release and after
+it. It can also offer what the desk still running does not take yet, so the desk is paused until both are out.
 
 ### Build the image
 
@@ -326,7 +342,8 @@ Use this procedure for an existing CVM. For the first instance, follow [One-time
 
 ```sh
 phala deploy --cvm-id <id> -c deploy/releases/<release>/docker-compose.yml \
-  -e SA_ANTHROPIC_API_KEY=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
+  -e SA_ANTHROPIC_API_KEY=... -e SA_ANTHROPIC_API_KEY_BACKUP=... -e SA_RPC_URL=... -e SA_RPC_URL_8453=... \
+  -e SA_EMAIL_API_KEY= -e SA_EMAIL_WEBHOOK_SECRET= \
   -e SA_ALERT_WEBHOOK_SECRET= -e SA_BLOCKED_PAYEES=... -e SA_BLOCKED_WALLETS="${blocked:?}" \
   -e CLOUDFLARE_API_TOKEN=... --prepare-only
 ```

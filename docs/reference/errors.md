@@ -62,8 +62,7 @@ with `Retry-After`, the whole seconds until the next token.
   `/health`, `/ready` and every `OPTIONS` request are not counted, and signed operator routes count in a bucket of
   their own with the same numbers.
 - **Quotes** spend from the `quoteIp` bucket too: every `POST /v1/quotes`, and every quote asked for through MCP or
-  A2A, which reach the same route inside the desk. A bundle of seats spends one token for every ten seats. Other MCP
-  and A2A calls spend only `ip`.
+  A2A, which reach the same route inside the desk. Other MCP and A2A calls spend only `ip`.
 - **Quotes a wallet takes up** spend from that wallet's `quoteClient` bucket, wherever they come from: accepting a job,
   or paying for a run or a seat (`429 too_many_quotes`, with nothing charged). Asking for a quote does not.
 - **Open quotes**: a network address holding as many unaccepted, unexpired quotes for one wallet as `openQuotes` gets
@@ -236,11 +235,13 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `inputs_missing` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `insufficient_usdg` | This wallet holds …. Funding this job takes …. Nothing was recorded: add USDG to the wallet and accept again before the quote expires. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `job_ended` | Job … has been ruled on or has ended, so there is nothing to revise. | `POST /v1/tasks/{taskId}/revisions` |
+| `model_keys_out` | No Anthropic API key of this desk can be used. Restore one, run ops model-key with its position, then resume. | `/v1/ops` |
 | `movement_under_way` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `name_taken` | This seat uses the catalog skill …. Remove it first, or give your skill another name. (and 2 more) | `/v1/seats/{agentId}/skills` |
 | `needs_gas` | Varies. | `/v1/ops` |
 | `no_mandate` | This seat has carried no trading mandate, so there is nothing to stop. (and 1 more) | `/v1/seats` |
 | `no_renewal` | This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote. | `/v1/seats`, renewal quotes, `/v1/ops` |
+| `no_such_key` | This desk has …. Name one by its position, from 1. | `/v1/ops` |
 | `no_team_terms` | This bundle was quoted without terms for one signature. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `no_treasury` | No Safe is set: SA_TREASURY names the Safe that receives the surplus. (and 1 more) | `/v1/ops` |
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
@@ -352,7 +353,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `restoring` | This desk is waiting for a backup and serves nothing else yet. | `POST /v1/ops/restore` on a desk waiting for a backup |
 | `screening_unavailable` | Varies. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `shutting_down` | The desk is restarting. Try again in a few seconds. | Any route |
-| `unavailable` | The restore check needs 48 MiB free in /tmp on tmpfs. (and 10 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
+| `unavailable` | The restore check needs 48 MiB free in /tmp on tmpfs. (and 11 more) | `POST /v1/ops/backup/verify`; `/v1/ops` |
 
 ### 507
 
