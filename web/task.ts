@@ -3,7 +3,7 @@
 
 import type { TaskView } from "../src/client.ts";
 import type { Terms } from "./types.ts";
-import { endingLine, twoStep } from "../src/client/endings.ts";
+import { endingLine, partsLine, twoStep } from "../src/client/endings.ts";
 import { dateTime, relative, span, usdg } from "./format.ts";
 
 export type Viewer = "client" | "reviewer" | "other";
@@ -147,7 +147,7 @@ export function phaseOf(task: TaskView, { terms, viewer }: { terms: Terms_; view
       return {
         ...base,
         stamp: { word: "Working", tone: "live" },
-        line: due ? `The agent is working. The report is due ${dateTime(due)}.` : "The agent is working.",
+        line: `${task.parts ? partsLine(task.parts) : "The agent is working."}${due ? ` The report is due ${dateTime(due)}.` : ""}`,
         // A job under v2 terms is delivered in two steps: step one first, the report once the work is accepted.
         next:
           task.product === "job" && terms?.format === "shipped-agents/terms/v2"

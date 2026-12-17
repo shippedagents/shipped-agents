@@ -8,6 +8,27 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A hire's parts can be worked at the same time, each by a subagent of its own. A desk that sets `SA_SUBAGENTS`, how
+  many parts it works at once, publishes `hire.subagents` at `/v1/config` (`parts`, `atOnce`, `partMin`), and a job
+  quote with `parts` and `subagents: true` takes up to that many parts, at most 100. The hire stays one job with one
+  engagement, one payment, one bond, one agent and one ruling. A subagent has no wallet, is on no registry and is in no
+  count of the desk's agents: the desk makes it a key in the enclave for its part, the agent's wallet certifies the key,
+  the key signs what the part delivered and its work log, and the agent signs a list of every part. The client checks
+  all of it as `subagents`, and each part's own work log is at `/v1/tasks/{taskId}/parts/{n}/transcript`
+  (`client.partLog`). `--subagents` in the CLI, `subagents` in the library and on `hire_job` in the MCP server; the web
+  app asks for it wherever the desk offers it, and the task shows how many parts are delivered, at work and waiting.
+- A part that stops is taken over once by another subagent. One that stops twice is marked in the report with the
+  reason, the rest is delivered, and the reviewer rules on the hire as a whole; a hire of which nothing can be delivered
+  is given up. A revision note on such a hire starts with its part (`name_the_part`), and the others stand as they were
+  signed. After a restart, a part that delivered is not run again and one cut short goes on from its checkpoint.
+- Step one of such a hire is `shipped-agents/delivery/v3`: every part with the client's title, whether it was delivered
+  and its section's size, in place of the outline, and the hash of the agent's signed list. Clients and verifiers before
+  this release do not read it. Shipped's council does not review these hires yet (`subagents_unavailable`).
+- Each part has its own model budget, its share of its own price, and its share of what one job may pay out.
+  `SA_HIRE_MODEL_CAP` bounds a whole hire's, and the desk does not start when the least a part pays could not hold one
+  request of work and two to deliver after it at `SA_SUBAGENT_OUTPUT_TOKENS`.
+- Every request to the model waits until the minute has room for it under `SA_MODEL_RPM`, `SA_MODEL_ITPM` and
+  `SA_MODEL_OTPM`, and a refusal that names a wait holds them all back that long.
 - Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS` bounds a job's model spend by its price, with `SA_TASK_MODEL_CAP` as
   the ceiling. Runs and seats keep the cap, and board jobs their own model limits. The desk does not start with a
   value that leaves the smallest job it takes too little for one model request of work and two to deliver after it.

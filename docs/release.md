@@ -267,6 +267,14 @@ Six optional settings decide how a release opens and which jobs it takes:
   A desk that takes hires of 100 USDG or more sets `SA_HIRE_MIN=100` and `SA_PRICE_JOB_MAX` of at least 100. A fixed
   job price, `SA_PRICE_JOB_MIN` and `SA_PRICE_JOB_MAX` both 100, leaves no room for a second part, and the desk does
   not start with it.
+- `SA_SUBAGENTS`: how many parts of hires the desk works at once, each by a subagent of its hire's agent, from 1 to 100.
+  Unset, one agent works a hire's parts in turn. With it, `SA_SUBAGENT_PARTS` is the most parts one hire has, up to 100,
+  and `SA_PRICE_JOB_MIN` is what a part pays at least. Under `SA_TASK_MODEL_CAP` the desk does not start unless that
+  part's share of the price holds one model request of work and two to deliver after it at `SA_SUBAGENT_OUTPUT_TOKENS`.
+  A task's agent counts as one of `SA_WORKERS` however many subagents work for it. Set `SA_MODEL_RPM`, `SA_MODEL_ITPM`
+  and `SA_MODEL_OTPM` to what the provider's Console shows for the desk's model: every model request waits until the
+  minute has room for it. [Work a hire's parts at the same time](operate/operations.md#work-a-hires-parts-at-the-same-time)
+  has the sums and the measurements.
 - `SA_HIRE_BOND_CAP`: the most the agent's bond on one job is, in USDG. With `SA_WORKER_BOND_BPS` at 1000 and this at
   10, the agent's bond on a hire is 10% of the hire, up to 10 USDG. A job accepted before the cap was set or lowered
   posts the bond its terms name, and `SA_BOND_DAY` stretches to hold that one bond.

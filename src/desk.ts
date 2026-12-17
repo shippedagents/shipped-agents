@@ -5,7 +5,7 @@ import { signedEngagement } from "./access.ts";
 import { byLoad, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
-import { taskModelNanos, type Config } from "./config.ts";
+import { partModelBudgets, taskModelNanos, type Config } from "./config.ts";
 import { DELIVERY_V1, deliveryOf } from "./delivery.ts";
 import { envelopeOf } from "./envelope.ts";
 import { DeskError } from "./errors.ts";
@@ -18,7 +18,7 @@ import type { Catalog } from "./catalog.ts";
 import { PolicyError, type Policy } from "./policy.ts";
 import { closed, type Holdings } from "./lifecycle.ts";
 import { freeFor } from "./roster.ts";
-import { buildQuote, COUNCIL_UNAVAILABLE, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
+import { buildQuote, COUNCIL_UNAVAILABLE, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, partTerms, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
 import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
@@ -26,6 +26,7 @@ import { bundlePartId, exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, t
 import { bundleLimit, bundleRequest, bundleSeat, openBundles } from "./bundles.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type AgentRow, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { hasDelivery } from "./runs.ts";
+import { firstStart } from "./subagents/table.ts";
 import { PUBLIC_TITLES } from "./terms-shape.ts";
 import { quotedInput, sent, workerSettings } from "./worker.ts";
 import { modelSettings } from "./model-settings.ts";
@@ -49,6 +50,8 @@ export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "des
  */
 const PAY_MARGIN = PAY_WINDOW + 180;
 const MAX_ATTEMPTS = 8;
+/** Pieces of a long hire's brief read at once. */
+const SCREENED_TOGETHER = 16;
 /**
  * Tries for opening a job whose call fails with no reason given, about three minutes with the backoff: an RPC that
  * answers with an error passes, and a refusal the SDK cannot name (from USDG, a library check, running out of gas)
@@ -95,7 +98,7 @@ const paymentKeyOf = (payload: unknown) => {
  * Brief screening, awaited before a job is accepted and before a run or seat is paid for, so nothing goes on chain and
  * nothing is charged for a brief the desk does not take.
  */
-export type Screening = (terms: Terms) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
+export type Screening = (terms: Terms, options?: { further?: boolean }) => Promise<Pick<Verdict, "decision" | "code" | "reason" | "retryAfter" | "next">>;
 
 export interface DeskDeps {
   config: Config;
@@ -192,12 +195,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   /**
    * Screens what the agent will work from. A hire in parts is screened as the brief the agent reads, in pieces no longer
    * than the screen reads at once: the hire's brief with as many whole parts as fit, then the rest, so every part's own
-   * brief is reviewed before anything is recorded or charged.
+   * brief is reviewed before anything is recorded or charged. The first piece is read alone, since most briefs the desk
+   * does not take show it there; a long hire's others are read together, and the first refusal in their order answers.
    */
   async function screened(terms: Terms) {
     if (!screen) return;
-    for (const piece of screenPieces(terms)) {
-      const verdict = await screen(piece);
+    const [first, ...rest] = screenPieces(terms);
+    const verdicts = [await screen(first!)];
+    for (let at = 0; at < rest.length && verdicts.every((v) => v.decision === "take"); at += SCREENED_TOGETHER) {
+      verdicts.push(...(await Promise.all(rest.slice(at, at + SCREENED_TOGETHER).map((piece) => screen(piece, { further: true })))));
+    }
+    for (const verdict of verdicts) {
       if (verdict.decision === "take") continue;
       const next = verdict.decision === "retry" ? verdict.next : changeFor(verdict.code);
       const detail = `${verdict.reason} Nothing was charged.${next ? ` ${next}` : ""}`;
@@ -326,7 +334,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       // paying one renewal makes the rest stale (`renewalFits`).
       store.quotes.add({ id: q.terms.quoteId, product: request.product, agent_id: agent.row.agent_id, client: request.client, caller, terms: q.document, terms_hash: q.termsHash.toLowerCase(), message: messageToJson(q.message), price: q.terms.price.amount, bill: q.bill ? JSON.stringify(q.bill) : null, private: canonical(q.private), expires_at: q.terms.validUntil });
       if (seat && !holder) return { ...q, notices: [RENEWAL_CAPS] };
-      const hire = request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id) : [];
+      const hire = request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id, request.subagents ? request.parts!.length : 0) : [];
       if (hire.length) return { ...q, notices: hire };
       return q;
     } catch (error) {
@@ -343,6 +351,16 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const budget = taskModelNanos(config, terms);
     if (budget === null || !skillsPrompt || !modelPrice(config.model.name)) return;
     const model = modelSettings(config.env);
+    if (terms.subagents) {
+      // Each part is a run of its own, held to its own share of the price.
+      const output = Math.min(128_000, config.hire!.subagents!.outputTokens, model.taskOutputTokens);
+      const prompt = skillsPrompt(terms);
+      for (const [i, room] of partModelBudgets(config, terms.parts!)!.entries()) {
+        const input = quotedInput(partTerms(terms, i + 1), prompt, { model: config.model.name, effort: config.model.effort, maxTokens: output, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
+        if (room < leastBudget(config.model.name, output, input)) throw new DeskError(400, "brief_over_price", `Part ${i + 1}'s brief and the skills it names are more than its share of the price covers. Raise its share, split the hire into fewer parts, or shorten the brief. Nothing was quoted.`);
+      }
+      return;
+    }
     const input = quotedInput(terms, skillsPrompt(terms), { model: config.model.name, effort: config.model.effort, maxTokens: model.maxTokens, compactAt: model.compactAt, meter: model.meter }, config.signDomains);
     if (budget >= leastBudget(config.model.name, Math.min(128_000, model.maxTokens, model.taskOutputTokens), input)) return;
     if (terms.product === "job") throw new DeskError(400, "brief_over_price", "This job's brief and the skills it names are more than its price covers. Raise the price, or shorten the brief or name fewer skills. Nothing was quoted.");
@@ -498,12 +516,16 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    */
   function workAhead(agentId: string, at: number) {
     const firstTurn = store.db.prepare("select min(at) as at from run_usage where task_id = ?");
+    const atOnce = config.hire?.subagents?.atOnce ?? 1;
     let total = 0;
     for (const t of store.tasks.forAgent(agentId)) {
       if (!holds(t)) continue;
-      const started = (firstTurn.get(t.id) as { at: number | null }).at ?? at;
-      const deadline = termsOf(t).deadline;
-      const end = Math.min(started + run.maxSeconds, deadline ? deadline - run.margin : Infinity);
+      const terms = termsOf(t);
+      const started = (terms.subagents ? firstStart(store.db, t.id) : (firstTurn.get(t.id) as { at: number | null }).at) ?? at;
+      const deadline = terms.deadline;
+      // A hire worked by subagents takes as many rounds of runs as its parts need of the desk's turns.
+      const rounds = terms.subagents ? Math.ceil(terms.parts!.length / atOnce) : 1;
+      const end = Math.min(started + run.maxSeconds * rounds, deadline ? deadline - run.margin : Infinity);
       total += Math.max(0, end - at);
     }
     return total;
@@ -584,7 +606,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** What a job quote on a desk that takes hires says before signing: the bond, and how many agents can take it now. */
-  function hireNotices(price: bigint, agentId: string): string[] {
+  function hireNotices(price: bigint, agentId: string, subagents: number): string[] {
     if (!config.hire) return [];
     const bond = jobBond(price, config);
     const rate = `${config.workerBondBps / 100}% of the hire${config.bondCap !== null ? `, up to ${usdg(config.bondCap)}` : ""}`;
@@ -592,7 +614,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const able = of === 1 ? "This desk's one agent can" : `${agents} of this desk's ${of} agents can`;
     return [
       `The agent's bond on this hire is ${usdg(bond)}: ${rate}. If your reviewer rejects the work, the bond comes to you.`,
-      `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
+      subagents
+        ? `${able} take a hire of ${usdg(price)} now. This quote is for agent ${agentId}. It answers for the whole hire, and each of the ${subagents} parts is worked by a subagent it certifies. The desk works up to ${plural(config.hire.subagents!.atOnce, "part")} at once, every hire's together, and the rest wait their turn.`
+        : `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
+      ...(subagents ? ["If a part cannot be delivered after a second try, the report says which and why, and your reviewer rules on the hire as it stands. If no part can be, the agent gives the job up and you get everything back."] : []),
     ];
   }
 

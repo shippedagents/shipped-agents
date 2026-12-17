@@ -93,6 +93,8 @@ export const dayOfBonds = (most: bigint, perDay: bigint, set: bigint | null = nu
 export interface Allowance {
   left: bigint;
   from: number;
+  /** Which of the agent's payments since then count: every one when absent, or only one part's of a hire worked by subagents. */
+  counts?: (payment: { scope: string; call?: string | null }) => boolean;
   /** What the agent is told when the allowance stops a payment, where it has words of its own; otherwise null. */
   why?: () => string | null;
 }

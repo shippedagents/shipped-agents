@@ -1,0 +1,256 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { concat, encodeAbiParameters, numberToHex, pad, type Hash, type PrivateKeyAccount } from "viem";
+import type { BetaMessage, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
+import type { Agent } from "../src/agents.ts";
+import { equalParts } from "../src/bin/cli.ts";
+import { DEEDS } from "@shippedcalls/sdk";
+import { createClient, describeState } from "../src/client.ts";
+import { checkDelivery, DELIVERY_V3, type DeliveryDocument } from "../src/delivery.ts";
+import type { Deliverable } from "../src/envelope.ts";
+import { loopDriver, type MessagesApi } from "../src/model.ts";
+import { revisionMessage } from "../src/signing.ts";
+import { checkManifest } from "../src/subagents/manifest.ts";
+import { partsNow, progressOf } from "../src/subagents/table.ts";
+import { createWorker } from "../src/worker.ts";
+import { leaks, routePaths } from "../ops/marker-scan.ts";
+import { until } from "./desk-world.ts";
+import { hireWorld, type HireWorld } from "./hire-world.ts";
+
+const AT_ONCE = 4;
+let h: HireWorld;
+before(async () => {
+  h = await hireWorld({ env: { SA_PRICE_JOB_MIN: "5", SA_PRICE_JOB_MAX: "1000", SA_HIRE_MIN: "50", SA_HIRE_BOND_CAP: "10", SA_SUBAGENTS: String(AT_ONCE), SA_TASK_MODEL_CAP: "40", SA_TASK_MODEL_SHARE_BPS: "5000", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0", SA_LIMITS: JSON.stringify({ ip: { burst: 5000, perMinute: 5000 } }) } });
+});
+after(() => h.stop());
+
+type Turn = { tool: string; input: unknown } | string;
+const deliver = (body: string, stuck: string[] = []): Turn => ({ tool: "deliver", input: { summary: `Found: ${body.slice(0, 40)}`, body, stuck } });
+const begin = (part: number): Turn => ({ tool: "notes_write", input: { name: "plan", text: `Part ${part} begun.` } });
+const partOf = (params: MessageCreateParamsBase) => Number(/This is part (\d+) of/.exec(JSON.stringify(params.messages[0]))![1]);
+
+/**
+ * The model, as each part's turns: the nth request of a part's conversation gets its nth turn, and a second subagent on
+ * the part the turns of the second list. `hold` keeps an answer back until it resolves.
+ */
+function model(turns: (part: number, tried: number) => Turn[], hold: (part: number, turn: number, signal?: AbortSignal) => Promise<void> = async () => {}) {
+  const asked: { part: number; turn: number }[] = [];
+  const tries = new Map<number, number>();
+  let live = 0;
+  const peak = { at: 0 };
+  const api: MessagesApi = {
+    stream(params, options) {
+      const part = partOf(params);
+      const turn = params.messages.filter((m) => m.role === "assistant").length;
+      if (turn === 0) tries.set(part, (tries.get(part) ?? 0) + 1);
+      const step = turns(part, tries.get(part)!)[turn] ?? "Done.";
+      asked.push({ part, turn });
+      const content = typeof step === "string" ? [{ type: "text", text: step, citations: null }] : [{ type: "tool_use", id: `toolu_${part}_${turn}`, name: step.tool, input: step.input }];
+      const message = { id: `msg_${part}_${turn}`, type: "message", role: "assistant", model: "claude-opus-5-5", content, stop_reason: typeof step === "string" ? "end_turn" : "tool_use", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 1_000, output_tokens: 200, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
+      return {
+        async finalMessage() {
+          peak.at = Math.max(peak.at, ++live);
+          try {
+            await hold(part, turn, options?.signal);
+            return message;
+          } finally {
+            live--;
+          }
+        },
+      };
+    },
+  };
+  return { driver: loopDriver(api, { model: "claude-opus-5-5", effort: "high", maxTokens: 64_000, compactAt: 150_000 }), asked, peak };
+}
+
+/** A hire of `parts` quoted with subagents, accepted and set to work, on the registry as this anvil plays it. */
+async function hired(parts: number, { titles }: { titles?: string[] } = {}) {
+  const buyer = await h.client(1_000_000_000n);
+  const reviewer = await h.client();
+  const deadline = Math.floor(Date.now() / 1000) + 4 * 3600;
+  const shares = equalParts(String(Math.max(50, parts * 5)), parts);
+  const q = await h.quote({ product: "job", client: buyer.address, title: "Seller scan", brief: "Profile the x402 sellers on Base, each with its source.", amount: String(Math.max(50, parts * 5)), deadline, reviewer: reviewer.address, parts: shares.map((amount, i) => ({ amount, title: titles?.[i] ?? `Seller ${i + 1}` })), subagents: true });
+  const accepted = await h.post(`/v1/quotes/${q.quoteId}/accept`, { signature: await h.sign(buyer, q) });
+  assert.equal(accepted.status, 201, await accepted.clone().text());
+  const taskId = ((await accepted.json()) as { task: { id: string } }).task.id;
+  await until(() => h.store.tasks.get(taskId)!.state === "awaiting_funds", "the job to open");
+  Object.assign(h.jobs.get(h.agentId)!, {
+    get: async (id: string) => ({ id, state: "in_progress", funded: true, escrow: "110000000" }),
+    owed: async () => "0",
+    evidence: async (id: string, uri: string, hash: Hash) => {
+      const tx = await h.chains.writer(h.agent).sendTransaction({ account: h.agent, chain: h.chains.chain, to: DEEDS, data: concat([pad(numberToHex(BigInt(id)), { size: 32 }), encodeAbiParameters([{ type: "string" }, { type: "bytes32" }], [uri, hash])]) });
+      await h.w.reads.waitForTransactionReceipt({ hash: tx });
+      return { id, tx: { hash: tx } };
+    },
+  });
+  h.store.tasks.update(taskId, { state: "working" });
+  return { buyer, reviewer, taskId, quote: q };
+}
+
+const agent = () => ({ id: BigInt(h.agentId), row: h.store.agents.get(h.agentId)!, account: h.agent, shipped: { jobs: h.jobs.get(h.agentId) } }) as unknown as Agent;
+const workerWith = (driver: ReturnType<typeof model>["driver"]) =>
+  createWorker({ config: h.config, chains: h.chains, store: h.store, pool: { get: () => agent(), all: () => [agent()] }, books: h.books, policy: h.policy, enclave: h.enclave, driver, skills: () => ({ prompt: "", active: [] }), products: () => [], hooks: h.desk.hooks, seatGate: () => ({ left: () => 0n, stop: () => null, release: () => {} }) });
+const clientFor = (wallet: PrivateKeyAccount) => createClient({ desk: "http://desk.test", chainId: 31337, rpc: h.w.url, wallet, fetch: h.fetcher(), maxWait: 1 });
+const deliverableOf = (taskId: string) => JSON.parse(h.store.tasks.get(taskId)!.deliverable!) as Deliverable;
+
+test("a hire's parts are worked at the same time up to the desk's limit, and come back as one report whose manifest verifies", async () => {
+  const agents = (await (await h.request("/v1/agents")).json()) as unknown;
+  const { buyer, reviewer, taskId, quote } = await hired(12);
+  const notices = quote.notices as string[];
+  assert.ok(notices.some((n) => /each of the 12 parts is worked by a subagent it certifies\. The desk works up to 4 parts at once/.test(n)), notices.join(" "));
+  const { driver, asked, peak } = model((part) => [begin(part), deliver(`# Seller ${part}\n\nFound with its source.`, part === 5 ? ["The volume page was down."] : [])], () => new Promise((r) => setTimeout(r, 400)));
+  const worker = workerWith(driver);
+  const working = worker.tick();
+  await until(() => (progressOf(h.store.db, taskId)?.working ?? 0) >= 2, "several parts to be at work");
+  const during = await clientFor(buyer).task(taskId);
+  assert.deepEqual([during.parts!.total, during.parts!.parts.length], [12, 12]);
+  const live = partsNow(h.store.db);
+  assert.ok(live.working >= 2 && live.working <= AT_ONCE && live.queued > 0, "the operator's gauge counts them too");
+  assert.match(describeState(during), /^\d+ of 12 parts delivered: \d+ at work, \d+ waiting to start\.$/);
+  await working;
+  assert.deepEqual(partsNow(h.store.db), { working: 0, queued: 0 });
+  assert.equal(peak.at, AT_ONCE, "never more at once than the desk's limit, and as many as it allows");
+  assert.equal(asked.length, 24, "each part took its two turns once");
+
+  const task = h.store.tasks.get(taskId)!;
+  assert.equal(task.state, "delivered", task.error ?? "");
+  const d = deliverableOf(taskId);
+  assert.deepEqual(await checkManifest(d), []);
+  assert.equal(d.summary, "12 of 12 parts delivered.");
+  assert.equal(d.body.match(/^# Part \d+: Seller \d+$/gm)!.length, 12);
+  assert.equal(d.body.match(/^# /gm)!.length, 12, "a subagent's own top-level headings sit under its part");
+  assert.ok(d.stuck.includes("Part 5: The volume page was down."));
+  assert.equal(new Set(d.subagents!.parts.map((p) => p.state === "delivered" && p.subagent)).size, 12, "each part has a key of its own");
+  assert.deepEqual(await (await h.request("/v1/agents")).json(), agents, "no subagent is listed as an agent");
+  assert.ok(!JSON.stringify(d).includes("nanos") && !/model(Cost|Budget)/i.test(JSON.stringify(d)), "the report says nothing about model cost");
+
+  // The reviewer reads step one without the report, and it verifies against the evidence on chain.
+  const stepOne = JSON.parse(task.delivery!) as DeliveryDocument;
+  assert.equal(stepOne.format, DELIVERY_V3);
+  assert.deepEqual(stepOne.parts!.map((p) => [p.part, p.title, p.state]), Array.from({ length: 12 }, (_, i) => [i + 1, `Seller ${i + 1}`, "delivered"]));
+  assert.ok(!task.delivery!.includes("Found with its source"), "step one holds none of the report's text");
+  assert.deepEqual(checkDelivery(task.delivery!, task.report!, DELIVERY_V3), []);
+  const seen = await clientFor(reviewer).delivery(taskId, { allowUnattested: true });
+  assert.deepEqual(seen.verdict.failures, [], JSON.stringify(seen.verdict.checks));
+  assert.equal((await h.request(`/v1/tasks/${taskId}/parts/5/transcript`)).status, 403, "a part's work log is sealed with the report");
+
+  // Nobody without a read proof meets a part's title, a word of the report or a step of the work, before the release or after.
+  const open = async () => {
+    for (const { route, path } of routePaths(h.app.routes, { tasks: [taskId], quotes: [quote.quoteId], terms: [quote.termsHash as string], agents: [h.agentId] })) {
+      const answer = await h.request(path);
+      assert.notEqual(answer.status, 429, route);
+      assert.deepEqual(leaks(await answer.text(), ["Seller 5", "Found with its source", "Part 5 begun", "volume page was down"]), [], route);
+    }
+  };
+  await open();
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  await open();
+  const client = clientFor(buyer);
+  const read = await client.report(taskId, { allowUnattested: true });
+  assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
+  assert.match(read.verdict.checks.find((c) => c.name === "subagents")!.detail, /Each of the 12 parts is signed by a subagent the agent certified/);
+  const lines = await client.partLog(taskId, 5, d.subagents!);
+  assert.ok(JSON.stringify(lines).includes("Part 5 begun."));
+  assert.equal((await h.request(`/v1/tasks/${taskId}/parts/5/transcript`)).status, 401, "and only its parties read it");
+  await assert.rejects(client.partLog(taskId, 13, d.subagents!), /no delivered part 13/);
+  await worker.stop();
+});
+
+test("a part that stops is taken over once by another subagent; one that stops twice is marked in the report, and a note can still bring it", async () => {
+  const { buyer, reviewer, taskId } = await hired(3);
+  const { driver, asked } = model((part, tried) => {
+    if (part === 2 && tried === 1) return ["I could not find it.", "Still nothing.", "No."];
+    if (part === 3 && tried <= 2) return ["I could not find it.", "Still nothing.", "No.", deliver("Found at last, with its source.")];
+    return [deliver(`Seller ${part}, try ${tried}.`), deliver(`Seller ${part}, worked again.`)];
+  });
+  const worker = workerWith(driver);
+  await worker.tick();
+  const task = h.store.tasks.get(taskId)!;
+  assert.equal(task.state, "delivered", task.error ?? "");
+  const d = deliverableOf(taskId);
+  assert.deepEqual(await checkManifest(d), []);
+  assert.deepEqual(d.subagents!.parts.map((p) => [p.part, p.state, p.tries]), [[1, "delivered", 1], [2, "delivered", 2], [3, "not_delivered", 2]]);
+  assert.equal(d.summary, "2 of 3 parts delivered. Not delivered: part 3.");
+  assert.match(d.body, /# Part 3: Seller 3\n\nThis part was not delivered\./);
+  assert.equal(asked.filter((a) => a.part === 1).length, 1, "the parts that delivered are never run again");
+  assert.deepEqual((JSON.parse(task.delivery!) as DeliveryDocument).parts!.map((p) => p.state), ["delivered", "delivered", "not_delivered"]);
+  assert.deepEqual((await clientFor(buyer).task(taskId)).parts!.parts, ["delivered", "delivered", "not_delivered"]);
+
+  // A note names its part. One that names none is refused before it counts as one of the job's revisions.
+  const note = async (text: string, n: number) => {
+    const at = Math.floor(Date.now() / 1000);
+    const res = await h.post(`/v1/tasks/${taskId}/revisions`, { note: text, wallet: reviewer.address, at, signature: await reviewer.signMessage({ message: revisionMessage(taskId, n, h.config.publicUrl, at, text) }) });
+    return [res.status, ((await res.json()) as { error?: string }).error];
+  };
+  assert.deepEqual(await note("Look again for the third seller.", 1), [400, "name_the_part"]);
+  assert.deepEqual(await note("Part 4: look again.", 1), [400, "name_the_part"]);
+  await assert.rejects(clientFor(reviewer).revise(taskId, "Look again."), /Name the part, 1 to 3/);
+  await clientFor(reviewer).revise(taskId, "Look again for this seller.", { part: 3 });
+  await worker.tick();
+  const again = deliverableOf(taskId);
+  assert.deepEqual(await checkManifest(again), []);
+  assert.equal(again.summary, "3 of 3 parts delivered.");
+  assert.match(again.body, /# Part 3: Seller 3\n\nFound: Found at last/);
+  assert.deepEqual(again.subagents!.parts.slice(0, 2), d.subagents!.parts.slice(0, 2), "the other parts stand as they were signed");
+  assert.deepEqual((await clientFor(buyer).task(taskId)).parts!.parts, ["delivered", "delivered", "delivered"]);
+
+  // A second note, on a part that had delivered: its new section replaces the old one, and the third part keeps its own.
+  await clientFor(reviewer).revise(taskId, "Give its monthly volume.", { part: 1 });
+  await worker.tick();
+  const third = deliverableOf(taskId);
+  assert.deepEqual(await checkManifest(third), []);
+  assert.match(third.body, /# Part 1: Seller 1\n\nFound: Seller 1, worked again\./);
+  assert.deepEqual(third.subagents!.parts.slice(1), again.subagents!.parts.slice(1));
+  const seen = await clientFor(reviewer).delivery(taskId, { allowUnattested: true });
+  assert.deepEqual(seen.verdict.failures, [], JSON.stringify(seen.verdict.checks));
+  h.store.tasks.update(taskId, { released_at: Math.floor(Date.now() / 1000) });
+  const read = await clientFor(buyer).report(taskId, { allowUnattested: true });
+  assert.deepEqual(read.verdict.failures, [], JSON.stringify(read.verdict.checks));
+  assert.deepEqual(read.report!.transcript.filter((l) => l.type === "revision").map((l) => l.note), ["Part 3: Look again for this seller.", "Part 1: Give its monthly volume."], "the hire's own record holds the notes");
+  assert.equal((await clientFor(buyer).partLog(taskId, 1, third.subagents!)).filter((l) => l.type === "deliver" || l.type === "tool_call").length, 2, "and the part's log goes on into its new delivery");
+  await worker.stop();
+});
+
+test("a hire of which no part can be delivered is given up", async () => {
+  const { taskId } = await hired(2);
+  const { driver, asked } = model(() => ["I could not.", "No.", "No."]);
+  const worker = workerWith(driver);
+  await worker.tick();
+  const task = h.store.tasks.get(taskId)!;
+  assert.deepEqual([task.state, task.report], ["failed", null]);
+  assert.match(task.error!, /No part of the hire could be delivered/);
+  assert.match(task.notice!, /giv(es|ing) the job up/, "the desk gives a failed job up, which credits its client everything it holds");
+  assert.equal(new Set(asked.map((a) => a.part)).size, 2);
+  await worker.stop();
+});
+
+test("a desk that stops in the middle of a hire goes on with the parts that had not finished, from where each was", async () => {
+  const { taskId } = await hired(6);
+  let stopping = false;
+  // Parts 1 and 2 finish; the others wait on their second request when the desk stops.
+  const held = (part: number, turn: number, signal?: AbortSignal) => (part > 2 && turn === 1 && !stopping ? new Promise<void>((_, reject) => signal!.addEventListener("abort", () => reject(new Error("aborted")), { once: true })) : Promise.resolve());
+  const turns = (part: number): Turn[] => [begin(part), deliver(`Seller ${part}, with its source.`)];
+  const first = model(turns, held);
+  const worker = workerWith(first.driver);
+  const working = worker.tick();
+  await until(() => first.asked.filter((a) => a.part > 2 && a.turn === 1).length === AT_ONCE, "four parts to be held mid-work");
+  const before = progressOf(h.store.db, taskId)!;
+  assert.deepEqual(before.parts, ["delivered", "delivered", "working", "working", "working", "working"]);
+  await worker.stop();
+  await working;
+  assert.equal(h.store.tasks.get(taskId)!.state, "working");
+  assert.deepEqual(progressOf(h.store.db, taskId)!.parts, ["delivered", "delivered", "queued", "queued", "queued", "queued"]);
+
+  stopping = true;
+  const second = model(turns);
+  const restarted = workerWith(second.driver);
+  await restarted.tick();
+  const task = h.store.tasks.get(taskId)!;
+  assert.equal(task.state, "delivered", task.error ?? "");
+  assert.deepEqual(second.asked.map((a) => a.part).sort(), [3, 4, 5, 6], "a finished part is never asked of the model again");
+  assert.ok(second.asked.every((a) => a.turn === 1), "and one cut short goes on from its checkpoint");
+  const d = deliverableOf(taskId);
+  assert.deepEqual(await checkManifest(d), []);
+  assert.ok(d.subagents!.parts.every((p) => p.tries === 1), "a restart is not a second try");
+  await restarted.stop();
+});

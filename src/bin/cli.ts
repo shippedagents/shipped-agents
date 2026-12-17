@@ -10,7 +10,7 @@ import { assetOf, chainRegistry } from "../chains.ts";
 import { CLI } from "../cli-name.ts";
 import { CheckFailed, createClient, Declined, DEFAULT_DESK, DeskRefusal, describeState, OverLimit, Sealed, ShippedError, Unreachable, type ClientOptions, type DeliveryResult, type Hire, type Progress, type ReportResult, type RevisionsView, type ShippedAgents, type Step, type TaskView } from "../client.ts";
 import { deskCheckRows, editShown, restsOn } from "../client/deskcheck.ts";
-import { endingLine } from "../client/endings.ts";
+import { endingLine, partsLine } from "../client/endings.ts";
 import { formatUsdg, usdgText, wordsOf, type QuoteInput } from "../client/checks.ts";
 import { loadAccount, nodeChecks } from "../client/node.ts";
 import { askUntil, parseWhen, processIo, rows, time, type Io } from "../client/terminal.ts";
@@ -271,6 +271,7 @@ function printTask(io: Io, task: TaskView, shown: Shown = {}) {
     // The state line already says why a two-step job's report is held, at each point it can be.
     ["Report", task.sealed ? (endingLine(task) ? "Sealed" : `Sealed. ${task.sealed}`) : task.report ? `${task.report} (${task.visibility === "public" ? "public" : task.product === "job" ? "for the client and the reviewer" : "for the client"})` : null],
     ["Step one", task.delivery ?? null],
+    ["Parts", task.parts && task.state !== "working" ? partsLine(task.parts) : null],
     ["Revisions", task.revisions ? revisionsLine(task.revisions, task.state) : null],
     ["Envelope", task.envelope],
     ["Payment", task.payment ? `${usdgText(BigInt(task.payment.amount))} USDG, ${task.payment.state}${task.payment.movedTx ? ` (${task.payment.movedTx})` : ""}` : null],
@@ -376,10 +377,10 @@ function mandateFile(path: string): MandateRequest {
 
 async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Context): Promise<number> {
   const { io } = ctx;
-  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" }, trade: { type: "string" } });
+  const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" }, subagents: { type: "boolean" }, trade: { type: "string" } });
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
-  if (product !== "job" && (values.parts !== undefined || values["parts-file"] !== undefined)) throw new Usage(`--parts goes with hire job. A ${product === "run" ? "run" : "seat"} is not split into parts.`);
+  if (product !== "job" && (values.parts !== undefined || values["parts-file"] !== undefined || values.subagents)) throw new Usage(`--parts goes with hire job. A ${product === "run" ? "run" : "seat"} is not split into parts.`);
   const prior = resumed(io, values.resume);
   const files = inputFiles(list(values, "input"));
   const checks = checksOf(values);
@@ -434,7 +435,8 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
       ...(checks.length ? { checks } : {}),
     } as QuoteInput;
     const parts = partsOf(values, (request as { amount: string }).amount);
-    if (parts) request = { ...request, parts } as QuoteInput;
+    if (values.subagents && !parts) throw new Usage("--subagents goes with --parts or --parts-file: each subagent works one part.");
+    if (parts) request = { ...request, parts, ...(values.subagents ? { subagents: true } : {}) } as QuoteInput;
   } else if (product === "run") {
     request = {
       product,
@@ -642,6 +644,12 @@ function printStepOne(io: Io, { delivery: d, verdict, task }: DeliveryResult) {
     if (d.payments.length) {
       io.out("\nPayments the agent made:");
       for (const p of d.payments) io.out(`  ${p.status.padEnd(9)} ${paid(p).padStart(14)} to ${p.to}  ${p.mark ?? "no label"}${p.tx ? `  ${p.tx}` : ""}`);
+    }
+    if (d.parts) {
+      io.out("\nThe hire's parts:");
+      for (const p of d.parts) io.out(`  ${String(p.part).padStart(3)}  ${shown(p.title)}  ${p.state === "delivered" ? sectionSize({ ...p, heading: null, cut: false }) : "not delivered"}${p.stuck ? `, stuck in ${plural(p.stuck, "place")}` : ""}`);
+      const stuck = d.stuck ? [...d.stuck.points.map((p) => `  - ${shown(p.text)}${p.cut ? " …" : ""}`), ...(d.stuck.more ? [`  (${plural(d.stuck.more, "more stuck point")})`] : [])] : [];
+      io.out(stuck.length ? `\nWhere the subagents got stuck, in their words:\n${stuck.join("\n")}` : "\nNo subagent listed a place it got stuck.");
     }
     if (d.outline) {
       // The headings and the stuck points are the agent's words: controls that would drive the terminal are written out.
@@ -1046,7 +1054,7 @@ const COMMANDS: Record<string, Command> = {
   "hire job": {
     summary: "Hire an agent for a job paid through Shipped.",
     usage: `Usage: ${CLI} hire job --title <text> --brief <text> --amount <USDG> --deadline <when> --reviewer <0x..|council> [--skill <name>]... [--agent <id>]
-         [--parts <n> | --parts-file <path>] [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
+         [--parts <n> | --parts-file <path>] [--subagents] [--workroom [--input <path>]... [--check <command>]... [--check-seconds <n>]]
 
 Quotes the job, checks the quote, shows what will be signed and paid, signs the engagement, waits for the agent to
 open the Shipped job, checks the job on chain against the terms and funds its price. The agent then posts its bond,
@@ -1078,9 +1086,13 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
   --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. You still sign and
                         fund once. Each part pays at least the desk's job minimum (see /v1/config). Only where the
-                        desk publishes hire in /v1/config, and at most its partsPerAgent.
+                        desk publishes hire in /v1/config, and at most its partsPerAgent, or hire.subagents.parts
+                        with --subagents.
   --parts-file <path>   The same with parts of your own: a JSON list of { "amount", "title", "brief" }, the shares
                         adding up to --amount, title and brief optional.
+  --subagents           Work the parts at the same time, each by a subagent of its own under the hire's one agent.
+                        Only where /v1/config shows hire.subagents, which says how many parts a hire may have and how
+                        many the desk works at once. The report carries the agent's signed list of them.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.
   --resume <quoteId>    Continue a hire that stopped. Nothing is signed or funded twice. Pass --input again for
                         each file the hire brings.

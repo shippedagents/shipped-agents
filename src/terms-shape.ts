@@ -54,7 +54,7 @@ const termsFields = {
     silenceSplitBps: z.number().int().optional().describe("The agent's share of the job, in basis points, if the reviewer stays silent: the largest whose share is no more than the bond. The agent keeps only the bond it posted and pays back anything beyond it."),
     fundBy: z.number().int().optional().describe("Unix seconds by which the client's payment has to land for the agent to take the job. A job funded later is given up, with nothing posted and the whole payment credited back."),
   })),
-  stepOne: z.literal("shipped-agents/delivery/v2").optional().describe("A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1."),
+  stepOne: z.enum(["shipped-agents/delivery/v2", "shipped-agents/delivery/v3"]).optional().describe("A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1."),
   visibility: z.enum(["public", "parties"]),
   ownPayees: z.array(wallet),
   bill: nullable(billSchema).optional(),
@@ -132,6 +132,7 @@ export const privateTermsSchema = z
       .min(2)
       .optional()
       .describe("A job hire in parts: each part's share of the price, which add up to it, and its own title and brief where it has them. The agent works each part from its own brief and delivers one report with a section for each part, in this order. Absent from a hire of one part."),
+    subagents: z.literal(true).optional().describe("With parts: each part is worked by a subagent of its own, at the same time as the others, under the hire's one agent. The report carries a manifest the agent signed, with each part's subagent, its certificate and the hash of its part. Absent from a hire one agent works in turn."),
     caps: z
       .strictObject({
         model: units.describe("The most the month's model use may come to, at cost plus the handling fee."),
@@ -149,7 +150,8 @@ export const privateTermsSchema = z
  * mandate for a seat alone, parts for a job alone, files for a workroom hire alone, and acceptance checks, with what
  * they decide, for a workroom job alone.
  */
-export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; trading?: unknown; parts?: unknown[] }, workroom = false) =>
+export const privateFits = (product: "job" | "run" | "seat", part: { docsUrl: string | null; uploads: unknown[]; inputs?: unknown[]; checks?: unknown[]; evidence?: string; caps?: unknown; trading?: unknown; parts?: unknown[]; subagents?: boolean }, workroom = false) =>
+  (part.subagents === undefined || part.parts !== undefined) &&
   (product === "run") === (part.docsUrl !== null) &&
   (product === "job" || part.parts === undefined) &&
   (product === "seat" || (part.uploads.length === 0 && part.caps === undefined && part.trading === undefined)) &&

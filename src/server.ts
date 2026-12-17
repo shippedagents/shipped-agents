@@ -44,6 +44,7 @@ import { seatSkills as openSeatSkills, type SeatSkills } from "./skills/seat.ts"
 import { createScreen, screenApi, screenSettings } from "./screen.ts";
 import { stagedSkills, type StagedSkills } from "./skills/staged.ts";
 import { openStore, type Store } from "./store.ts";
+import { partsNow } from "./subagents/table.ts";
 import { seatUsage, type SeatUsage } from "./usage.ts";
 import { createWorker, workerSettings, type SeatGate, type SkillSource, type Worker } from "./worker.ts";
 import { workroomFiles } from "./workroom/files.ts";
@@ -341,6 +342,7 @@ export async function boot(config: Config, options: BootOptions) {
     for (const a of store.agents.list()) agents.set(`${a.kind}:${a.status}`, (agents.get(`${a.kind}:${a.status}`) ?? 0) + 1);
     return [
       { name: "tasks", help: "Tasks by product and state.", samples: store.tasks.counts().map((r) => ({ labels: { product: r.product, state: r.state }, value: r.n })) },
+      ...(config.hire?.subagents ? [{ name: "parts", help: "Parts of hires worked by subagents, at work and waiting to start.", samples: Object.entries(partsNow(store.db)).map(([state, value]) => ({ labels: { state }, value })) }] : []),
       { name: "quotes_open", help: "Quotes open now.", samples: [{ value: store.quotes.openTotal() }] },
       { name: "till_payments", help: "Till payments by state.", samples: totals.map((t) => ({ labels: { state: t.state }, value: t.n })) },
       { name: "till_usdg_units", help: "USDG base units of till payments by state.", samples: totals.map((t) => ({ labels: { state: t.state }, value: Number(t.amount) })) },
@@ -350,6 +352,7 @@ export async function boot(config: Config, options: BootOptions) {
       { name: "draining", help: "1 while the desk shuts down.", samples: [{ value: lifecycle.draining ? 1 : 0 }] },
       { name: "paused", help: "1 while an operator has paused the desk: it takes no new quote, accept or paid hire.", samples: [{ value: pause.state() ? 1 : 0 }] },
       { name: "paused_since", help: "Unix seconds the pause in force began at; 0 when the desk is not paused.", samples: [{ value: pause.state()?.since ?? 0 }] },
+      { name: "resident_memory_bytes", help: "Memory the process holds.", samples: [{ value: process.memoryUsage.rss() }] },
       { name: "uptime_seconds", help: "Seconds since the process started.", samples: [{ value: Math.round(process.uptime()) }] },
     ];
   }

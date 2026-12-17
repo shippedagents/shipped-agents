@@ -305,7 +305,32 @@ function StepOne({ result, terms }: { result: DeliveryResult; terms: ReturnType<
         <dt>Report's hash</dt>
         <dd class="addr">{d.report.hash}</dd>
       </dl>
-      {d.outline ? (
+      {d.parts && (
+        <>
+          <h3>The hire's {d.parts.length} parts</h3>
+          <p class="muted">Each part's title is the client's. The desk counted the rest in the sealed report, and the stuck points are the subagents' own words, cut and with addresses left out. Once the report is released, the page checks all of it against the report and the agent's signed list of the parts.</p>
+          <ol class="stack-sm">
+            {d.parts.map((p) => (
+              <li key={p.part}>
+                {shown(p.title)}
+                <span class="muted"> · {p.state === "delivered" ? sectionSize({ ...p, heading: null, cut: false }) : "not delivered"}{p.stuck ? `, stuck in ${plural(p.stuck, "place")}` : ""}</span>
+              </li>
+            ))}
+          </ol>
+          {d.stuck?.points.length ? (
+            <>
+              <h3>Where the subagents got stuck</h3>
+              <ul class="stack-sm" style={{ paddingLeft: "1.2em" }}>
+                {d.stuck.points.map((p, i) => (
+                  <li key={i}>{`${shown(p.text)}${p.cut ? " …" : ""}`}</li>
+                ))}
+                {d.stuck.more > 0 && <li class="muted">{plural(d.stuck.more, "more stuck point")}</li>}
+              </ul>
+            </>
+          ) : null}
+        </>
+      )}
+      {d.parts ? null : d.outline ? (
         <>
           <p class="muted">The headings and the stuck points below are the agent's own words; the desk took everything else here from the record. The outline shows headings at the first heading level used, at most twelve, and the stuck list its first ten points, each cut and with addresses left out. Other heading levels and the rest of each point stay sealed with the body, the summary and every request and answer until the reviewer accepts. Once the report is released, the page checks every count, the outline and each stuck point against it.</p>
           <h3>Outline of the report</h3>

@@ -104,6 +104,8 @@ export interface Words {
   trading?: Mandate;
   /** A job hire's parts, each its share in USDG units and its own title and brief, null where it takes the hire's. */
   parts?: { amount: string; title: string | null; brief: string | null }[];
+  /** The parts are worked at the same time, each by a subagent of its own. */
+  subagents?: true;
 }
 
 /**
@@ -118,7 +120,7 @@ export function wordsOf(quote: Pick<QuoteView, "terms" | "private">): Words {
   const parsed = privateTermsSchema.safeParse(part);
   if (!parsed.success || !privateFits(terms.product, parsed.data, terms.workroom === true)) fail("terms", `The quote's private part holds a field or a value a ${terms.product} does not take. Nothing was signed; ask for a new quote.`);
   if (keccak256(stringToBytes(canonical(part))) !== terms.private) fail("terms", "The quote's private part does not hash to the private hash its terms carry, so the terms may not be about what you wrote. Nothing was signed; ask for a new quote.");
-  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}) };
+  return { title: part.title, brief: part.brief, docsUrl: part.docsUrl, uploads: part.uploads, inputs: parsed.data!.inputs ?? [], checks: parsed.data!.checks ?? [], ...(parsed.data!.caps ? { caps: parsed.data!.caps } : {}), ...(parsed.data!.parts ? { parts: parsed.data!.parts } : {}), ...(parsed.data!.subagents ? { subagents: parsed.data!.subagents } : {}), ...(parsed.data!.trading ? { trading: parsed.data!.trading } : {}) };
 }
 
 /**
@@ -200,6 +202,7 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     const parts = (list: readonly { amount: string; title?: string | null; brief?: string | null }[] | undefined, toUnits: (amount: string) => bigint) => canonical((list ?? []).map((p) => ({ amount: toUnits(p.amount).toString(), title: p.title ?? null, brief: p.brief ?? null })));
     const quoted = parts(words.parts, (amount) => units(amount, "request", "A part's share"));
     if (quoted !== parts(request.parts, (amount) => usdgToUnits(amount, "parts.amount"))) fail("request", "The parts in the quote are not the ones you asked for. Nothing was signed.");
+    if ((words.subagents === true) !== (request.subagents === true)) fail("request", request.subagents ? "You asked for the parts to be worked at the same time, and the quote has one agent work them in turn. Nothing was signed." : "The quote has subagents work the parts, which you did not ask for. Nothing was signed.");
     // A workroom job's checks run between its work and its deadline, so it is funded that much earlier.
     const archiveMax = facts.config.workroomArchiveMax ?? ARCHIVE_MAX.most;
     if (request.workroom === true && !(Number.isSafeInteger(archiveMax) && archiveMax >= ARCHIVE_MAX.least && archiveMax <= ARCHIVE_MAX.most)) fail("review", `The desk publishes ${archiveMax} bytes as the most a delivery may be, and this client takes 1 to 256 MiB. Nothing was signed.`);

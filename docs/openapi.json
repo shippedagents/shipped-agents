@@ -540,6 +540,35 @@
                           "exclusiveMinimum": 0,
                           "maximum": 9007199254740991,
                           "description": "The most parts a hire has. One agent works every part, each from its own brief and for its share of the price."
+                        },
+                        "subagents": {
+                          "description": "Hires whose parts are worked at the same time: ask with subagents: true beside parts. The hire still has one agent on the registry, one bond and one payment; a subagent works one part and is no agent of its own. Absent when the desk works every part in turn.",
+                          "type": "object",
+                          "properties": {
+                            "atOnce": {
+                              "type": "integer",
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991,
+                              "description": "The most parts the desk works at once, every hire's together. The rest wait their turn."
+                            },
+                            "parts": {
+                              "type": "integer",
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991,
+                              "description": "The most parts one hire has when each is worked by a subagent of its own."
+                            },
+                            "partMin": {
+                              "type": "string",
+                              "pattern": "^\\d+$",
+                              "description": "The least one part pays."
+                            }
+                          },
+                          "required": [
+                            "atOnce",
+                            "parts",
+                            "partMin"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [
@@ -1066,6 +1095,11 @@
                           ],
                           "additionalProperties": false
                         }
+                      },
+                      "subagents": {
+                        "description": "With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way.",
+                        "type": "boolean",
+                        "const": true
                       }
                     },
                     "required": [
@@ -1660,9 +1694,12 @@
                               ]
                             },
                             "stepOne": {
-                              "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                              "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                               "type": "string",
-                              "const": "shipped-agents/delivery/v2"
+                              "enum": [
+                                "shipped-agents/delivery/v2",
+                                "shipped-agents/delivery/v3"
+                              ]
                             },
                             "visibility": {
                               "type": "string",
@@ -2016,9 +2053,12 @@
                               ]
                             },
                             "stepOne": {
-                              "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                              "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                               "type": "string",
-                              "const": "shipped-agents/delivery/v2"
+                              "enum": [
+                                "shipped-agents/delivery/v2",
+                                "shipped-agents/delivery/v3"
+                              ]
                             },
                             "visibility": {
                               "type": "string",
@@ -2325,6 +2365,11 @@
                                 ],
                                 "additionalProperties": false
                               }
+                            },
+                            "subagents": {
+                              "description": "With parts: each part is worked by a subagent of its own, at the same time as the others, under the hire's one agent. The report carries a manifest the agent signed, with each part's subagent, its certificate and the hash of its part. Absent from a hire one agent works in turn.",
+                              "type": "boolean",
+                              "const": true
                             },
                             "caps": {
                               "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
@@ -3816,9 +3861,12 @@
                                   ]
                                 },
                                 "stepOne": {
-                                  "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                                  "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                                   "type": "string",
-                                  "const": "shipped-agents/delivery/v2"
+                                  "enum": [
+                                    "shipped-agents/delivery/v2",
+                                    "shipped-agents/delivery/v3"
+                                  ]
                                 },
                                 "visibility": {
                                   "type": "string",
@@ -4172,9 +4220,12 @@
                                   ]
                                 },
                                 "stepOne": {
-                                  "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                                  "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                                   "type": "string",
-                                  "const": "shipped-agents/delivery/v2"
+                                  "enum": [
+                                    "shipped-agents/delivery/v2",
+                                    "shipped-agents/delivery/v3"
+                                  ]
                                 },
                                 "visibility": {
                                   "type": "string",
@@ -4481,6 +4532,11 @@
                                     ],
                                     "additionalProperties": false
                                   }
+                                },
+                                "subagents": {
+                                  "description": "With parts: each part is worked by a subagent of its own, at the same time as the others, under the hire's one agent. The report carries a manifest the agent signed, with each part's subagent, its certificate and the hash of its part. Absent from a hire one agent works in turn.",
+                                  "type": "boolean",
+                                  "const": true
                                 },
                                 "caps": {
                                   "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
@@ -5014,6 +5070,60 @@
                                 }
                               ]
                             },
+                            "parts": {
+                              "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                              "type": "object",
+                              "properties": {
+                                "total": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "delivered": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "notDelivered": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "working": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991
+                                },
+                                "queued": {
+                                  "type": "integer",
+                                  "minimum": -9007199254740991,
+                                  "maximum": 9007199254740991,
+                                  "description": "Waiting to start: the desk works a set number of parts at once."
+                                },
+                                "parts": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "enum": [
+                                      "queued",
+                                      "working",
+                                      "delivered",
+                                      "not_delivered"
+                                    ]
+                                  },
+                                  "description": "Each part's state, in the hire's order."
+                                }
+                              },
+                              "required": [
+                                "total",
+                                "delivered",
+                                "notDelivered",
+                                "working",
+                                "queued",
+                                "parts"
+                              ],
+                              "additionalProperties": false
+                            },
                             "fundedAt": {
                               "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                               "anyOf": [
@@ -5472,9 +5582,12 @@
                           ]
                         },
                         "stepOne": {
-                          "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                          "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                           "type": "string",
-                          "const": "shipped-agents/delivery/v2"
+                          "enum": [
+                            "shipped-agents/delivery/v2",
+                            "shipped-agents/delivery/v3"
+                          ]
                         },
                         "visibility": {
                           "type": "string",
@@ -5828,9 +5941,12 @@
                           ]
                         },
                         "stepOne": {
-                          "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                          "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                           "type": "string",
-                          "const": "shipped-agents/delivery/v2"
+                          "enum": [
+                            "shipped-agents/delivery/v2",
+                            "shipped-agents/delivery/v3"
+                          ]
                         },
                         "visibility": {
                           "type": "string",
@@ -6224,6 +6340,11 @@
                         ],
                         "additionalProperties": false
                       }
+                    },
+                    "subagents": {
+                      "description": "With parts: each part is worked by a subagent of its own, at the same time as the others, under the hire's one agent. The report carries a manifest the agent signed, with each part's subagent, its certificate and the hash of its part. Absent from a hire one agent works in turn.",
+                      "type": "boolean",
+                      "const": true
                     },
                     "caps": {
                       "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
@@ -6757,6 +6878,60 @@
                             }
                           ]
                         },
+                        "parts": {
+                          "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                          "type": "object",
+                          "properties": {
+                            "total": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "delivered": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "notDelivered": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "working": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "queued": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Waiting to start: the desk works a set number of parts at once."
+                            },
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "queued",
+                                  "working",
+                                  "delivered",
+                                  "not_delivered"
+                                ]
+                              },
+                              "description": "Each part's state, in the hire's order."
+                            }
+                          },
+                          "required": [
+                            "total",
+                            "delivered",
+                            "notDelivered",
+                            "working",
+                            "queued",
+                            "parts"
+                          ],
+                          "additionalProperties": false
+                        },
                         "fundedAt": {
                           "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                           "anyOf": [
@@ -7225,6 +7400,60 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "parts": {
+                          "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                          "type": "object",
+                          "properties": {
+                            "total": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "delivered": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "notDelivered": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "working": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "queued": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Waiting to start: the desk works a set number of parts at once."
+                            },
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "queued",
+                                  "working",
+                                  "delivered",
+                                  "not_delivered"
+                                ]
+                              },
+                              "description": "Each part's state, in the hire's order."
+                            }
+                          },
+                          "required": [
+                            "total",
+                            "delivered",
+                            "notDelivered",
+                            "working",
+                            "queued",
+                            "parts"
+                          ],
+                          "additionalProperties": false
                         },
                         "fundedAt": {
                           "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
@@ -7879,6 +8108,60 @@
                             }
                           ]
                         },
+                        "parts": {
+                          "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                          "type": "object",
+                          "properties": {
+                            "total": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "delivered": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "notDelivered": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "working": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "queued": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Waiting to start: the desk works a set number of parts at once."
+                            },
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "queued",
+                                  "working",
+                                  "delivered",
+                                  "not_delivered"
+                                ]
+                              },
+                              "description": "Each part's state, in the hire's order."
+                            }
+                          },
+                          "required": [
+                            "total",
+                            "delivered",
+                            "notDelivered",
+                            "working",
+                            "queued",
+                            "parts"
+                          ],
+                          "additionalProperties": false
+                        },
                         "fundedAt": {
                           "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                           "anyOf": [
@@ -8262,6 +8545,60 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "parts": {
+                          "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                          "type": "object",
+                          "properties": {
+                            "total": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "delivered": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "notDelivered": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "working": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991
+                            },
+                            "queued": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "maximum": 9007199254740991,
+                              "description": "Waiting to start: the desk works a set number of parts at once."
+                            },
+                            "parts": {
+                              "type": "array",
+                              "items": {
+                                "type": "string",
+                                "enum": [
+                                  "queued",
+                                  "working",
+                                  "delivered",
+                                  "not_delivered"
+                                ]
+                              },
+                              "description": "Each part's state, in the hire's order."
+                            }
+                          },
+                          "required": [
+                            "total",
+                            "delivered",
+                            "notDelivered",
+                            "working",
+                            "queued",
+                            "parts"
+                          ],
+                          "additionalProperties": false
                         },
                         "fundedAt": {
                           "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
@@ -8987,9 +9324,12 @@
                                     ]
                                   },
                                   "stepOne": {
-                                    "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                                    "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                                     "type": "string",
-                                    "const": "shipped-agents/delivery/v2"
+                                    "enum": [
+                                      "shipped-agents/delivery/v2",
+                                      "shipped-agents/delivery/v3"
+                                    ]
                                   },
                                   "visibility": {
                                     "type": "string",
@@ -9343,9 +9683,12 @@
                                     ]
                                   },
                                   "stepOne": {
-                                    "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                                    "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                                     "type": "string",
-                                    "const": "shipped-agents/delivery/v2"
+                                    "enum": [
+                                      "shipped-agents/delivery/v2",
+                                      "shipped-agents/delivery/v3"
+                                    ]
                                   },
                                   "visibility": {
                                     "type": "string",
@@ -9652,6 +9995,11 @@
                                       ],
                                       "additionalProperties": false
                                     }
+                                  },
+                                  "subagents": {
+                                    "description": "With parts: each part is worked by a subagent of its own, at the same time as the others, under the hire's one agent. The report carries a manifest the agent signed, with each part's subagent, its certificate and the hash of its part. Absent from a hire one agent works in turn.",
+                                    "type": "boolean",
+                                    "const": true
                                   },
                                   "caps": {
                                     "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
@@ -10316,6 +10664,60 @@
                                       }
                                     ]
                                   },
+                                  "parts": {
+                                    "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                                    "type": "object",
+                                    "properties": {
+                                      "total": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "delivered": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "notDelivered": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "working": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991
+                                      },
+                                      "queued": {
+                                        "type": "integer",
+                                        "minimum": -9007199254740991,
+                                        "maximum": 9007199254740991,
+                                        "description": "Waiting to start: the desk works a set number of parts at once."
+                                      },
+                                      "parts": {
+                                        "type": "array",
+                                        "items": {
+                                          "type": "string",
+                                          "enum": [
+                                            "queued",
+                                            "working",
+                                            "delivered",
+                                            "not_delivered"
+                                          ]
+                                        },
+                                        "description": "Each part's state, in the hire's order."
+                                      }
+                                    },
+                                    "required": [
+                                      "total",
+                                      "delivered",
+                                      "notDelivered",
+                                      "working",
+                                      "queued",
+                                      "parts"
+                                    ],
+                                    "additionalProperties": false
+                                  },
                                   "fundedAt": {
                                     "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                                     "anyOf": [
@@ -10813,6 +11215,60 @@
                               }
                             ]
                           },
+                          "parts": {
+                            "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "delivered": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "notDelivered": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "working": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "queued": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991,
+                                "description": "Waiting to start: the desk works a set number of parts at once."
+                              },
+                              "parts": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "queued",
+                                    "working",
+                                    "delivered",
+                                    "not_delivered"
+                                  ]
+                                },
+                                "description": "Each part's state, in the hire's order."
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "delivered",
+                              "notDelivered",
+                              "working",
+                              "queued",
+                              "parts"
+                            ],
+                            "additionalProperties": false
+                          },
                           "fundedAt": {
                             "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                             "anyOf": [
@@ -11199,6 +11655,60 @@
                                 "type": "null"
                               }
                             ]
+                          },
+                          "parts": {
+                            "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "delivered": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "notDelivered": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "working": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "queued": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991,
+                                "description": "Waiting to start: the desk works a set number of parts at once."
+                              },
+                              "parts": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "queued",
+                                    "working",
+                                    "delivered",
+                                    "not_delivered"
+                                  ]
+                                },
+                                "description": "Each part's state, in the hire's order."
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "delivered",
+                              "notDelivered",
+                              "working",
+                              "queued",
+                              "parts"
+                            ],
+                            "additionalProperties": false
                           },
                           "fundedAt": {
                             "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
@@ -11710,6 +12220,60 @@
                         }
                       ]
                     },
+                    "parts": {
+                      "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                      "type": "object",
+                      "properties": {
+                        "total": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "delivered": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "notDelivered": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "working": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "queued": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991,
+                          "description": "Waiting to start: the desk works a set number of parts at once."
+                        },
+                        "parts": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "queued",
+                              "working",
+                              "delivered",
+                              "not_delivered"
+                            ]
+                          },
+                          "description": "Each part's state, in the hire's order."
+                        }
+                      },
+                      "required": [
+                        "total",
+                        "delivered",
+                        "notDelivered",
+                        "working",
+                        "queued",
+                        "parts"
+                      ],
+                      "additionalProperties": false
+                    },
                     "fundedAt": {
                       "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                       "anyOf": [
@@ -11943,6 +12507,134 @@
           },
           "404": {
             "description": "No report yet.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests from this address. Wait for Retry-After seconds.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Something went wrong on the desk's side. Try again in a minute.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A smart account's signature could not be checked against the chain now. Try again after Retry-After.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/tasks/{id}/parts/{part}/transcript": {
+      "get": {
+        "summary": "One part's own work log, for a hire worked by subagents: every line of that subagent's work in order, as a JSON array. Its lines chain to the transcript head the report's manifest names for the part, which its subagent signed. Same reading rule as the report.",
+        "tags": [
+          "tasks"
+        ],
+        "security": [
+          {
+            "wallet": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+            }
+          },
+          {
+            "name": "part",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9]\\d{0,2}$"
+            }
+          },
+          {
+            "name": "X-Wallet",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-Wallet-At",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The part's lines.",
+            "content": {
+              "application/json": {}
+            }
+          },
+          "400": {
+            "description": "The read proof is malformed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign the read request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the client and the reviewer read it (not_a_party), or the report it comes with is sealed until the chain shows the work accepted (sealed).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No report yet, or the report lists no delivered part with that number (no_part).",
             "content": {
               "application/json": {
                 "schema": {
@@ -27769,6 +28461,60 @@
                               }
                             ]
                           },
+                          "parts": {
+                            "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+                            "type": "object",
+                            "properties": {
+                              "total": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "delivered": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "notDelivered": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "working": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "queued": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991,
+                                "description": "Waiting to start: the desk works a set number of parts at once."
+                              },
+                              "parts": {
+                                "type": "array",
+                                "items": {
+                                  "type": "string",
+                                  "enum": [
+                                    "queued",
+                                    "working",
+                                    "delivered",
+                                    "not_delivered"
+                                  ]
+                                },
+                                "description": "Each part's state, in the hire's order."
+                              }
+                            },
+                            "required": [
+                              "total",
+                              "delivered",
+                              "notDelivered",
+                              "working",
+                              "queued",
+                              "parts"
+                            ],
+                            "additionalProperties": false
+                          },
                           "fundedAt": {
                             "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
                             "anyOf": [
@@ -34718,6 +35464,60 @@
               }
             ]
           },
+          "parts": {
+            "description": "A hire worked by subagents, once its work has begun: how many parts stand where.",
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "delivered": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "notDelivered": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "working": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "queued": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991,
+                "description": "Waiting to start: the desk works a set number of parts at once."
+              },
+              "parts": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "queued",
+                    "working",
+                    "delivered",
+                    "not_delivered"
+                  ]
+                },
+                "description": "Each part's state, in the hire's order."
+              }
+            },
+            "required": [
+              "total",
+              "delivered",
+              "notDelivered",
+              "working",
+              "queued",
+              "parts"
+            ],
+            "additionalProperties": false
+          },
           "fundedAt": {
             "description": "For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds.",
             "anyOf": [
@@ -35070,9 +35870,12 @@
                     ]
                   },
                   "stepOne": {
-                    "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                    "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                     "type": "string",
-                    "const": "shipped-agents/delivery/v2"
+                    "enum": [
+                      "shipped-agents/delivery/v2",
+                      "shipped-agents/delivery/v3"
+                    ]
                   },
                   "visibility": {
                     "type": "string",
@@ -35426,9 +36229,12 @@
                     ]
                   },
                   "stepOne": {
-                    "description": "A job's step one, what its reviewer reads before ruling: v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
+                    "description": "A job's step one, what its reviewer reads before ruling. v3, for a hire worked by subagents, shows each part in place of the outline: whether it was delivered and the size of its section. v2 adds the report's outline (headings at the first level used, at most twelve, each cut to eight words or 80 characters, or 24 characters in scripts without spaces, with its section's size) and the first ten stuck points, each cut to 25 words or 250 characters, or 75 characters in scripts without spaces, with addresses removed and the rest counted. A job quoted before it carries none, and its step one is v1.",
                     "type": "string",
-                    "const": "shipped-agents/delivery/v2"
+                    "enum": [
+                      "shipped-agents/delivery/v2",
+                      "shipped-agents/delivery/v3"
+                    ]
                   },
                   "visibility": {
                     "type": "string",
@@ -35735,6 +36541,11 @@
                       ],
                       "additionalProperties": false
                     }
+                  },
+                  "subagents": {
+                    "description": "With parts: each part is worked by a subagent of its own, at the same time as the others, under the hire's one agent. The report carries a manifest the agent signed, with each part's subagent, its certificate and the hash of its part. Absent from a hire one agent works in turn.",
+                    "type": "boolean",
+                    "const": true
                   },
                   "caps": {
                     "description": "A seat month's caps on usage: the client's own, or the desk's where it set none. Usage is billed on the next renewal, so these bound that bill. Top-ups paid in the month raise them; the desk applies its own caps too, whichever is lower. Absent from every other hire.",
@@ -36185,6 +36996,11 @@
                   ],
                   "additionalProperties": false
                 }
+              },
+              "subagents": {
+                "description": "With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way.",
+                "type": "boolean",
+                "const": true
               }
             },
             "required": [

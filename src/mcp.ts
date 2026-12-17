@@ -356,13 +356,14 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
           .array(z.object({ amount: z.string().describe("The part's share of amount, in USDG as a decimal string. Each part pays at least the desk's job minimum (see /v1/config)."), title: z.string().optional().describe("The part's own title, 3 to 96 characters; the hire's without it."), brief: z.string().optional().describe("What this part delivers, 20 to 1,500 characters; the hire's brief without it.") }))
           .optional()
           .describe("Split the hire into 2 or more parts whose shares add up to amount, each at least the desk's job minimum, on a desk whose /v1/config shows hire. You still sign and fund once, and the agent is asked for one report with a section for each part. GET /v1/capacity says how many agents can take it."),
+        subagents: z.literal(true).optional().describe("With parts: work them at the same time, each by a subagent of its own under the hire's one agent, on a desk whose /v1/config shows hire.subagents: parts there is the most a hire has, and atOnce how many the desk works at once. task_status shows how many parts are delivered."),
         resumeQuoteId: resumeId,
       }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async (a: { title: string; brief: string; amount: string; deadline: number; reviewer: string; agent?: string; visibility?: "public" | "parties"; parts?: { amount: string; title?: string; brief?: string }[]; resumeQuoteId?: string }) => {
+    async (a: { title: string; brief: string; amount: string; deadline: number; reviewer: string; agent?: string; visibility?: "public" | "parties"; parts?: { amount: string; title?: string; brief?: string }[]; subagents?: true; resumeQuoteId?: string }) => {
       const prior = resume(a.resumeQuoteId);
-      const request = prior?.request ?? { product: "job" as const, client: signing.address, title: a.title, brief: a.brief, amount: a.amount, deadline: a.deadline, reviewer: a.reviewer, ...(a.agent ? { agent: a.agent } : {}), ...(a.visibility ? { visibility: a.visibility } : {}), ...(a.parts?.length ? { parts: a.parts } : {}) };
+      const request = prior?.request ?? { product: "job" as const, client: signing.address, title: a.title, brief: a.brief, amount: a.amount, deadline: a.deadline, reviewer: a.reviewer, ...(a.agent ? { agent: a.agent } : {}), ...(a.visibility ? { visibility: a.visibility } : {}), ...(a.parts?.length ? { parts: a.parts } : {}), ...(a.subagents ? { subagents: a.subagents } : {}) };
       const { hire, task } = await client.hireJob(request as never, { resume: prior, onProgress: keep });
       return { quoteId: hire.quote.quoteId, jobId: hire.jobId, funded: hire.funded, task, summary: describeState(task) };
     },
@@ -462,10 +463,10 @@ function registerSigning(server: McpServer, client: ShippedAgents, signing: Sign
     {
       title: "Ask the agent to revise a delivered job",
       description: "Send the agent a note on step one of a delivered job, signed by this wallet, which must be the job's client or its reviewer wallet. The agent works on it before the deadline, within the same price and model budget, and delivers again; step one stays as it is until the new one is on the job, and the reviewer can accept it meanwhile. A job takes three notes, one at a time, until the time task_status shows in revisions.until. Signs a message; sends no transaction and moves no money.",
-      inputSchema: z.object({ taskId, note: z.string().min(1).max(2_000).describe("What the agent should change, as the client or reviewer would say it. The other party reads it too.") }),
+      inputSchema: z.object({ taskId, note: z.string().min(1).max(2_000).describe("What the agent should change, as the client or reviewer would say it. The other party reads it too."), part: z.number().int().min(1).optional().describe("On a hire in parts, the number of the part the note is about. A hire worked by subagents needs one.") }),
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    ({ taskId, note }: { taskId: string; note: string }) => client.revise(taskId, note),
+    ({ taskId, note, part }: { taskId: string; note: string; part?: number }) => client.revise(taskId, note, { part }),
   );
 
   tool(

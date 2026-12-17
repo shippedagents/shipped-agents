@@ -275,6 +275,8 @@ const API_ROUTES: Record<string, string | null> = {
   no_inbox: "`POST /v1/inbound/email`",
   no_workrooms: "`/v1/quotes/{quoteId}/inputs` on a desk that offers no workroom",
   no_files: "`GET /v1/tasks/{taskId}/files`",
+  no_part: "`GET /v1/tasks/{taskId}/parts/{n}/transcript`",
+  name_the_part: "`POST /v1/tasks/{taskId}/revisions` on a hire worked by subagents",
   not_opened: "`POST /v1/quotes/{quoteId}/pay`",
   not_a_party: "`GET /v1/terms/{hash}/private`, `POST /v1/tasks/{taskId}/revisions`",
   not_revisable: "`/v1/tasks/{taskId}/revisions`",

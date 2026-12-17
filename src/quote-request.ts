@@ -122,6 +122,7 @@ export const quoteRequest = z.discriminatedUnion("product", [
     inputs,
     checks,
     parts,
+    subagents: z.literal(true, 'Say subagents: true, or leave it out.').optional().describe("With parts: work them at the same time, each by a subagent of its own under the hire's one agent. Only on a desk that publishes hire.subagents in /v1/config, which takes more parts this way."),
   }),
   z.strictObject({
     product: z.literal("run"),

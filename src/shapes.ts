@@ -125,6 +125,14 @@ export const taskViewSchema = z.strictObject({
   delivery: nullable(text).optional().describe("For a job delivered in two steps: step one, what the reviewer rules on, whose hash is the job's evidence. Read on a read proof from the client or the reviewer. A public job's step one is anyone's: a v1 step one from delivery, a v2 step one once the report is released."),
   payment: nullable(paymentSchema),
   fund: nullable(fundSchema),
+  parts: z.strictObject({
+    total: z.number().int(),
+    delivered: z.number().int(),
+    notDelivered: z.number().int(),
+    working: z.number().int(),
+    queued: z.number().int().describe("Waiting to start: the desk works a set number of parts at once."),
+    parts: z.array(z.enum(["queued", "working", "delivered", "not_delivered"])).describe("Each part's state, in the hire's order."),
+  }).optional().describe("A hire worked by subagents, once its work has begun: how many parts stand where."),
   fundedAt: nullable(z.number().int()).optional().describe("For a job: when the desk saw the client's payment land in it. Until the agent posts its bond the task stays awaiting_funds."),
   outcome: nullable(z.enum(["accepted", "rejected", "silence", "conceded", "unfunded", "invalid", "overturned"])).optional().describe("For a finished job: how it ended on Shipped's registry. conceded: the agent gave it up and the client was credited; unfunded: it was not funded in time and was closed."),
   revisions: nullable(revisionsSummarySchema).optional(),
@@ -251,6 +259,11 @@ export const configSchema = z.strictObject({
   hire: z.strictObject({
     min: units.describe("The least a job hire comes to. A single job is a hire of one part, so it pays at least this too."),
     partsPerAgent: z.number().int().positive().describe("The most parts a hire has. One agent works every part, each from its own brief and for its share of the price."),
+    subagents: z.strictObject({
+      atOnce: z.number().int().positive().describe("The most parts the desk works at once, every hire's together. The rest wait their turn."),
+      parts: z.number().int().positive().describe("The most parts one hire has when each is worked by a subagent of its own."),
+      partMin: units.describe("The least one part pays."),
+    }).optional().describe("Hires whose parts are worked at the same time: ask with subagents: true beside parts. The hire still has one agent on the registry, one bond and one payment; a subagent works one part and is no agent of its own. Absent when the desk works every part in turn."),
   }).optional().describe("Job hires in parts: one job on Shipped's job registry, one engagement for the client to sign and one payment, split into parts. Absent when the desk sets no minimum for a hire, and then a job takes no parts."),
   minWorkSeconds: z.number().int().optional().describe("A job has to be funded this long before its deadline for its agent to take it."),
   fundByGrace: z.number().int().describe("Seconds after a job's fund-by time in which the desk still takes a payment that landed by then."),

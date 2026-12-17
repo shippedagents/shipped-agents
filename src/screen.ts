@@ -508,14 +508,15 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     return { ...(JSON.parse(row.verdict) as Verdict), by: "cache" };
   }
 
-  function admitted(client: string): Verdict | null {
+  /** Whether a review may start. A later piece of one hire's brief counts for the desk and not again for its client. */
+  function admitted(client: string | null): Verdict | null {
     const at = now();
     db.prepare("delete from screen_calls where at < ?").run(at - 86_400);
     const count = (sql: string, ...args: (string | number)[]) => Number((db.prepare(sql).get(...args) as { n: number }).n);
     if (count("select count(*) as n from screen_calls where at >= ?", at - 3_600) >= settings.perHour) return retry("screen_busy", "The desk is reviewing many briefs right now.", "Try again in a few minutes.", 300);
-    const who = client.toLowerCase();
-    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 3_600) >= settings.perClientHour) return retry("screen_limit", "This wallet has sent many briefs for review in the last hour.", "Try again in an hour.", 3_600);
-    if (count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 86_400) >= settings.perClientDay) return retry("screen_limit", "This wallet has sent many briefs for review today.", "Try again tomorrow.", 86_400);
+    const who = client?.toLowerCase() ?? "";
+    if (client !== null && count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 3_600) >= settings.perClientHour) return retry("screen_limit", "This wallet has sent many briefs for review in the last hour.", "Try again in an hour.", 3_600);
+    if (client !== null && count("select count(*) as n from screen_calls where client = ? and at >= ?", who, at - 86_400) >= settings.perClientDay) return retry("screen_limit", "This wallet has sent many briefs for review today.", "Try again tomorrow.", 86_400);
     db.prepare("insert into screen_calls (client, at) values (?, ?)").run(who, at);
     return null;
   }
@@ -604,7 +605,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     while (advised.size > ADVICE_KEPT) advised.delete(advised.keys().next().value!);
   }
 
-  async function screen(terms: Terms): Promise<Verdict> {
+  async function screen(terms: Terms, { further = false }: { further?: boolean } = {}): Promise<Verdict> {
     const ctx = { policy, margin, maxSeconds, minWorkMinutes: settings.minWorkMinutes, now: now() };
     const tight = check({ ...terms, own: [BigInt(terms.price.amount), BigInt(terms.review?.workerBond ?? 0)].filter((units) => units > 0n) }, ctx);
     if (typeof tight !== "boolean") return tight;
@@ -614,7 +615,7 @@ export function createScreen({ db, api, policy, settings = screenSettings(), mar
     if (hit) return hit;
     const running = inflight.get(key);
     if (running) return running;
-    const limited = admitted(terms.client);
+    const limited = admitted(further ? null : terms.client);
     if (limited) return limited;
     const work = review(terms, ctx).then((verdict) => {
       const kept = tight && verdict.caps === "cover" ? { ...verdict, caps: "tight" as const } : verdict;

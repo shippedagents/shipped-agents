@@ -274,7 +274,7 @@ export function ledger(path: string, { now = () => Math.floor(Date.now() / 1000)
   function allowanceUsed(policy: Policy, agentId: string): bigint {
     let used = 0n;
     for (const e of entries.slice(policy.allowance?.from ?? entries.length)) {
-      if (!counted(e) || e.kind !== "payment" || e.agentId !== agentId) continue;
+      if (!counted(e) || e.kind !== "payment" || e.agentId !== agentId || policy.allowance?.counts?.(e) === false) continue;
       used += allowanceValue(policy, { ...e, amount: BigInt(e.amount) }) ?? 0n;
     }
     return used;

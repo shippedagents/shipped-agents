@@ -11,7 +11,7 @@ import { drafts, twinOf } from "../drafts.ts";
 import type { Advice } from "../../src/screen.ts";
 import { DeskRefusal } from "../../src/client/errors.ts";
 import { chainName, dateTime, jobPrice, plural, relative, short, usdg } from "../format.ts";
-import { bondLine, councilShort, fromLocalInput, LIMITS, openFor, presetDeadline, saved as savedIn, spread, toLocalInput, withParts, type Errors, type PartForm, type Store } from "../hire.ts";
+import { bondLine, councilShort, fromLocalInput, LIMITS, openFor, partsAllowed, presetDeadline, saved as savedIn, spread, together, toLocalInput, withParts, type Errors, type PartForm, type Store } from "../hire.ts";
 import type { Capacity } from "../../src/shapes.ts";
 import { href, type Product } from "../routes.ts";
 import { Button, Copy, described, Field, Notice, ProblemNotice, Stamp, useNow } from "../ui.tsx";
@@ -192,7 +192,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
   // quote the page has set aside.
   const locked = Boolean(hire?.signature) || phase === "checking" || phase === "signing";
   // A quote stands for the build it was asked for: any change since, valid or not, makes it out of date.
-  const stale = Boolean(hire && !hire.signature && (!readyToQuote(problems) || !sameRequest(hire.request, requestOf(build, hire.request.client as Address))));
+  const stale = Boolean(hire && !hire.signature && (!readyToQuote(problems) || !sameRequest(hire.request, requestOf(build, hire.request.client as Address, config))));
   const title = build.renew ? `Renew seat ${build.renew}` : build.product === "job" ? "Hire an agent for a job" : build.product === "run" ? "Commission a run" : build.product === "seat" ? "Take a monthly seat" : "Hire an agent";
   usePage(title);
 
@@ -289,7 +289,7 @@ export function ConsolePage({ renew, fragment }: { renew: string | null; fragmen
     void quote.ask((client) => {
       const fresh = problemsOf(build, { config, client, now: Math.floor(Date.now() / 1000) });
       if (!readyToQuote(fresh)) return null;
-      const request = requestOf(build, client);
+      const request = requestOf(build, client, config);
       // The same build signed in another tab, or hired before, is never quoted again without the client saying so.
       const same = twinOf(saved.hires(), request);
       if (same && !(same.taskId && anew)) {
@@ -798,11 +798,22 @@ const count = (value: string, max: number) => ({ n: value.trim().length, max });
 
 const usdgPlain = (units: string) => formatUnits(BigInt(units), 6);
 
+/** A long list of parts folds to one line, so a hundred of them do not stand between the price and the rest of the step. */
+function FoldedParts({ n, children }: { n: number; children: ComponentChildren }) {
+  if (n <= 10) return <>{children}</>;
+  return (
+    <details class="fold">
+      <summary>Titles and briefs of the {n} parts</summary>
+      {children}
+    </details>
+  );
+}
+
 /**
  * How the hire is split. One part is an ordinary hire; more parts stay one job with one reviewer and one bond, and the
  * agent delivers one report with a section for each. The line under it says how many agents can take it now.
  */
-function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; partsPerAgent: number; partMin: string }) {
+function HireParts({ job, set, err, most, atOnce, partMin }: { job: Build["job"]; set: (job: Build["job"]) => void; err: StepProps["err"]; most: number; atOnce: number | null; partMin: string }) {
   const { anon } = useApp();
   const [capacity, setCapacity] = useState<Capacity | null>(null);
   const amount = job.amount.trim();
@@ -821,12 +832,12 @@ function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"
     };
   }, [anon, amount]);
   const n = job.parts.length;
-  const sizes = [1, 2, 3, 5, 10].filter((k) => k <= partsPerAgent);
+  const sizes = (atOnce === null ? [1, 2, 3, 5, 10] : [1, 2, 5, 10, 25, 50, 100]).filter((k) => k <= most);
   return (
     <fieldset class="stack-sm">
       <legend>Parts</legend>
       <p class="field-hint">
-        Split the work into up to {partsPerAgent} parts of at least {usdg(partMin)} each. You sign and fund once, and one agent works every part.
+        Split the work into up to {most} parts of at least {usdg(partMin)} each. You sign and fund once. {atOnce === null ? "One agent works every part." : `Each part is worked by a subagent of its own, up to ${atOnce} at the same time across the desk. One agent certifies them and answers for the whole hire.`}
       </p>
       <div class="presets" role="group" aria-label="Number of parts">
         {sizes.map((k) => (
@@ -834,7 +845,7 @@ function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"
             {k === 1 ? "One part" : `${k} parts`}
           </Button>
         ))}
-        {n < partsPerAgent && <Button size="sm" onClick={() => set(withParts(job, n + 1))}>Add a part</Button>}
+        {n < most && <Button size="sm" onClick={() => set(withParts(job, n + 1))}>Add a part</Button>}
       </div>
       {n > 1 && (
         <>
@@ -851,6 +862,7 @@ function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"
             </label>
           </div>
           {err("parts") && <p class="field-error" role="alert">{err("parts")}</p>}
+          <FoldedParts n={n}>
           <ol class="stack-sm">
             {job.parts.map((part, i) => {
               const put = (patch: Partial<PartForm>) => set({ ...job, parts: job.parts.map((p, k) => (k === i ? { ...p, ...patch } : p)) });
@@ -877,6 +889,7 @@ function HireParts({ job, set, err, partsPerAgent, partMin }: { job: Build["job"
               );
             })}
           </ol>
+          </FoldedParts>
         </>
       )}
       {capacity && (
@@ -1149,7 +1162,7 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
           <span>USDG</span>
         </div>
       </Field>
-      {config.hire && config.hire.partsPerAgent >= 2 && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} partsPerAgent={config.hire.partsPerAgent} partMin={config.prices.jobMin} />}
+      {config.hire && config.hire.partsPerAgent >= 2 && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} most={partsAllowed(job, config)} atOnce={together(job, config) ? config.hire.subagents!.atOnce : null} partMin={config.prices.jobMin} />}
       <Field id="c-deadline" label="Due" hint="When the report is due. The agent wraps up in time to deliver by then. Shown in your time zone; the desk keeps time in UTC." error={err("deadline")}>
         <div class="presets" role="group" aria-label="Quick picks">
           {[1, 3, 7].map((days) => (

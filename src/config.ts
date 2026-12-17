@@ -45,7 +45,7 @@ export interface Config {
    * The least a job hire comes to, in USDG units (SA_HIRE_MIN), with how many parts one agent works in a hire. A single
    * job is a hire of one part. Null when the setting is absent: jobs are priced as before and take no parts.
    */
-  hire: { min: bigint; partsPerAgent: number } | null;
+  hire: { min: bigint; partsPerAgent: number; subagents: SubagentSettings | null } | null;
   /** The most an agent's bond on one job hire comes to, in USDG units (SA_HIRE_BOND_CAP); null for no cap. */
   bondCap: bigint | null;
   /**
@@ -149,6 +149,18 @@ export interface SeatSettings {
   schedules: { max: number; perDay: number; gap: number; late: number };
 }
 
+/** Hires whose parts are worked at the same time, each by a subagent of the hire's one agent (SA_SUBAGENTS). */
+export interface SubagentSettings {
+  /** Parts worked at once across the desk; the rest wait their turn. */
+  atOnce: number;
+  /** The most parts one hire has. */
+  parts: number;
+  /** The most output one of a subagent's model requests asks for, in tokens: a part's budget holds a whole delivery at it. */
+  outputTokens: number;
+  /** The most one hire's parts may use in model together, in nanos (SA_HIRE_MODEL_CAP); null for the sum of their own. */
+  hireCostNanos: number | null;
+}
+
 /** A token bucket: `burst` requests at once, refilled at `perMinute`. */
 export interface Bucket {
   burst: number;
@@ -247,6 +259,8 @@ function bondDay(env: NodeJS.ProcessEnv, { jobMax }: Config["prices"], bps: numb
  * reviewer's outline of step one shows the first twelve headings, so more parts wait for subagents to work them.
  */
 export const PARTS_PER_AGENT = 10;
+/** The most parts a hire has when each is worked by a subagent of its own, and the most subagents at once on one desk. */
+export const MAX_SUBAGENTS = 100;
 
 /**
  * SA_HIRE_MIN: the least a job hire comes to, in USDG, whether it is one part or many. A minimum above the largest job
@@ -255,7 +269,7 @@ export const PARTS_PER_AGENT = 10;
  */
 function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Config["hire"] {
   if (!env.SA_HIRE_MIN) {
-    if (env.SA_HIRE_PARTS_PER_AGENT) throw new Error("SA_HIRE_PARTS_PER_AGENT goes with SA_HIRE_MIN: a desk takes hires in parts only once it sets a minimum for a hire.");
+    for (const key of ["SA_HIRE_PARTS_PER_AGENT", "SA_SUBAGENTS"]) if (env[key] && env[key] !== "0") throw new Error(`${key} goes with SA_HIRE_MIN: a desk takes hires in parts only once it sets a minimum for a hire.`);
     return null;
   }
   const min = usdgToUnits(env.SA_HIRE_MIN, "SA_HIRE_MIN");
@@ -267,7 +281,29 @@ function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Con
   if (!env.SA_HIRE_PARTS_PER_AGENT && fit < 2) throw new Error(`SA_HIRE_MIN takes hires in parts, and SA_PRICE_JOB_MAX of ${say(jobMax)} holds only ${fit} part at the ${say(jobMin)} SA_PRICE_JOB_MIN. Set SA_PRICE_JOB_MIN to the least a part pays, and SA_PRICE_JOB_MAX to at least twice that and at least SA_HIRE_MIN.`);
   const parts = int(env, "SA_HIRE_PARTS_PER_AGENT", Math.min(PARTS_PER_AGENT, fit), 2, PARTS_PER_AGENT);
   if (BigInt(parts) * jobMin > jobMax) throw new Error(`SA_HIRE_PARTS_PER_AGENT is ${parts}, and ${parts} parts at the ${say(jobMin)} job minimum come to more than SA_PRICE_JOB_MAX of ${say(jobMax)}. Lower it to at most ${jobMax / jobMin}.`);
-  return { min, partsPerAgent: parts };
+  return { min, partsPerAgent: parts, subagents: subagents(env, jobMin, jobMax) };
+}
+
+/**
+ * SA_SUBAGENTS (0): how many parts the desk works at once, each by a subagent of its hire's agent. 0 works every part in
+ * turn. Read only with it: SA_SUBAGENT_PARTS, the most parts one hire has; SA_SUBAGENT_OUTPUT_TOKENS, the most output
+ * one of a subagent's model requests asks for; SA_HIRE_MODEL_CAP, the most one hire's parts may use in model together.
+ */
+function subagents(env: NodeJS.ProcessEnv, jobMin: bigint, jobMax: bigint): SubagentSettings | null {
+  const atOnce = int(env, "SA_SUBAGENTS", 0, 0, MAX_SUBAGENTS);
+  const given = ["SA_SUBAGENT_PARTS", "SA_SUBAGENT_OUTPUT_TOKENS", "SA_HIRE_MODEL_CAP"].filter((key) => env[key]);
+  if (atOnce === 0) {
+    if (given.length) throw new Error(`${given.join(", ")} ${given.length === 1 ? "goes" : "go"} with SA_SUBAGENTS, the parts the desk works at once.`);
+    return null;
+  }
+  const fit = Number(jobMax / (jobMin > 0n ? jobMin : 1n));
+  if (fit < 2) throw new Error("SA_SUBAGENTS works a hire's parts at once, and SA_PRICE_JOB_MAX holds fewer than two parts at SA_PRICE_JOB_MIN.");
+  const parts = int(env, "SA_SUBAGENT_PARTS", Math.min(MAX_SUBAGENTS, fit), 2, MAX_SUBAGENTS);
+  if (parts > fit) throw new Error(`SA_SUBAGENT_PARTS is ${parts}, and that many parts at SA_PRICE_JOB_MIN come to more than SA_PRICE_JOB_MAX. Lower it to at most ${fit}, or raise SA_PRICE_JOB_MAX.`);
+  const cap = env.SA_HIRE_MODEL_CAP ? usdgToUnits(env.SA_HIRE_MODEL_CAP, "SA_HIRE_MODEL_CAP") : null;
+  if (cap !== null && cap <= 0n) throw new Error("SA_HIRE_MODEL_CAP is more than 0 USDG.");
+  if (cap !== null && env.SA_TASK_MODEL_CAP === undefined) throw new Error("SA_HIRE_MODEL_CAP goes with SA_TASK_MODEL_CAP, the most one task or one part may use in model.");
+  return { atOnce, parts, outputTokens: int(env, "SA_SUBAGENT_OUTPUT_TOKENS", 16_000, MIN_OUTPUT, 128_000), hireCostNanos: cap === null ? null : Number(cap * 1000n) };
 }
 
 /**
@@ -287,6 +323,19 @@ export function jobModelBudget(config: Pick<Config, "taskCostNanos" | "taskModel
   };
   const sum = (parts.length ? parts.map((p) => BigInt(p.amount)) : [price]).reduce((total, amount) => total + of(amount), 0n);
   return Number((sum < cap ? sum : cap) * 1000n);
+}
+
+/**
+ * The model budget of each part of a hire worked by subagents, in nanos, in order: its own share of its own price, as a
+ * job of one part has, up to SA_TASK_MODEL_CAP. When they come to more than SA_HIRE_MODEL_CAP, each is cut by its share
+ * of the price. Null where the desk sets no cap on model use.
+ */
+export function partModelBudgets(config: Pick<Config, "taskCostNanos" | "taskModelShareBps" | "hire">, parts: readonly { amount: string }[]): number[] | null {
+  const own = parts.map((p) => jobModelBudget(config, BigInt(p.amount)));
+  if (own.some((n) => n === null)) return null;
+  const sum = own.reduce<number>((total, n) => total + n!, 0);
+  const cap = config.hire?.subagents?.hireCostNanos ?? null;
+  return cap === null || sum <= cap ? (own as number[]) : own.map((n) => Math.floor((n! * cap) / sum));
 }
 
 /** A task's model budget in nanos: a job's from its parts, a run's or a seat's the cap. Null where the desk sets none. */
@@ -594,6 +643,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     },
     trading: tradingOf(env),
   };
+  if (config.hire?.subagents && config.hire.subagents.outputTokens > modelSettings(env).maxTokens) throw new Error("SA_SUBAGENT_OUTPUT_TOKENS is above SA_MAX_TOKENS_PER_TURN, the most output one model request asks for.");
   if (config.taskModelShareBps !== null && config.taskCostNanos === null) throw new Error("SA_TASK_MODEL_SHARE_BPS goes with SA_TASK_MODEL_CAP, the most one task's model use may cost.");
   if (config.taskCostNanos !== null) {
     // Every job and run gets room for one model request of work at the least output and two at full output to deliver
@@ -605,7 +655,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     const needs = `the ${say((BigInt(least) + 999n) / 1000n)} a task needs for one model request of work and two to deliver after it`;
     if (!Number.isSafeInteger(config.taskCostNanos)) throw new Error("SA_TASK_MODEL_CAP must fit the meter's range.");
     if (config.taskCostNanos < least) throw new Error(`SA_TASK_MODEL_CAP is under ${needs}. Raise it, or lower SA_MAX_TOKENS_PER_TURN.`);
-    const parts = [["SA_PRICE_JOB_MIN", config.prices.jobMin], ...(config.hire ? [["SA_HIRE_MIN", config.hire.min] as const] : [])] as const;
+    const subagents = config.hire?.subagents;
+    if (subagents) {
+      // A subagent's requests ask for less output, so its part needs less: it is held to its own least, and a job one
+      // agent works pays at least SA_HIRE_MIN.
+      const part = leastBudget(config.model.name, subagents.outputTokens, START_INPUT + signingInput(config.signDomains));
+      const room = jobModelBudget(config, config.prices.jobMin)!;
+      if (room < part) throw new Error(`SA_PRICE_JOB_MIN of ${say(config.prices.jobMin)} leaves a part worked by a subagent ${say(BigInt(room) / 1000n)} of model use, and it needs ${say((BigInt(part) + 999n) / 1000n)} for one model request of work and two to deliver after it. Raise SA_PRICE_JOB_MIN, SA_TASK_MODEL_SHARE_BPS or SA_TASK_MODEL_CAP, or lower SA_SUBAGENT_OUTPUT_TOKENS.`);
+    }
+    const parts = [...(subagents ? [] : [["SA_PRICE_JOB_MIN", config.prices.jobMin] as const]), ...(config.hire ? [["SA_HIRE_MIN", config.hire.min] as const] : [])] as const;
     for (const [name, price] of parts) {
       const room = jobModelBudget(config, price)!;
       if (room < least) throw new Error(`SA_TASK_MODEL_SHARE_BPS of ${config.taskModelShareBps} leaves a job part of ${name}, ${say(price)}, ${say(BigInt(room) / 1000n)} of model use, under ${needs}. Raise ${name} or SA_TASK_MODEL_SHARE_BPS, or lower SA_MAX_TOKENS_PER_TURN.`);
@@ -662,7 +720,7 @@ export function publicView(config: Config) {
     prices: Object.fromEntries(Object.entries(config.prices).map(([k, v]) => [k, v.toString()])),
     workerBondBps: config.workerBondBps,
     ...(config.bondCap !== null ? { bondCap: config.bondCap.toString() } : {}),
-    ...(config.hire ? { hire: { min: config.hire.min.toString(), partsPerAgent: config.hire.partsPerAgent } } : {}),
+    ...(config.hire ? { hire: { min: config.hire.min.toString(), partsPerAgent: config.hire.partsPerAgent, ...(config.hire.subagents ? { subagents: { atOnce: config.hire.subagents.atOnce, parts: config.hire.subagents.parts, partMin: config.prices.jobMin.toString() } } : {}) } } : {}),
     minWorkSeconds: config.minWorkSeconds,
     fundByGrace: config.fundByGrace,
     reviewWindow: config.reviewWindow,

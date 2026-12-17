@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import Anthropic from "@anthropic-ai/sdk";
 import type { BetaContentBlock, BetaMessage, BetaMessageParam, BetaToolResultBlockParam, BetaToolUnion, MessageCreateParamsBase } from "@anthropic-ai/sdk/resources/beta/messages/messages";
 import { z } from "zod";
@@ -7,6 +7,7 @@ import { plural } from "./plural.ts";
 import type { FrozenRequest, RunState } from "./runs.ts";
 import type { Note } from "./log.ts";
 import { boundedUsageOf, contextOf, deliveryNanos, FRAMING, loopedPast, MIN_OUTPUT, nextInput, NOTES, Overrun, past, priceOf, promptBytes, requestBound, SEARCH_NANOS, STANDARD_REQUEST, textBytes, Unmetered, usageOf, workingNanos, worstUsage, type TurnUsage } from "./prices.ts";
+import { gated, modelGate, NotSent, rateLimits, watched, type ModelGate } from "./model-gate.ts";
 import { modelSettings } from "./model-settings.ts";
 import { mcpRequest, type Connector } from "./skills/connectors.ts";
 import type { ToolSpec } from "./tools.ts";
@@ -118,6 +119,8 @@ export interface Run {
   wait?: (seconds: number, signal?: AbortSignal) => Promise<void>;
   /** What the runtime asks for when it asks the model to deliver, in the hire's own terms. */
   asks?: { nudge: string; final: string };
+  /** The most output one of this run's requests asks for, where it is less than the desk's own. */
+  maxTokens?: number;
 }
 
 /**
@@ -394,6 +397,7 @@ const textOf = (content: string | readonly { text: string }[]) => (typeof conten
 export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
   return {
     async run(run) {
+      if (run.maxTokens !== undefined && run.maxTokens < settings.maxTokens) return loopDriver(api, { ...settings, maxTokens: run.maxTokens }).run({ ...run, maxTokens: undefined });
       try {
         const outcome = await loop(run);
         run.transcript.add({ type: "end", stop: outcome.stop, detail: outcome.refusal ? `${ENDINGS.refusal} Category: ${outcome.refusal}.` : ENDINGS[outcome.stop] });
@@ -569,6 +573,8 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
         message = sent;
         parseFailures = 0;
       } catch (error) {
+        // A request that stopped waiting its turn at the gate was never sent, so nothing is held for it.
+        if (error instanceof NotSent) settle?.release?.();
         if (run.signal?.aborted) return { text: "", stop: "aborted", refusal: null };
         if (limits && now() >= limits.cutoff) return { text: "", stop: "deadline", refusal: null };
         if (budget && settle?.release && busyWait(error, 0) !== null) {
@@ -877,12 +883,20 @@ export function loopDriver(api: MessagesApi, settings: ModelSettings): Driver {
   }
 }
 
-/** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */
-export const claudeMessages = (config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 2 })) => client.beta.messages as unknown as MessagesApi;
+/** One gate for every request a desk's runs and readings send on its key. */
+const gates = new WeakMap<Config, ModelGate>();
+export function gateOf(config: Config): ModelGate {
+  const gate = gates.get(config) ?? modelGate(rateLimits(config.env));
+  gates.set(config, gate);
+  return gate;
+}
 
-export function claudeDriver(config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 4 })): Driver {
+/** The desk's own Messages API, for a call that is not a run's turn: the reading of a report. */
+export const claudeMessages = (config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 2, fetch: watched(gateOf(config)) })) => gated(client.beta.messages as unknown as MessagesApi, gateOf(config));
+
+export function claudeDriver(config: Config, client = new Anthropic({ apiKey: config.model.apiKey ?? undefined, maxRetries: 4, fetch: watched(gateOf(config)) })): Driver {
   const { maxTokens, compactAt, meter } = modelSettings(config.env);
-  return loopDriver(client.beta.messages as unknown as MessagesApi, { model: config.model.name, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });
+  return loopDriver(gated(client.beta.messages as unknown as MessagesApi, gateOf(config)), { model: config.model.name, effort: config.model.effort, maxTokens, compactAt, ...(meter ? { meter } : {}) });
 }
 
 /** As much of what the model read as `http_request` returns of a body. Past it the record keeps the length and hash. */
@@ -952,7 +966,7 @@ export function scriptedDriver(script: Step[] | ((prompt: string) => Step[]), fi
       const steps = typeof script === "function" ? script(prompt) : script;
       const turn = params.messages.filter((m) => m.role === "assistant").length;
       const step = steps[turn];
-      const content = step ? [{ type: "tool_use", id: `toolu_scripted_${turn}`, name: step.tool, input: step.input }] : [{ type: "text", text: final, citations: null }];
+      const content = step ? [{ type: "tool_use", id: `toolu_scripted_${turn}_${randomUUID().slice(0, 8)}`, name: step.tool, input: step.input }] : [{ type: "text", text: final, citations: null }];
       const message = { id: `msg_scripted_${turn}`, type: "message", role: "assistant", model: "scripted", content, stop_reason: step ? "tool_use" : "end_turn", stop_sequence: null, stop_details: null, container: null, context_management: null, diagnostics: null, usage: { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, cache_creation: null, server_tool_use: null, iterations: null } } as unknown as BetaMessage;
       return { finalMessage: async () => message };
     },

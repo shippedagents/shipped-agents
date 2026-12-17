@@ -115,6 +115,7 @@ test("an address or an amount that is wrong is a flag to fix: exit 2, before any
     [["--reviewer", flipped], new RegExp(`^--reviewer ${flipped} fails its checksum, so a character may be mistyped\\. Check it against where you copied it; if every character is right, pass ${reviewer}\\.`)],
     [["--payee", "0xnot"], /^--payee must be an address/],
     [["--amount", "0.0000001"], /^--amount: Give the price in USDG with at most six decimals, such as "10" or "12\.5"\./],
+    [["--subagents"], /^--subagents goes with --parts or --parts-file: each subagent works one part\./],
     [["--deadline", "2026-01-01"], /^--deadline 2026-01-01 is 2026-01-01 23:59:59Z, which has passed\. A job is due between one hour and fourteen days from now\./],
   ];
   for (const [flags, said] of cases) {
