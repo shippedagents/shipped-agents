@@ -13,14 +13,16 @@ All notable changes to this project are recorded here. The format follows
   markets), the most one position and all of them may be worth, the most as a multiple of the account's value, loss
   limits for the UTC day and the seat's month, orders an hour, and an end. Once the seat is paid, the desk makes a key
   for that seat and account, and the client approves it as an API wallet on Hyperliquid; the key cannot withdraw, and
-  the desk's guard signs only orders, cancels and margin settings with it, each checked against the account read at
-  that moment. A buy more than 10% above the price now, or a sale more than 10% below it (0.05 on an outcome), is
-  refused. `seat stop-trading` and the MCP tool `seat_stop_trading` cancel the agent's orders and close the positions
-  in the mandate's markets, and the stop holds until `seat resume-trading` or `seat_resume_trading`; `seat trading`
-  reads the record. When the mandate's last month ends, the desk cancels the agent's resting orders, and it retires the
-  key when the seat is released. Off unless a desk sets `SA_TRADING=1`; mainnet takes `SA_TRADING_MAINNET=1` as well, which no release
-  file may set. `npm run trading:testnet` checks an approved key against Hyperliquid's testnet
-  ([Trading on a seat](docs/hire/trading.md)).
+  the desk's guard signs only orders, cancels and margin settings with it, each checked against the account read at that
+  moment. A buy more than 10% above the price now, or a sale more than 10% below it (0.05 on an outcome), is refused.
+  `seat stop-trading` and the MCP tool `seat_stop_trading` cancel the agent's orders and close the positions in the
+  mandate's markets, reading the account again until nothing worth $10 or more is open, up to three rounds, and the stop
+  holds until `seat resume-trading` or `seat_resume_trading`; `seat trading` reads the record. Within a minute of a
+  mandate no longer allowing an order of the agent's, the desk cancels it, and a seat is released only once none may
+  still rest. The desk keeps every seat's requests inside Hyperliquid's limit for one address, with room set aside for
+  Stop trading. Off unless a desk sets `SA_TRADING=1`; mainnet takes `SA_TRADING_MAINNET=1` as well, which no release
+  file may set. `npm run trading:testnet` checks an approved key against Hyperliquid's testnet ([Trading on a
+  seat](docs/hire/trading.md)).
 
 - An invite-only desk can dedicate a wallet to a reserved board job while a second pool agent takes hires.
   The operator can resume after both workers have current evidence and the desk is funded.

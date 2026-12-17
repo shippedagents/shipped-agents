@@ -17323,6 +17323,32 @@
                               },
                               "description": "Fills of the orders the agent placed."
                             },
+                            "resting": {
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "market": {
+                                    "type": "string"
+                                  },
+                                  "oid": {
+                                    "type": "integer",
+                                    "minimum": -9007199254740991,
+                                    "maximum": 9007199254740991
+                                  },
+                                  "reduceOnly": {
+                                    "type": "boolean"
+                                  }
+                                },
+                                "required": [
+                                  "market",
+                                  "oid",
+                                  "reduceOnly"
+                                ],
+                                "additionalProperties": false
+                              },
+                              "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                            },
                             "links": {
                               "anyOf": [
                                 {
@@ -17352,7 +17378,7 @@
                                       "description": "Whether the agent's key is still approved for the account on the venue."
                                     },
                                     "value": {
-                                      "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                                      "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                                       "type": [
                                         "string",
                                         "null"
@@ -17670,6 +17696,7 @@
                             "stopped",
                             "actions",
                             "fills",
+                            "resting",
                             "links",
                             "live",
                             "error"
@@ -19300,6 +19327,32 @@
                       },
                       "description": "Fills of the orders the agent placed."
                     },
+                    "resting": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "market": {
+                            "type": "string"
+                          },
+                          "oid": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "reduceOnly": {
+                            "type": "boolean"
+                          }
+                        },
+                        "required": [
+                          "market",
+                          "oid",
+                          "reduceOnly"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                    },
                     "links": {
                       "anyOf": [
                         {
@@ -19329,7 +19382,7 @@
                               "description": "Whether the agent's key is still approved for the account on the venue."
                             },
                             "value": {
-                              "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                              "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                               "type": [
                                 "string",
                                 "null"
@@ -19647,6 +19700,7 @@
                     "stopped",
                     "actions",
                     "fills",
+                    "resting",
                     "links",
                     "live",
                     "error"
@@ -19732,7 +19786,7 @@
     },
     "/v1/seats/{agentId}/trading/stop": {
       "post": {
-        "summary": "Stop the seat's trading until the holder resumes it, renewals included: the desk cancels the orders the agent placed, closes every position in the mandate's markets with immediate orders, the holder's own there included, and leaves spot balances as they are. From then on the agent can only cancel its own orders. Works through the seat's grace, on its latest mandate. Sign hashJson({ action: \"trading.stop\" }).",
+        "summary": "Stop the seat's trading until the holder resumes it, renewals included: the desk cancels the orders the agent placed, closes every position in the markets the seat's mandates on that account have named with immediate orders, the holder's own there included, and leaves spot balances as they are. From then on the agent can only cancel its own orders. Works through the seat's grace, on its latest mandate. It stops this seat only: another seat trading the same account carries on. Sign hashJson({ action: \"trading.stop\" }).",
         "tags": [
           "seats"
         ],
@@ -19775,7 +19829,7 @@
         },
         "responses": {
           "200": {
-            "description": "When trading stopped, what was cancelled and closed in the last round, how many rounds it took, and the record after.",
+            "description": "When trading stopped, every cancel and close sent in each round, how many rounds it took, whether a fresh read of the account showed nothing left open, what is still open, and the record after.",
             "content": {
               "application/json": {
                 "schema": {
@@ -19872,7 +19926,61 @@
                       "maximum": 9007199254740991,
                       "description": "Rounds of reading the account and sending what was left, at most 3."
                     },
+                    "flat": {
+                      "type": "boolean",
+                      "description": "True when a read of the account after the last round showed none of the agent's orders resting and no position worth $10 or more in the mandate's markets."
+                    },
+                    "open": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "market": {
+                            "type": "string"
+                          },
+                          "oid": {
+                            "anyOf": [
+                              {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "An order of the agent's still resting, or null for a position."
+                          },
+                          "size": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "value": {
+                            "type": [
+                              "string",
+                              "null"
+                            ]
+                          },
+                          "small": {
+                            "type": "boolean",
+                            "description": "Worth under $10, which Hyperliquid takes no order for."
+                          }
+                        },
+                        "required": [
+                          "market",
+                          "oid",
+                          "size",
+                          "value",
+                          "small"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "description": "What that read showed still open."
+                    },
                     "error": {
+                      "description": "Why it is not flat, when it is not.",
                       "type": [
                         "string",
                         "null"
@@ -20285,6 +20393,32 @@
                           },
                           "description": "Fills of the orders the agent placed."
                         },
+                        "resting": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "market": {
+                                "type": "string"
+                              },
+                              "oid": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "reduceOnly": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "market",
+                              "oid",
+                              "reduceOnly"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                        },
                         "links": {
                           "anyOf": [
                             {
@@ -20314,7 +20448,7 @@
                                   "description": "Whether the agent's key is still approved for the account on the venue."
                                 },
                                 "value": {
-                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                                   "type": [
                                     "string",
                                     "null"
@@ -20632,6 +20766,7 @@
                         "stopped",
                         "actions",
                         "fills",
+                        "resting",
                         "links",
                         "live",
                         "error"
@@ -20645,6 +20780,8 @@
                     "cancelled",
                     "closed",
                     "rounds",
+                    "flat",
+                    "open",
                     "error",
                     "record"
                   ],
@@ -21214,6 +21351,32 @@
                           },
                           "description": "Fills of the orders the agent placed."
                         },
+                        "resting": {
+                          "type": "array",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "market": {
+                                "type": "string"
+                              },
+                              "oid": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "maximum": 9007199254740991
+                              },
+                              "reduceOnly": {
+                                "type": "boolean"
+                              }
+                            },
+                            "required": [
+                              "market",
+                              "oid",
+                              "reduceOnly"
+                            ],
+                            "additionalProperties": false
+                          },
+                          "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                        },
                         "links": {
                           "anyOf": [
                             {
@@ -21243,7 +21406,7 @@
                                   "description": "Whether the agent's key is still approved for the account on the venue."
                                 },
                                 "value": {
-                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                                  "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                                   "type": [
                                     "string",
                                     "null"
@@ -21561,6 +21724,7 @@
                         "stopped",
                         "actions",
                         "fills",
+                        "resting",
                         "links",
                         "live",
                         "error"
@@ -35489,6 +35653,32 @@
                     },
                     "description": "Fills of the orders the agent placed."
                   },
+                  "resting": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "market": {
+                          "type": "string"
+                        },
+                        "oid": {
+                          "type": "integer",
+                          "minimum": -9007199254740991,
+                          "maximum": 9007199254740991
+                        },
+                        "reduceOnly": {
+                          "type": "boolean"
+                        }
+                      },
+                      "required": [
+                        "market",
+                        "oid",
+                        "reduceOnly"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "description": "The agent's orders that may still rest on the venue. The desk cancels each one within a minute of the mandate no longer allowing it, and before the seat is released; while it cannot, they are listed here."
+                  },
                   "links": {
                     "anyOf": [
                       {
@@ -35518,7 +35708,7 @@
                             "description": "Whether the agent's key is still approved for the account on the venue."
                           },
                           "value": {
-                            "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at no more than their best bid. Null when the account's mode cannot be valued.",
+                            "description": "What the mandate's limits count: USDC, perp equity, and holdings in the mandate's markets at the best bid other than the account's own. On a unified account, its spot USDC, which holds the perps' profit and loss, and those holdings. Null when the account's mode cannot be valued.",
                             "type": [
                               "string",
                               "null"
@@ -35836,6 +36026,7 @@
                   "stopped",
                   "actions",
                   "fills",
+                  "resting",
                   "links",
                   "live",
                   "error"

@@ -1246,7 +1246,7 @@ Use **seat** or **seatSession** or **session**.
 
 Answers:
 
-- `200` The trading record. Fields: `mandate`, `key`, `stopped`, `actions`, `fills`, `links`, `live`, `error`.
+- `200` The trading record. Fields: `mandate`, `key`, `stopped`, `actions`, `fills`, `resting`, `links`, `live`, `error`.
 - `400` The read proof is malformed.
 - `401` Sign the read with the wallet that holds the seat, or send an open read session in X-Seat-Session, or a session over your seats in X-Client-Session. A session that expired (session_expired), was ended or outlived the holding it was opened in (session_ended), or that this desk never opened (session_unknown) reads nothing.
 - `403` That wallet, or the session's, does not hold the seat.
@@ -1257,7 +1257,7 @@ Answers:
 
 ### `POST /v1/seats/{agentId}/trading/stop`
 
-Stop the seat's trading until the holder resumes it, renewals included: the desk cancels the orders the agent placed, closes every position in the mandate's markets with immediate orders, the holder's own there included, and leaves spot balances as they are. From then on the agent can only cancel its own orders. Works through the seat's grace, on its latest mandate. Sign hashJson({ action: "trading.stop" }).
+Stop the seat's trading until the holder resumes it, renewals included: the desk cancels the orders the agent placed, closes every position in the markets the seat's mandates on that account have named with immediate orders, the holder's own there included, and leaves spot balances as they are. From then on the agent can only cancel its own orders. Works through the seat's grace, on its latest mandate. It stops this seat only: another seat trading the same account carries on. Sign hashJson({ action: "trading.stop" }).
 
 | Parameter | In | Type | Required |
 | --- | --- | --- | --- |
@@ -1272,7 +1272,7 @@ Body:
 
 Answers:
 
-- `200` When trading stopped, what was cancelled and closed in the last round, how many rounds it took, and the record after. Fields: `stopped`, `cancelled`, `closed`, `rounds`, `error`, `record`.
+- `200` When trading stopped, every cancel and close sent in each round, how many rounds it took, whether a fresh read of the account showed nothing left open, what is still open, and the record after. Fields: `stopped`, `cancelled`, `closed`, `rounds`, `flat`, `open`, `error`, `record`.
 - `400` A field needs changing; detail names it.
 - `401` Not the holder's signature, or the signed time is off.
 - `404` No client holds that seat.

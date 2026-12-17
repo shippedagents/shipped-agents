@@ -52,6 +52,10 @@ A mandate goes with one seat in one quote, with its brief, and the seat stays pr
 with `visibility: public`, or as part of a bundle of seats, is refused. A renewal trades only if its own quote names a
 mandate again. A quote carries no key: the desk makes the seat's key once you pay.
 
+A renewal that names the same account keeps the key. If it drops a market the earlier mandate named, the agent may
+only reduce a position there, with reduce-only orders and outcome sales up to the holding, and the desk cancels its
+other orders in that market within a minute of the new month starting. Stop trading closes positions there as well.
+
 <!-- tabs -->
 
 #### CLI
@@ -152,10 +156,10 @@ An order that opens or adds to a position passes only when all of these hold:
 | Check | Refused with |
 | --- | --- |
 | The desk trades, on the mandate's network | `trading_off`, `network_off` |
-| The agent has made fewer than 10 trading requests in the last minute, refused ones included | `too_many_attempts` |
+| The agent has sent fewer than 3 orders and cancels in the last minute, refused ones included | `too_many_attempts` |
+| You have not stopped trading on this seat | `stopped` |
 | The market is on Hyperliquid and in the mandate | `unknown_market`, `market_not_allowed` |
 | The size and price fit the market's rules | `bad_order` |
-| You have not stopped trading on this seat | `stopped` |
 | The price is at most 10% worse than the market's price now (0.05 on an outcome), and the market has a price. On a perpetual that price is Hyperliquid's mark price | `off_price`, `no_price` |
 | Your key is approved for your account now | `not_approved` |
 | The mandate has not ended | `mandate_ended` |
@@ -163,13 +167,13 @@ An order that opens or adds to a position passes only when all of these hold:
 | The desk can value the account: a standard or unified account (see below) | `account_mode` |
 | The account holds value, and its loss today and this month is under the limits | `no_value`, `day_loss_limit`, `month_loss_limit` |
 | With the order and every resting order filled, the market, the total and the multiple of the account's value stay within the mandate | `over_position`, `over_total`, `over_leverage` |
-| The account and its ledger can be read | `venue_unreadable` |
+| The account and its ledger can be read, and the desk's requests to Hyperliquid have room this minute ([Request limits](#request-limits)) | `venue_unreadable`, `venue_busy` |
 
 A reduce-only order on a perpetual and an outcome sale up to the holding can only shrink a position, so they pass the
-mandate's limits, its hourly count and its end. A spot sale of what the account holds passes the value, loss and
-position limits, and still counts toward the hour and stops when the mandate ends. Each of them still has to be in the
-mandate's markets, within the price band, with the key approved, and before you stop trading. A cancel passes for
-orders the agent placed itself; your own orders are refused with `not_agent_order`.
+mandate's limits, its hourly count and its end. A spot sale of what the account holds opens nothing, so it passes the
+value, loss and exposure limits, and still counts toward the hour and stops when the mandate ends. Each of them still
+has to be in the mandate's markets, within the price band, with the key approved, and before you stop trading. A cancel
+passes for orders the agent placed itself; your own orders are refused with `not_agent_order`.
 
 Orders from two of the seat's tasks at once are checked one after the other, so together they cannot pass a limit that
 neither passes alone. Stop is checked again just before the key signs, so an order still being checked when you stop is
@@ -177,10 +181,11 @@ not signed.
 
 ### How a loss is measured
 
-The account's value counts only what the mandate trades: your main perpetual balance, the balance of each stock
-exchange the mandate names, spot USDC, and spot tokens and outcome holdings in the mandate's markets, each at no more
-than its best bid. A token outside the mandate's markets counts as nothing, whatever it is worth, so a token sent to the
-account cannot cover a loss. Positions and orders in other markets are yours, and take none of the agent's room.
+The account's value counts only what the mandate trades: your main perpetual balance, the balance of each stock exchange
+the mandate names, spot USDC, and spot tokens and outcome holdings in the mandate's markets, each at the best bid on
+Hyperliquid other than your account's own, so a bid you place yourself cannot raise it. A token outside the mandate's
+markets counts as nothing, whatever it is worth, so a token sent to the account cannot cover a loss. Positions and
+orders in other markets are yours, and take none of the agent's room.
 
 The day's loss is the value at the day's first read, plus what you moved in since, less what you moved out, less the
 value now; the month's is the same from the seat month's first read. To tell your transfers from trading, the desk
@@ -195,9 +200,23 @@ A ledger entry the desk cannot read as money in or out, such as a borrow or a le
 out of the day and the month, and leaves reduce-only orders and cancels.
 
 Hyperliquid accounts come in modes. A standard account keeps each balance apart, and the value adds them up. A unified
-account keeps every exchange's USDC in its spot balance, and the value is that balance plus the unrealized result of
-the open positions on the main exchange and the exchanges the mandate names. The desk does not value portfolio margin or DEX abstraction accounts: an
-order that opens anything is refused with `account_mode`, and reduce-only orders, cancels and Stop trading still work.
+account keeps every exchange's USDC in its spot balance, the open positions' profit and loss included, so the value is
+that balance plus the spot tokens and outcome holdings in the mandate's markets. It matches the account value
+Hyperliquid shows for the account. The desk does not value portfolio margin or DEX abstraction accounts: an order that
+opens anything is refused with `account_mode`, and reduce-only orders, cancels and Stop trading still work.
+
+### Request limits
+
+Hyperliquid limits the requests each internet address sends, to 1,200 units of weight a minute, and one desk sends
+every seat's requests from one address. The desk keeps its own count, and sets part of the minute aside for Stop
+trading, for cancelling the agent's orders when a mandate no longer allows them, and for the readings the loss limits
+are measured from, so a busy minute never holds those up.
+
+Each seat's agent gets its own share of the rest. A read of the account is kept for 15 seconds, or until the agent's
+next order, and the agent can read the account or a market's book 4 times a minute beyond that; the next read is refused
+with `too_many_reads`. The list of markets and their prices is kept for every seat at once and does not count. An agent
+that reaches its share, or a desk that reaches its limit, is refused with `venue_busy` before anything is sent, and can
+try again a minute later.
 
 ## Stop trading
 
@@ -205,6 +224,9 @@ Stop trading cancels every order the agent placed and closes every position in t
 order up to 5% past the price now, your own positions in those markets included. From then on the agent can only cancel
 its own orders. Spot balances stay as they are, and so do your own resting orders. Your wallet signs it with the seat
 message scheme ([Signatures and authentication](../reference/authentication.md#seats)).
+
+Stop acts on one seat. If two of your seats trade the same account, stopping one leaves the other trading until you
+stop it too.
 
 A stop holds for the seat until you resume. A renewal does not lift it, and deleting the seat's data does not either.
 It works from the day the seat opens until it is released, grace period included.
@@ -223,10 +245,12 @@ npm run cli -- seat stop-trading 26697
 
 <!-- /tabs -->
 
-The answer lists each cancel and close and whether it went through. When one does not go through, the desk reads the
-account again and tries what is left, up to three times. Hyperliquid refuses a sale worth under $10, so an outcome
-holding smaller than that can stay open, and the answer says so. Revoking the key on Hyperliquid stops every signature
-as well, at any time, without the desk.
+Stop is done when a fresh read of the account shows none of the agent's orders resting and no position worth $10 or
+more in those markets. After each round of cancels and closes the desk reads the account, and while something is still
+open, such as a close that filled only in part, it sends what is left, up to three rounds. The answer lists every cancel
+and close and whether it went through, says whether the account ended flat (`flat`), and lists what is still open
+(`open`). Hyperliquid takes no order under $10, so a position smaller than that can stay open; it is listed and marked
+`small`. Revoking the key on Hyperliquid stops every signature as well, at any time, without the desk.
 
 ### Resume trading
 
@@ -248,14 +272,18 @@ npm run cli -- seat resume-trading 26697
 
 ## When your seat ends
 
-When the last month that carries the mandate ends, the desk cancels the agent's resting orders. The same happens when a
-renewal carries no mandate, or names another account. Your positions stay as they are, and so do your own orders.
-Through the grace period you can still stop trading, which closes the positions in the mandate's markets.
+Within a minute of a mandate no longer allowing an order of the agent's, the desk cancels it: every one when the last
+month that carries the mandate ends, when a renewal carries no mandate, or when it names another account, and every
+order but reduce-only ones once the mandate's end has passed. Your positions stay as they are, and so do your own
+orders. Through the grace period you can still stop trading, which closes the positions in the mandate's markets.
 
-The trading record stays with the seat until it is released, even after you delete the seat's data: the stop, the
-values the loss limits are measured from, the hourly count and the agent's order ids live there. At release the desk
-wipes it and retires the key, so nothing can sign with it again. Revoke the key on Hyperliquid's API page as well, as
-in [Approve the key](#approve-the-key).
+The trading record stays with the seat until it is released, even after you delete the seat's data: the stop, the values
+the loss limits are measured from, the hourly count and the agent's order ids live there. Before the seat is released
+the desk cancels every order of the agent's that may still rest. If Hyperliquid cannot be reached, the release waits and
+tries again, and the record and the key stay until those orders are cancelled. Then the desk wipes the record and
+retires the key, so nothing can sign with it again. If you revoked the key first, the desk cannot cancel them: they stay
+in your account for you to cancel, and the trading record lists them under `resting` while you hold the seat. Revoke the
+key on Hyperliquid's API page as well, as in [Approve the key](#approve-the-key).
 
 ## Read the record
 
@@ -276,9 +304,10 @@ npm run cli -- seat trading 26697
 <!-- /tabs -->
 
 It holds the key to approve, the mandate in words, whether trading is stopped, every order, cancel and refusal with who
-asked and why, the fills of the agent's orders with links to Hyperliquid's explorer, and, while the mandate runs, the
-account read now: whether the key is approved, the value, positions and resting orders, what each limit leaves, and the
-change in value over the day and the month with the money you moved taken out. The same record is at `GET /v1/seats/{agentId}/trading` ([API reference](../api.md)).
+asked and why, the fills of the agent's orders with links to Hyperliquid's explorer, the agent's orders that may still
+rest, and, while the mandate runs, the account as last read: whether the key is approved, the value, positions and
+resting orders, what each limit leaves, and the change in value over the day and the month with the money you moved
+taken out. The same record is at `GET /v1/seats/{agentId}/trading` ([API reference](../api.md)).
 
 ## What the key can do on Hyperliquid
 
