@@ -60,7 +60,10 @@ type Meta = z.infer<typeof perpMeta>;
 type Delta = { type: string } & Record<string, unknown>;
 
 interface Catalog {
+  /** Every market without its price, which is read fresh on each call. */
   markets: Market[];
+  /** The builder dexes listed, whose prices are read on their own. */
+  dexes: string[];
   /** The USDC pair each spot token trades in, by token index: where a spot balance is valued and named. */
   pairOf: Map<number, string>;
   usdc: number;
@@ -112,7 +115,7 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     throw unreadable(`Hyperliquid's ${body.type} has more than ${MAX_PAGES} pages since ${new Date(body.startTime).toISOString()}.`);
   }
 
-  function perps(meta: Meta, offset: number, marks: Record<string, string>): Market[] {
+  function perps(meta: Meta, offset: number): Market[] {
     // An asset id is the index in the whole universe, delisted entries included.
     return meta.universe.flatMap((u, i): Market[] => u.isDelisted ? [] : [{
       name: u.name,
@@ -122,27 +125,26 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
       pxDecimals: Math.max(0, 6 - u.szDecimals),
       maxLeverage: u.maxLeverage,
       isolated: u.onlyIsolated === true || u.marginMode === "strictIsolated" || u.marginMode === "noCross",
-      mark: marks[u.name] ?? null,
+      mark: null,
     }]);
   }
 
   async function readCatalog(): Promise<Catalog> {
-    const [main, dexes, spot, outcomes, marks] = await Promise.all([
+    const [main, dexes, spot, outcomes] = await Promise.all([
       info({ type: "meta" }, perpMeta),
       info({ type: "perpDexs" }, perpDexs),
       info({ type: "spotMeta" }, spotMeta),
       info({ type: "outcomeMeta" }, outcomeMeta),
-      info({ type: "allMids" }, mids),
     ]);
     const usdc = spot.tokens.find((t) => t.name === "USDC")?.index;
     if (usdc === undefined) throw unreadable("Hyperliquid's spot tokens list no USDC.");
     const builders = await Promise.all(dexes.map(async (dex, i) => {
       if (i === 0 || dex === null) return [];
-      const [meta, dexMarks] = await Promise.all([info({ type: "meta", dex: dex.name }, perpMeta), info({ type: "allMids", dex: dex.name }, mids)]);
+      const meta = await info({ type: "meta", dex: dex.name }, perpMeta);
       // A dex margined in another token values its positions in that token, and every limit is in USDC.
-      return meta.collateralToken === usdc ? perps(meta, DEX_BASE + i * 10_000, dexMarks) : [];
+      return meta.collateralToken === usdc ? perps(meta, DEX_BASE + i * 10_000) : [];
     }));
-    const markets = [...perps(main, 0, marks), ...builders.flat()];
+    const markets = [...perps(main, 0), ...builders.flat()];
     const tokens = new Map(spot.tokens.map((t) => [t.index, t]));
     const pairOf = new Map<number, string>();
     for (const pair of spot.universe) {
@@ -161,7 +163,7 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
         pxDecimals: Math.max(0, 8 - token.szDecimals),
         maxLeverage: 1,
         isolated: false,
-        mark: marks[pair.name] ?? null,
+        mark: null,
         ...(named !== pair.name ? { description: named } : {}),
       });
     }
@@ -179,13 +181,21 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
           pxDecimals: 5,
           maxLeverage: 1,
           isolated: false,
-          mark: marks[name] ?? null,
+          mark: null,
           description: question(o.name, o.description, fields, o.sideSpecs[side]?.name ?? `Side ${side}`),
           ...(fields.get("underlying") ? { underlying: fields.get("underlying") } : {}),
         });
       }
     }
-    return { markets, pairOf, usdc };
+    return { markets, dexes: [...new Set(markets.filter((m) => m.name.includes(":")).map((m) => m.name.slice(0, m.name.indexOf(":"))))], pairOf, usdc };
+  }
+
+  /** The markets with their prices read now: the list is kept for MARKETS_MS, a price never. */
+  async function markets(): Promise<Market[]> {
+    const { markets, dexes } = await catalog();
+    const read = await Promise.all(["", ...dexes].map((dex) => info({ type: "allMids", ...(dex ? { dex } : {}) }, mids)));
+    const marks: Record<string, string> = Object.assign({}, ...read);
+    return markets.map((m) => ({ ...m, mark: marks[m.name] ?? null }));
   }
 
   let cache: { at: number; load: Promise<Catalog> } | null = null;
@@ -281,7 +291,7 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     name: "hyperliquid",
     network,
     links: { account: (a) => `${APPS[network]}/explorer/address/${a}`, tx: (h) => `${APPS[network]}/explorer/tx/${h}` },
-    markets: async () => (await catalog()).markets,
+    markets,
     book,
     account,
     principal,

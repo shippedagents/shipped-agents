@@ -9,8 +9,8 @@ import { VenueError, type Account, type Action, type Market, type Sent, type Sta
 /**
  * The guard: the one place an order is signed. Every order, cancel and leverage change the agent or the client asks for
  * comes here; the guard reads the account's live state from the venue, holds the request to the seat's mandate, logs
- * the decision, and only then has the enclave key sign. Cancels of the agent's own orders and reduce-only orders always
- * pass while the key is approved. Nothing else in the desk loads a trading key or calls a venue's `send`
+ * the decision, and only then has the enclave key sign. Cancels of the agent's own orders always pass, and reduce-only
+ * orders pass the mandate's limits until the client stops trading. Nothing else in the desk loads a trading key or calls a venue's `send`
  * (test/trading-guard.test.ts holds the source to that).
  */
 
@@ -55,6 +55,12 @@ export class TradeRefused extends Error {
 
 /** A close sent by Stop trading or close-all: an immediate order this far past the mark, reduce-only. */
 export const CLOSE_SLIPPAGE = 0.05;
+/**
+ * How much worse than the venue's price now an order may be priced: a buy at most this far above it, a sale at most
+ * this far below. An agent that could price freely could sell the client's holdings into its own bid in a thin market.
+ * Outcomes settle between 0 and 1, so theirs is a fixed amount a contract rather than a share of the price.
+ */
+export const PRICE_BAND = { share: 10n, outcome: ONE / 20n } as const;
 const HOUR = 3_600;
 
 /** What is left under each limit, as the agent's tools and the seat page show it. */
@@ -88,6 +94,19 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
   now?: () => number;
 }) {
   const seconds = () => Math.floor(now() / 1000);
+  // One action at a time for each seat: each check reads the account as the last signed action left it, so orders sent
+  // from two of the seat's tasks at once cannot each pass a limit that both together break.
+  const queues = new Map<string, Promise<unknown>>();
+  function serial<T>(holdingId: string, work: () => Promise<T>): Promise<T> {
+    const prior = queues.get(holdingId) ?? Promise.resolve();
+    const next = prior.then(work, work);
+    const tail = next.catch(() => {});
+    queues.set(holdingId, tail);
+    void tail.then(() => {
+      if (queues.get(holdingId) === tail) queues.delete(holdingId);
+    });
+    return next;
+  }
   const keyName = (agentId: string, account: string) => `trade-${createHash("sha256").update(`${agentId}:${account.toLowerCase()}`).digest("hex").slice(0, 40)}`;
 
   /**
@@ -140,7 +159,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     opening: 0,
   });
 
-  type Base = ReturnType<typeof base> & { kind: "order" | "cancel" | "leverage" };
+  type Base = ReturnType<typeof base> & { kind: "order" | "cancel" | "set_leverage" };
 
   /** Logs the refusal with what was asked, then throws it. */
   function refuse(row: Base, code: string, message: string): never {
@@ -158,7 +177,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
       sent = await venue.send(key, action, nonce);
     } catch (error) {
       trades.settle(id, "unknown", { error: (error as Error).message.slice(0, 300) });
-      throw new TradeRefused("outcome_unknown", `The ${row.kind} was signed and sent, and the venue's answer could not be read (${(error as Error).message.slice(0, 160)}). Read the account before trying again.`);
+      throw new TradeRefused("outcome_unknown", `The ${row.kind === "set_leverage" ? "leverage change" : row.kind} was signed and sent, and the venue's answer could not be read (${(error as Error).message.slice(0, 160)}). Read the account before trying again.`);
     }
     const first = sent.statuses[0];
     const state = !sent.ok ? "error" : first ? stateOf(first) : "done";
@@ -240,8 +259,12 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
    * Places one order for the agent. An order that can only reduce a position (reduce-only, or a sale of a spot balance)
    * needs only an approved key and an allowed market. Any other order is held to every limit of the mandate first.
    */
-  async function place(agentId: string, input: OrderInput, origin: Origin): Promise<{ id: number; status: Status | null; error: string | null }> {
+  async function place(agentId: string, input: OrderInput, origin: Origin) {
     const seat = live(agentId);
+    return serial(seat.holdingId, () => placeNow(seat, input, origin));
+  }
+
+  async function placeNow(seat: SeatMandate, input: OrderInput, origin: Origin): Promise<{ id: number; status: Status | null; error: string | null }> {
     const row: Base = { ...base(seat, origin), kind: "order", market: input.market, buy: input.buy ? 1 : 0, size: input.size, price: input.price, tif: input.tif, reduce_only: input.reduceOnly ? 1 : 0 };
     let venue: Venue;
     try {
@@ -263,6 +286,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
       throw error;
     }
     if (market.kind !== "perp" && input.reduceOnly) refuse(row, "bad_order", `A ${market.kind} order cannot be reduce-only: sell what the account holds instead.`);
+    // After Stop trading the agent signs nothing more; the client's own close still runs.
+    const stopped = trades.stopped(seat.holdingId, seat.termsHash);
+    if (stopped && origin.source === "agent") refuse(row, "stopped", "The client stopped trading on this seat. You can cancel your own resting orders, and nothing else is signed for you.");
+    band(row, market, await markOf(venue, market).catch(() => null), input.buy, fixed(price));
     const reducing = input.reduceOnly || (!input.buy && (market.kind === "spot" || (market.kind === "outcome" && (await heldOf(seat, venue, market.name)) >= fixed(size))));
     const opening = { ...row, size, price, opening: reducing ? 0 : 1 };
     const approved = await principal(seat, venue).catch(() => null);
@@ -276,6 +303,26 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     return { id, status: sent.statuses[0] ?? null, error: sent.ok ? null : sent.error };
   }
 
+  /**
+   * The market's price now: the venue's mid, or the middle of its best bid and ask where the venue lists no mid (its
+   * docs do not say whether outcome mids are listed). Null when neither side of the book has an order.
+   */
+  async function markOf(venue: Venue, market: Market): Promise<string | null> {
+    if (market.mark !== null) return market.mark;
+    const { bids, asks } = await venue.book(market, 1);
+    if (!bids[0] || !asks[0]) return null;
+    return text((fixed(bids[0].price) + fixed(asks[0].price)) / 2n);
+  }
+
+  /** Refuses an order priced further from the market's price now than PRICE_BAND, and any order when there is no price. */
+  function band(row: Base, market: Market, now: string | null, buy: boolean, price: bigint) {
+    const mark = now === null ? 0n : fixed(now);
+    if (mark <= 0n) refuse(row, "no_price", `${market.name} has no price on the venue now, so the order cannot be checked against it. Nothing was signed.`);
+    const room = market.kind === "outcome" ? PRICE_BAND.outcome : (mark * PRICE_BAND.share) / 100n;
+    if (buy && price > mark + room) refuse(row, "off_price", `A buy at ${text(price)} is more than ${market.kind === "outcome" ? text(room) : `${PRICE_BAND.share}%`} above ${market.name}'s price now, ${text(mark)}. Nothing was signed.`);
+    if (!buy && price < mark - room) refuse(row, "off_price", `A sale at ${text(price)} is more than ${market.kind === "outcome" ? text(room) : `${PRICE_BAND.share}%`} below ${market.name}'s price now, ${text(mark)}. Nothing was signed.`);
+  }
+
   /** What the account holds in a market now; nothing when it cannot be read, so the order is checked as opening. */
   async function heldOf(seat: SeatMandate, venue: Venue, name: string): Promise<bigint> {
     const state = await read(venue, seat).catch(() => null);
@@ -287,8 +334,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
   async function holds(seat: SeatMandate, venue: Venue, row: Base, market: Market, markets: Market[], order: { buy: boolean; size: bigint; price: bigint }) {
     const { mandate } = seat;
     const at = seconds();
-    const stopped = trades.stopped(seat.holdingId, seat.termsHash);
-    if (stopped) refuse(row, "stopped", "The client stopped trading on this seat. Only cancels and reduce-only orders are signed now.");
+    if (trades.stopped(seat.holdingId, seat.termsHash)) refuse(row, "stopped", "The client stopped trading on this seat. Only cancels and the client's own closing orders are signed now.");
     if (at >= mandate.ends) refuse(row, "mandate_ended", "The mandate has ended. Only cancels and reduce-only orders are signed now.");
     const signed = trades.openings(seat.holdingId, at - HOUR);
     if (signed >= mandate.maxOrdersHour) refuse(row, "orders_per_hour", `The mandate allows ${mandate.maxOrdersHour} orders an hour, and ${signed} were placed in the last 60 minutes. Cancels and reduce-only orders still pass.`);
@@ -308,9 +354,9 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
   /** Sets a perp's leverage on the venue to the mandate's, at most the market's, before the first opening order in it. */
   async function leverage(seat: SeatMandate, venue: Venue, origin: Origin, market: Market) {
     const target = Math.min(seat.mandate.maxLeverage, market.maxLeverage);
-    const done = trades.actions(seat.holdingId).some((a) => a.kind === "leverage" && a.market === market.name && a.leverage === target && a.state === "done");
+    const done = trades.actions(seat.holdingId).some((a) => a.kind === "set_leverage" && a.market === market.name && a.leverage === target && a.state === "done");
     if (done) return;
-    const row: Base = { ...base(seat, origin), kind: "leverage", market: market.name, leverage: target };
+    const row: Base = { ...base(seat, origin), kind: "set_leverage", market: market.name, leverage: target };
     const { sent } = await sign(seat, venue, row, { kind: "leverage", market, leverage: target, cross: !market.isolated });
     if (!sent.ok) throw new TradeRefused("venue_refused", `${venue.name} refused to set ${market.name}'s leverage to ${target}x (${sent.error}), so the order was not sent.`);
   }
@@ -318,6 +364,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
   /** Cancels one of the agent's own resting orders. Always allowed while the key is approved. */
   async function cancel(agentId: string, input: { market: string; oid: number }, origin: Origin) {
     const seat = live(agentId);
+    return serial(seat.holdingId, () => cancelNow(seat, input, origin));
+  }
+
+  async function cancelNow(seat: SeatMandate, input: { market: string; oid: number }, origin: Origin) {
     const row: Base = { ...base(seat, origin), kind: "cancel", market: input.market, oid: input.oid };
     let venue: Venue;
     try {
@@ -338,6 +388,10 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
    */
   async function closeAll(agentId: string, origin: Origin) {
     const seat = live(agentId);
+    return serial(seat.holdingId, () => closeNow(seat, origin));
+  }
+
+  async function closeNow(seat: SeatMandate, origin: Origin) {
     const venue = venueOf(seat);
     const state = await read(venue, seat);
     const markets = await venue.markets();
@@ -345,7 +399,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     const cancelled: { market: string; oid: number; ok: boolean; error: string | null }[] = [];
     for (const o of state.orders.filter((o) => mine.has(o.oid))) {
       try {
-        const out = await cancel(agentId, { market: o.market, oid: o.oid }, origin);
+        const out = await cancelNow(seat, { market: o.market, oid: o.oid }, origin);
         cancelled.push({ market: o.market, oid: o.oid, ok: out.error === null && out.status?.state !== "error", error: out.error ?? (out.status?.state === "error" ? out.status.error : null) });
       } catch (error) {
         cancelled.push({ market: o.market, oid: o.oid, ok: false, error: (error as Error).message });
@@ -358,9 +412,9 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
       const size = fixed(p.size);
       const buy = size < 0n;
       try {
-        const mark = market.mark ?? p.entry ?? (() => { throw new TradeRefused("no_mark", `${p.market} has no price to close at.`); })();
+        const mark = (await markOf(venue, market).catch(() => null)) ?? (() => { throw new TradeRefused("no_price", `${p.market} has no price on the venue now to close at.`); })();
         // An outcome holding closes by selling it; only a perp takes the reduce-only flag.
-        const out = await place(agentId, { market: p.market, buy, size: text(abs(size)), price: venue.slipped(market, mark, buy, CLOSE_SLIPPAGE), tif: "Ioc", reduceOnly: market.kind === "perp" }, origin);
+        const out = await placeNow(seat, { market: p.market, buy, size: text(abs(size)), price: venue.slipped(market, mark, buy, CLOSE_SLIPPAGE), tif: "Ioc", reduceOnly: market.kind === "perp" }, origin);
         closed.push({ market: p.market, size: p.size, ok: out.error === null && out.status?.state !== "error", error: out.error ?? (out.status?.state === "error" ? out.status.error : null) });
       } catch (error) {
         closed.push({ market: p.market, size: p.size, ok: false, error: (error as Error).message });
@@ -369,13 +423,17 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     return { cancelled, closed };
   }
 
-  /** Stop trading: from now on only cancels and reduce-only orders are signed for these terms; then close everything. */
+  /**
+   * Stop trading: from now on the agent can only cancel its own orders under these terms; then the desk cancels them
+   * and closes every position in the mandate's markets.
+   */
   async function stop(agentId: string) {
     const seat = live(agentId);
+    // Recorded before waiting for any action in flight, so whatever the agent sends next is refused.
     trades.stop(seat.holdingId, seat.termsHash, seconds(), "client");
     const stopped = trades.stopped(seat.holdingId, seat.termsHash)!;
     try {
-      return { stopped, ...(await closeAll(agentId, { source: "client", taskId: null })), error: null as string | null };
+      return { stopped, ...(await serial(seat.holdingId, () => closeNow(seat, { source: "client", taskId: null }))), error: null as string | null };
     } catch (error) {
       return { stopped, cancelled: [], closed: [], error: (error as Error).message };
     }

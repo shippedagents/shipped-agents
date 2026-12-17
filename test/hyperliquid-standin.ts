@@ -88,7 +88,12 @@ export function hyperliquidStandIn({
   for (const o of outcomes) for (const side of [0, 1]) assets.set(100_000_000 + 10 * o.outcome + side, { coin: `#${10 * o.outcome + side}`, kind: "outcome", dex: "", szDecimals: 0, maxLeverage: 1, token: `+${10 * o.outcome + side}` });
 
   const accounts = new Map<string, Account>();
-  const agents = new Map<string, { user: string; name: string }>();
+  const agents = new Map<string, { user: string; name: string; validUntil: number | null }>();
+  // An approval named "<name> valid_until <ms>" lapses then, as Hyperliquid's API page sets it.
+  const agentOf = (address: string) => {
+    const agent = agents.get(address.toLowerCase());
+    return agent && (agent.validUntil === null || now() < agent.validUntil) ? agent : undefined;
+  };
   const nonces = new Map<string, number[]>();
   const resting: Resting[] = [];
   const sent: Sent[] = [];
@@ -153,13 +158,15 @@ export function hyperliquidStandIn({
         return exists(user) ? accountOf(user).ledger.filter((e) => e.time >= from).slice(0, 500) : [];
       }
       case "userRole": {
-        const agent = agents.get(user.toLowerCase());
+        const agent = agentOf(user);
         if (agent) return { role: "agent", data: { user: getAddress(agent.user) } };
         return { role: exists(user) ? "user" : "missing" };
       }
+      case "extraAgents":
+        return [...agents].filter(([, a]) => a.user === user.toLowerCase()).map(([address, a]) => ({ name: a.name.replace(/ valid_until \d+$/, ""), address: getAddress(address), validUntil: a.validUntil ?? now() + 180 * DAY }));
       case "l2Book": {
         const px = marks.get(String(body.coin));
-        if (!px) return null;
+        if (!px) return assets.size && [...assets.values()].some((a) => a.coin === body.coin) ? { coin: body.coin, time: now(), levels: [[], []] } : null;
         const mid = fixed(px);
         const step = mid / 1000n;
         return { coin: body.coin, time: now(), levels: [[1, 2].map((n) => ({ px: text(mid - step * BigInt(n)), sz: "1.5", n: 1 })), [1, 2].map((n) => ({ px: text(mid + step * BigInt(n)), sz: "1.5", n: 1 }))] };
@@ -232,7 +239,7 @@ export function hyperliquidStandIn({
     if (problem) return err(problem);
     if (USER_SIGNED[action.type]) return userSigned(signer, action);
     // An L1 action acts for the account that approved its signer, or for the signer's own account.
-    const user = agents.get(signer)?.user ?? signer;
+    const user = agentOf(signer)?.user ?? signer;
     if (body.vaultAddress) return err("Vault not registered.");
     if (!exists(user)) return err(`User or API Wallet ${getAddress(signer)} does not exist.`);
     switch (action.type) {
@@ -259,10 +266,12 @@ export function hyperliquidStandIn({
       if (agents.has(signer)) return err("An API wallet cannot approve an API wallet.");
       const agent = String(action.agentAddress).toLowerCase();
       if (exists(agent) || agents.has(agent)) return err("Agent address is already in use.");
-      const name = typeof action.agentName === "string" ? action.agentName : "";
+      const full = typeof action.agentName === "string" ? action.agentName : "";
+      const until = / valid_until (\d+)$/.exec(full);
+      const name = full.replace(/ valid_until \d+$/, "");
       // Approving again under the same name, or unnamed, replaces the earlier one.
       for (const [address, a] of agents) if (a.user === signer && a.name === name) agents.delete(address);
-      agents.set(agent, { user: signer, name });
+      agents.set(agent, { user: signer, name, validUntil: until ? Number(until[1]) : null });
       return { status: "ok", response: { type: "default" } };
     }
     // A user-signed action moves money for the account whose key signed it: an API wallet's own account is empty.
@@ -290,8 +299,10 @@ export function hyperliquidStandIn({
     if (!validPrice(String(o.p), asset)) return { error: `Order has invalid price. ${label}` };
     if (decimalsOf(String(o.s)) > asset.szDecimals || sz <= 0n) return { error: `Order has invalid size. ${label}` };
     if (!reduceOnly && (sz * px) / ONE < 10n * ONE) return { error: `Order must have minimum value of $10. ${label}` };
-    const mark = fixed(marks.get(asset.coin)!);
-    const crosses = buy ? px >= mark : px <= mark;
+    const quoted = marks.get(asset.coin);
+    if (!quoted && tif === "Ioc") return { error: `No liquidity available for market order. ${label}` };
+    const mark = quoted ? fixed(quoted) : 0n;
+    const crosses = quoted !== undefined && (buy ? px >= mark : px <= mark);
     if (tif === "Alo" && crosses) return { error: `Post only order would have immediately matched, bbo was ${text(mark)}@${text(mark)}. ${label}` };
     if (tif === "Ioc" && !crosses) return { error: `Order could not immediately match against any resting orders. ${label}` };
     const a = accountOf(user);
@@ -377,6 +388,14 @@ export function hyperliquidStandIn({
       down = value;
     },
     setMark: (coin: string, px: string) => marks.set(coin, px),
+    /** The market has no mid and an empty book. */
+    clearMark: (coin: string) => marks.delete(coin),
+    /** The client withdraws from its main perp balance, as withdraw3 does, with the venue's $1 fee. */
+    withdraw(user: Address, usdc: string, time = now()) {
+      const a = accountOf(user);
+      a.perp.set("", (a.perp.get("") ?? 0n) - fixed(usdc) - ONE);
+      a.ledger.push({ time, hash: hashOf(tid++), delta: { type: "withdraw", usdc, nonce: time, fee: "1.0" } });
+    },
     /** Deposits USDC into the main perp balance, as a bridge deposit lands, with its ledger entry. */
     deposit(user: Address, usdc: string, time = now()) {
       const a = accountOf(user);
@@ -420,7 +439,7 @@ export function hyperliquidStandIn({
     spot: (user: Address, coin: string) => accounts.get(user.toLowerCase())?.spot.get(coin) ?? 0n,
     resting: (user: Address) => resting.filter((o) => o.user === user.toLowerCase()).map((o) => ({ ...o })),
     leverageOf: (user: Address, asset: number) => accounts.get(user.toLowerCase())?.leverage.get(asset) ?? null,
-    agentOf: (agent: Address) => agents.get(agent.toLowerCase())?.user ?? null,
+    agentOf: (agent: Address) => agentOf(agent)?.user ?? null,
   };
 }
 
