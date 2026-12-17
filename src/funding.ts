@@ -1,7 +1,8 @@
 import { erc20Abi, formatUnits, getAddress, keccak256, stringToBytes, type Address, type Hex } from "viem";
 import { boardReserve } from "./board/fleet.ts";
 import type { Agent, AgentPool } from "./agents.ts";
-import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas } from "./agents.ts";
+import { gasFee, JOB_GAS, MAX_OPEN_BYTES, MIN_GAS, openGas, REGISTRATION_GAS, seatGas } from "./agents.ts";
+import { balancesOf } from "./balances.ts";
 import { BUNDLE_MAX } from "./bundles.ts";
 import { on, USDG, type Chains } from "./chain.ts";
 import { assetOf, chainName, chainRegistry, type Registry } from "./chains.ts";
@@ -21,12 +22,15 @@ export const DESK_MIN_GAS = 100_000_000_000_000n;
  * DESK_MIN_GAS at 0.02 gwei.
  */
 export const DESK_GAS = 5_000_000n;
-// Rounded up from local receipts with the margin used for gas estimates. Agent registration includes the URI
-// and provider. The desk submits each runtime separately, then opens each engagement and settles one payment.
-export const REGISTRATION_GAS = 400_000n;
+// The desk records each agent's runtime: 163,000 gas on Robinhood Chain for a new agent, and 84,600 for each one again
+// after a release. It opens one engagement for a team of seats and settles one payment.
 const EVIDENCE_GAS = 200_000n;
+const RENEWAL_GAS = 110_000n;
 const ENGAGEMENT_GAS = 375_000n;
 const SETTLEMENT_GAS = 200_000n;
+/** Seats whose clients sign each engagement on its own, as clients did before one signature covered a team. */
+const APART = 10;
+export { REGISTRATION_GAS };
 
 export interface Need {
   address: Address;
@@ -107,8 +111,13 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
     if (balance < floor) needs.push({ ...need, amount: formatUnits(floor - balance, need.decimals), floor: floor.toString(), units: (floor - balance).toString() });
   };
   const tokenOf = (reads: Pick<Chains["reads"], "readContract">, token: Address, address: Address) => () => reads.readContract({ address: token, abi: erc20Abi, functionName: "balanceOf", args: [address] });
+  const usdgOf = (address: Address) => async () => held?.get(address)?.token ?? tokenOf(chains.reads, USDG, address)();
   const usdg = { token: "USDG", chain: home, chainId: config.chainId, asset: USDG, decimals: 6 };
-  const homeGas = (address: Address, floor: bigint, why: string) => short(() => chains.reads.getBalance({ address }), floor, { address, token: "ETH", chain: home, why, chainId: config.chainId, asset: null, decimals: 18 });
+  const waiting = pool.waiting();
+  const agents = pool.all().filter((a) => a.row.status !== "retired");
+  // Every wallet on the home chain is read at once. If that read fails, each is read on its own, so a need still lists.
+  const held = await balancesOf(chains.reads, [desk, ...waiting.map((w) => w.wallet), ...agents.map((a) => a.account.address)], USDG).catch(() => null);
+  const homeGas = (address: Address, floor: bigint, why: string) => short(async () => held?.get(address)?.eth ?? chains.reads.getBalance({ address }), floor, { address, token: "ETH", chain: home, why, chainId: config.chainId, asset: null, decimals: 18 });
   /** Gas on the home chain at `floor`, and on every other connected chain where agents send their own transactions. */
   const gas = async (address: Address, floor: bigint, why: string) => {
     await homeGas(address, floor, why);
@@ -133,17 +142,15 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
   };
   const fee = await gasFee(chains.reads).catch(() => 0n);
   if (pool.dedicated && fee <= 0n) throw new Error("Cannot verify gas reserves for both workers.");
-  const waiting = pool.waiting();
-  const agents = pool.all().filter((a) => a.row.status !== "retired");
   const registering = waiting.length + agents.filter((a) => a.row.evidence === null).length;
   const seats = waiting.filter((a) => a.kind === "seat").length + agents.filter((a) => a.row.kind === "seat" && a.row.status !== "active").length;
-  const bundle = Math.min(BUNDLE_MAX, Math.floor(config.limits.quoteIp.burst), seats);
   const evidence = BigInt(Math.min(BUNDLE_MAX + 1, registering)) * EVIDENCE_GAS;
-  const opening = bundle ? BigInt(bundle) * ENGAGEMENT_GAS + SETTLEMENT_GAS : 0n;
-  const deskGas = (evidence + opening > DESK_GAS ? evidence + opening : DESK_GAS) * fee;
+  const opening = seats ? BigInt(Math.min(APART, seats)) * ENGAGEMENT_GAS + SETTLEMENT_GAS : 0n;
+  const renewals = BigInt(agents.length) * RENEWAL_GAS;
+  const deskGas = [evidence + opening, renewals, DESK_GAS].reduce((most, units) => (units > most ? units : most)) * fee;
   await homeGas(desk, deskGas > DESK_MIN_GAS ? deskGas : DESK_MIN_GAS, "desk: opens engagements, records evidence, settles x402 payments and moves them out of the till");
   const registration = REGISTRATION_GAS * fee;
-  for (const { wallet, kind } of waiting) await homeGas(wallet, registration > MIN_GAS ? registration : MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
+  for (const { wallet, kind } of waiting) await homeGas(wallet, kind === "seat" ? seatGas("new", fee) : registration > MIN_GAS ? registration : MIN_GAS, `new ${kind} agent: registers itself on ERC-8004`);
   const { bondFloor, bonds, bond, cap } = poolFloor(config);
   // A pool agent that may also work on Tokyo's board keeps that board's bond and gas budget beside its desk floors.
   const board = boardReserve(config.env ?? process.env);
@@ -153,7 +160,8 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
     const jobs = agent.row.kind === "pool" ? poolGas(bonds, fee) : 0n;
     const room = agent.row.evidence === null && registration > jobs ? registration : jobs;
     const onBoard = board !== null && agent.row.kind === "pool";
-    const floor = (room > MIN_GAS ? room : MIN_GAS) + (onBoard ? board.gas : 0n);
+    const seat = agent.row.kind === "seat" ? seatGas(agent.row.evidence === null ? "new" : agent.row.status === "idle" ? "idle" : "hired", fee) : null;
+    const floor = seat ?? (room > MIN_GAS ? room : MIN_GAS) + (onBoard ? board.gas : 0n);
     await gas(agent.account.address, floor, `${jobs > MIN_GAS ? `agent ${agent.id}: gas for ${plural(Number(bonds), "job")} at what gas costs now` : `agent ${agent.id}: gas`}${onBoard ? " and the board's gas budget" : ""}`);
     if (agent.row.kind === "seat" && store && usage) {
       const h = store.seats.live(agent.row.agent_id);
@@ -164,14 +172,14 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
       const atCost = (left * 10_000n) / BigInt(10_000 + config.seats.markupBps);
       const day = config.caps.find((c) => c.asset === USDG)?.perDay ?? atCost;
       const floor = atCost < day ? atCost : day;
-      await short(tokenOf(chains.reads, USDG, agent.account.address), floor, { ...usdg, address: agent.account.address, why: `seat agent ${agent.id}: what it may still spend for its client this month, up to a day of its caps` });
+      await short(usdgOf(agent.account.address), floor, { ...usdg, address: agent.account.address, why: `seat agent ${agent.id}: what it may still spend for its client this month, up to a day of its caps` });
       await float(agent.account.address, `seat agent ${agent.id}`, atCost);
       continue;
     }
     if (agent.row.kind !== "pool") continue;
     if (pool.dedicated?.agentId === String(agent.id)) {
       const reserve = pool.dedicated.reserve ?? 0n;
-      await short(tokenOf(chains.reads, USDG, agent.account.address), reserve > bondFloor ? reserve : bondFloor,
+      await short(usdgOf(agent.account.address), reserve > bondFloor ? reserve : bondFloor,
         { ...usdg, address: agent.account.address, why: `agent ${agent.id}: reserve kept separate from the board bond` });
       continue;
     }
@@ -180,7 +188,7 @@ export async function fundingNeeds({ config, chains, pool, desk, store, books, u
     const jobMax = `${formatUnits(config.prices.jobMax, 6)} USDG`;
     const why = bondFloor === bond * bonds ? `worker bonds on ${bonds} ${bonds === 1n ? "job" : "jobs"} of ${jobMax}, as many as it may bond in a day` : `the worker bond on a job of ${jobMax} and one task's purchases at its ${formatUnits(cap?.perJob ?? 0n, 6)} USDG cap`;
     const boardBond = board ? board.bond : 0n;
-    await short(tokenOf(chains.reads, USDG, agent.account.address), (locked ? bondFloor - bond : bondFloor) + boardBond, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: ${why}${board ? ", and one board bond" : ""}` });
+    await short(usdgOf(agent.account.address), (locked ? bondFloor - bond : bondFloor) + boardBond, { ...usdg, address: agent.account.address, why: `agent ${agent.id}: ${why}${board ? ", and one board bond" : ""}` });
     await float(agent.account.address, `agent ${agent.id}`);
   }
   return needs;

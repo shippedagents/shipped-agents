@@ -595,6 +595,10 @@ export function indexer({
     },
     engagements: (agentId: bigint | string): IndexedEngagement[] =>
       all<Record<string, string | number | null>>("select * from registry_engagements where registry = ? and agent_id = ? order by length(engagement_id), engagement_id", key, agentId.toString()).map(engagementOf),
+    engagement(id: bigint | string): IndexedEngagement | null {
+      const row = one<Record<string, string | number | null>>("select * from registry_engagements where registry = ? and engagement_id = ?", key, id.toString());
+      return row ? engagementOf(row) : null;
+    },
     /** Every engagement, or those of one provider, oldest first. */
     allEngagements(provider?: Address): IndexedEngagement[] {
       const [where, args] = scope(provider);

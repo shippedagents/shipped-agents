@@ -234,9 +234,16 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
     return Number((await reads.getBlock({ blockTag: "latest" })).timestamp);
   }
 
-  /** Ends the month's engagement on chain if it is still open. True once the chain shows it ended. */
+  /**
+   * Ends the month's engagement on chain if it is still open. True once the chain shows it ended, or once this seat is
+   * out of a team's engagement that its other seats still work under.
+   */
   async function endOnChain(task: TaskRow): Promise<boolean> {
     if (!task.engagement_id || task.engagement_ended_at) return true;
+    if (store.tasks.engagementShared(task)) {
+      store.tasks.update(task.id, { engagement_ended_at: now() });
+      return true;
+    }
     const engagement = await reader.engagement(BigInt(task.engagement_id));
     if (engagement.end === 0n || Number(engagement.end) > (await chainNow())) {
       try {

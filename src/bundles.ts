@@ -7,14 +7,21 @@ export { BUNDLE_MAX };
 export const bundleLimit = (maxSeats: number | null) => Math.min(maxSeats ?? BUNDLE_MAX, BUNDLE_MAX);
 
 /**
- * A bundle of new seats for one client: one ordinary seat quote for each seat, with its own agent, terms and engagement
- * for the client to sign, paid for with one x402 payment of their total. Every seat keeps its own engagement on the
- * registry, under the client's own signature over it; the bundle only groups the quotes and their one payment.
+ * A bundle of new seats for one client: one ordinary seat quote for each seat, with its own agent and terms, paid for
+ * with one x402 payment of their total. The client signs once for the whole bundle: the registry then records one
+ * engagement for the team, whose terms name every seat by its agent and its own terms' hash (src/team.ts). A client may
+ * instead sign each seat's own engagement, as bundles were signed before, and then each is recorded on its own.
  */
 export const bundleRequest = z.strictObject({
   seats: z.number().int().min(2, "A bundle is 2 seats or more; take one seat with a quote of its own.").max(BUNDLE_MAX, `A bundle is at most ${BUNDLE_MAX} seats.`),
   request: z.unknown(),
 });
+
+/**
+ * What a bundle spends of the asking address's quote limit: one for every ten seats. Its quotes are made, paid and
+ * refunded as one, so a client whose wallet declines the first try can ask again.
+ */
+export const bundleCost = (seats: number) => Math.ceil(seats / 10);
 
 /** The seat request every seat of a bundle is quoted for: a new seat, so no renewal and no agent of its own choosing. */
 export function bundleSeat(raw: unknown) {
@@ -37,6 +44,13 @@ export interface BundleRow {
   /** The id of the authorization that paid it, once a payment is taken. */
   payment: string | null;
   created_at: number;
+  /** The team's terms and the engagement over them, for one signature. Null for a bundle quoted before teams had them. */
+  terms: string | null;
+  terms_hash: string | null;
+  message: string | null;
+  /** The client's signature over the team's engagement; null until it is paid, and for one signed seat by seat. */
+  signature: string | null;
+  engagement_id: string | null;
 }
 
 export function openBundles(db: DatabaseSync, now = () => Math.floor(Date.now() / 1000)) {
@@ -46,13 +60,30 @@ export function openBundles(db: DatabaseSync, now = () => Math.floor(Date.now() 
       payment text, created_at integer not null
     );
   `);
+  const have = new Set((db.prepare("pragma table_info(seat_bundles)").all() as { name: string }[]).map((c) => c.name));
+  for (const column of ["terms", "terms_hash", "message", "signature", "engagement_id"]) if (!have.has(column)) db.exec(`alter table seat_bundles add column ${column} text`);
+  db.exec("create index if not exists seat_bundles_terms on seat_bundles(terms_hash)");
   const get = (id: string) => db.prepare("select * from seat_bundles where id = ?").get(id) as BundleRow | undefined;
   return {
     get,
     quotesOf: (row: BundleRow) => JSON.parse(row.quotes) as string[],
-    add(row: Omit<BundleRow, "payment" | "created_at">) {
-      db.prepare("insert into seat_bundles (id, client, quotes, total, expires_at, payment, created_at) values (?, ?, ?, ?, ?, null, ?)").run(row.id, row.client, row.quotes, row.total, row.expires_at, now());
+    add(row: Pick<BundleRow, "id" | "client" | "quotes" | "total" | "expires_at" | "terms" | "terms_hash" | "message">) {
+      db.prepare("insert into seat_bundles (id, client, quotes, total, expires_at, payment, created_at, terms, terms_hash, message) values (?, ?, ?, ?, ?, null, ?, ?, ?, ?)").run(row.id, row.client, row.quotes, row.total, row.expires_at, now(), row.terms, row.terms_hash, row.message);
       return get(row.id)!;
+    },
+    byTermsHash: (hash: string) => db.prepare("select * from seat_bundles where terms_hash = ?").get(hash.toLowerCase()) as BundleRow | undefined,
+    /** The bundle a seat's quote was paid in under one signature, or undefined when the seat has a signature of its own. */
+    signedWith: (quoteId: string) => db.prepare("select b.* from seat_bundles b join json_each(b.quotes) j on j.value = ? where b.signature is not null").get(quoteId) as BundleRow | undefined,
+    /**
+     * The teams an agent was hired in with one signature: their engagement on the registry, which names the first seat's
+     * agent, how many seats it covers, and when this agent's seat was ended before its month ran out.
+     */
+    hiresOf: (agentId: string) => db.prepare("select b.engagement_id as engagementId, json_array_length(b.quotes) as seats, p.ended_at as endedAt from seat_bundles b join json_each(b.quotes) j join tasks t on t.quote_id = j.value left join seat_periods p on p.task_id = t.id where t.agent_id = ? and b.engagement_id is not null").all(agentId) as { engagementId: string; seats: number; endedAt: number | null }[],
+    sign: (id: string, signature: string) => void db.prepare("update seat_bundles set signature = ? where id = ?").run(signature, id),
+    /** The team's engagement is on chain: every seat of the bundle is hired under it. */
+    opened(id: string, engagementId: string) {
+      db.prepare("update seat_bundles set engagement_id = ? where id = ?").run(engagementId, id);
+      db.prepare("update tasks set engagement_id = ? where engagement_id is null and quote_id in (select j.value from seat_bundles b join json_each(b.quotes) j where b.id = ?)").run(engagementId, id);
     },
     /** A client's open quotes, as one caller asked for them, that belong to bundles, and how many bundles they make. */
     open(client: string, caller: string, at: number) {

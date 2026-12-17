@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { CallsError, canonical, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
+import { balancesOf } from "./balances.ts";
 import { byLoad, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
@@ -21,12 +22,13 @@ import { freeFor } from "./roster.ts";
 import { buildQuote, COUNCIL_UNAVAILABLE, jobBond, screenPieces, messageFromJson, messageToJson, onChainJob, priceOf, privateHire, QUOTE_TTL, twoStep, QuoteError, quoteRequest, SEAT_DAYS, TERMS_V2, termsOf as termsOfRow, type CatalogPin, type Quote, type QuoteRequest, type SeatTerms, type Terms } from "./quote.ts";
 import type { Pause } from "./pause.ts";
 import { changeFor, type Verdict } from "./screen.ts";
-import { engagementRegistryAbi, engagementTypedData, type EngagementMessage } from "./registry.ts";
+import { engagementRegistryAbi, engagementTypedData, freshNonce, type EngagementMessage } from "./registry.ts";
+import { teamDocument } from "./team.ts";
 import { bundlePartId, exactPayload, PAY_WINDOW, paymentIdOf, type PaymentRow, type Till } from "./settlement.ts";
-import { bundleLimit, bundleRequest, bundleSeat, openBundles } from "./bundles.ts";
+import { bundleLimit, bundleRequest, bundleSeat, openBundles, type BundleRow } from "./bundles.ts";
 import { LAPSE_RULE, LIVE, outcomeOf, type AgentRow, type HoldingRow, type QuoteRow, type Store, type TaskRow } from "./store.ts";
 import { hasDelivery } from "./runs.ts";
-import { PUBLIC_TITLES } from "./terms-shape.ts";
+import { PUBLIC_TITLES, type TeamTerms } from "./terms-shape.ts";
 import { quotedInput, sent, workerSettings } from "./worker.ts";
 import { modelSettings } from "./model-settings.ts";
 import { leastBudget, priceOf as modelPrice } from "./prices.ts";
@@ -39,6 +41,9 @@ export { DeskError };
 
 /** Why a renewal quote asked for without the holder's read proof carries the desk's caps, or those the request sent. */
 export const RENEWAL_CAPS = "This renewal quote carries the caps the request sent, or the desk's: your seat's own caps travel only with the read proof of the wallet that holds it, in X-Wallet headers. Send them in caps, or ask again with the proof.";
+
+/** What a bundle's client signed: one signature over the team's engagement, or one over each seat's own. */
+export type Consent = Hex | Hex[];
 
 /** What the desk uses of the agent pool; tests stand in for it with the real registry and plain accounts. */
 export type Pool = Pick<AgentPool, "get" | "pick" | "registry" | "reader" | "deskWrites" | "attest" | "ready">;
@@ -287,7 +292,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    * proof of the wallet that holds the seat: the caps say what that client budgets, and the answer holds the private
    * part for whoever asked.
    */
-  function quote(input: unknown, caller: string, { holder = false, admitted = false }: { holder?: boolean; admitted?: boolean } = {}): Quote {
+  function quote(input: unknown, caller: string, { holder = false, admitted = false, at = now() }: { holder?: boolean; admitted?: boolean; at?: number } = {}): Quote {
     const parsed = quoteRequest.safeParse(input);
     if (!parsed.success) {
       const caps = parsed.error.issues.some((i) => i.path[0] === "caps");
@@ -320,7 +325,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       const own = seat ? seatFigure(agent.row.agent_id) : null;
       const caps = seat && holder ? (latestTerms(agent.row.agent_id)?.caps ?? null) : null;
       const mandate = request.product === "seat" && request.trading ? mandateOf(request.trading) : null;
-      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: now(), registry: pool.registry, seat, pins, caps, trading: mandate, ...(own ? { figure: own } : {}) });
+      const q = buildQuote(request, { config, provider, shell, archiveMax: shellSet.archiveMax, agentId: agent.id, agentWallet: agent.account.address, now: at, registry: pool.registry, seat, pins, caps, trading: mandate, ...(own ? { figure: own } : {}) });
       if (request.product !== "seat") refuseOversized(termsOfRow({ terms: q.document, private: canonical(q.private) }));
       // Other renewal quotes for the seat stay open, since a quote request names its client without a signature;
       // paying one renewal makes the rest stale (`renewalFits`).
@@ -395,20 +400,26 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     }
     const prior = store.tasks.forQuote(quoteId) ?? null;
     if (prior) return { row, message, prior };
+    stands(row, route);
+    if (await pool.reader.nonceUsed(message.client, message.nonce)) throw new DeskError(409, "nonce_used", "That signature was already used on chain. Ask for a new quote.");
+    return { row, message, prior: null };
+  }
+
+  /** Why a quote whose signature is good cannot be accepted or paid for now, thrown before anything is recorded or charged. */
+  function stands(row: QuoteRow, route: "accept" | "pay") {
+    const client = messageFromJson(row.message).client;
     if (!renewal(row)) pause.refuse();
     if (row.status === "expired" || row.expires_at < now()) throw new DeskError(410, "quote_expired", "That quote has expired. Ask for a new one.");
     if (row.status !== "open") throw new DeskError(409, "quote_used", "That quote has already been used. Ask for a new one.");
-    if (await pool.reader.nonceUsed(message.client, message.nonce)) throw new DeskError(409, "nonce_used", "That signature was already used on chain. Ask for a new quote.");
     // A council quote made while the desk offered the council is not taken after it stops: nothing is signed or recorded.
     if (termsOfRow(row).review?.reviewer === "council" && !config.councilReadsStepOne) throw new DeskError(400, "council_unavailable", COUNCIL_UNAVAILABLE);
-    refuseWallet(message.client, "client", route);
-    if (!renewal(row)) invited(message.client);
-    admit(message.client);
+    refuseWallet(client, "client", route);
+    if (!renewal(row)) invited(client);
+    admit(client);
     stillOffered(termsOfRow(row));
     // A workroom hire starts with every file its terms name, so none is accepted or paid for with some missing.
-    const unsent = inputsUnsent(quoteId, route);
+    const unsent = inputsUnsent(row.id, route);
     if (unsent) throw new DeskError(409, "inputs_missing", unsent);
-    return { row, message, prior: null };
   }
 
   /**
@@ -432,11 +443,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /** What the agent holds to take jobs with: ETH for gas at what gas costs now, and USDG for the bonds. */
-  async function balances(address: Address, bond: bigint, rate = gasFee(reads)) {
+  async function balances(address: Address, bond: bigint) {
     const [gas, held, fee] = await Promise.all([
       reads.getBalance({ address }),
       bond > 0n ? reads.readContract({ address: USDG, abi: erc20Abi, functionName: "balanceOf", args: [address] }) : Promise.resolve(0n),
-      rate,
+      gasFee(reads),
     ]);
     return { gas, held, fee };
   }
@@ -444,7 +455,8 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   type Funds = Awaited<ReturnType<typeof balances>>;
   let jobFunds: { at: number; wallets: Map<Address, Funds> } | null = null;
 
-  // One background pass for the whole desk. Neither a roster read nor a quote triggers RPC traffic.
+  // One background pass for the whole desk, and one read for every agent. Neither a roster read nor a quote triggers RPC
+  // traffic. A pass that fails leaves the one before standing until it is too old to count on.
   async function refreshJobFunds() {
     const next = { at: now(), wallets: new Map<Address, Funds>() };
     const poolRows = store.agents.list().filter((row) => freeFor(row, "job", pool.ready));
@@ -452,15 +464,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       jobFunds = next;
       return;
     }
-    const rate = gasFee(reads);
-    const maximum = jobBond(config.prices.jobMax, config);
-    const results = await Promise.allSettled(poolRows.map(async (row) => {
-      const address = getAddress(row.wallet);
-      next.wallets.set(address, await balances(address, maximum, rate));
-    }));
+    const wallets = poolRows.map((row) => getAddress(row.wallet));
+    const [held, fee] = await Promise.all([balancesOf(reads, wallets, jobBond(config.prices.jobMax, config) > 0n ? USDG : null), gasFee(reads)]);
+    for (const wallet of wallets) next.wallets.set(wallet, { gas: held.get(wallet)!.eth, held: held.get(wallet)!.token, fee });
     jobFunds = next;
-    const failed = results.find((result) => result.status === "rejected");
-    if (failed) throw failed.reason;
   }
 
   /**
@@ -673,6 +680,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   async function payable(quoteId: string, signature: Hex): Promise<TaskRow | null> {
     const { row, prior } = await signedQuote(quoteId, signature, "pay");
     if (prior) return prior;
+    await ready(row);
+    return null;
+  }
+
+  /** What has to hold for a paid quote that `stands` before its payment is asked for. */
+  async function ready(row: QuoteRow) {
     if (row.expires_at - now() < PAY_MARGIN) throw new DeskError(410, "quote_expired", `That quote expires in under ${PAY_MARGIN / 60} minutes, too soon to record it after payment. Ask for a new one.`);
     const agent = usable(row.agent_id);
     if (renewal(row)) {
@@ -680,14 +693,13 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (stale) throw new DeskError(409, "renewal_stale", `${stale} Nothing was charged. Ask for a new renewal quote.`);
     } else if (row.product === "seat" && agent.row.status !== "idle") throw new DeskError(409, "seat_taken", "Another client took this seat first. Nothing was charged. Ask for a new quote.");
     // The terms name exactly the files the seat loads, so it is never paid for with some of them missing.
-    const unsent = row.product === "seat" ? unstaged(quoteId) : [];
+    const unsent = row.product === "seat" ? unstaged(row.id) : [];
     if (unsent.length) {
       const one = unsent.length === 1;
       const names = one ? unsent[0] : `${unsent.slice(0, -1).join(", ")} and ${unsent.at(-1)}`;
       throw new DeskError(409, "skills_not_staged", `The desk has not received the files of your ${one ? "skill" : "skills"} ${names}, which this seat's terms name. Nothing was charged. Send ${one ? "its" : "their"} files, then pay again.`);
     }
     await screened(termsOfRow(row));
-    return null;
   }
 
   const renewal = (row: QuoteRow) => row.product === "seat" && Boolean(termsOfRow(row).renews);
@@ -728,11 +740,6 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /**
-   * A bundle of new seats for one client: an ordinary seat quote for each of `seats` free seat agents, each with its
-   * own terms and its own engagement for the client to sign, paid for with one payment of exactly their total. At most
-   * as many seats as the desk has free, and at most BUNDLE_MAX; a request is rate-limited once, as one quote.
-   */
-  /**
    * A bundle request as it stands before anything is quoted or counted: its seat request, how many seats, and the free
    * seat agents with the fewest open quotes first. A request that is not a bundle the desk can quote is refused here.
    */
@@ -756,21 +763,36 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return { request: seat.request, seats, free };
   }
 
+  /**
+   * A bundle of new seats for one client: an ordinary seat quote for each of `seats` free seat agents, paid for with one
+   * payment of exactly their total, and one engagement for the client to sign for all of them. At most as many seats as
+   * the desk has free, and at most BUNDLE_MAX.
+   */
   function quoteBundle(input: unknown, caller: string) {
     const { request, seats, free } = bundleAsked(input);
     admitQuote(request.client, caller);
     const seat = { request };
     const quotes: Quote[] = [];
     try {
-      for (const row of free.slice(0, seats)) quotes.push(quote({ ...seat.request, agent: row.agent_id }, caller, { admitted: true }));
+      const at = now();
+      for (const row of free.slice(0, seats)) quotes.push(quote({ ...seat.request, agent: row.agent_id }, caller, { admitted: true, at }));
     } catch (error) {
       // A seat that cannot be quoted leaves none of the bundle's quotes open behind it.
       for (const q of quotes) store.quotes.drop(q.terms.quoteId);
       throw error;
     }
-    const total = quotes.reduce((sum, q) => sum + BigInt(q.terms.price.amount), 0n);
-    const bundle = bundles.add({ id: randomUUID(), client: seat.request.client.toLowerCase(), quotes: JSON.stringify(quotes.map((q) => q.terms.quoteId)), total: total.toString(), expires_at: Math.min(...quotes.map((q) => q.terms.validUntil)) });
-    return { bundle, quotes };
+    const id = randomUUID();
+    const { terms, document, termsHash } = teamDocument(quotes, id);
+    const message: EngagementMessage = { ...quotes[0]!.message, termsHash, nonce: freshNonce(), deadline: BigInt(terms.validUntil) };
+    const bundle = bundles.add({ id, client: seat.request.client.toLowerCase(), quotes: JSON.stringify(terms.seats.map((s) => s.quoteId)), total: terms.total, expires_at: terms.validUntil, terms: document, terms_hash: termsHash, message: messageToJson(message) });
+    return { bundle, quotes, team: teamOf(bundle)! };
+  }
+
+  /** What the client signs once for a whole bundle, or null for one quoted before bundles had it. */
+  function teamOf(bundle: BundleRow) {
+    if (!bundle.terms || !bundle.message) return null;
+    const message = messageFromJson(bundle.message);
+    return { terms: JSON.parse(bundle.terms) as TeamTerms, termsHash: bundle.terms_hash as Hash, termsURI: termsURI({ terms_hash: bundle.terms_hash! }), message, typedData: engagementTypedData(config.chainId, pool.registry, message) };
   }
 
   const bundleOf = (bundleId: string) => {
@@ -780,15 +802,18 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   };
 
   /**
-   * What /v1/bundles/{id}/pay checks before any payment is asked for: one signature for each seat, each the client's
-   * own over that seat's engagement, every seat payable as a seat paid alone is, and the bundle's total exactly the sum
-   * of its quotes. Returns the tasks when the bundle was already paid, so a retry never pays twice.
+   * What /v1/bundles/{id}/pay checks before any payment is asked for: the client's one signature over the team's
+   * engagement, or one for each seat over that seat's own, every seat payable as a seat paid alone is, and the bundle's
+   * total exactly the sum of its quotes. Returns the tasks when the bundle was already paid, so a retry never pays twice.
    */
-  async function bundlePayable(bundleId: string, signatures: Hex[]): Promise<TaskRow[] | null> {
+  async function bundlePayable(bundleId: string, consent: Consent): Promise<TaskRow[] | null> {
     const { bundle, quotes } = bundleOf(bundleId);
-    if (signatures.length !== quotes.length) throw new DeskError(400, "bad_request", `Send one signature for each seat's engagement, in the bundle's order: ${quotes.length}.`);
     const priors: (TaskRow | null)[] = [];
-    for (const [n, quoteId] of quotes.entries()) priors.push(await payable(quoteId, signatures[n]!));
+    if (typeof consent === "string") priors.push(...(await teamPayable(bundle, quotes, consent)));
+    else {
+      if (consent.length !== quotes.length) throw new DeskError(400, "bad_request", `Send one signature over the team's engagement in signature, or one for each seat's engagement in signatures, in the bundle's order: ${quotes.length}.`);
+      for (const [n, quoteId] of quotes.entries()) priors.push(await payable(quoteId, consent[n]!));
+    }
     if (priors.every((t) => t !== null)) return priors as TaskRow[];
     if (priors.some((t) => t !== null)) throw new DeskError(409, "quote_used", "A seat of this bundle was already paid for on its own. Nothing was charged. Ask for a new bundle.");
     const sum = quotes.reduce((total, id) => total + BigInt(store.quotes.get(id)!.price), 0n);
@@ -796,12 +821,26 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return null;
   }
 
+  /** The seats of a bundle signed for once: the signature is checked over the team's engagement, then each seat as if paid alone. */
+  async function teamPayable(bundle: BundleRow, quotes: string[], signature: Hex): Promise<(TaskRow | null)[]> {
+    const team = teamOf(bundle);
+    if (!team) throw new DeskError(409, "no_team_terms", `This bundle was quoted without terms for one signature. Nothing was charged. Ask for a new bundle.`);
+    if (!(await signedEngagement(reads, team.message.client, team.typedData, signature))) throw new DeskError(401, "bad_signature", "The signature is not the client's over this bundle's engagement. Sign team.typedData exactly as the bundle returned it, with the client wallet.");
+    const rows = quotes.map((id) => store.quotes.get(id)!);
+    const priors = rows.map((row) => store.tasks.forQuote(row.id) ?? null);
+    if (priors.some((t) => t !== null)) return priors;
+    for (const row of rows) stands(row, "pay");
+    if (await pool.reader.nonceUsed(team.message.client, team.message.nonce)) throw new DeskError(409, "nonce_used", "That signature was already used on chain. Ask for a new bundle.");
+    for (const row of rows) await ready(row);
+    return priors;
+  }
+
   /**
    * A bundle's one payment, verified and before it settles: every seat's quote and agent are taken in one transaction,
    * or none is and the payment never settles. Each seat is its own task, paying from its own part of the payment.
    */
-  async function holdBundle(bundleId: string, signatures: Hex[], payload: unknown): Promise<TaskRow[]> {
-    const prior = await bundlePayable(bundleId, signatures);
+  async function holdBundle(bundleId: string, consent: Consent, payload: unknown): Promise<TaskRow[]> {
+    const prior = await bundlePayable(bundleId, consent);
     if (prior) throw new DeskError(409, "already_paying", `This bundle is already paid for. Nothing more was charged. Follow its seats at ${config.publicUrl}/v1/bundles/${bundleId}.`);
     const { bundle, quotes } = bundleOf(bundleId);
     const parsed = exactPayload.safeParse(payload);
@@ -816,11 +855,12 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (!bundles.paid(bundleId, payment)) throw new DeskError(409, "already_paying", "This bundle is already being paid for. Nothing more was charged.");
       // A bundle is taken up once, as one hire: its seats would otherwise outrun the wallet's own limit before it pays.
       takeUp(rows[0]!.client);
+      if (typeof consent === "string") bundles.sign(bundleId, consent);
       for (const [n, row] of rows.entries()) {
         if (!store.quotes.accept(row.id)) throw new DeskError(409, "quote_used", "A seat of this bundle was already taken. Nothing was charged. Ask for a new bundle.");
         usable(row.agent_id);
         if (!store.agents.swap(row.agent_id, "idle", "reserved")) throw new DeskError(409, "seat_taken", `Another client took seat ${row.agent_id} of this bundle first, so none was taken. Nothing was charged. Ask for a new bundle.`);
-        store.tasks.add({ id: ids[n]!, product: "seat", quote_id: row.id, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: bundlePartId(payment, n), signature: signatures[n]!, parent: null, brief: null, state: "paying" });
+        store.tasks.add({ id: ids[n]!, product: "seat", quote_id: row.id, engagement_id: null, agent_id: row.agent_id, client: row.client, job_id: null, payment_key: bundlePartId(payment, n), signature: typeof consent === "string" ? consent : consent[n]!, parent: null, brief: null, state: "paying" });
       }
       try {
         till.holdBundle({ items: rows.map((row, n) => ({ taskId: ids[n]!, quoteId: row.id, amount: BigInt(row.price) })), payload: parsed.data, block });
@@ -959,29 +999,47 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     return null;
   }
 
-  /** Opens the task's engagement once. A crash after it landed is found by the signature's nonce, never sent again. */
-  async function ensureEngagement(task: TaskRow) {
-    if (task.engagement_id) return;
-    const quote = store.quotes.get(task.quote_id)!;
-    const message = messageFromJson(quote.message);
+  /** Opens an engagement once. A crash after it landed is found by the signature's nonce, never sent again. */
+  async function openOnce(task: TaskRow, { message, termsHash, signature }: { message: EngagementMessage; termsHash: string; signature: Hex }): Promise<bigint> {
     if (await pool.reader.nonceUsed(message.client, message.nonce)) {
-      const id = await findEngagement(message, quote.terms_hash);
+      const id = await findEngagement(message, termsHash);
       if (id === null) throw new Permanent("The quote's signature was used for another engagement.");
-      store.tasks.update(task.id, { engagement_id: id.toString() });
-      return;
+      return id;
     }
     const at = (await reads.getBlock({ blockTag: "latest" })).timestamp;
     if (at >= message.deadline) throw new Permanent("The quote's signature expired before its engagement could be recorded.");
-    let id: bigint | null;
     try {
-      ({ id } = await sends("engagement", task, () => pool.deskWrites.openEngagement(message, termsURI(quote), task.signature as Hex)));
+      return (await sends("engagement", task, () => pool.deskWrites.openEngagement(message, termsURI({ terms_hash: termsHash }), signature))).id;
     } catch (error) {
       // An earlier try that timed out may have landed in the meantime; the nonce says so.
       if (!(await pool.reader.nonceUsed(message.client, message.nonce))) throw error;
-      id = await findEngagement(message, quote.terms_hash);
+      const id = await findEngagement(message, termsHash);
       if (id === null) throw error;
+      return id;
     }
-    store.tasks.update(task.id, { engagement_id: id.toString() });
+  }
+
+  /** The teams whose engagement is being opened now: their seats open together, and wait for the one that sends. */
+  const openingTeams = new Map<string, Promise<void>>();
+
+  async function ensureEngagement(task: TaskRow) {
+    if (task.engagement_id) return;
+    const bundle = bundles.signedWith(task.quote_id);
+    if (!bundle) {
+      const quote = store.quotes.get(task.quote_id)!;
+      const id = await openOnce(task, { message: messageFromJson(quote.message), termsHash: quote.terms_hash, signature: task.signature as Hex });
+      store.tasks.update(task.id, { engagement_id: id.toString() });
+      return;
+    }
+    let opening = openingTeams.get(bundle.id);
+    if (!opening) {
+      opening = (async () => {
+        const id = bundle.engagement_id ?? (await openOnce(task, { message: teamOf(bundle)!.message, termsHash: bundle.terms_hash!, signature: bundle.signature as Hex })).toString();
+        store.tx(() => bundles.opened(bundle.id, id));
+      })().finally(() => openingTeams.delete(bundle.id));
+      openingTeams.set(bundle.id, opening);
+    }
+    await opening;
   }
 
   /** The job the agent opened for this task, found from the job tokens minted to the agent when a crash lost its id. */
@@ -1092,6 +1150,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
 
   async function endEngagement(task: TaskRow) {
     if (!task.engagement_id || task.engagement_ended_at) return;
+    if (store.tasks.engagementShared(task)) {
+      store.tasks.update(task.id, { engagement_ended_at: now() });
+      return;
+    }
     try {
       const engagement = await pool.reader.engagement(BigInt(task.engagement_id));
       const at = (await reads.getBlock({ blockTag: "latest" })).timestamp;
@@ -1391,7 +1453,10 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     failed: (task, reason) => failed(task, reason),
   };
 
-  return { registry: pool.registry, agentReady, refreshJobFunds, capacity, quote, quoteBundle, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
+  /** The terms of a team hired with one signature, byte for byte as its engagement hashes them. */
+  const teamTerms = (hash: string) => bundles.byTermsHash(hash)?.terms ?? null;
+
+  return { registry: pool.registry, agentReady, refreshJobFunds, capacity, quote, quoteBundle, teamTerms, bundleAsked, bundleOf, bundlePayable, holdBundle, bundleTasks, acceptJob, payable, holdPaid, holdTopup, settled, settleFailed, canceled, advance, tick, idle, fail, retry, refund, retire, hooks, termsOf, seatOf };
 }
 
 export type Desk = ReturnType<typeof createDesk>;

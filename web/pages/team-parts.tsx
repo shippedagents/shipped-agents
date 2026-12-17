@@ -1,10 +1,10 @@
 import type { Message, SeatView } from "./seat.tsx";
 import type { Listing } from "../types.ts";
-import { A, Button, capProblems, conflictsOf, dateTime, described, Field, Fragment, href, InviteNotice, LIVE, Loadout, Meter, noFilters, Notice, openFor, ProblemNotice, reachOf, ReachSheet, RedeemInvite, seatRequest, SESSION_HOURS, shown, SKILL_LIMIT, SkillPicker, SkillSheet, Stamp, STATE_WORD, unitsOf, usdg, usdgText, useApp, useCatalog, useEffect, useInviteGate, useRef, useState } from "./team-host.ts";
+import { A, Button, capProblems, conflictsOf, dateTime, described, Field, Fragment, href, InviteNotice, LISTED, LIVE, Loadout, Meter, noFilters, Notice, openFor, ProblemNotice, reachOf, ReachSheet, RedeemInvite, seatRequest, SESSION_HOURS, shown, SKILL_LIMIT, SkillPicker, SkillSheet, Stamp, STATE_WORD, unitsOf, usdg, usdgText, useApp, useCatalog, useEffect, useInviteGate, useRef, useState } from "./team-host.ts";
 
 /**
- * Several new seats in one bundle: a seat quote for each, one engagement signed for each, then one payment for all of
- * them. The page says before anything is signed how many times the wallet will ask.
+ * Several new seats in one bundle: a seat quote for each, then one signature and one payment for all of them, so a
+ * team of a hundred asks no more of the wallet than a team of two.
  */
 export function TakeSeats({ target, opening, onPaid }: { target: number; opening: boolean; onPaid: (id: string, count: number) => void }) {
   const { session, config, saved } = useApp();
@@ -85,25 +85,32 @@ export function TakeSeats({ target, opening, onPaid }: { target: number; opening
       setBusy(false);
     }
   };
+  const links = taken?.map((t, i) => (
+    <Fragment key={t.id}>
+      {i ? ", " : ""}
+      <A href={href.seat(t.agentId)}>seat {t.agentId}</A>
+    </Fragment>
+  ));
   return (
     <section class="section stack-sm" aria-labelledby="take-seats">
       <h2 id="take-seats" tabIndex={-1}>Bulk hire</h2>
       <p class="team-info">Choose {target === 2 ? "two" : `2 to ${target}`} seats at {usdg(config.prices.seat)} each for a month. The desk checks availability and assigns agents to one brief. To pick a specific agent, <A href={href.console({ product: "seat" })}>hire a single seat</A>.</p>
-      <p class="muted">Sign one engagement per seat and pay once. If any seat is unavailable at payment, the desk declines or refunds the whole bundle. If an engagement fails afterward, only that seat is refunded.</p>
+      <p class="muted">Sign once and pay once, whatever the number of seats. If any seat is unavailable at payment, or the hire cannot be recorded, the desk declines or refunds the whole payment.</p>
       <RedeemInvite team />
       {config.paused ? <Notice role="status"><p>This desk has paused new hires. You can still manage existing seats.</p></Notice> : gated ? <InviteNotice /> : closed ? <Notice role="status"><p>{closed}</p></Notice> : null}
       {taken && (
         <Notice tone="gold" role="status">
-          <p>
-            {taken.length} seats paid:{" "}
-            {taken.map((t, i) => (
-              <Fragment key={t.id}>
-                {i ? ", " : ""}
-                <A href={href.seat(t.agentId)}>seat {t.agentId}</A>
-              </Fragment>
-            ))}
-            . Each starts once its engagement is recorded.
-          </p>
+          {taken.length > LISTED ? (
+            <>
+              <p>{taken.length} seats paid. They start once the hire is recorded.</p>
+              <details class="fold">
+                <summary>The seats</summary>
+                <p>{links}</p>
+              </details>
+            </>
+          ) : (
+            <p>{taken.length} seats paid: {links}. They start once the hire is recorded.</p>
+          )}
           <p>
             <a href="#fleet-open">Open the dashboard and messages</a>
           </p>
@@ -149,11 +156,11 @@ export function TakeSeats({ target, opening, onPaid }: { target: number; opening
             </p>
           </div>
         )}
-        <p class="field-hint">{okCount && total !== null ? `Your wallet asks you to sign ${n + 1} times: once for each of the ${n} seats' engagements, then once for one payment of ${usdg(total)} for all of them.` : "Your wallet asks you to sign once for each seat's engagement, then once for one payment for all of them."}</p>
+        <p class="field-hint">{okCount && total !== null ? `Your wallet asks twice: once to sign for all ${n} seats, then once for one payment of ${usdg(total)}.` : "Your wallet asks twice: once to sign for every seat, then once for one payment."}</p>
         <div>
           {session ? (
             <Button kind="solid" onClick={() => void take()} busy={busy} disabled={!ready}>
-              {okCount ? `Sign ${n} engagements and pay` : "Sign and pay"}
+              {okCount ? `Sign and pay for ${n} seats` : "Sign and pay"}
             </Button>
           ) : (
             <p class="muted"><a href="#fleet-open">Connect your wallet</a> before hiring.</p>
@@ -330,7 +337,7 @@ export function Fleet({ opening }: { opening: boolean }) {
       ) : (
         <ul class="fleet">
           {list.seats.map((item) => (
-            <FleetSeat key={item.seat.agentId} item={item} onSent={load} />
+            <FleetSeat key={item.seat.agentId} item={item} onSent={load} folded={list.seats.length > LISTED} />
           ))}
         </ul>
       )}
@@ -338,9 +345,11 @@ export function Fleet({ opening }: { opening: boolean }) {
   );
 }
 
-function FleetSeat({ item, onSent }: { item: Listed["seats"][number]; onSent: () => Promise<void> }) {
+/** One seat. In a long list it is folded to a line, with its state and its latest message's, until it is opened. */
+function FleetSeat({ item, onSent, folded }: { item: Listed["seats"][number]; onSent: () => Promise<void>; folded: boolean }) {
   const { session, config } = useApp();
   const { seat, messages } = item;
+  const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [problem, setProblem] = useState<unknown>(null);
@@ -365,14 +374,9 @@ function FleetSeat({ item, onSent }: { item: Listed["seats"][number]; onSent: ()
     }
   };
 
-  return (
-    <li class="fleet-seat stack-sm">
-      <div class="row" style={{ justifyContent: "space-between" }}>
-        <h3>
-          <A href={href.seat(seat.agentId)}>Seat {seat.agentId}</A>
-        </h3>
-        <Stamp size="sm" word={STATE_WORD[seat.state]} tone={seat.state === "active" ? "live" : "stopped"} />
-      </div>
+  const stamp = <Stamp size="sm" word={STATE_WORD[seat.state]} tone={seat.state === "active" ? "live" : "stopped"} />;
+  const body = (
+    <>
       <p class="field-hint">{seat.state === "grace" ? `Month over. Data kept until ${dateTime(seat.graceUntil ?? seat.endsAt)}.` : `This month ends ${dateTime(seat.endsAt)}.`}</p>
       {seat.usage && (
         <div class="meters">
@@ -385,7 +389,7 @@ function FleetSeat({ item, onSent }: { item: Listed["seats"][number]; onSent: ()
         <ul class="legend" aria-label={`Seat ${seat.agentId}'s latest messages`}>
           {messages.map((m) => (
             <li key={m.id}>
-              <span class="mono">{dateTime(m.createdAt)}</span> {m.state === "working" ? "Working" : m.state === "failed" ? "Stopped" : "Done"}: {shown(clip(m.text ?? "", 160))}
+              <span class="mono">{dateTime(m.createdAt)}</span> {MESSAGE_WORD[m.state] ?? "Done"}: {shown(clip(m.text ?? "", 160))}
               {m.result && <p>{shown(clip(m.result.summary || m.result.body, 320))}</p>}
             </li>
           ))}
@@ -411,8 +415,40 @@ function FleetSeat({ item, onSent }: { item: Listed["seats"][number]; onSent: ()
           </div>
         </form>
       )}
+    </>
+  );
+  if (folded) {
+    const latest = messages[0];
+    return (
+      <li class="fleet-seat">
+        <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+          <summary>
+            <span>Seat {seat.agentId}</span>
+            <span class="muted">{latest ? MESSAGE_WORD[latest.state] ?? "Done" : "No messages"}</span>
+            {stamp}
+          </summary>
+          {open && (
+            <div class="stack-sm">
+              <p><A href={href.seat(seat.agentId)}>Open seat {seat.agentId}</A></p>
+              {body}
+            </div>
+          )}
+        </details>
+      </li>
+    );
+  }
+  return (
+    <li class="fleet-seat stack-sm">
+      <div class="row" style={{ justifyContent: "space-between" }}>
+        <h3>
+          <A href={href.seat(seat.agentId)}>Seat {seat.agentId}</A>
+        </h3>
+        {stamp}
+      </div>
+      {body}
     </li>
   );
 }
 
+const MESSAGE_WORD: Record<string, string> = { working: "Working", failed: "Stopped" };
 const clip = (text: string, most: number) => (text.length > most ? `${text.slice(0, most - 1)}…` : text);

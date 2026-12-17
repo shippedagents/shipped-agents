@@ -293,8 +293,10 @@ What each wallet needs:
 
 | Wallet | Needs |
 | --- | --- |
-| The desk | At least 0.0001 ETH and the current cost of 5,000,000 gas, or more when recording new agents and opening one bundle needs it. The estimate allows 200,000 gas per new agent's evidence, 375,000 per seat opening and 200,000 for the bundle payment. It counts up to one bundle of pending and available seats and one new pool agent. |
-| A new agent's wallet | The current cost of 400,000 gas for registration, the URI and the provider, with a floor of 0.00005 ETH. Until registration it waits under `waiting` in `ops agents` |
+| The desk | At least 0.0001 ETH and the current cost of 5,000,000 gas, or more when recording new agents and opening one bundle needs it. The estimate allows 200,000 gas per new agent's evidence, up to 101 agents at a time, 375,000 for an engagement and 200,000 for a payment. A team hired with one signature takes one engagement; the estimate holds ten, for clients that sign seat by seat. It also covers recording every agent's evidence again after a release, at 110,000 gas each. |
+| A new pool agent's wallet | The current cost of 400,000 gas for registration, the URI and the provider, with a floor of 0.00005 ETH. Until registration it waits under `waiting` in `ops agents` |
+| A new seat agent's wallet | The current cost of 600,000 gas, with a floor of 0.000005 ETH. Registering takes about 336,000 gas, and what is left covers the idle seat |
+| A seat agent | Idle, the current cost of 200,000 gas. Hired, 600,000: a few payments it sends itself |
 | Every agent | Gas on Robinhood Chain, and on any other chain where it sends its own transactions. A pool agent's floor covers the gas of as many jobs as its USDG floor holds bonds for, each job counted at what it can take of the agent (opening it with the longest brief the registry holds, approving and funding the bond, posting the evidence and conceding it, as measured on a fork) at what gas costs now |
 | Each pool agent | USDG for the bonds on as many of the largest jobs the desk quotes as it may bond in a day (`SA_BOND_DAY`; unset, its USDG day cap or one such bond, whichever is more), and never less than one such bond and one task's purchases at the per-task cap; purchases inside a job come out of what is left |
 | A seat agent a client holds | USDG for what the seat may still spend this month, at cost, and never more than one day of its caps |
@@ -641,7 +643,7 @@ bonded is given up, and any allowance the job set is cleared first.
 ```
 
 `origin`, `site` and `title` are the board's, as `SA_REPORT_BOARD` takes them. Each agent is a registered pool agent
-with its wallet and the name it signs in with, at most 25. The limits are optional; leaving one out keeps its default.
+with its wallet and the name it signs in with, at most 100. The limits are optional; leaving one out keeps its default.
 Fields ending in `Micro` are USDG in millionths, so `1000000` is 1 USDG. Fields ending in `Nanos` are model cost in
 billionths of a dollar.
 
@@ -844,7 +846,7 @@ npm run cli -- ops agents
 
 `kind` is `pool` for an agent that takes jobs and runs, and `seat` for an agent kept for monthly seats. `waiting`
 lists new wallets that have no gas yet. The desk keeps `SA_POOL_AGENTS` pool agents (one by default) and
-`SA_IDLE_SEATS` free seat agents (one by default), and starts a new wallet whenever one is missing. A funded wallet registers on the pool's next pass; when a
+`SA_IDLE_SEATS` free seat agents (one by default), each up to 100, and starts a new wallet whenever one is missing. A funded wallet registers on the pool's next pass, up to eight at a time; when a
 step of that fails, the desk logs `pool: agent not provisioned` and carries on from there on the pass after.
 
 ### Renew an agent's evidence

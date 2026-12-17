@@ -1,6 +1,7 @@
 import { getAbiItem, zeroAddress, type Address, type Hash, type PrivateKeyAccount, type PublicClient, type Transport } from "viem";
 import { createClient, type CallsClient } from "@shippedcalls/sdk";
 import type { Chains } from "./chain.ts";
+import { balancesOf, each } from "./balances.ts";
 import { IDENTITY_REGISTRY, LOG_SPAN, USDG } from "./chain.ts";
 import { specOf } from "./chains.ts";
 import { spending } from "./gas.ts";
@@ -27,6 +28,21 @@ export interface Agent {
 
 /** Enough for registering, naming the provider and opening a few jobs at Robinhood Chain's gas prices. */
 export const MIN_GAS = 50_000_000_000_000n;
+/** Gas units a new agent's own wallet spends to register, set its URI and name the desk: 335,900 on Robinhood Chain, with a margin. */
+export const REGISTRATION_GAS = 400_000n;
+/** The least a seat agent's wallet is topped up to, whatever gas costs. */
+const SEAT_MIN_GAS = 5_000_000_000_000n;
+/**
+ * What a seat agent's wallet is kept at, at what gas costs now. A new one gets its registration and half as much again;
+ * what is left of it is more than an idle seat's floor, so a desk with a hundred idle seats tops none of them up until
+ * gas costs half more. A hired seat keeps the gas for a few payments it sends itself.
+ */
+export const seatGas = (stage: "new" | "idle" | "hired", fee: bigint) => {
+  const floor = (stage === "idle" ? REGISTRATION_GAS / 2n : (REGISTRATION_GAS * 3n) / 2n) * fee;
+  return floor > SEAT_MIN_GAS ? floor : SEAT_MIN_GAS;
+};
+/** Agents registered or attested at a time: each waits on its own transactions, and the desk's sends keep their order. */
+const AT_ONCE = 8;
 
 /**
  * Gas units to open a job whose title and milestone (its brief with the tag) take `bytes` bytes on Shipped's registry,
@@ -320,8 +336,7 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
      * seats within the total seat ceiling. Unfunded wallets stay in `waiting` until the treasury supplies their gas.
      */
     async keep(): Promise<void> {
-      for (const row of store.agents.list()) {
-        if (row.status === "retired") continue;
+      await each(store.agents.list().filter((row) => row.status !== "retired"), AT_ONCE, async (row) => {
         try {
           if (reserved(row) && !boardAgent(row)) throw new Error("The board identity and wallet must match the dedicated pool agent.");
           if (!row.evidence) await spending({ purpose: "registration", agentId: row.agent_id }, () => finish(row));
@@ -333,23 +348,28 @@ export function agentPool({ config, chains, keys, enclave, store, desk, transpor
           failing.set(row.agent_id, { since: failing.get(row.agent_id)?.since ?? Math.floor(Date.now() / 1000), error: (error as Error).message.slice(0, 300) });
           log.error("pool: agent not attested", { agent: row.agent_id, error });
         }
-      }
+      });
       const wanted: AgentKind[] = [];
       const pooled = store.agents.list().filter((r) => r.kind === "pool" && r.status !== "retired" && !reserved(r)).length;
       for (let i = pooled; i < config.poolAgents; i++) wanted.push("pool");
       const seats = Math.min(config.idleSeats - store.agents.idle("seat").filter((r) => !reserved(r)).length, seatRoom());
       for (let i = 0; i < seats; i++) wanted.push("seat");
-      const seen = new Set<string>();
-      for (const kind of wanted) {
-        const pending = store.pending.list().find((p) => p.kind === kind && !boardWallet(p.wallet) && !seen.has(p.key_name)) ?? pendingWallet(kind);
-        seen.add(pending.key_name);
+      const taken = new Set<string>();
+      const list = wanted.map((kind) => {
+        const pending = store.pending.list().find((p) => p.kind === kind && !boardWallet(p.wallet) && !taken.has(p.key_name)) ?? pendingWallet(kind);
+        taken.add(pending.key_name);
+        return pending;
+      });
+      if (!list.length) return;
+      const [held, fee] = await Promise.all([balancesOf(chains.reads, list.map((p) => p.wallet as Address)), gasFee(chains.reads).catch(() => 0n)]);
+      const needed = (kind: AgentKind) => (kind === "seat" && fee > 0n ? REGISTRATION_GAS * fee : MIN_GAS);
+      await each(list.filter((p) => held.get(p.wallet as Address)!.eth >= needed(p.kind)), AT_ONCE, async (pending) => {
         try {
-          if ((await chains.reads.getBalance({ address: pending.wallet as Address })) < MIN_GAS) continue;
           await provision(pending);
         } catch (error) {
-          log.error("pool: agent not provisioned", { wallet: pending.wallet, kind, error });
+          log.error("pool: agent not provisioned", { wallet: pending.wallet, kind: pending.kind, error });
         }
-      }
+      });
     },
   };
 }

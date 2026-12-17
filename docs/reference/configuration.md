@@ -43,7 +43,7 @@ The **Kind** column says where a setting comes from in a release:
   the operators and the proxies.
 - At any time the desk does not start when a setting has a value it does not take, and the message names the setting:
   `SA_CAPS`, `SA_LIMITS` and `SA_SIGN_DOMAINS` that are not JSON of their shape, or that have a field they do not know, `SA_TOPUP_MIN`
-  above `SA_TOPUP_MAX`, and `SA_IDLE_SEATS` or `SA_POOL_AGENTS` above 25, among others.
+  above `SA_TOPUP_MAX`, and `SA_IDLE_SEATS` or `SA_POOL_AGENTS` above 100, among others.
 
 ## What the desk publishes
 
@@ -107,8 +107,8 @@ dollars.
 | `SA_CAPS` | Desk, measured | Set per desk, published in `/v1/config` as `caps` | Spending caps per asset and chain, as JSON rules with `chainId`, `asset`, `symbol`, `decimals`, `perPayment`, `perJob` and `perDay` in the asset's smallest unit. The defaults cover USDG on Robinhood Chain and USDC on Base. They hold what an agent buys; a job's bond counts against none of them, and while `SA_BOND_DAY` is unset USDG's `perDay` also bounds the bonds an agent locks in a day. | `src/config.ts` |
 | `SA_CAPS_TOTAL` | Desk, measured | Set per desk | Spending caps for every chain together, as JSON in dollars: `perPayment`, `perJob`, `perDay`. Defaults to the largest of each cap among the dollar stablecoin rules. | `src/policy.ts` |
 | `SA_DOLLAR_ASSETS` | Desk, measured | none | Extra dollar stablecoins counted in that total, as chainId:address pairs, comma-separated. | `src/policy.ts` |
-| `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat, at most 25. | `src/config.ts`, `ops/scripted-desk.ts` |
-| `SA_POOL_AGENTS` | Desk, measured | `1` | Pool agents kept registered for jobs and runs, besides a dedicated board agent, at most 25. Each runs one task at a time and needs its own gas and bonds, so this is how many jobs can be under way at once. New work goes to the least busy one. | `src/config.ts` |
+| `SA_IDLE_SEATS` | Desk, measured | `1` | Agents kept idle and ready for a new seat, at most 100. | `src/config.ts`, `ops/scripted-desk.ts` |
+| `SA_POOL_AGENTS` | Desk, measured | `1` | Pool agents kept registered for jobs and runs, besides a dedicated board agent, at most 100. Each runs one task at a time and needs its own gas and bonds, so this is how many jobs can be under way at once. New work goes to the least busy one. | `src/config.ts` |
 | `SA_MAX_SEATS` | Desk, measured | none | Total seats the desk may provision, including hired and reserved agents. Retirement frees a place. | `src/config.ts` |
 | `SA_BLOCKED_PAYEES` | Desk, secret | none | Payees agents may never pay, comma-separated. Never written to any output. The name BLOCKED_PAYEES, without the prefix, is read too. Outside development mode the desk does not start without it. It may be empty: an agent may then pay any payee its caps allow. | `src/config.ts`, `src/evidence.ts` |
 | `SA_BLOCKED_WALLETS` | Desk, secret | none | Wallets the desk takes no work from, comma-separated: refused as the client at quote, accept and payment, and as a named reviewer at quote, with nothing recorded on chain. Never written to any output. Outside development mode the desk does not start without it: set it empty to block none. A release sets it to the EVM addresses on the US Treasury's SDN list, which npm run -s blocked-wallets prints (ops/blocked-wallets.ts). | `src/config.ts`, `src/evidence.ts` |

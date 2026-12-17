@@ -12,18 +12,18 @@ import { holderOf, partyOf, READ_WINDOW, signedEngagement, verifier, type Operat
 import { INVITE_REFUSED } from "./invites.ts";
 import { inviteMessage, isInviteCode, noteLength, NOTE_MAX, revisionMessage, SESSION_HOURS } from "./signing.ts";
 import { mountBriefs, type Advise } from "./briefs.ts";
-import { bundleLimit } from "./bundles.ts";
+import { bundleCost, bundleLimit } from "./bundles.ts";
 import { mountCatalog, type Catalog } from "./catalog.ts";
 import { USDG, USDG_DOMAIN, type Chains } from "./chain.ts";
 import { deadlineMargin, publicView, type Bucket, type Config } from "./config.ts";
-import type { Desk } from "./desk.ts";
+import type { Consent, Desk } from "./desk.ts";
 import { MailError, WEBHOOK_MAX, type Mail } from "./email.ts";
 import { envelopeOf, SEALED_SUMMARY, type Deliverable } from "./envelope.ts";
 import type { Featured } from "./featured.ts";
 import { mountInputs, type WorkroomFiles } from "./workroom/files.ts";
 import { mountHires } from "./hires.ts";
 import { DeskError } from "./errors.ts";
-import { acceptedView, capacitySchema, configSchema, quoteView, taskView, type Sources } from "./hiring.ts";
+import { acceptedView, capacitySchema, configSchema, plain, quoteView, taskView, type Sources } from "./hiring.ts";
 import { jobBond, messageFromJson, privateHire, publicTermsOf, type PrivateTerms } from "./quote.ts";
 import { DELIVERY_V2 } from "./delivery.ts";
 import { sealedWhy } from "./release.ts";
@@ -190,7 +190,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
       },
     );
   const signatureOf = async (c: Context): Promise<Hex> => (await json(c, signatureBody)).signature as Hex;
-  const signaturesOf = async (c: Context): Promise<Hex[]> => (await json(c, bundleSignatures)).signatures as Hex[];
+  const consentOf = async (c: Context): Promise<Consent> => {
+    const body = await json(c, bundleSignatures);
+    return ("signature" in body ? body.signature : body.signatures) as Consent;
+  };
   const bundleId = (c: Context) => {
     const id = c.req.param("id") ?? "";
     if (!UUID.test(id)) throw new DeskError(404, "unknown_bundle", "No bundle has that id. Ask for one first.");
@@ -200,7 +203,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   const bundleView = (bundleId: string) => {
     const { bundle, quotes } = desk.bundleOf(bundleId);
     const tasks = desk.bundleTasks(bundleId);
-    return { bundleId: bundle.id, client: getAddress(bundle.client as Address), total: bundle.total, expiresAt: bundle.expires_at, paid: bundle.payment !== null, seats: quotes.map((quoteId, n) => ({ quoteId, task: tasks[n] ? taskView(tasks[n]!, sources) : null })) };
+    return { bundleId: bundle.id, client: getAddress(bundle.client as Address), total: bundle.total, expiresAt: bundle.expires_at, paid: bundle.payment !== null, engagementId: bundle.engagement_id, seats: quotes.map((quoteId, n) => ({ quoteId, task: tasks[n] ? taskView(tasks[n]!, sources) : null })) };
   };
   const quoteId = (c: Context) => {
     const id = c.req.param("id") ?? "";
@@ -314,7 +317,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   // is already paid answers with its seats, so a retry never pays twice.
   app.post("/v1/bundles/:id/pay", async (c, next) => {
     if (!facilitator || !config.revenueWallet) throw new DeskError(503, "payments_off", "This desk does not take x402 payments right now.");
-    const prior = await desk.bundlePayable(bundleId(c), await signaturesOf(c));
+    const prior = await desk.bundlePayable(bundleId(c), await consentOf(c));
     if (prior) return c.json({ tasks: prior.map((t) => taskView(t, sources)) }, 200);
     await next();
   });
@@ -515,9 +518,9 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
 
   app.get("/v1/terms/:hash", (c) => {
     const hash = c.req.param("hash");
-    const row = HASH.test(hash) ? store.quotes.byTermsHash(hash) : undefined;
-    if (!row) return c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
-    return c.body(row.terms, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
+    const terms = HASH.test(hash) ? (store.quotes.byTermsHash(hash)?.terms ?? desk.teamTerms(hash)) : null;
+    if (!terms) return c.json({ error: "not_found", detail: "No terms have that hash." }, 404);
+    return c.body(terms, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "public, max-age=31536000, immutable" });
   });
 
   // What the client of v2 terms wrote: to anyone when the hire is public, else to the client and the reviewer.
@@ -545,11 +548,11 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     });
     // Checked first, so a request the desk refuses spends nothing more of the address's quote limit.
     const { seats } = desk.bundleAsked(body);
-    if (seats > config.limits.quoteIp.burst) throw new DeskError(400, "bad_request", `This desk allows at most ${config.limits.quoteIp.burst} quotes at once. Ask for fewer seats.`);
-    const take = limits.take(`quote-ip:${callerOf(c)}`, config.limits.quoteIp, seats);
-    if (!take.ok) throw new DeskError(429, "rate_limited", `Too many quotes from this address: a bundle of ${seats} seats counts as ${seats}. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
-    const { bundle, quotes } = desk.quoteBundle(body, callerOf(c));
-    return c.json({ bundleId: bundle.id, total: bundle.total, expiresAt: bundle.expires_at, quotes: quotes.map((q) => quoteView(q, config)) }, 201);
+    const cost = Math.min(bundleCost(seats), Math.floor(config.limits.quoteIp.burst));
+    const take = limits.take(`quote-ip:${callerOf(c)}`, config.limits.quoteIp, cost);
+    if (!take.ok) throw new DeskError(429, "rate_limited", `Too many quotes from this address: a bundle of ${seats} seats counts as ${cost}. Try again in ${seconds(take.retryAfter)}.`, take.retryAfter);
+    const { bundle, quotes, team } = desk.quoteBundle(body, callerOf(c));
+    return c.json({ bundleId: bundle.id, total: bundle.total, expiresAt: bundle.expires_at, quotes: quotes.map((q) => quoteView(q, config)), team: { terms: team.terms, termsHash: team.termsHash, termsURI: team.termsURI, typedData: plain(team.typedData) } }, 201);
   });
 
   app.get("/v1/bundles/:id", (c) => c.json(bundleView(bundleId(c))));
@@ -558,7 +561,7 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
     const header = c.req.header("PAYMENT-SIGNATURE") ?? c.req.header("X-PAYMENT");
     if (!header) throw new DeskError(402, "payment_required", "Pay over x402.");
     const payment = decodePaymentSignatureHeader(header);
-    const tasks = await desk.holdBundle(bundleId(c), await signaturesOf(c), payment.payload);
+    const tasks = await desk.holdBundle(bundleId(c), await consentOf(c), payment.payload);
     return c.json({ tasks: tasks.map((t) => taskView(t, sources)) }, 202);
   });
 

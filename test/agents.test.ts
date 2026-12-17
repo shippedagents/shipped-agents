@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { createTestClient, createWalletClient, http, type Abi, type Address, type Hash } from "viem";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { engagementRegistryBytecode } from "../src/abi/engagement-registry.bytecode.ts";
-import { agentPool, registrationUri, type AgentPool } from "../src/agents.ts";
+import { agentPool, gasFee, registrationUri, seatGas, type AgentPool } from "../src/agents.ts";
 import { chainOf, IDENTITY_REGISTRY, type Chains } from "../src/chain.ts";
 import { DEV_PRICES, loadConfig, type Config } from "../src/config.ts";
 import { openEnclave } from "../src/enclave.ts";
@@ -57,7 +57,8 @@ test("evidence stored without its hash on chain is recorded again, and one agent
   assert.deepEqual(waiting.map((p) => p.kind), ["pool", "seat"], "both wallets wait for gas");
   for (const p of waiting) await node.setBalance({ address: p.wallet as Address, value: 10n ** 18n });
   await pool.keep();
-  const [first, second] = store.agents.list();
+  // Both register at once, so either may hold the first id.
+  const [first, second] = (["pool", "seat"] as const).map((kind) => store.agents.list().find((a) => a.kind === kind));
   const reader = readRegistry(w.reads, registry);
   for (const row of [first!, second!]) {
     const agentId = BigInt(row.agent_id);
@@ -161,4 +162,39 @@ test("from its start a wallet rotation keeps the agent from new work and expires
   await assert.rejects(rotation);
   assert.equal(pool.rotating(seat), true, "a rotation that stopped partway keeps it from new work until it is run again");
   assert.deepEqual(pool.rotations().map((r) => r.agentId), [seat], "and is listed for the alerts loop");
+});
+
+test("a hundred idle seats register on the gas they are sent, several at a time, and a new release attests them all in one pass", { timeout: 180_000 }, async () => {
+  const node = test8004();
+  config.idleSeats = 100;
+  const had = store.agents.idle("seat").length;
+  await pool.keep();
+  const waiting = pool.waiting().filter((p) => p.kind === "seat");
+  assert.equal(waiting.length, 100 - had, "one wallet waits for each seat missing");
+  const funded = waiting.slice(0, -1).map((p) => p.wallet);
+  for (const address of funded) await node.setBalance({ address, value: seatGas("new", await gasFee(w.reads)) });
+  const ready = () => store.agents.idle("seat").filter((row) => funded.includes(row.wallet as Address) && pool.ready(row)).length;
+  let open = 0;
+  let most = 0;
+  const { setRuntime } = pool.deskWrites;
+  pool.deskWrites.setRuntime = async (...args) => {
+    most = Math.max(most, ++open);
+    return setRuntime(...args).finally(() => open--);
+  };
+  try {
+    await pool.keep();
+    assert.equal(ready(), funded.length, "every funded seat is ready after one pass");
+    assert.deepEqual(pool.waiting().map((p) => p.wallet), [waiting.at(-1)!.wallet], "and the one without gas waits");
+    assert.ok(most > 1 && most <= 8, `${most} at a time`);
+    const fee = await gasFee(w.reads);
+    for (const address of funded) assert.ok((await w.reads.getBalance({ address })) >= seatGas("idle", fee), "what registering leaves is enough for an idle seat");
+
+    for (const row of store.agents.idle("seat")) store.agents.setEvidence(row.agent_id, JSON.stringify({ ...JSON.parse(row.evidence!), composeHash: `0x${"99".repeat(32)}` }));
+    assert.equal(ready(), 0, "evidence from other code offers no seat");
+    await pool.keep();
+    assert.equal(ready(), funded.length);
+  } finally {
+    pool.deskWrites.setRuntime = setRuntime;
+    config.idleSeats = 1;
+  }
 });

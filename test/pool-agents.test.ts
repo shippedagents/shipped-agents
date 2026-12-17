@@ -103,8 +103,8 @@ test("one pool agent stays the default", async (t) => {
   one.add("7");
   await one.pool.keep();
   assert.deepEqual(one.pool.waiting(), []);
-  assert.throws(() => setup(t, { SA_POOL_AGENTS: "0" }), /SA_POOL_AGENTS is a whole number from 1 to 25\./);
-  assert.throws(() => setup(t, { SA_POOL_AGENTS: "26" }), /SA_POOL_AGENTS is a whole number from 1 to 25\./);
+  assert.throws(() => setup(t, { SA_POOL_AGENTS: "0" }), /SA_POOL_AGENTS is a whole number from 1 to 100\./);
+  assert.throws(() => setup(t, { SA_POOL_AGENTS: "101" }), /SA_POOL_AGENTS is a whole number from 1 to 100\./);
 });
 
 test("a run goes to the least busy pool agent, then to the one with the fewest open quotes, then the first listed", async (t) => {

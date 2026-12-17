@@ -62,7 +62,8 @@ with `Retry-After`, the whole seconds until the next token.
   `/health`, `/ready` and every `OPTIONS` request are not counted, and signed operator routes count in a bucket of
   their own with the same numbers.
 - **Quotes** spend from the `quoteIp` bucket too: every `POST /v1/quotes`, and every quote asked for through MCP or
-  A2A, which reach the same route inside the desk. Other MCP and A2A calls spend only `ip`.
+  A2A, which reach the same route inside the desk. A bundle of seats spends one token for every ten seats. Other MCP
+  and A2A calls spend only `ip`.
 - **Quotes a wallet takes up** spend from that wallet's `quoteClient` bucket, wherever they come from: accepting a job,
   or paying for a run or a seat (`429 too_many_quotes`, with nothing charged). Asking for a quote does not.
 - **Open quotes**: a network address holding as many unaccepted, unexpired quotes for one wallet as `openQuotes` gets
@@ -131,7 +132,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `bad_payment` | The x402 payment is not an exact EIP-3009 USDG authorization. (and 4 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops`; x402 payments |
 | `bad_proof` | X-Wallet must be the signing address. (and 3 more) | Signed requests: private reports, seat reads, `/v1/ops` |
 | `bad_reason` | Give the publisher a reason of 3 to 500 characters they can act on. | `/v1/catalog` |
-| `bad_request` | The body is not JSON. (and 29 more) | Routes that take a body; `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `POST /v1/ops/featured`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
+| `bad_request` | The body is not JSON. (and 28 more) | Routes that take a body; `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `POST /v1/briefs/check`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `POST /v1/ops/featured`; `GET /v1/hires`; `/v1/ops`; `/v1/seats`; `/v1/seats/{agentId}/secrets`; `/v1/seats/{agentId}/skills`; Signed seat skill, secret and catalog actions; `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `bad_schedule` | List each time once. | `/v1/seats` |
 | `bad_seat` | The seat's … folder is a link or a file. (and 2 more) | `/v1/seats/{agentId}/secrets` |
 | `bad_time_zone` | … is not a time zone. Use an IANA name such as Europe/Berlin or America/New_York. | `/v1/seats` |
@@ -167,7 +168,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 
 | `error` | Example `detail` | Comes from |
 | --- | --- | --- |
-| `bad_signature` | Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28. (and 11 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/invites/redeem`, `POST /v1/tasks/{taskId}/revisions`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
+| `bad_signature` | Send the signature in the form wallets return: 65 bytes, with s in the lower half of the curve order and v as 27 or 28. (and 12 more) | Signed requests: private reports, seat reads, `/v1/ops`; `POST /v1/invites/redeem`, `POST /v1/tasks/{taskId}/revisions`; `/v1/catalog`; `/v1/quotes` (quote, accept, pay), `/v1/ops`; `POST /v1/inbound/email`; `GET /v1/hires`; `/v1/seats`; Signed seat skill, secret and catalog actions |
 | `operator_signature_required` | Sign the request from an operator wallet: X-Wallet, X-Wallet-At, X-Wallet-Nonce and X-Wallet-Signature. | Signed requests: private reports, seat reads, `/v1/ops` |
 | `replayed` | That signature was already used. (and 1 more) | Signed requests: private reports, seat reads, `/v1/ops`; `GET /v1/hires` |
 | `session_ended` | This read session was ended. Open a new one with one signature. (and 2 more) | `/v1/seats` reads and messages on a read session or a session over your seats |
@@ -239,8 +240,9 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `needs_gas` | Varies. | `/v1/ops` |
 | `no_mandate` | This seat has carried no trading mandate, so there is nothing to stop. (and 1 more) | `/v1/seats` |
 | `no_renewal` | This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote. | `/v1/seats`, renewal quotes, `/v1/ops` |
+| `no_team_terms` | This bundle was quoted without terms for one signature. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `no_treasury` | No Safe is set: SA_TREASURY names the Safe that receives the surplus. (and 1 more) | `/v1/ops` |
-| `nonce_used` | That signature was already used on chain. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
+| `nonce_used` | That signature was already used on chain. Ask for a new quote. (and 1 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_delivered` | Step one is not on the job yet. Send a note once it is: the agent revises work it has delivered. | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery`, `POST /v1/tasks/{taskId}/revisions` |
 | `not_empty` | This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory. | `POST /v1/ops/restore` on a running desk |
 | `not_enough_seats` | This desk has … free now, so a bundle takes at most …. Nothing was quoted. Ask for fewer, or again later. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |

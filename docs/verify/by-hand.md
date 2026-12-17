@@ -571,7 +571,9 @@ The registry check printed nothing: the numbers name the registry set at the sta
 no engagement exists yet and there are no hires.
 
 Keep the engagements whose provider is in `providers`: they are the hires, and `/numbers/hires.json` has to list exactly
-these, with the same agent (`0x6850` is 26704, `0x6851` the seat agent 26705), client and provider. Every USDG transfer
+these, with the same agent (`0x6850` is 26704, `0x6851` the seat agent 26705), client and provider. An engagement for a
+team of seats is one hire for each seat: `$DESK/v1/terms/<termsHash>` serves its terms, which hash to the `termsHash` on
+chain and list every seat under `seats` with its `agentId` and the hash of its own terms. Every USDG transfer
 out of the till has to be a refund or a release the hires export lists:
 
 ```sh

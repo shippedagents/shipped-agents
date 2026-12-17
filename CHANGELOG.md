@@ -8,6 +8,23 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- A team of up to 100 seats in one hire, with one signature and one payment. `POST /v1/bundles` takes 2 to 100 seats and
+  answers with `team`: terms (`shipped-agents/team-terms/v1`) that name every seat by its agent, its price and the hash
+  of its own terms, and one engagement over them to sign. `POST /v1/bundles/{id}/pay` takes `{ signature }`; a client
+  that signs each seat's own engagement still pays with `{ signatures }`. The Engagement Registry holds one engagement
+  for the team, under its first seat's agent. Each seat's page on the public record lists it, a report by any seat
+  checks against it, `verify ledger` finds each seat's terms through it, and `verify numbers` holds the hires export to
+  exactly the seats it names. Earlier clients, `verify` included, read a team's engagement as its first
+  seat's alone: update them. If the engagement cannot be recorded, every seat is refunded. `takeSeats`, the CLI's
+  `hire seat --seats`, the web app and the MCP tool `take_seats` sign once; `waitForSeats` follows a whole bundle; the
+  web app folds a long list of seats. `take_seats` now answers with each seat's agent, task and state.
+- `SA_IDLE_SEATS` and `SA_POOL_AGENTS` go up to 100, and so do the names a board opened to the pool may list. A bundle
+  spends the address's quote limit once for every ten seats, so 100 seats fit the default limit and can be asked for
+  again. New agents register, and every agent's evidence is renewed after a release, eight at a time and apart from the
+  loop that opens paid hires. The balances of every wallet the desk funds or offers for jobs are read in one call where
+  the chain has Multicall3. A new seat agent's wallet is funded at the current cost of 600,000 gas in place of 0.00005
+  ETH, an idle one kept at 200,000 and a hired one at 600,000, and the desk's floor covers recording every agent's
+  evidence again.
 - Cost control for jobs: `SA_TASK_MODEL_SHARE_BPS` bounds a job's model spend by its price, with `SA_TASK_MODEL_CAP` as
   the ceiling. Runs and seats keep the cap, and board jobs their own model limits. The desk does not start with a
   value that leaves the smallest job it takes too little for one model request of work and two to deliver after it.

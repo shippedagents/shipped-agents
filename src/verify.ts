@@ -18,7 +18,8 @@ import { DOCUMENT_LIMITS, fetchDocument } from "./net.ts";
 import { deedJobs, figures, unitOf, type Amount, type Hire, type JobFacts, type JobOf, type NumbersDocument, type ShippedWallet } from "./numbers.ts";
 import { plural } from "./plural.ts";
 import { format } from "./policy.ts";
-import { identityAbi, readRegistry } from "./registry.ts";
+import { identityAbi, readRegistry, type Engagement } from "./registry.ts";
+import { teamIn } from "./team.ts";
 
 const DAY = 86_400;
 const LOG_RANGE = 9_000n;
@@ -615,7 +616,7 @@ export async function verifyLedger({ agentId, registry, rpc, reads: given, desk 
   if (withSkills) {
     const latest = list.latest as Checkpoint | null;
     const since = await recordedSince({ get, base, agentId, list, allowUnattested, expected: { chainId: agent.chainId, identityRegistry: agent.identity, agentId, measurement: agent.runtime?.measurement ?? null, appId: agent.runtime?.appId ?? null } });
-    skills = await checkSkills({ get, base, agentId, engagements: agent.engagements, attested: latest?.format === CHECKPOINT_FORMAT ? (latest.skills ?? null) : null, covered: skillsCovered, since, add, unchecked });
+    skills = await checkSkills({ get, base, agentId, engagements: agent.engagements, engagementOf: (id) => readRegistry(reads, agent.registry).engagement(id), attested: latest?.format === CHECKPOINT_FORMAT ? (latest.skills ?? null) : null, covered: skillsCovered, since, add, unchecked });
   }
 
   const clients = new Map<number, PublicClient | null>([[agent.chainId, reads]]);
@@ -703,16 +704,38 @@ async function recordedSince({ get, base, agentId, list, allowUnattested, expect
 }
 
 /**
+ * Reads terms by their hash. One request per hire meets the desk's per-address limit on a long list of hires: each
+ * refusal is waited out as its Retry-After says, up to TERMS_PATIENCE seconds in all, and after that it is thrown.
+ */
+function patientTerms(get: Fetch, base: string) {
+  let waited = 0;
+  return async (hash: Hash): Promise<string> => {
+    for (;;) {
+      try {
+        return await fetchText(get, `${base}/v1/terms/${hash}`, "The terms");
+      } catch (error) {
+        const wait = error instanceof Answered && error.status === 429 ? error.retryAfter : null;
+        if (wait === null || waited + wait > TERMS_PATIENCE) throw error;
+        waited += wait;
+        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+      }
+    }
+  };
+}
+
+/**
  * For each hire, compares the skills its terms name with the skill chain's lines for it. The terms are read from the
  * desk by the hash the engagement holds on chain and must hash to it. A skill is checked when a line covered by the
  * latest checkpoint records it at the hash its terms name, mismatched when a line records it at another hash or records
  * a skill its terms do not name, and unchecked, with the reason, otherwise. A run's terms name no skills.
  */
-async function checkSkills({ get, base, agentId, engagements, attested, covered, since, add, unchecked }: {
+async function checkSkills({ get, base, agentId, engagements: named, engagementOf, attested, covered, since, add, unchecked }: {
   get: Fetch;
   base: string;
   agentId: string;
   engagements: Verification["engagements"];
+  /** Reads an engagement that names another agent: a team's, under its first seat, whose terms may list this agent. */
+  engagementOf: (id: bigint) => Promise<Engagement>;
   /** The skill chain's length and head the latest checkpoint attests; null when it is a v1 checkpoint, or there is none. */
   attested: { count: number; head: Hash } | null;
   covered: number;
@@ -743,36 +766,41 @@ async function checkSkills({ get, base, agentId, engagements, attested, covered,
 
   const results: SkillCheck[] = [];
   const result = (line: Pick<SkillLine, "engagement" | "kind" | "name" | "skillHash">, status: SkillCheck["status"], detail: string) => results.push({ engagement: line.engagement, kind: line.kind, name: line.name, skillHash: line.skillHash, status, detail });
-  const ours = new Set(engagements.map((e) => e.id));
-  for (const l of lines) if (!ours.has(l.engagement)) result(l, "mismatched", `Line ${l.n} records a load for engagement ${l.engagement}, which is not one of this agent's hires.`);
   const badTerms: string[] = [];
   const unread: string[] = [];
   const limited: string[] = [];
-  // One request per hire meets the desk's per-address limit on an agent with many hires: each refusal is waited out as
-  // its Retry-After says, up to TERMS_PATIENCE seconds in all, and the hires left after that are said to be unchecked.
-  let waited = 0;
-  const termsOf = async (hash: Hash): Promise<string> => {
-    for (;;) {
-      try {
-        return await fetchText(get, `${base}/v1/terms/${hash}`, "The terms");
-      } catch (error) {
-        const wait = error instanceof Answered && error.status === 429 ? error.retryAfter : null;
-        if (wait === null || waited + wait > TERMS_PATIENCE) throw error;
-        waited += wait;
-        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
-      }
-    }
-  };
+  // The hires left when the desk keeps refusing past TERMS_PATIENCE are said to be unchecked.
+  const termsOf = patientTerms(get, base);
+  // A seat hired in a team works under the team's engagement, which names the team's first seat: whether it is this
+  // agent's hire is read from the engagement's terms.
+  const engagements = [...named];
+  const strays = new Set(lines.map((l) => l.engagement).filter((id) => !named.some((e) => e.id === id)));
+  for (const id of strays) {
+    const e = await engagementOf(BigInt(id)).catch((error: unknown) => (reverted(error) ? null : Promise.reject(error)));
+    if (e) engagements.push({ id, client: e.client, provider: e.provider, start: Number(e.start), end: e.end === 0n ? null : Number(e.end), openedAt: Number(e.openedAt), active: false, ended: false, termsHash: e.termsHash });
+    else for (const l of lines) if (l.engagement === id) result(l, "mismatched", `Line ${l.n} records a load for engagement ${id}, which is not on the registry.`);
+  }
   for (const e of engagements) {
     let text: string;
+    let termsHash = e.termsHash;
     try {
       text = await termsOf(e.termsHash);
+      const team = keccak256(stringToBytes(text)) === e.termsHash.toLowerCase() ? teamIn(text) : null;
+      const seat = team?.seats.find((s) => s.agentId === agentId);
+      if (strays.has(e.id) && !seat) {
+        for (const l of lines) if (l.engagement === e.id) result(l, "mismatched", `Line ${l.n} records a load for engagement ${e.id}, which is not one of this agent's hires.`);
+        continue;
+      }
+      if (seat) {
+        termsHash = seat.termsHash as Hash;
+        text = await termsOf(termsHash);
+      }
     } catch (error) {
       if (error instanceof Unreached) throw error;
       (error instanceof Answered && error.status === 429 ? limited : unread).push(e.id);
       continue;
     }
-    if (keccak256(stringToBytes(text)) !== e.termsHash.toLowerCase()) {
+    if (keccak256(stringToBytes(text)) !== termsHash.toLowerCase()) {
       badTerms.push(e.id);
       continue;
     }
@@ -1028,22 +1056,44 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   const fromBlock = await historyStart(reads, registry, stated < head ? stated : head);
 
   // Every engagement these providers opened, from the registry's own events.
-  const opened: { id: string; agentId: string; client: Address; provider: Address }[] = [];
+  const opened: { id: string; agentId: string; client: Address; provider: Address; termsHash: Hash }[] = [];
   await ranges().walk(fromBlock, head, (from, to) => reads.getLogs({ address: registry, event: openedEvent, fromBlock: from, toBlock: to, strict: true }), (_f, _t, logs) => {
-    for (const { args: a } of logs) if (providers.has(a.provider.toLowerCase())) opened.push({ id: a.engagementId.toString(), agentId: a.agentId.toString(), client: getAddress(a.client), provider: getAddress(a.provider) });
+    for (const { args: a } of logs) if (providers.has(a.provider.toLowerCase())) opened.push({ id: a.engagementId.toString(), agentId: a.agentId.toString(), client: getAddress(a.client), provider: getAddress(a.provider), termsHash: a.termsHash });
   });
-  const listed = new Map(hires.map((h) => [h.engagementId, h]));
+  const listed = Map.groupBy(hires, (h) => h.engagementId);
   const missing = opened.filter((e) => !listed.has(e.id));
-  const wrong = opened.filter((e) => {
-    const h = listed.get(e.id);
-    return h && (h.agentId !== e.agentId || getAddress(h.client) !== e.client || getAddress(h.provider) !== e.provider);
-  });
+  // One engagement is one hire, unless its terms are a team's: then it is one hire for each seat those terms name. Only
+  // seats are hired in teams, so only a seat's terms are read.
+  const termsOf = patientTerms(get, base);
+  const unread: string[] = [];
+  const agentsOf = async (e: (typeof opened)[number], list: Hire[]): Promise<string[]> => {
+    if (list.every((h) => h.product !== "seat")) return [e.agentId];
+    let text: string;
+    try {
+      text = await termsOf(e.termsHash);
+    } catch (error) {
+      if (error instanceof Unreached) throw error;
+      unread.push(e.id);
+      return list.length === 1 ? [e.agentId] : list.map((h) => h.agentId);
+    }
+    const team = keccak256(stringToBytes(text)) === e.termsHash.toLowerCase() ? teamIn(text) : null;
+    return team && team.agentId === e.agentId ? team.seats.map((s) => s.agentId) : [e.agentId];
+  };
+  const wrong: typeof opened = [];
+  for (const e of opened) {
+    const list = listed.get(e.id);
+    if (!list) continue;
+    const same = list.every((h) => getAddress(h.client) === e.client && getAddress(h.provider) === e.provider);
+    if (!same || canonical(list.map((h) => h.agentId).sort()) !== canonical([...(await agentsOf(e, list))].sort())) wrong.push(e);
+  }
   const extra = hires.filter((h) => !opened.some((e) => e.id === h.engagementId));
   add(
     "hires_complete",
     missing.length + wrong.length + extra.length === 0,
-    missing.length ? `Engagement ${missing[0]!.id} is on chain and not in the hires export.` : wrong.length ? `Engagement ${wrong[0]!.id} in the hires export differs from the chain.` : extra.length ? `Hire ${extra[0]!.engagementId} is not an engagement these providers opened on chain.` : `The ${hires.length} hires are exactly the ${opened.length} engagements these providers opened on chain.`,
+    missing.length ? `Engagement ${missing[0]!.id} is on chain and not in the hires export.` : wrong.length ? `Engagement ${wrong[0]!.id} in the hires export differs from the chain.` : extra.length ? `Hire ${extra[0]!.engagementId} is not an engagement these providers opened on chain.` : hires.length === opened.length ? `The ${hires.length} hires are exactly the ${opened.length} engagements these providers opened on chain.` : `The ${hires.length} hires are exactly the ones in the ${opened.length} engagements these providers opened on chain, each seat of a team counted.`,
   );
+
+  if (unread.length) unchecked.push({ name: "hires_terms", ok: false, detail: `The terms of ${plural(unread.length, "seat engagement")} could not be read, the first engagement ${unread[0]}, so whether ${unread.length === 1 ? "it covers" : "they cover"} a team was not checked.` });
 
   const till = doc.till ? getAddress(doc.till) : null;
   const confirmed: Hire[] = [];
@@ -1137,7 +1187,7 @@ export async function verifyNumbers({ registry: pinned, rpc, reads: given, desk 
   if (hires.some((h) => h.job)) add("jobs", jobProblems.length === 0, jobProblems.length ? `${plural(jobProblems.length, "job")} ${jobProblems.length === 1 ? "does" : "do"} not match Shipped's job registry. The first is ${jobProblems[0]}.` : "Every job is on Shipped's job registry with the hire's agent as its creator and the hire's client as the one refunded.");
 
   // Purchases are made on hires, so every hired agent's ledger has to be there.
-  const agents = new Set(opened.map((e) => e.agentId));
+  const agents = new Set([...opened, ...hires].map((e) => e.agentId));
   const published = new Set(doc.ledgers.map((l) => l.agentId));
   const unpublished = [...agents].filter((a) => !published.has(a));
   add("ledgers_complete", unpublished.length === 0, unpublished.length ? `Agent ${unpublished[0]} was hired and has no published ledger.` : `A ledger is published for each of the ${agents.size} hired agents.`);

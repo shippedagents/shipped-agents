@@ -2,7 +2,7 @@ import { getAddress, isAddressEqual, keccak256, stringToBytes, zeroAddress, zero
 import { z } from "zod";
 import type { Agent, AgentPool } from "../agents.ts";
 import { CHAIN_ID, type Chains } from "../chain.ts";
-import type { Config } from "../config.ts";
+import { MAX_AGENTS, type Config } from "../config.ts";
 import type { Enclave } from "../enclave.ts";
 import { DeskError } from "../errors.ts";
 import { poolFloor } from "../funding.ts";
@@ -27,7 +27,7 @@ const schema = z.strictObject({
   origin: z.string(),
   site: z.string(),
   title: z.string(),
-  agents: z.array(z.strictObject({ agentId: positive, wallet: address, name: z.string().regex(NAME) })).min(1).max(25),
+  agents: z.array(z.strictObject({ agentId: positive, wallet: address, name: z.string().regex(NAME) })).min(1).max(MAX_AGENTS),
   houseFunded: z.boolean().default(false),
   maxRewardMicro: positive.max(50_000_000).default(5_000_000),
   maxBondMicro: positive.max(2_500_000).default(250_000),

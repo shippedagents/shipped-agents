@@ -448,9 +448,10 @@ export function loops(booted: { refreshJobFunds?: () => Promise<void>; boardAuto
         await booted.holdings?.tick();
         booted.staged?.sweep();
       }],
-      ["pool", () => booted.pool.keep()],
       ...(booted.gas && booted.chains ? [["gas", () => booted.gas!.reconcile(booted.chains!)] as [string, () => Promise<unknown>]] : []),
     ]),
+    // Registering or attesting a hundred agents takes minutes, and paid hires open in the desk's loop meanwhile.
+    loop([["pool", () => booted.pool.keep()]]),
     ...(refreshJobFunds ? [loop([["job-funds", refreshJobFunds]])] : []),
     ...(booted.boardAuto ? [loop([["board-auto", () => booted.boardAuto!.tick()]])] : []),
     ...(till ? [loop([["till", () => till.push()]])] : []),

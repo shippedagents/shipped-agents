@@ -79,7 +79,8 @@ The command exited with 3. The list skips engagement 3, which hired the desk's s
 read: the Engagement Registry, the Identity Registry it is bound
 to, the provider, the agent's owner and wallet, its `tokenURI`, and the runtime record. Then come the checks, grouped
 as failed, not checked and passed, then every engagement on the registry with its client and period, any warnings, and
-one verdict line.
+one verdict line. The registry lists a team of seats hired with one signature under the first seat's agent alone; every
+seat's page on the [public record](public-record.md#agent-pages) lists it.
 
 ## What it reads
 

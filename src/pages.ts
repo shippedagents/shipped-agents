@@ -8,6 +8,7 @@ import { chainRegistry, type Registry } from "./chains.ts";
 import { undirected } from "./client/text.ts";
 import type { Config } from "./config.ts";
 import { checkEvidence, evidenceHashOf, verifyQuote as verifyQuoteOnline, type Check, type Pins, type QuoteVerdict } from "./evidence.ts";
+import { openBundles } from "./bundles.ts";
 import type { IndexedAgent, IndexedEngagement, IndexedEvent, Indexer, RecordOf, ShippedRecord } from "./indexer.ts";
 import type { Books } from "./ledger.ts";
 import { markSvg } from "./mark.ts";
@@ -363,6 +364,7 @@ export function pages(options: PagesOptions) {
     options.record ??
     openRecord({ db: new DatabaseSync(":memory:"), books, key: randomBytes(32), agents: () => store.agents.list().map((a) => a.agent_id), enclave: { attest: async () => ({ type: "dev", quote: null, attestation: null }) }, chainId: config.chainId, identity: () => index.identity() });
   const reader = readRegistry(reads, config.engagementRegistry);
+  const bundles = openBundles(store.db);
   const verdicts = quoteVerdicts(store.db, verifyQuote, config.pccsUrl, now);
   const inspections = new Map<string, { value: Promise<Inspection>; until: number; state?: RuntimeState }>();
   const documents = new Map<Hash, { value: Promise<string | null>; failedAt?: number }>();
@@ -486,8 +488,24 @@ export function pages(options: PagesOptions) {
     };
   };
 
+  /**
+   * The agent's hires: the engagements that name it, and those of the teams it was a seat of, which name the team's
+   * first seat and list the others in their terms. A seat that ended early is out of its team from then.
+   */
+  function hiresOf(agentId: string): (IndexedEngagement & { team?: number })[] {
+    const own = index.engagements(agentId);
+    const teams = new Map(bundles.hiresOf(agentId).map((t) => [t.engagementId, t]));
+    const others = [...teams.keys()].filter((id) => !own.some((e) => e.id.toString() === id)).map((id) => index.engagement(id)).filter((e) => e !== null);
+    return [...own, ...others].sort((a, b) => (a.id < b.id ? -1 : 1)).map((e) => {
+      const team = teams.get(e.id.toString());
+      if (!team) return e;
+      const cut = team.endedAt !== null && (e.end === 0n || BigInt(team.endedAt) < e.end) ? team.endedAt : null;
+      return { ...e, team: team.seats, ...(cut !== null ? { end: BigInt(cut), endedAt: cut } : {}) };
+    });
+  }
+
   /** The first transfer during an engagement ends it, as the ERC tells readers to treat it. */
-  function engagementView(e: IndexedEngagement, transfers: IndexedEvent[], at: number) {
+  function engagementView(e: IndexedEngagement & { team?: number }, transfers: IndexedEvent[], at: number) {
     const end = e.end === 0n ? null : Number(e.end);
     const transfer = transfers.find((t) => t.at >= e.openedAt && (end === null || t.at < end));
     const endedAt = transfer?.at ?? end;
@@ -501,14 +519,14 @@ export function pages(options: PagesOptions) {
       termsURI: e.termsURI,
       termsHash: e.termsHash,
       openedAt: e.openedAt,
+      ...(e.team ? { team: e.team } : {}),
     };
   }
-
 
   function hirersOf(agentId: string, transfers: IndexedEvent[]) {
     const at = now();
     const byClient = new Map<Address, ReturnType<typeof engagementView>[]>();
-    for (const e of index.engagements(agentId)) {
+    for (const e of hiresOf(agentId)) {
       const list = byClient.get(e.client) ?? [];
       list.push(engagementView(e, transfers, at));
       byClient.set(e.client, list);
@@ -684,7 +702,7 @@ export function pages(options: PagesOptions) {
               : `${from} to ${dateOf(e.end)}.`;
         const terms = webUrl(e.termsURI);
         const line = `${escape(period)}${e.active ? ` <span class="pass">Active</span>` : ""} ${terms ? `<a class="muted" href="${escape(terms)}" rel="nofollow">Terms</a>` : `<span class="muted">Terms at an address that is not a web address</span>`}`;
-        return `<p>${line}</p>`;
+        return `<p>${line}${e.team ? ` <span class="muted">One of ${e.team} seats hired together. Their one engagement's terms name every agent.</span>` : ""}</p>`;
       });
       return `<div class="hirer"><p>${addressLink(client, client)}</p>${lines.join("")}</div>`;
     });
@@ -779,14 +797,15 @@ ${ledgerSection(d)}
     const rows = index.agents({ provider, sort: order, limit: PAGE_SIZE, offset: (current - 1) * PAGE_SIZE });
     const at = now();
     const agents = rows.map((a: IndexedAgent) => {
-      const active = index.engagements(a.agentId).filter((e) => Number(e.start) <= at && (e.end === 0n || at < Number(e.end)) && !(a.transferredAt && a.transferredAt >= e.openedAt)).length;
+      const hires = hiresOf(a.agentId);
+      const active = hires.filter((e) => Number(e.start) <= at && (e.end === 0n || at < Number(e.end)) && !(a.transferredAt && a.transferredAt >= e.openedAt)).length;
       return {
         agentId: a.agentId,
         runBy: isOurs(a.provider) ? "Shipped Agents" : null,
         provider: a.provider,
-        hires: a.engagements,
+        hires: hires.length,
         activeHires: active,
-        clients: a.clients,
+        clients: new Set(hires.map((e) => e.client)).size,
         runtime: { recordedAt: a.runtimeAt, voidSince: a.runtimeVoidAt, checked: inspections.get(a.agentId)?.state ?? null },
         lastActivity: a.lastAt,
         transferredAt: a.transferredAt,

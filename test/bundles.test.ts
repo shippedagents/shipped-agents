@@ -7,7 +7,7 @@ import { paymentIdOf, remaining, tokenAbi } from "../src/settlement.ts";
 import { bundleQuoteSchema, bundleViewSchema, configSchema } from "../src/hiring.ts";
 import { deskWorld, until, type DeskWorld } from "./desk-world.ts";
 
-/** Bundles of seats: one quote for each seat, one engagement signed for each, one payment for all of them. */
+/** Bundles of seats: one quote for each seat, one signature for the team or one for each seat, one payment for all. */
 let d: DeskWorld;
 before(async () => {
   // A wallet takes up two quotes in a short time at most here, so a bundle of three pays only as one hire.
@@ -75,7 +75,7 @@ test("a bundle quotes one ordinary seat for each of as many free agents as asked
   for (const [seats, extra, status, code, detail] of [
     [free + 1, {}, 409, "not_enough_seats", new RegExp(`^This desk has ${free} seats free now, so a bundle takes at most ${free}\\.`)],
     [1, {}, 400, "bad_request", /A bundle is 2 seats or more/],
-    [26, {}, 400, "bad_request", /at most 25 seats/],
+    [101, {}, 400, "bad_request", /at most 100 seats/],
     [2, { agentId: "1" }, 400, "bad_request", /A bundle takes new seats/],
     [2, { agent: "1" }, 400, "bad_request", /A bundle takes new seats/],
     [2, { trading: { venue: "hyperliquid", account: client.address, markets: ["BTC"], maxPosition: "100", maxTotal: "100", maxLeverage: 1, maxLossDay: "10", maxLossMonth: "50", maxOrdersHour: 5, ends: Math.floor(Date.now() / 1000) + 86_400 } }, 400, "bad_request", /A bundle takes seats that do not trade/],
@@ -91,7 +91,7 @@ test("team limits cover existing agents after capacity falls and leave the dashb
   const prior = d.config.maxSeats;
   const wallet = await d.client();
   try {
-    for (const [limit, expected] of [[null, 25], [100, 25], [5, 5], [2, 2], [1, 1], [0, 0]] as const) {
+    for (const [limit, expected] of [[null, 100], [1_000, 100], [100, 100], [5, 5], [2, 2], [1, 1], [0, 0]] as const) {
       d.config.maxSeats = limit;
       const config = configSchema.parse(await (await d.request("/v1/config")).json());
       const team = config.team!;
@@ -253,7 +253,7 @@ test("a bundle's settlement the desk missed is found on the chain and takes ever
   }
 });
 
-test("a bundle counts once against the open quotes and as one hire against the wallet's own, once for each seat against the address's quotes, and one that cannot be quoted whole leaves no quote behind", async () => {
+test("a bundle counts once against the open quotes and as one hire against the wallet's own, once for every ten seats against the address's quotes, and one that cannot be quoted whole leaves no quote behind", async () => {
   for (let i = 0; i < 6; i++) await d.addAgent("seat");
   const client = await d.client(30_000_000n);
   // Open quotes: a bundle is quoted, paid and refunded as one, so it counts once, whatever its size.
@@ -279,11 +279,12 @@ test("a bundle counts once against the open quotes and as one hire against the w
   }
   assert.equal(open().n, 0, "the first seat's quote is not left open");
 
-  // From one address, a bundle spends the quote limit once for each seat, and a request the desk refuses spends nothing.
+  // From one address, a bundle spends the quote limit once for every ten seats, and a request the desk refuses spends nothing.
   const from = "198.51.100.77";
   const quote = (seats: number) => d.request("/v1/bundles", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seats, request: { product: "seat", client: privateKeyToAccount(generatePrivateKey()).address, brief } }) }, from);
-  for (let i = 0; i < 5; i++) assert.equal((await quote(25)).status, 409, "too few seats free: refused before anything is counted");
-  for (let i = 0; i < 10; i++) assert.equal((await quote(4)).status, 201, `bundle ${i + 1} of four seats, ${4 * (i + 1)} of the forty allowed`);
+  while (d.store.agents.idle("seat").length < 11) await d.addAgent("seat");
+  for (let i = 0; i < 5; i++) assert.equal((await quote(100)).status, 409, "too few seats free: refused before anything is counted");
+  for (let i = 0; i < 20; i++) assert.equal((await quote(11)).status, 201, `bundle ${i + 1} of eleven seats, ${2 * (i + 1)} of the forty allowed`);
   const limited = await quote(2);
   assert.deepEqual([limited.status, ((await limited.json()) as { error: string }).error], [429, "rate_limited"]);
 

@@ -80,7 +80,7 @@ checks named.
 | `exports` | Appears only as a failure | `/numbers.json` or the hires export answered with an error or could not be read. The run stops. A desk that cannot be reached stops the command with exit 4 instead ([Exit codes](../verify.md#exit-codes)) |
 | `registry` | Appears only as a failure | You pinned a registry and the desk computes its numbers from another |
 | `chain` | The endpoint serves the chain the numbers are for | Wrong chain |
-| `hires_complete` | The hires export is exactly the engagements the listed providers opened on chain, with the same agent, client and provider | A hire is missing, invented or altered |
+| `hires_complete` | The hires export is exactly the engagements the listed providers opened on chain, with the same agent, client and provider. An engagement whose terms are a team's counts once for each seat those terms name; the terms are read from the desk and must hash to the engagement's `termsHash` | A hire is missing, invented or altered |
 | `payments` | Every x402 payment moved the stated amount from the payer to the till, every listed till movement happened, every refund went back to the payer, and each transfer backs one payment or one movement of one hire, except a bundle's one payment, which backs every seat of the bundle once its listed parts add up to it | A listed transaction does not do what the export says, or a transfer already backs another hire. That hire's payment then counts toward nothing |
 | `till_complete` | Every transfer out of the till over the blocks read, matched by transaction and log, is a refund or a release of a hire that checked out. Only when the desk has a till | The till moved money the export leaves out |
 | `jobs` | Every job is on Shipped's job registry, with the hire's client as the one refunded and a wallet of the hire's agent as its creator: the hire's `agentWallet`, or any wallet the agent's `MetadataSet` events set. Only when a hire has a job | A job does not exist, belongs to another client, or was opened by a wallet the agent never had: "job … of hire …: its creator is …, which was never agent …'s wallet" |
@@ -140,7 +140,7 @@ curl -s $DESK/numbers.json | jq '.figures[] | select(.id == "accepted_jobs") | {
 }
 ```
 
-The hires export is `{format: "shipped-agents/hires/v1", asOf, hires}`, one hire per engagement the desk opened:
+The hires export is `{format: "shipped-agents/hires/v1", asOf, hires}`, one hire per engagement the desk opened, or one per seat of a team hired with one signature:
 
 | Field | Meaning |
 | --- | --- |

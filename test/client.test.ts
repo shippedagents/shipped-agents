@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { custom, decodeFunctionData, encodeFunctionResult, keccak256, stringToBytes, verifyMessage, type Address, type Hex } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 import { CallsError, canonical } from "@shippedcalls/sdk";
@@ -9,6 +10,9 @@ import { checkAuthorization, sameDesk } from "../src/client/checks.ts";
 import { jobError, watched } from "../src/client/shipped.ts";
 import { engagementRegistryAbi } from "../src/abi/engagement-registry.ts";
 import { engagementTypedData } from "../src/registry.ts";
+import type { QuoteView } from "../src/shapes.ts";
+import { teamDocument } from "../src/team.ts";
+import type { TeamTerms } from "../src/terms-shape.ts";
 import { briefsMessage } from "../src/signing.ts";
 import { fakeDesk, recording, REGISTRY, TILL, type CatalogListing } from "./fake-desk.ts";
 
@@ -294,6 +298,57 @@ test("each catalog skill in a quote must be at the version the public catalog li
   assert.equal((await client.hireJob(jobOf(signer.address, { skills: ["tide-prices"] }))).task.state, "awaiting_funds", "and the catalog as quoted is signed for");
 });
 
+/** Answers a bundle for these quotes as a desk does, with the team's engagement to sign, changed by `lie`. */
+function servesTeam(quotes: QuoteView[], lie: { team?: (team: TeamTerms) => TeamTerms; message?: Record<string, string>; document?: (document: string) => string; total?: string } = {}) {
+  const honest = teamDocument(quotes as never, randomUUID()).terms;
+  const terms = lie.team ? lie.team(honest) : honest;
+  const document = canonical(terms);
+  const termsHash = keccak256(stringToBytes(document));
+  const first = quotes[0]!.typedData;
+  const typedData = { ...first, message: { ...first.message, termsHash, agentId: terms.agentId, deadline: String(terms.validUntil), nonce: "77", ...lie.message } };
+  return (r: Request) => {
+    if (r.url.endsWith("/v1/bundles")) return Response.json({ bundleId: terms.bundleId, total: lie.total ?? honest.total, quotes, team: { terms, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData } });
+    if (r.url.endsWith(`/v1/terms/${termsHash}`)) return new Response(lie.document ? lie.document(document) : document);
+    return null;
+  };
+}
+
+test("one signature for a team covers exactly the seats that were quoted, or nothing is signed", async () => {
+  const other = `0x${"9c".repeat(32)}`;
+  const seat = (n: number, change: Partial<TeamTerms["seats"][number]>) => (t: TeamTerms): TeamTerms => ({ ...t, seats: t.seats.map((s, i) => (i === n ? { ...s, ...change } : s)) });
+  const cases: [string, Parameters<typeof servesTeam>[1], string | null][] = [
+    ["an honest team", {}, null],
+    ["another seat's terms", { team: seat(1, { termsHash: other }) }, "terms"],
+    ["an agent nobody quoted", { team: seat(1, { agentId: "999" }) }, "terms"],
+    ["a seat more than was asked for", { team: (t) => ({ ...t, seats: [...t.seats, { ...t.seats[0]!, agentId: "999" }] }) }, "terms"],
+    ["a higher total in the terms", { team: (t) => ({ ...t, total: "9000000" }) }, "price"],
+    ["a field the format does not have", { team: (t) => ({ ...t, note: "more" }) as TeamTerms }, "terms"],
+    ["another client", { team: (t) => ({ ...t, client: "0x00000000000000000000000000000000000000c1" }) }, "client"],
+    ["terms served that are not the ones to sign", { document: (d) => d.replace("3000000", "3000001") }, "terms"],
+    ["an engagement over other terms", { message: { termsHash: other } }, "terms"],
+    ["an engagement that runs longer than the seats", { message: { end: String(Math.floor(Date.now() / 1000) + 50 * 86_400) } }, "typed_data"],
+    ["an engagement that starts later", { message: { start: "1800000000" } }, "typed_data"],
+    ["a total over the seats' prices", { total: "9000000" }, "price"],
+  ];
+  for (const [what, lie, check] of cases) {
+    const { desk, client, signer } = setup({ confirm: () => false });
+    desk.tamper.view = (v, q) => {
+      const terms = { ...v.terms, agentId: String(desk.quotes.size) };
+      q.document = canonical(terms);
+      q.termsHash = keccak256(stringToBytes(q.document));
+      return { ...v, terms, termsHash: q.termsHash, termsURI: `https://desk.test/v1/terms/${q.termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, agentId: terms.agentId, termsHash: q.termsHash } } };
+    };
+    const request = seatOf(signer.address);
+    const quotes = [await client.quote(request), await client.quote(request)];
+    const end = quotes[0]!.typedData.message.end!;
+    for (const q of quotes) q.typedData.message.end = end;
+    desk.tamper.intercept = servesTeam(quotes, lie);
+    const error = await client.takeSeats(request, 2).then(() => null, (e: unknown) => e);
+    assert.ok(check === null ? error instanceof Declined : error instanceof CheckFailed && error.check === check, `${what}: ${error}`);
+    assert.equal(signer.signed.length, 0, what);
+  }
+});
+
 test("a seat bundle needs a pin for every requested catalog skill on every seat before confirmation", async () => {
   for (const [what, skills, missing, valid] of [
     ["neither seat pins the skill", ["tide-prices"], [1, 2], false],
@@ -313,8 +368,7 @@ test("a seat bundle needs a pin for every requested catalog skill on every seat 
       return { ...v, terms, termsHash, termsURI: `https://desk.test/v1/terms/${termsHash}`, typedData: { ...v.typedData, message: { ...v.typedData.message, agentId, termsHash } } };
     };
     const quotes = [await client.quote(request), await client.quote(request)];
-    const total = quotes.reduce((sum, q) => sum + BigInt(q.terms.price.amount), 0n).toString();
-    desk.tamper.intercept = (r) => r.url.endsWith("/v1/bundles") ? Response.json({ bundleId: "team", total, quotes }) : null;
+    desk.tamper.intercept = servesTeam(quotes);
     const error = await client.takeSeats(request, 2).then(() => null, (e: unknown) => e);
     assert.ok(valid ? error instanceof Declined : error instanceof CheckFailed && error.check === "request", `${what}: ${error}`);
     assert.equal(signer.signed.length, 0, what);

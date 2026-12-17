@@ -8,6 +8,9 @@ import { Button, Field } from "../ui.tsx";
 import { deferred, type ModuleFile } from "./later.tsx";
 import * as host from "./team-host.ts";
 
+/** The most seats a list names one by one before it folds them. */
+export const LISTED = 10;
+
 declare const TEAM_FORM: ModuleFile;
 const TeamPanel = deferred<typeof import("./team-parts.tsx")>(TEAM_FORM, host);
 
@@ -48,7 +51,7 @@ export function SeatsPage() {
           setOpening(false);
           return;
         }
-        setProgress(`${active} of ${seats.length} seats ready. Waiting for the remaining engagements.`);
+        setProgress(`${active} of ${seats.length} seats ready. Waiting for the rest.`);
       } catch {
         if (stopped) return;
         setProgress("Checking the payment and seat status again. Do not repay.");
@@ -68,6 +71,18 @@ export function SeatsPage() {
   }, [bundle, origin]);
   const [id, setId] = useState("");
   const seats = saved.work().filter((w) => w.kind === "seat");
+  const opened = (
+    <ul class="work-list">
+      {seats.map((s) => (
+        <li key={s.id}>
+          <A href={href.seat(s.id)} class="title">
+            Seat {s.id}
+          </A>
+          <span class="meta">Opened in this browser {date(s.at)}</span>
+        </li>
+      ))}
+    </ul>
+  );
   return (
     <div class="wrap page">
       <header class="page-head">
@@ -113,16 +128,14 @@ export function SeatsPage() {
       {seats.length ? (
         <section class="section stack-sm" aria-labelledby="seats-here">
           <h2 id="seats-here">Opened in this browser</h2>
-          <ul class="work-list">
-            {seats.map((s) => (
-              <li key={s.id}>
-                <A href={href.seat(s.id)} class="title">
-                  Seat {s.id}
-                </A>
-                <span class="meta">Opened in this browser {date(s.at)}</span>
-              </li>
-            ))}
-          </ul>
+          {seats.length > LISTED ? (
+            <details class="fold">
+              <summary>{seats.length} seats</summary>
+              {opened}
+            </details>
+          ) : (
+            opened
+          )}
         </section>
       ) : null}
       <form
