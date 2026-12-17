@@ -393,7 +393,7 @@ const stops = (stop: Outcome["stop"]): Driver => ({ run: async () => ({ text: ""
 const throws = (error: Error): Driver => ({ run: async () => Promise.reject(error) });
 
 for (const [what, driver] of [
-  ["a bug in the desk's code", throws(new TypeError("Cannot read properties of undefined (reading 'content')"))],
+  ["an error in the desk's own code", throws(new TypeError("Cannot read properties of undefined (reading 'content')"))],
   ["its database busy", throws(Object.assign(new Error("database is locked"), { code: "ERR_SQLITE_ERROR", errcode: 5 }))],
   ["its model service refusing a request", throws(new Anthropic.APIError(400, undefined, "prompt is too long", undefined))],
   ["its model service down", throws(new Anthropic.APIConnectionError({ message: "Connection error." }))],
