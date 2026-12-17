@@ -113,7 +113,7 @@ export const ROUTES: Route[] = [
     summary: "Ask for a quote: a job, a commissioned run or a monthly seat. With modelKey, on a desk whose config shows modelKeys: true, the hire runs on your own Anthropic API key: the desk checks it with Anthropic first, at no cost to you, and seals it apart from the quote.",
     tag: "hire",
     body: quoteRequest,
-    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off)."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), the desk is paused (paused), or Anthropic could not be reached to check the model key (model_key_unchecked). Follow Retry-After when present.") },
+    responses: { 201: { description: "The terms and the typed data the client wallet signs.", schema: quoteViewSchema }, 400: problem("A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off)."), 401: problem("A seat renewal's read proof does not hold, or a renewal that leaves modelKey out, on a desk whose config shows modelKeys: true, came without one (signature_required, the same answer for every seat)."), 403: problem("This wallet gets no new quotes."), 404: problem("A renewal for a seat this wallet does not hold."), 409: problem("The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail."), ...limited, 503: problem("No agent is free (no_agent), the agent cannot take the job (agent_unavailable), the desk is paused (paused), or Anthropic could not be reached to check the model key (model_key_unchecked). Follow Retry-After when present.") },
   },
   {
     method: "post",
@@ -274,14 +274,14 @@ export const ROUTES: Route[] = [
   {
     method: "get",
     path: "/v1/tasks/:id/model-key",
-    summary: 'The key a job or a run on your own key runs on, for its client alone, with a read proof as for the report: when it was stored and Anthropic last accepted it, whether you removed it, and, after the desk was restored from a backup, which holds no key, until when the hire waits for you to store one. Never the key.',
+    summary: 'The key a job or a run on your own key runs on, for its client alone, with a read proof as for the report: when it was stored and Anthropic last accepted it, whether you removed it, and, after the desk was restored from a backup, which holds no key, until when the hire waits for you to store one, and why its run last stopped for the key. What the task says anywhere else names no key. Never the key.',
     tag: "tasks",
     auth: "wallet",
     params: { id: uuid },
     responses: {
-      200: { description: "The key's state.", schema: z.strictObject({ modelKey: z.strictObject({ storedAt: z.number().int().nullable(), checkedAt: z.number().int().nullable(), removed: z.boolean(), waitsUntil: z.number().int().nullable() }) }) },
+      200: { description: "The key's state.", schema: z.strictObject({ modelKey: z.strictObject({ storedAt: z.number().int().nullable(), checkedAt: z.number().int().nullable(), removed: z.boolean(), waitsUntil: z.number().int().nullable(), stopped: z.enum(["removed", "refused", "limited", "lost"]).nullable() }) }) },
       400: problem("A seat's task (wrong_route), or the read proof is malformed."),
-      401: problem("Sign the read request."),
+      401: problem("Sign the read request. Asked first, so the answer says nothing of the hire until it is signed."),
       403: problem("Not the client's wallet (not_a_party)."),
       404: problem("No task has that id."),
       409: problem("The hire runs on the desk's key (not_on_own_key)."),

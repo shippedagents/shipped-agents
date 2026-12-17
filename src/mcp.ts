@@ -109,7 +109,7 @@ const PRODUCTS = `There are three products, all paid in USDG (a dollar stablecoi
 For a team, use POST /v1/bundles. Set caps.model and caps.spend per seat and caps.allSeats across the wallet. POST /v1/sessions opens the dashboard at GET /v1/seats and lets the wallet send messages without signing each one.`;
 
 const HIRING = new Set(["quote", "hire_job", "commission_run", "take_seat", "take_seats"]);
-export const NO_KEYS = "This server takes no model key: a key sent to a tool passes through the model's context. To run a hire on your own Anthropic API key, ask for its quote from the web app, the CLI or the client library.";
+export const NO_KEYS = "This server takes no model key: a key sent to a tool passes through the model's context. To run a hire on your own Anthropic API key, or renew a seat on it, ask for its quote from the web app, the CLI or the client library. A seat renewal may set modelKey to null to run the next month on the desk's key.";
 
 export function createMcpServer({ hiring, verify, publicUrl, client, signing, readOnlyReason, local = false, runtime = "tdx" }: McpOptions): McpServer {
   const signs = Boolean(signing && client);
@@ -126,8 +126,8 @@ export function createMcpServer({ hiring, verify, publicUrl, client, signing, re
   // tools name the field only to refuse it: left out of their schemas, it would be dropped and the hire quoted on the
   // desk's key without a word.
   const tool = (name: string, config: { title: string; description: string; inputSchema: z.ZodObject; annotations: Record<string, boolean> }, run: (args: never) => Promise<unknown>) =>
-    server.registerTool(name, HIRING.has(name) ? { ...config, inputSchema: config.inputSchema.extend({ modelKey: z.unknown().optional().describe("Not taken here. To run a hire on your own Anthropic API key, ask for its quote from the web app, the CLI or the client library.") }) } : config, async (args: unknown) =>
-      answer(() => (args && typeof args === "object" && (args as { modelKey?: unknown }).modelKey !== undefined ? Promise.reject(new DeskError(400, "model_key_refused", NO_KEYS)) : run(args as never))),
+    server.registerTool(name, HIRING.has(name) ? { ...config, inputSchema: config.inputSchema.extend({ modelKey: z.unknown().optional().describe("Never a key here. On a seat renewal, null runs the next month on the desk's key; a desk whose config shows modelKeys: true quotes a renewal that leaves it out only with the holder's read proof. To run a hire on your own Anthropic API key, ask for its quote from the web app, the CLI or the client library.") }) } : config, async (args: unknown) =>
+      answer(() => (args && typeof args === "object" && (args as { modelKey?: unknown }).modelKey !== undefined && (args as { modelKey?: unknown }).modelKey !== null ? Promise.reject(new DeskError(400, "model_key_refused", NO_KEYS)) : run(args as never))),
     );
 
   tool(

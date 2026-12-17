@@ -109,7 +109,7 @@ export const seatQuoteRequest = z.strictObject({
     .max(512, "Paste the API key alone.")
     .nullable()
     .optional()
-    .describe(`${KEY_DESCRIPTION} On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one.`),
+    .describe(`${KEY_DESCRIPTION} On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat.`),
 });
 
 export const quoteRequest = z.discriminatedUnion("product", [

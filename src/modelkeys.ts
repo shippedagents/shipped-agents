@@ -84,7 +84,7 @@ export function modelKeys(dataDir: string, sealer: Sealer, { now = () => Math.fl
     }
   };
   /** Beside a key that is gone: `removed` when its client removed it, `missing` since when the desk found it lost. */
-  const noteOf = (scope: KeyScope, note: "removed" | "missing") => pathOf(scope, true).path.replace(/sealed$/, note);
+  const noteOf = (scope: KeyScope, note: "removed" | "missing" | "stopped") => pathOf(scope, true).path.replace(/sealed$/, note);
   const missedAt = (scope: KeyScope): number | null => {
     try {
       const at = Number(readFileSync(noteOf(scope, "missing"), "utf8"));
@@ -93,12 +93,13 @@ export function modelKeys(dataDir: string, sealer: Sealer, { now = () => Math.fl
       return null;
     }
   };
-  const clear = (scope: KeyScope) => {
-    for (const note of ["removed", "missing"] as const) rmSync(noteOf(scope, note), { force: true });
+  /** Forgets what was noted of a scope's key; why a run stopped for it is kept unless `all`, for its client to read. */
+  const clear = (scope: KeyScope, all = false) => {
+    for (const note of all ? (["removed", "missing", "stopped"] as const) : (["removed", "missing"] as const)) rmSync(noteOf(scope, note), { force: true });
   };
   const write = (scope: KeyScope, stored: Stored) => {
     writeAtomic(pathOf(scope, true).path, sealer.seal(Buffer.from(JSON.stringify(stored)), label(scope)));
-    clear(scope);
+    clear(scope, true);
   };
   const ids = (kind: KeyScope["kind"], file: RegExp) => {
     const dir = join(root, kind);
@@ -141,10 +142,26 @@ export function modelKeys(dataDir: string, sealer: Sealer, { now = () => Math.fl
       return true;
     },
 
-    /** Overwrites and deletes a key no hire can use any more, with whatever was noted of it. */
-    drop(scope: KeyScope) {
+    /**
+     * Overwrites and deletes a key no hire can use any more, with what was noted of it. Why its run stopped stays for the
+     * client to read, unless `all`, as when the seat it belonged to is wiped.
+     */
+    drop(scope: KeyScope, all = false) {
       shred(pathOf(scope).path);
-      clear(scope);
+      clear(scope, all);
+    },
+
+    /** Notes why a run stopped for the scope's key, for its client alone: no public record says it. */
+    stopped: (scope: KeyScope, why: ClientKeyError["why"]) => writeAtomic(noteOf(scope, "stopped"), Buffer.from(why)),
+
+    /** Why the last run on the scope's key stopped for it, or null. */
+    stopOf(scope: KeyScope): ClientKeyError["why"] | null {
+      try {
+        const why = readFileSync(noteOf(scope, "stopped"), "utf8");
+        return (["removed", "refused", "limited", "missing"] as const).find((w) => w === why) ?? null;
+      } catch {
+        return null;
+      }
     },
 
     /**
@@ -170,7 +187,7 @@ export function modelKeys(dataDir: string, sealer: Sealer, { now = () => Math.fl
       if (!stored) return false;
       write({ kind: "seat", id: agentId }, stored);
       shred(pathOf({ kind: "quote", id: quoteId }).path);
-      clear({ kind: "quote", id: quoteId });
+      clear({ kind: "quote", id: quoteId }, true);
       return true;
     },
 
@@ -279,10 +296,11 @@ export function takeKeyCheck(limits: Limiter, buckets: Pick<Limits, "keyIp" | "k
 }
 
 /**
- * What a task says when its run stopped for the client's key. The same whatever the reason, since a task's end can be
- * written on a public registry: whether the key was removed, out of credit, limited or no longer taken is the client's.
+ * What a task says when its run stopped for the client's key: what any stopped run says. A task's end can be read by
+ * anyone and written on a public registry, so it never says that the hire ran on the client's key, or why the key
+ * could not be used; the client reads that with its own signed reads (`stopOf`).
  */
-export const KEY_STOPPED = "The agent could no longer use the model key the client gave this hire, so it stopped at its next step.";
+export const KEY_STOPPED = "The agent stopped before the work was finished.";
 
 const LIMITED = Symbol("refused for load on the client's key");
 

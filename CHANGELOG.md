@@ -120,9 +120,11 @@ All notable changes to this project are recorded here. The format follows
   keys and Admin keys. The client replaces or removes the key with a signed request (`model-key replace` and `model-key
   remove`); removal stops the agent at its next model call, and a hire whose key Anthropic limits waits off its worker,
   half an hour in all at most. An unsigned quote hears only that a key was not taken; the reason goes to signed
-  requests, and no report, public evidence or registry entry says why a key could not be used. Key checks have their own
-  rate limits, by address for unsigned requests (`keyIp`) and by wallet for signed ones (`keyClient`). A renewal keeps
-  the seat's key only for its holder, and checks it again at payment. A job or a run on the client's key works within
+  requests. Nothing public says that a hire ran on the client's key: a hire stopped for its key reads like any other
+  stopped hire, and its client reads why with a read proof (`modelKey.stopped`). Every key route checks the signature or
+  read proof first, and answers anyone else alike. Key checks have their own rate limits, by address for unsigned
+  requests (`keyIp`) and by wallet for signed ones (`keyClient`). A renewal that leaves `modelKey` out needs the
+  holder's read proof, the same refusal for every seat without it, and keeps the seat's key, checked again at payment. A job or a run on the client's key works within
   `SA_TASK_MODEL_CAP`, whatever its price, and goes on while the desk's own keys are out of credit. No backup holds a
   client's key, so after a restore its hire waits a day for a new one. The MCP servers and A2A take no key. Brief
   screening, report reading and editing stay on the desk's key.

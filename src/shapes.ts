@@ -157,6 +157,7 @@ export const seatViewSchema = z.strictObject({
       storedAt: nullable(at).describe("When the key the seat holds was stored; null when it holds none, and takes no message until you store one."),
       checkedAt: nullable(at).describe("When Anthropic last accepted the key."),
       waitsUntil: nullable(at).describe("After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."),
+      stopped: nullable(z.enum(["removed", "refused", "limited", "lost"])).describe("Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."),
     })
     .optional()
     .describe("Present while this month or one paid ahead runs on your own Anthropic API key. Never the key itself."),

@@ -26,7 +26,7 @@ import { transcript as openTranscript, verifyLines } from "../src/transcript.ts"
 import { z } from "zod";
 import { CallsError } from "@shippedcalls/sdk";
 import { EDITOR } from "../src/reportedit.ts";
-import { CONCEDING, KEY_LOST, conceded, createWorker, DESK_TOOLS, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, quotedInput, runPrompt, runReportPrompt, SENT, sent, STEP_ONE_NOTE, tooLarge, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
+import { CONCEDING, conceded, createWorker, DESK_TOOLS, findingsForm, finishing, frozenFindings, FUNDING_PER_PASS, overdue, paybackOf, payoutOf, quotedInput, runPrompt, runReportPrompt, SENT, sent, STEP_ONE_NOTE, tooLarge, unmeasured, workerSettings, type SeatGate, type SkillSource } from "../src/worker.ts";
 import { DELIVERY_V2 } from "../src/delivery.ts";
 import { SESSION_STOPPED } from "../src/seats.ts";
 import { deliveryHash, openRuns, openUsage, runBegun, type RunState } from "../src/runs.ts";
@@ -1967,7 +1967,8 @@ test("a bonded job whose client's key runs out of credit is delivered as stopped
     assert.deepEqual([task.state, conceded], ["delivered", []], String(refusal[0]));
     const { deliverable } = JSON.parse(task.report!) as { deliverable: { summary: string; stuck: string[]; body: string } };
     assert.deepEqual([deliverable.summary, deliverable.stuck], ["The agent stopped before the work was finished.", ["The agent stopped before the work was finished."]], "what the public evidence carries");
-    assert.doesNotMatch(task.report!, /credit|billing|Anthropic|API key|refused|limit(ed|ing)/i);
+    assert.doesNotMatch(task.report!, /credit|billing|Anthropic|API key|model key|model access|refused|limit(ed|ing)/i);
+    assert.equal(keys.stopOf(quoteKey(w, id)), "refused");
     assert.equal(openUsage(w.store.db).consumedFor(id), 0, "its hold is let go");
   }
 });
@@ -2006,7 +2007,8 @@ test("a key the desk lost is not one the client removed: the hire waits a day fo
   t += 86_401;
   work = async () => Promise.reject(new ClientKeyError("removed"));
   await start();
-  assert.deepEqual([w.store.tasks.get(id)!.state, w.store.tasks.get(id)!.error], ["failed", KEY_LOST], "the desk says it lost the key, never that the client's failed");
+  assert.deepEqual([w.store.tasks.get(id)!.state, w.store.tasks.get(id)!.error], ["failed", KEY_STOPPED], "as any stopped run, naming no key");
+  assert.equal(keys.stopOf(quoteKey(w, id)), "missing", "why is kept for the client's own read");
 });
 
 test("a job waits for a lost key no longer than its deadline lets it still be delivered as stopped", async () => {
@@ -2025,9 +2027,9 @@ test("a job waits for a lost key no longer than its deadline lets it still be de
   await start();
   assert.equal(w.store.tasks.get(id)!.state, "delivered");
   const { deliverable } = JSON.parse(w.store.tasks.get(id)!.report!) as { deliverable: { summary: string; body: string; stuck: string[] } };
-  assert.equal(deliverable.summary, "The agent stopped before the work was finished.");
-  assert.match(deliverable.body, /^The desk lost the model key the client gave this hire when it was restored from a backup, and no new key was stored in time, so the agent stopped\./);
-  assert.deepEqual(deliverable.stuck, ["The desk lost the model key for this job and no new one was stored in time."]);
+  assert.deepEqual([deliverable.summary, deliverable.stuck], [KEY_STOPPED, [KEY_STOPPED]]);
+  assert.doesNotMatch(w.store.tasks.get(id)!.report!, /model key|model access|restore|lost|Anthropic|credit/i, "the report, which the registry's evidence follows, names no key");
+  assert.equal(keys.stopOf(quoteKey(w, id)), "missing");
 });
 
 test("a message at work keeps its seat's key until it ends, though nobody holds the seat any more", async () => {
@@ -2051,7 +2053,7 @@ test("a message at work keeps its seat's key until it ends, though nobody holds 
   assert.deepEqual(keys.held("seat"), []);
 });
 
-test("a job on its client's own key works within the desk's cap whatever its price, counted as the client's use, and a request past its hold says who bills it", async () => {
+test("a job on its client's own key works within the desk's cap whatever its price, counted as the client's use", async () => {
   // A share that leaves a 12 USDG job 4.80 of model use, under the cap of 9.
   const env = { SA_TASK_MODEL_CAP: "9", SA_TASK_MODEL_SHARE_BPS: "4000", SA_PRICE_JOB_MIN: "12", SA_PRICE_JOB_MAX: "900", SA_REPORT_READING: "0", SA_REPORT_EDIT: "0" };
   const w = await world();
@@ -2069,8 +2071,7 @@ test("a job on its client's own key works within the desk's cap whatever its pri
   assert.deepEqual([used.usageFor(id, "client").turns, used.usageFor(id, "desk").turns], [1, 0]);
   assert.equal(used.consumedFor(id), used.usageFor(id).costNanos, "nothing is left held");
 
-  assert.equal(unmeasured({ product: "seat", parent: "p" }, "overrun", true), "The run stopped because a model request used more than the desk had allowed for it. Nothing was delivered. Anthropic bills that request to your account, and your seat is billed nothing for it.");
-  assert.equal(unmeasured({ product: "run", parent: null }, "unmetered", true), "The run stopped because the model service reported usage the desk could not measure. Nothing was delivered. Anthropic bills that request to your account.");
+
 });
 
 test("a transcript whose last line a crash cut short is cut back to its last whole line, and the run resumes", async () => {
@@ -3352,7 +3353,8 @@ test("a job on the client's own key whose key is gone before the bond posts none
   assert.deepEqual(conceded, ["41: The agent could not start the work."], "the registry is told no more");
   const task = w.store.tasks.get(id)!;
   assert.deepEqual([task.state, task.outcome], ["refunded", "conceded"], "a job the agent gave up never counts against the client");
-  assert.match(task.error!, /^The agent could not use the model key you gave this job, so it posted no bond and gave the job up\. Your whole payment is credited back/);
+  assert.equal(task.error, "The agent could not start this job, so it posted no bond and gave the job up. Your whole payment is credited back to you on Shipped's registry; withdraw it from there.", "as any job given up before its bond");
+  assert.equal(keys.stopOf(quoteKey(w, id)), "removed");
 });
 
 test("before the bond, a key Anthropic last accepted over ten minutes ago is asked again: refused gives the job up, unreachable waits, accepted bonds", async () => {
@@ -3380,7 +3382,8 @@ test("before the bond, a key Anthropic last accepted over ten minutes ago is ask
     const task = w.store.tasks.get(id)!;
     if (answer === "refused") {
       assert.deepEqual([posted, conceded, task.state], [[], ["42"], "refunded"]);
-      assert.match(task.error!, /^The agent could not use the model key you gave this job, so it posted no bond/);
+      assert.match(task.error!, /^The agent could not start this job, so it posted no bond/);
+      assert.equal(keys.stopOf(quoteKey(w, id)), "refused");
     } else if (answer === "unreachable") {
       assert.deepEqual([posted, conceded, task.state], [[], [], "awaiting_funds"], "the bond waits while Anthropic cannot be reached");
     } else {

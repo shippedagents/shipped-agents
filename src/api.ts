@@ -762,10 +762,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
 
   /**
    * A job's or a run's client replaces or removes the Anthropic API key it runs on, signed by the client wallet. Taken
-   * while the hire can still make model calls: a run until it ends, a job until it is ruled on, revisions included.
+   * while the hire can still make model calls: a run until it ends, a job until it is ruled on, revisions included. Asked
+   * only once the client's signature holds (`byClient`), so nobody else learns whether a hire runs on its own key.
    */
-  const keyedTask = (c: Context) => {
-    const task = taskOf(c);
+  const keyedTask = (task: TaskRow) => {
     if (task.product === "seat") throw new DeskError(400, "wrong_route", `A seat's key is set on the seat: PUT ${config.publicUrl}/v1/seats/${task.agent_id}/model-key.`);
     const model = termsOfRow(store.quotes.get(task.quote_id)!).model;
     if (!model || !modelKeys) throw new DeskError(409, "not_on_own_key", "This hire runs on the desk's key. A hire runs on your own key only when its quote was asked with modelKey.");
@@ -787,23 +787,25 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
    */
   app.get("/v1/tasks/:id/model-key", async (c) => {
     const task = taskOf(c);
+    await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: [getAddress(task.client as Address)], headers: c.req.raw.headers, now: now(), what: "this hire's model key" });
     const terms = termsOfRow(store.quotes.get(task.quote_id)!);
     if (task.product === "seat") throw new DeskError(400, "wrong_route", `A seat's key is read with the seat: GET ${config.publicUrl}/v1/seats/${task.agent_id}.`);
     if (!terms.model || !modelKeys) throw new DeskError(409, "not_on_own_key", "This hire runs on the desk's key. A hire runs on your own key only when its quote was asked with modelKey.");
-    await partyOf(reads, { taskId: task.id, desk: config.publicUrl, parties: [getAddress(task.client as Address)], headers: c.req.raw.headers, now: now(), what: "this hire's model key" });
     const scope = { kind: "quote" as const, id: task.quote_id };
     const info = modelKeys.keys.info(scope);
     const gone = info ? null : modelKeys.keys.gone(scope);
     const until = keyInUse(task) ? keyWait(gone, keyLatest(terms, task.state, workerSettings(config.env).margin), now()) : null;
-    return c.json({ modelKey: { storedAt: info?.storedAt ?? null, checkedAt: info?.checkedAt ?? null, removed: gone === "removed", waitsUntil: until } }, 200, PRIVATE_HEADERS);
+    const stopped = modelKeys.keys.stopOf(scope);
+    return c.json({ modelKey: { storedAt: info?.storedAt ?? null, checkedAt: info?.checkedAt ?? null, removed: gone === "removed", waitsUntil: until, stopped: stopped === "missing" ? "lost" : stopped } }, 200, PRIVATE_HEADERS);
   });
 
   app.put("/v1/tasks/:id/model-key", async (c) => {
-    const { task, model, keys } = keyedTask(c);
+    const task = taskOf(c);
     const body = await json(c, modelKeyBody);
+    await byClient(task, body, hashJson({ action: "model-key.put", key: body.key }));
+    const { model, keys } = keyedTask(task);
     const problem = keyProblem(body.key);
     if (problem) throw new DeskError(400, "model_key_refused", `${problem} The hire's key was not changed.`);
-    await byClient(task, body, hashJson({ action: "model-key.put", key: body.key }));
     takeKeyCheck(limits, config.limits, { wallet: task.client }, "The hire's key was not changed.");
     const verdict = await keys.check(body.key, model.name);
     if (!verdict.ok) throw new DeskError(verdict.code === "model_key_unchecked" ? 503 : 400, verdict.code, `${verdict.detail} The hire's key was not changed.`, verdict.retryAfter);
@@ -813,9 +815,10 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   });
 
   app.post("/v1/tasks/:id/model-key/delete", async (c) => {
-    const { task, keys } = keyedTask(c);
+    const task = taskOf(c);
     const body = await json(c, keyRemovalBody);
     await byClient(task, body, hashJson({ action: "model-key.delete" }));
+    const { keys } = keyedTask(task);
     if (!keys.keys.remove({ kind: "quote", id: task.quote_id })) throw new DeskError(404, "no_model_key", "This hire holds no model key.");
     log.info("desk: a client removed its model key", { task: task.id });
     const detail = task.product === "job"

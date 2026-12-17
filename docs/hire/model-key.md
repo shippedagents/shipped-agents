@@ -96,7 +96,8 @@ agent at its next model call.
 
 Each change is signed by your wallet: a seat's by the wallet that holds it, with the seat message scheme, and a job's
 or a run's by its client over the lines `Shipped Agents task <taskId>`, `Desk <publicUrl>`, the unix time and the
-request's content hash ([Signatures and authentication](../reference/authentication.md)).
+request's content hash ([Signatures and authentication](../reference/authentication.md)). The desk checks the
+signature before anything else, so anyone else gets the same answer from every hire and learns nothing of its key.
 
 What removing the key does:
 
@@ -109,8 +110,11 @@ What removing the key does:
 | Job, during a revision | The revision ends, and the delivery in force stands. |
 
 The same happens when Anthropic refuses the key during a hire: because it was revoked, its organization ran out of
-credit or reached its spend limit, or it may no longer use the model. The hire says only that the agent could no longer
-use the key. Your Claude Console shows why, and neither the report nor Shipped's job registry does.
+credit or reached its spend limit, or it may no longer use the model. Everything anyone else can read, the task, the
+report and Shipped's job registry, says only that the agent stopped or could not start, as for any other stopped hire,
+and never that the hire ran on your key. You read why with your read proof, as `modelKey.stopped` from
+`GET /v1/tasks/<taskId>/model-key` for a job or a run, or in the seat's own view for a seat: `removed`, `refused`,
+`limited` or `lost`. Your Claude Console shows Anthropic's side.
 
 When Anthropic limits the key's requests, the run is kept as it is and goes on once the wait Anthropic asks for is over.
 The waits count as the hire's time. When they come to half an hour in all, or would pass the end of the hire's time, the
@@ -119,14 +123,16 @@ agent stops as above.
 If the desk is ever restored from a backup, it no longer holds your key, since no backup has one. Nothing is delivered
 or given up for that: the hire waits a day for you to store a key again, or less when a job's deadline is sooner. You
 alone read until when, with your read proof: `GET /v1/tasks/<taskId>/model-key` for a job or a run, and `modelKey` in
-the seat's own view for a seat. The wait does not count as the hire's time. If no key comes, the agent stops, and the
-hire says the desk lost the key.
+the seat's own view for a seat. The wait does not count as the hire's time. If no key comes, the agent stops as above,
+and `modelKey.stopped` reads `lost`.
 
 A seat moves between keys at a renewal: send `modelKey` to run the next month on your key, or `null` (the CLI's
-`--desk-key`) to run it on the desk's. A renewal that leaves `modelKey` out keeps the seat on its own key when the
-request carries the read proof of the wallet that holds it, as the web app, the CLI and the library send. Without that
-proof it is quoted on the desk's key, like any seat's, so nobody can learn from a quote that your seat runs on yours. The
-seat's key is checked when that quote is asked for, and again when you pay for it.
+`--desk-key`) to run it on the desk's. A renewal that leaves `modelKey` out keeps the seat as it is, on its own key if
+it has one, and needs the read proof of the wallet that holds the seat, as the web app, the CLI and the library send.
+Without that proof the desk quotes nothing and answers `signature_required`, the same for every seat, so nobody can
+learn from a quote that your seat runs on yours. The seat's key is checked when that quote is asked for, and again when
+you pay for it. The library and the CLI also refuse to sign a renewal that would move your seat to the desk's key
+without your asking.
 
 ## Refusals
 

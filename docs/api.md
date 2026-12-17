@@ -126,12 +126,13 @@ With `product` "seat":
 | `figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 | `figure.seed` | string | yes | Matches `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. |
 | `figure.version` | integer | yes |  |
-| `modelKey` | string \| null | no | Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. |
+| `modelKey` | string \| null | no | Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat. |
 
 Answers:
 
 - `201` The terms and the typed data the client wallet signs. Fields: `quoteId`, `terms`, `private`, `termsHash`, `termsURI`, `typedData`, `next`, `notices`.
 - `400` A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off).
+- `401` A seat renewal's read proof does not hold, or a renewal that leaves modelKey out, on a desk whose config shows modelKeys: true, came without one (signature_required, the same answer for every seat).
 - `403` This wallet gets no new quotes.
 - `404` A renewal for a seat this wallet does not hold.
 - `409` The chosen agent is unavailable or the seat cannot be renewed now, or a renewal keeps the seat's own key and the seat holds none (model_key_missing). A client that sends a read proof to renew a seat hired in a team, names no caps and sends no X-Team-Terms header is told to update (client_outdated). See detail.
@@ -403,7 +404,7 @@ Body:
 | `request.figure` | object | no | The picture of the order the client's build drew: the draft's id that seeds it, as a lowercase UUID, and the version of the picture the order is pinned to. Copied into the terms unchanged, so the web app shows the same picture on the hire's task page. Any number of hires may show one picture. |
 | `request.figure.seed` | string | yes | Matches `^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`. |
 | `request.figure.version` | integer | yes |  |
-| `request.modelKey` | string \| null | no | Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. |
+| `request.modelKey` | string \| null | no | Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat. |
 
 Answers:
 
@@ -680,7 +681,7 @@ Answers:
 
 ### `GET /v1/tasks/{id}/model-key`
 
-The key a job or a run on your own key runs on, for its client alone, with a read proof as for the report: when it was stored and Anthropic last accepted it, whether you removed it, and, after the desk was restored from a backup, which holds no key, until when the hire waits for you to store one. Never the key.
+The key a job or a run on your own key runs on, for its client alone, with a read proof as for the report: when it was stored and Anthropic last accepted it, whether you removed it, and, after the desk was restored from a backup, which holds no key, until when the hire waits for you to store one, and why its run last stopped for the key. What the task says anywhere else names no key. Never the key.
 
 Use **wallet**.
 
@@ -694,7 +695,7 @@ Answers:
 
 - `200` The key's state. Fields: `modelKey`.
 - `400` A seat's task (wrong_route), or the read proof is malformed.
-- `401` Sign the read request.
+- `401` Sign the read request. Asked first, so the answer says nothing of the hire until it is signed.
 - `403` Not the client's wallet (not_a_party).
 - `404` No task has that id.
 - `409` The hire runs on the desk's key (not_on_own_key).

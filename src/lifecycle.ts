@@ -6,7 +6,10 @@ import type { SeatSettings } from "./config.ts";
 import { DeskError } from "./errors.ts";
 import { spending } from "./gas.ts";
 import { silent, type Logger } from "./log.ts";
-import { keyWait, type ModelKeys } from "./modelkeys.ts";
+import { keyWait, type ClientKeyError, type ModelKeys } from "./modelkeys.ts";
+
+/** Why a message last stopped for the client's key, as its holder reads it. */
+const stopOf = (why: ClientKeyError["why"] | null) => (why === "missing" ? ("lost" as const) : why);
 import { plural } from "./plural.ts";
 import { seatBill, termsOf as termsOfRow } from "./quote.ts";
 import type { RegistryReader } from "./registry.ts";
@@ -121,7 +124,7 @@ export function deskWipers({ store, dataDir, skills, vault, runs, notebook, mail
       ? [
           {
             name: "model key",
-            wipe: ({ agentId }: WipeScope) => void modelKeys.drop({ kind: "seat", id: agentId }),
+            wipe: ({ agentId }: WipeScope) => void modelKeys.drop({ kind: "seat", id: agentId }, true),
             left: ({ agentId }: WipeScope) => (modelKeys.held("seat").includes(agentId) ? ["the client's model key"] : []),
           },
         ]
@@ -174,7 +177,7 @@ export interface HoldingsDeps {
   endEngagement: (id: bigint) => Promise<unknown>;
   skills?: Pick<SeatSkills, "adopt" | "select"> & { loadStaged?: (agentId: string, quoteId: string) => void };
   /** A seat month quoted with the client's model key: the seat takes the key once the month is recorded. */
-  modelKeys?: Pick<ModelKeys, "adopt" | "info" | "gone"> | null;
+  modelKeys?: Pick<ModelKeys, "adopt" | "info" | "gone" | "stopOf"> | null;
   wipers: readonly Wiper[];
   log?: Logger;
   now?: () => number;
@@ -565,7 +568,7 @@ export function openHoldings({ store, till, usage, settings, reads, reader, endE
         usage: caps ? { model: { used: caps.model.used.toString(), cap: caps.model.cap.toString(), percent: caps.model.percent }, spend: { used: caps.spend.used.toString(), cap: caps.spend.cap.toString(), percent: caps.spend.percent }, allSeats: caps.allSeats ? { used: caps.allSeats.used.toString(), cap: caps.allSeats.cap.toString(), percent: caps.allSeats.percent } : null, reached: caps.reached } : null,
         credit: usage.credit(h.id).toString(),
         caps: own ? { model: own.model.toString(), spend: own.spend.toString(), allSeats: wallet === null ? null : wallet.toString() } : null,
-        ...(keyed ? { modelKey: { month: current && ownKeyMonth(store, current) ? ("own" as const) : ("desk" as const), storedAt: key?.storedAt ?? null, checkedAt: key?.checkedAt ?? null, waitsUntil: key ? null : keyWait(modelKeys?.gone({ kind: "seat", id: h.agent_id }) ?? null, Infinity, at) } } : {}),
+        ...(keyed ? { modelKey: { month: current && ownKeyMonth(store, current) ? ("own" as const) : ("desk" as const), storedAt: key?.storedAt ?? null, checkedAt: key?.checkedAt ?? null, waitsUntil: key ? null : keyWait(modelKeys?.gone({ kind: "seat", id: h.agent_id }) ?? null, Infinity, at), stopped: stopOf(modelKeys?.stopOf({ kind: "seat", id: h.agent_id }) ?? null) } } : {}),
         notices: store.seats.notices(h.id).map((n) => ({ at: n.at, text: n.text })),
         next: h.state === "grace" && closed(h) ? `This seat was ended early and cannot be renewed. Take what you need from it before ${day(h.grace_until ?? h.ends_at)}, when its data is wiped.` : h.state === "grace" ? `Renew before ${day(h.grace_until ?? h.ends_at)} to keep this seat and its data.` : h.state === "active" && h.ends_at - at <= settings.renewWindow ? `This month ends on ${day(h.ends_at)}. Ask for a renewal quote with product "seat" and agentId ${h.agent_id}.` : null,
       };

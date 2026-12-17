@@ -614,16 +614,17 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
 
     /**
      * The client's own Anthropic API key for the seat, replaced: checked with Anthropic first, sealed, and used from the
-     * agent's next model call. Taken while this month or one paid ahead runs on the client's key.
+     * agent's next model call. Taken while this month or one paid ahead runs on the client's key. The holder's signature
+     * comes first, so nobody else learns whether a seat runs on its own key.
      */
     app.put("/:agentId/model-key", async (c) => {
       const agentId = c.req.param("agentId");
       const body = parse(modelKeyBody, await bodyOf(c), "{ key, at, signature }");
       const h = holding(agentId);
+      await act(agentId, h, body, hashJson({ action: "model-key.put", key: body.key }));
       const month = keyedMonth(h);
       const problem = keyProblem(body.key);
       if (problem) throw new DeskError(400, "model_key_refused", `${problem} The seat's key was not changed.`);
-      await act(agentId, h, body, hashJson({ action: "model-key.put", key: body.key }));
       if (limits) takeKeyCheck(limits, config.limits, { wallet: h.client }, "The seat's key was not changed.");
       const verdict = await modelKeys!.check(body.key, month.model);
       if (!verdict.ok) throw new DeskError(verdict.code === "model_key_unchecked" ? 503 : 400, verdict.code, `${verdict.detail} The seat's key was not changed.`, verdict.retryAfter);
@@ -637,8 +638,8 @@ export function createSeats({ config, store, reads, holdings, usage, notebook, m
       const agentId = c.req.param("agentId");
       const body = parse(signedOnly, await bodyOf(c), "{ at, signature }");
       const h = holding(agentId);
-      keyedMonth(h);
       await act(agentId, h, body, hashJson({ action: "model-key.delete" }));
+      keyedMonth(h);
       if (!modelKeys!.keys.remove({ kind: "seat", id: agentId })) throw new DeskError(404, "no_model_key", `Seat ${agentId} holds no model key.`);
       log.info("seats: a client removed its model key", { seat: agentId });
       return c.json({ removed: true as const, detail: `The key is deleted. A message under way stops at the agent's next model call, and seat ${agentId} takes no message until you store a key again.` });

@@ -1417,7 +1417,7 @@
                         "additionalProperties": false
                       },
                       "modelKey": {
-                        "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one.",
+                        "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat.",
                         "anyOf": [
                           {
                             "type": "string",
@@ -2648,6 +2648,16 @@
           },
           "400": {
             "description": "A field needs changing; detail names it. A model key that is not an Anthropic API key, or that Anthropic refused (model_key_refused), or a desk that takes no clients' keys (model_keys_off).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "A seat renewal's read proof does not hold, or a renewal that leaves modelKey out, on a desk whose config shows modelKeys: true, came without one (signature_required, the same answer for every seat).",
             "content": {
               "application/json": {
                 "schema": {
@@ -8808,7 +8818,7 @@
                         "additionalProperties": false
                       },
                       "modelKey": {
-                        "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one.",
+                        "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat.",
                         "anyOf": [
                           {
                             "type": "string",
@@ -12784,7 +12794,7 @@
     },
     "/v1/tasks/{id}/model-key": {
       "get": {
-        "summary": "The key a job or a run on your own key runs on, for its client alone, with a read proof as for the report: when it was stored and Anthropic last accepted it, whether you removed it, and, after the desk was restored from a backup, which holds no key, until when the hire waits for you to store one. Never the key.",
+        "summary": "The key a job or a run on your own key runs on, for its client alone, with a read proof as for the report: when it was stored and Anthropic last accepted it, whether you removed it, and, after the desk was restored from a backup, which holds no key, until when the hire waits for you to store one, and why its run last stopped for the key. What the task says anywhere else names no key. Never the key.",
         "tags": [
           "tasks"
         ],
@@ -12870,13 +12880,30 @@
                               "type": "null"
                             }
                           ]
+                        },
+                        "stopped": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "removed",
+                                "refused",
+                                "limited",
+                                "lost"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
                         }
                       },
                       "required": [
                         "storedAt",
                         "checkedAt",
                         "removed",
-                        "waitsUntil"
+                        "waitsUntil",
+                        "stopped"
                       ],
                       "additionalProperties": false
                     }
@@ -12900,7 +12927,7 @@
             }
           },
           "401": {
-            "description": "Sign the read request.",
+            "description": "Sign the read request. Asked first, so the answer says nothing of the hire until it is signed.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14645,13 +14672,31 @@
                                       }
                                     ],
                                     "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+                                  },
+                                  "stopped": {
+                                    "anyOf": [
+                                      {
+                                        "type": "string",
+                                        "enum": [
+                                          "removed",
+                                          "refused",
+                                          "limited",
+                                          "lost"
+                                        ]
+                                      },
+                                      {
+                                        "type": "null"
+                                      }
+                                    ],
+                                    "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
                                   }
                                 },
                                 "required": [
                                   "month",
                                   "storedAt",
                                   "checkedAt",
-                                  "waitsUntil"
+                                  "waitsUntil",
+                                  "stopped"
                                 ],
                                 "additionalProperties": false
                               },
@@ -15719,13 +15764,31 @@
                             }
                           ],
                           "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+                        },
+                        "stopped": {
+                          "anyOf": [
+                            {
+                              "type": "string",
+                              "enum": [
+                                "removed",
+                                "refused",
+                                "limited",
+                                "lost"
+                              ]
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ],
+                          "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
                         }
                       },
                       "required": [
                         "month",
                         "storedAt",
                         "checkedAt",
-                        "waitsUntil"
+                        "waitsUntil",
+                        "stopped"
                       ],
                       "additionalProperties": false
                     },
@@ -20228,13 +20291,31 @@
                                 }
                               ],
                               "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+                            },
+                            "stopped": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "removed",
+                                    "refused",
+                                    "limited",
+                                    "lost"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
                             }
                           },
                           "required": [
                             "month",
                             "storedAt",
                             "checkedAt",
-                            "waitsUntil"
+                            "waitsUntil",
+                            "stopped"
                           ],
                           "additionalProperties": false
                         },
@@ -23836,13 +23917,31 @@
                                 }
                               ],
                               "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+                            },
+                            "stopped": {
+                              "anyOf": [
+                                {
+                                  "type": "string",
+                                  "enum": [
+                                    "removed",
+                                    "refused",
+                                    "limited",
+                                    "lost"
+                                  ]
+                                },
+                                {
+                                  "type": "null"
+                                }
+                              ],
+                              "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
                             }
                           },
                           "required": [
                             "month",
                             "storedAt",
                             "checkedAt",
-                            "waitsUntil"
+                            "waitsUntil",
+                            "stopped"
                           ],
                           "additionalProperties": false
                         },
@@ -38272,7 +38371,7 @@
                 "additionalProperties": false
               },
               "modelKey": {
-                "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one.",
+                "description": "Your own Anthropic API key, from the Claude Console, if the desk's config shows modelKeys: true. The agent's model calls for this hire then go to Anthropic on your key, and Anthropic bills them to your account. A seat's renewals then bill no model use; a job's or a run's price is the same either way. The desk checks the key with Anthropic before it quotes, seals it, and sends it only to Anthropic's API. It is never in the terms, the report or any response. Only API keys are taken: a Claude subscription's sign-in token is refused. On a renewal, null moves the next month to the desk's key, and leaving it out keeps the seat as it is: on the key it holds, if its month runs on one. Where the desk's config shows modelKeys: true, a renewal that leaves it out is quoted only with the read proof of the wallet that holds the seat.",
                 "anyOf": [
                   {
                     "type": "string",
@@ -38653,13 +38752,31 @@
                   }
                 ],
                 "description": "After the desk was restored from a backup, which holds no key: until when the seat waits for you to store one before its messages stop. Null otherwise."
+              },
+              "stopped": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "removed",
+                      "refused",
+                      "limited",
+                      "lost"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Why a message last stopped for the key: you removed it, Anthropic refused it or kept limiting it, or the desk lost it in a restore and no new one came. Null when none did. Only you read this: what a stopped message says anywhere else names no key."
               }
             },
             "required": [
               "month",
               "storedAt",
               "checkedAt",
-              "waitsUntil"
+              "waitsUntil",
+              "stopped"
             ],
             "additionalProperties": false
           },

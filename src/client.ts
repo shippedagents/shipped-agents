@@ -175,6 +175,12 @@ export interface ClientOptions {
    */
   runCheck?: () => Promise<RunCheck>;
   now?: () => number;
+  /**
+   * Signs the read proofs this client sends, for seats and reports, in place of `wallet` and at the times `now` gives.
+   * The web app passes the wallet that keeps one proof per moment for a few minutes, shared with its reading client,
+   * so a read the hiring flow makes on a proof already given opens no wallet prompt. Same account as `wallet`.
+   */
+  reads?: { wallet: Wallet; now: () => number };
 }
 
 // Named rather than written in an import, so a bundle of the client leaves the run check out and takes it from
@@ -304,6 +310,7 @@ export function createClient(options: ClientOptions = {}) {
   const limit = options.limit === undefined ? null : units(options.limit, "limit");
   let spent = 0n;
   let signer: Promise<Signer> | null = null;
+  let readSigner: Promise<Signer> | null = null;
   let config: Promise<DeskConfig> | null = null;
   let reads: PublicClient | null = null;
 
@@ -314,6 +321,17 @@ export function createClient(options: ClientOptions = {}) {
       throw error;
     });
     return signer;
+  };
+
+  /** The signer and time of a read proof: `reads` where given, the wallet otherwise. */
+  const reader = async (): Promise<{ s: Signer; at: number }> => {
+    if (!options.reads) return { s: await wallet(), at: now() };
+    if (!options.wallet) throw new ShippedError("no_wallet", "This needs a wallet to sign. Create the client with a wallet: a viem account or an EIP-1193 provider.");
+    readSigner ??= signerOf(options.reads.wallet).catch((error: unknown) => {
+      readSigner = null;
+      throw error;
+    });
+    return { s: await readSigner, at: options.reads.now() };
   };
 
   const chain = (): PublicClient => {
@@ -391,9 +409,13 @@ export function createClient(options: ClientOptions = {}) {
     const catalog = !signed && view.terms.catalog?.length ? (await api.get<{ products: CatalogEntry[] }>("/v1/catalog")).products : undefined;
     // A renewal's caps are held to the ones this wallet signed for the month it renews.
     // A renewal that names both caps of its own is held to those alone.
-    // The month it renews also says whether the seat runs on the client's own key, which a renewal keeps unless asked.
+    // The month it renews also says whether the seat runs on the client's own key, which a renewal keeps unless asked. It
+    // is read when it can matter: for its caps, unless the request names both, or when the seat's own view, read with the
+    // proof the quote was asked with, says the seat runs on the client's key.
+    const renewing = request.product === "seat" && request.agentId !== undefined && !signed;
     const named = request.product === "seat" && request.caps?.model !== undefined && request.caps?.spend !== undefined;
-    const month = request.product === "seat" && request.agentId !== undefined && !signed ? await signedCaps(request.agentId, view, s.address, f) : undefined;
+    const onOwnKey = renewing && named && (await onRead(request.agentId!, (headers) => api.get<{ modelKey?: unknown }>(`/v1/seats/${agent(request.agentId!)}`, { headers }))).modelKey !== undefined;
+    const month = renewing && (!named || onOwnKey) ? await signedCaps(request.agentId!, view, s.address, f) : undefined;
     const message = checkQuote(view, { request, document, signer: s.address, facts: f, now: now(), signed, catalog, current: named ? undefined : month, keySent, ownKey: month?.ownKey === true });
     return { f, message, typedData: engagementTypedData(f.chainId, f.registry, message) };
   }
@@ -932,8 +954,7 @@ export function createClient(options: ClientOptions = {}) {
 
   async function readHeaders(taskId: string): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Task ${taskId}'s report is for its parties. Create the client with the client's or the reviewer's wallet to read it.`);
-    const [s, f] = await Promise.all([wallet(), facts()]);
-    const at = now();
+    const [{ s, at }, f] = await Promise.all([reader(), facts()]);
     return { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(readMessage(taskId, f.publicUrl, at)) };
   }
 
@@ -1394,11 +1415,10 @@ export function createClient(options: ClientOptions = {}) {
   const readProofs = new Map<string, { at: number; headers: Record<string, string> }>();
   async function seatRead(agentId: string, { fresh = false }: { fresh?: boolean } = {}): Promise<Record<string, string>> {
     if (!options.wallet) throw new ShippedError("no_wallet", `Seat ${agentId} is read by the wallet that holds it. Create the client with that wallet.`);
-    const [s, f] = await Promise.all([wallet(), facts()]);
+    const [{ s, at }, f] = await Promise.all([reader(), facts()]);
     const key = `${agent(agentId)}:${s.address}`;
     const kept = readProofs.get(key);
-    if (!fresh && kept && now() - kept.at < 240) return kept.headers;
-    const at = now();
+    if (!fresh && kept && at - kept.at < 240) return kept.headers;
     const headers = { "x-wallet": s.address, "x-wallet-at": String(at), "x-wallet-signature": await s.signMessage(seatReadMessage(agent(agentId), f.publicUrl, at)) };
     readProofs.set(key, { at, headers });
     return headers;

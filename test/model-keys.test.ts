@@ -9,7 +9,7 @@ import type { BetaMessage } from "@anthropic-ai/sdk/resources/beta/messages/mess
 import { hashJson } from "@shippedcalls/sdk";
 import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 import type { Agent } from "../src/agents.ts";
-import { OWN_KEY_SEAT, OWN_KEY_TASK, RENEWAL_KEEPS } from "../src/desk.ts";
+import { OWN_KEY_SEAT, OWN_KEY_TASK, RENEWAL_PROOF } from "../src/desk.ts";
 import { keyedMessages, loopDriver, type MessagesApi } from "../src/model.ts";
 import { anthropicKeyCheck, ClientKeyError, keyFailure, keyProblem, limitedOnClientKey, modelKeys, type KeyCheck, type KeyVerdict } from "../src/modelkeys.ts";
 import { sealer } from "../src/seal.ts";
@@ -401,14 +401,22 @@ test("a run on the client's key: the client replaces the key with a fresh signat
   assert.equal(used.length, sent, "no request went out with no key");
   const task = d.store.tasks.get(taskId)!;
   assert.equal(task.state, "failed");
-  assert.match(task.error ?? "", /^The agent could no longer use the model key the client gave this hire/);
+  assert.match(task.error ?? "", /^The agent stopped before the work was finished\. Your payment of 2 USDG goes back to 0x[0-9a-fA-F]{40}\.$/, "what any stopped run says, naming no key");
+  const why = async () => {
+    const at = now();
+    const res = await d.request(path, { headers: { "x-wallet": client.address, "x-wallet-at": String(at), "x-wallet-signature": await client.signMessage({ message: readMessage(taskId, d.config.publicUrl, at) }) } });
+    return ((await res.json()) as { modelKey: { stopped: string | null } }).modelKey.stopped;
+  };
+  assert.equal(await why(), "removed", "its client alone reads why");
   await until(async () => {
     await d.holdings.tick();
     await d.till.push();
     return d.till.forTask(taskId).at(-1)?.state === "refunded";
   }, "the run's payment to go back");
-  res = await put(path, { key: next, ...(await taskAct(client, taskId, action)) });
+  const later = own(apiKey());
+  res = await put(path, { key: later, ...(await taskAct(client, taskId, { action: "model-key.put", key: later })) });
   assert.deepEqual([res.status, (await errorOf(res)).error], [409, "hire_ended"]);
+  assert.equal(await why(), "removed", "and still reads it once the run is over");
 
   const deskKey = await pay(client, await d.quote({ ...runBody, client: client.address, agent: id }));
   res = await put(`/v1/tasks/${deskKey}/model-key`, { key: next, ...(await taskAct(client, deskKey, action)) });
@@ -480,6 +488,8 @@ test("a seat on the client's key: the key moves to the seat, messages run on it 
   assert.deepEqual([res.status, (await errorOf(res)).error], [409, "model_key_missing"]);
   res = await asHolder(client, id, { product: "seat", client: client.address, agentId: id, brief });
   assert.deepEqual([res.status, (await errorOf(res)).error], [409, "model_key_missing"]);
+  d.modelKeys.keys.stopped({ kind: "seat", id }, "missing");
+  assert.equal(d.holdings.view(h, null).modelKey?.stopped, "lost", "the holder's own view says why a message last stopped for the key");
   d.config.clientKeys = false;
   try {
     res = await asHolder(client, id, { product: "seat", client: client.address, agentId: id, brief });
@@ -498,7 +508,7 @@ test("a seat on the client's key: the key moves to the seat, messages run on it 
   assert.equal(d.holdings.view(d.store.seats.live(plain)!, null).modelKey, undefined);
 });
 
-test("a renewal keeps the seat's key for the seat's holder alone: an unsigned quote never tells that a seat has one, and paying checks it", async () => {
+test("a renewal keeps the seat's key for the seat's holder alone: every unsigned renewal that leaves modelKey out gets one refusal, and paying checks the key", async () => {
   const id = await agent("seat");
   const client = await d.client(20_000_000n);
   const key = own(apiKey());
@@ -509,21 +519,22 @@ test("a renewal keeps the seat's key for the seat's holder alone: an unsigned qu
   const renew = { product: "seat", client: client.address, agentId: id, brief };
   const asked = checked.length;
 
-  // A stranger naming its own wallet gets nothing. Naming the holder's, it gets the quote any seat gets: on the desk's
-  // key, with one notice for every unsigned renewal, whether the seat has a key of its own or not.
+  // Without the holder's proof, a renewal that leaves modelKey out gets the same refusal whatever the seat: on its own
+  // key or not, held by the wallet it names or not, or no seat at all.
   const stranger = fresh();
-  let res = await d.post("/v1/quotes", { ...renew, client: stranger.address });
-  assert.deepEqual([res.status, (await errorOf(res)).error], [404, "no_seat"]);
   verdicts.set(key, { ok: false, code: "model_key_refused", detail: "Anthropic did not accept this key." });
-  const said: unknown[] = [];
-  for (const agentId of [id, plain]) {
-    res = await d.post("/v1/quotes", { ...renew, agentId });
-    const answer = (await res.json()) as { notices: string[]; private: { model?: unknown } };
-    assert.equal(res.status, 201, JSON.stringify(answer));
-    said.push([answer.notices, answer.private.model]);
+  const said: [number, unknown][] = [];
+  for (const ask of [{ ...renew }, { ...renew, agentId: plain }, { ...renew, client: stranger.address }, { ...renew, agentId: "987654" }]) {
+    const res = await d.post("/v1/quotes", ask);
+    said.push([res.status, await res.json()]);
   }
-  assert.deepEqual(said, [[[RENEWAL_KEEPS], undefined], [[RENEWAL_KEEPS], undefined]]);
+  const refusal = [401, { error: "signature_required", detail: RENEWAL_PROOF }];
+  assert.deepEqual(said.map(([status, body]) => [status, { error: (body as { error: string }).error, detail: (body as { detail: string }).detail }]), [refusal, refusal, refusal, refusal]);
+  assert.equal(new Set(said.map(([, body]) => JSON.stringify(body))).size, 1, "one answer, word for word");
   assert.equal(checked.length, asked, "the seat's key was neither read nor sent to Anthropic");
+  // Naming the desk's key or a key of its own, an unsigned renewal is quoted as before, with nothing said of the seat's key.
+  let res = await d.post("/v1/quotes", { ...renew, agentId: plain, modelKey: null });
+  assert.equal(res.status, 201, await res.clone().text());
 
   // The holder's proof reads it, and Anthropic's reason comes back in full.
   res = await asHolder(client, id, renew);
@@ -556,6 +567,75 @@ test("a hire quoted on a key the desk no longer holds, as after a restore, is re
   assert.deepEqual([res.status, await errorOf(res)], [409, { error: "model_key_missing", detail: "The desk no longer holds the model key this quote was asked with. Nothing was charged. Ask for a new quote with modelKey." }]);
 });
 
+test("why a hire stopped for its key is kept for its client: past the key's deletion, until a new key is stored or the seat is wiped", () => {
+  const keys = d.modelKeys.keys;
+  const scope = { kind: "seat" as const, id: "424242" };
+  keys.put(scope, own(apiKey()));
+  keys.stopped(scope, "limited");
+  assert.equal(keys.stopOf(scope), "limited");
+  keys.drop(scope);
+  assert.equal(keys.stopOf(scope), "limited", "a key deleted once its hire is over leaves why for the client");
+  keys.put(scope, own(apiKey()));
+  assert.equal(keys.stopOf(scope), null, "a new key starts afresh");
+  keys.stopped(scope, "refused");
+  keys.drop(scope, true);
+  assert.equal(keys.stopOf(scope), null, "a wipe leaves nothing for the seat's next holder");
+});
+
+test("nobody but the client learns whether a hire runs on its own key: every key route checks the signature or read proof first, and answers others alike", async () => {
+  const client = await d.client(20_000_000n);
+  const pool = await agent("pool");
+  const owned = await pay(client, await d.quote({ ...runBody, client: client.address, agent: pool, modelKey: own(apiKey()) }));
+  const plain = await pay(client, await d.quote({ ...runBody, client: client.address, agent: pool }));
+  const ownSeat = await agent("seat");
+  await pay(client, await d.quote({ product: "seat", client: client.address, brief, agent: ownSeat, caps: { allSeats: "4" }, modelKey: own(apiKey()) }));
+  const plainSeat = await agent("seat");
+  const seatTask = await pay(client, await d.quote({ product: "seat", client: client.address, brief, agent: plainSeat, caps: { allSeats: "8" } }));
+  const ended = await pay(client, await d.quote({ ...runBody, client: client.address, agent: pool, modelKey: own(apiKey()) }));
+  await d.desk.fail(ended, "Not needed for this test.");
+  const stranger = fresh();
+  const asked = checked.length;
+  const answer = async (res: Response, id: string) => [res.status, (await res.text()).replaceAll(id, "<id>")];
+  const alike = (answers: unknown[][], what: string) => {
+    assert.equal(new Set(answers.map((a) => JSON.stringify(a))).size, 1, `${what}: ${JSON.stringify(answers)}`);
+    return answers[0]!;
+  };
+
+  // A job's or run's key: read, replaced and removed, by nobody, by a stranger, and with a stranger's signature.
+  const tasks = [owned, plain, seatTask, ended];
+  const key = own(apiKey());
+  const reads = async (signer?: PrivateKeyAccount) =>
+    alike(await Promise.all(tasks.map(async (id) => {
+      const at = now();
+      const headers = signer ? { "x-wallet": signer.address, "x-wallet-at": String(at), "x-wallet-signature": await signer.signMessage({ message: readMessage(id, d.config.publicUrl, at) }) } : undefined;
+      return answer(await d.request(`/v1/tasks/${id}/model-key`, headers ? { headers } : {}), id);
+    })), signer ? "a stranger's read" : "an unsigned read");
+  assert.equal((await reads())[0], 401);
+  assert.equal((await reads(stranger))[0], 403);
+  const puts = alike(await Promise.all(tasks.map(async (id) => answer(await put(`/v1/tasks/${id}/model-key`, { key, ...(await taskAct(stranger, id, { action: "model-key.put", key })) }), id))), "a stranger's replacement");
+  const deletes = alike(await Promise.all(tasks.map(async (id) => answer(await d.post(`/v1/tasks/${id}/model-key/delete`, await taskAct(stranger, id, { action: "model-key.delete" })), id))), "a stranger's removal");
+  assert.deepEqual([puts[0], deletes[0]], [401, 401]);
+  const shapeless = alike(await Promise.all(tasks.map(async (id) => answer(await put(`/v1/tasks/${id}/model-key`, { key: "not a key", ...(await taskAct(stranger, id, { action: "model-key.put", key: "not a key" })) }), id))), "a stranger's malformed key");
+  assert.equal(shapeless[0], 401, "the key's form is judged only for its client");
+
+  // A seat's key, replaced and removed with a stranger's signature, on a seat with its own key and one without.
+  const seats = [ownSeat, plainSeat];
+  const said = async (res: Response) => [res.status, await res.text()];
+  const seatPut = alike(await Promise.all(seats.map(async (id) => said(await put(`/v1/seats/${id}/model-key`, { key: "not a key", ...(await seatAct(stranger, id, { action: "model-key.put", key: "not a key" })) })))), "a stranger's seat key");
+  const seatDelete = alike(await Promise.all(seats.map(async (id) => said(await d.post(`/v1/seats/${id}/model-key/delete`, await seatAct(stranger, id, { action: "model-key.delete" }))))), "a stranger's seat removal");
+  assert.deepEqual([seatPut[0], seatDelete[0]], [401, 401]);
+  assert.equal(checked.length, asked, "nothing went to Anthropic");
+
+  // The client, signed, hears the difference.
+  const signedRead = async (id: string) => {
+    const at = now();
+    const res = await d.request(`/v1/tasks/${id}/model-key`, { headers: { "x-wallet": client.address, "x-wallet-at": String(at), "x-wallet-signature": await client.signMessage({ message: readMessage(id, d.config.publicUrl, at) }) } });
+    return [res.status, ((await res.json()) as { error?: string }).error ?? "read"];
+  };
+  assert.deepEqual(await Promise.all([owned, plain, seatTask].map(signedRead)), [[200, "read"], [409, "not_on_own_key"], [400, "wrong_route"]]);
+  for (const id of [owned, plain]) await d.desk.fail(id, "Not needed for this test.");
+});
+
 test("after a restore a hire waits for a new key, and only its client reads why and until when", async () => {
   const client = await d.client(10_000_000n);
   const id = await agent("pool");
@@ -576,7 +656,7 @@ test("after a restore a hire waits for a new key, and only its client reads why 
   assert.doesNotMatch(shown, /restore|lost|model key/i, "the task anyone can read says nothing of it");
   // The wait ends unanswered: nothing more is said of it.
   writeFileSync(join(d.dataDir, "model-keys", "quote", `${quoteId}.missing`), String(now() - 86_401));
-  assert.deepEqual((await read(client)).body.modelKey, { storedAt: null, checkedAt: null, removed: false, waitsUntil: null });
+  assert.deepEqual((await read(client)).body.modelKey, { storedAt: null, checkedAt: null, removed: false, waitsUntil: null, stopped: null });
   await d.desk.fail(taskId, "Not needed for this test.");
 });
 

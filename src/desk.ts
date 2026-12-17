@@ -40,9 +40,12 @@ import type { SeatUsage } from "./usage.ts";
 
 export { DeskError };
 
+/**
+ * Why a renewal that leaves modelKey out is not quoted without the holder's read proof, on a desk that takes clients'
+ * keys. Every seat gets it, so it says nothing of which seats run on a key of their own.
+ */
+export const RENEWAL_PROOF = "A renewal that leaves modelKey out keeps the seat on the model key it runs on, so on this desk it needs the read proof of the wallet that holds the seat, in X-Wallet headers. Ask again with the proof, or send modelKey: a key to renew on it, or null to renew on the desk's key. Nothing was quoted.";
 /** Why a renewal quote asked for without the holder's read proof carries the desk's caps, or those the request sent. */
-/** The same on a desk that takes clients' keys: said on every unsigned renewal, so it tells nobody which seats have one. */
-export const RENEWAL_KEEPS = "This renewal quote carries the caps the request sent, or the desk's, and runs on the desk's model key unless the request sent one: a seat's own caps, and its own model key when it has one, travel only with the read proof of the wallet that holds it, in X-Wallet headers. Send them, or ask again with the proof.";
 export const RENEWAL_CAPS = "This renewal quote carries the caps the request sent, or the desk's: your seat's own caps travel only with the read proof of the wallet that holds it, in X-Wallet headers. Send them in caps, or ask again with the proof.";
 
 /** Why a team seat's renewal is not quoted to a client that cannot check it: `outdated` says which those are. */
@@ -324,6 +327,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
    */
   async function quote(input: unknown, caller: string, options: QuoteOptions = {}): Promise<Quote> {
     const request = parseQuote(input);
+    // A renewal that leaves modelKey out keeps a seat on its holder's own key, which only the holder may learn of. So on
+    // a desk that takes clients' keys it needs the holder's read proof, whatever the seat, and every seat answers alike.
+    if (config.clientKeys && request.product === "seat" && request.agentId && request.modelKey === undefined && !options.holder) throw new DeskError(401, "signature_required", RENEWAL_PROOF);
     refuseQuote(request, caller, options);
     return quoteChecked(request, caller, options, await clientModel(request, caller, options.holder === true));
   }
@@ -446,7 +452,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
         }
       }
       const notices = [
-        ...(seat && !holder ? [config.clientKeys ? RENEWAL_KEEPS : RENEWAL_CAPS] : []),
+        ...(seat && !holder ? [RENEWAL_CAPS] : []),
         ...(own ? [request.product === "seat" ? OWN_KEY_SEAT : config.taskCostNanos === null ? OWN_KEY_TASK : OWN_KEY_CAPPED] : []),
         ...(request.product === "job" ? hireNotices(BigInt(q.terms.price.amount), agent.row.agent_id) : []),
       ];

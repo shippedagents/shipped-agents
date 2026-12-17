@@ -5,7 +5,7 @@ import { privateKeyToAccount, generatePrivateKey } from "viem/accounts";
 import { readDir, toBundle } from "../src/skills/check.ts";
 import { CheckFailed, Declined, DeskRefusal, QuoteExpired, RateLimited, Unreachable } from "../src/client/errors.ts";
 import { headerHtml, footerHtml } from "../web/chrome.ts";
-import { loadDesk } from "../web/desk.ts";
+import { loadDesk, session } from "../web/desk.ts";
 import { problemOf, walletCode } from "../web/errors.ts";
 import { date, dateTime, span, usdg } from "../web/format.ts";
 import { addresses, checkJob, checkRun, councilShort, checkSeat, emptyJob, emptyRun, fieldOf, jobRequest, runRequest, saved, seatRequest, type Store } from "../web/hire.ts";
@@ -19,7 +19,7 @@ import { moneyIn, phaseOf, quoteLeft, viewerOf } from "../web/task.ts";
 import { summarize } from "../web/verdict.ts";
 import { elsewhere } from "../web/work.ts";
 import { skillFolder } from "./web-flows.ts";
-import type { TaskView } from "../src/client.ts";
+import type { DeskConfig, Eip1193, TaskView } from "../src/client.ts";
 import type { Hires } from "../src/hires.ts";
 
 const config = { prices: { jobMin: "5000000", jobMax: "25000000", run: "250000000", seat: "300000000" }, workerBondBps: 1000 };
@@ -368,4 +368,41 @@ test("money is in once a job is funded and until it goes back, once a run or a s
   assert.equal(moneyIn({ product: "run", state: "working", payment: "held" }), true);
   assert.equal(moneyIn({ product: "seat", state: "working" }), true);
   assert.equal(moneyIn({ product: "run", state: "refunded", payment: "refunded" }), false);
+});
+
+test("the web app's hiring client signs its seat reads as its reader does, so a read on a proof the wallet just gave opens no second prompt", async () => {
+  const account = privateKeyToAccount(generatePrivateKey());
+  const origin = "https://desk.test";
+  const prompts: string[] = [];
+  const provider: Eip1193 = {
+    request: async ({ method, params }: { method: string; params?: unknown }) => {
+      if (method === "eth_requestAccounts" || method === "eth_accounts") return [account.address];
+      if (method !== "personal_sign") throw new Error(`no ${method} here`);
+      const [raw] = params as [`0x${string}`];
+      prompts.push(raw);
+      return account.signMessage({ message: { raw } });
+    },
+  };
+  const config = { publicUrl: origin, chainId: 4663, engagementRegistry: "0x00000000000000000000000000000000000000e1" } as unknown as DeskConfig;
+  const proofs: (string | null)[] = [];
+  const real = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const request = new Request(input, init);
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/config") return Response.json(config);
+    if (path === "/v1/quotes" || path === "/v1/seats/12") {
+      proofs.push(request.headers.get("x-wallet-signature"));
+      return Response.json(path === "/v1/quotes" ? { quoteId: "q" } : { state: "active" }, { status: path === "/v1/quotes" ? 201 : 200 });
+    }
+    return Response.json({ error: "not_found", detail: "Not here." }, { status: 404 });
+  }) as typeof fetch;
+  try {
+    const s = session({ origin, config, settings: { rpc: [] }, provider, account: account.address, confirm: () => true });
+    await s.reader.quote({ product: "seat", client: account.address, agentId: "12", brief: "Answer our partner inbox." } as never);
+    await s.client.seat.status("12");
+    assert.equal(prompts.length, 1, "one prompt: the renewal's read proof, which the hiring client's read reuses");
+    assert.deepEqual([proofs.length, new Set(proofs).size], [2, 1]);
+  } finally {
+    globalThis.fetch = real;
+  }
 });

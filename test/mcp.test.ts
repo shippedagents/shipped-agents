@@ -124,7 +124,9 @@ test("no tool takes a model key: a hiring tool refuses one with where to send it
   }
   const { tools } = await mcp.listTools();
   const quote = tools.find((t) => t.name === "quote")!;
-  assert.match(JSON.stringify(quote.inputSchema), /Not taken here/);
+  assert.match(JSON.stringify(quote.inputSchema), /Never a key here\. On a seat renewal, null runs the next month on the desk's key/);
+  const renewal = await call(mcp, "quote", { product: "seat", client, brief: "Answer our partner inbox and keep notes.", agentId: "12", modelKey: null });
+  assert.doesNotMatch(text(renewal), /model_key_refused/, "null is not a key: a renewal may ask for the desk's");
   assert.equal(JSON.stringify(tools.find((t) => t.name === "task_status")!.inputSchema).includes("modelKey"), false);
 });
 

@@ -352,24 +352,20 @@ interface Scrubber {
   key?: () => string | null;
 }
 
-const STOPPED = "The agent stopped before the work was finished.";
-
 /**
- * The delivery the runtime writes when a job on the client's key stops for its key, for the reviewer to rule on. The
- * summary and the stuck point go on the public registry with the job's evidence, so they say only that it stopped; why
- * the key could not be used is the client's alone, and is not said anywhere.
+ * The delivery the runtime writes when a job on the client's key stops for its key, for the reviewer to rule on. It goes
+ * on the public registry with the job's evidence, so it says what any stopped job says: nothing of a model key, whose
+ * it was or why it stopped. The client reads why with its own signed reads.
  */
-export const stoppedDelivery = (why: ClientKeyError["why"]): Delivery => ({
-  summary: STOPPED,
-  body: `${why === "missing" ? KEY_LOST : "The agent could no longer use the model access the client provides for this job, so it stopped at its next step."} This delivery is the runtime's, written when the agent stopped, and the record shows the work done until then.`,
-  stuck: [why === "missing" ? "The desk lost the model key for this job and no new one was stored in time." : STOPPED],
+export const stoppedDelivery = (): Delivery => ({
+  summary: KEY_STOPPED,
+  body: `${KEY_STOPPED} This delivery is the runtime's, written when the agent stopped, and the record shows the work done until then.`,
+  stuck: [KEY_STOPPED],
 });
 /** The latest a hire's work can wait for a lost key: a job's fund-by time before its bond, and a stop's lead before it ends. */
 export const keyLatest = (terms: Pick<Terms, "product" | "deadline" | "review">, state: TaskRow["state"], margin: number) =>
   terms.product !== "job" ? Infinity : state === "awaiting_funds" ? (terms.review?.fundBy ?? terms.deadline! - margin) : terms.deadline! - margin - STOP_LEAD;
 
-/** What a hire says when it stopped because a restore left the client's key behind and no other came in time. */
-export const KEY_LOST = "The desk lost the model key the client gave this hire when it was restored from a backup, and no new key was stored in time, so the agent stopped.";
 /** How long Anthropic's word on a client's key holds before a job bonds on it. */
 const KEY_RECHECK = 600;
 /** How long a quote's key outlives the quote, so an accept or a payment made at its last moment still finds it. */
@@ -393,9 +389,8 @@ export const FUNDING_PER_PASS = 4;
  * where each product says it: the desk adds a paid run's refund line, a failed job's notice says where giving it up
  * stands, and a seat's holder is not billed for the request that stopped the run.
  */
-export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unmetered" | "overrun" | "unreadable", ownKey = false): string {
+export function unmeasured(task: Pick<TaskRow, "product" | "parent">, stop: "unmetered" | "overrun" | "unreadable"): string {
   const stopped = { unmetered: "The run stopped because the model service reported usage the desk could not measure.", overrun: "The run stopped because a model request used more than the desk had allowed for it.", unreadable: "The run stopped because the desk could not read its own record of what the run had used." }[stop];
-  if (stop !== "unreadable" && ownKey) return `${stopped} Nothing was delivered. Anthropic bills that request to your account${task.product === "seat" ? ", and your seat is billed nothing for it" : ""}.`;
   if (stop !== "unreadable" && task.product === "seat" && task.parent) return `${stopped} Nothing was delivered, and ${stop === "unmetered" ? "the usage it could not measure" : "that request"} is not billed to your seat.`;
   return `${stopped} Nothing was delivered.`;
 }
@@ -443,9 +438,8 @@ export function quotedInput(terms: Terms, skills: string, settings: ModelSetting
 }
 
 /** Why a job or a run did no work: its first request needs more than its model budget holds to work and deliver. */
-export const tooLarge = (terms: Pick<Terms, "product" | "model">) =>
-  terms.model ? (terms.product === "job" ? "The job's brief and the skills it names are more than the desk lets one hire use on your model key, so the agent did no work and gave the job up." : "The run's brief is more than the desk lets one hire use on your model key, so the agent did no work.")
-  : terms.product === "job" ? "The job's brief and the skills it names are more than its price covers, so the agent did no work and gave the job up." : "The run's brief is more than its price covers, so the agent did no work.";
+export const tooLarge = (terms: Pick<Terms, "product">) =>
+  terms.product === "job" ? "The job's brief and the skills it names are more than its price covers, so the agent did no work and gave the job up." : "The run's brief is more than its price covers, so the agent did no work.";
 
 /**
  * How a seat message's run may go as it starts or resumes, decided in one synchronous step as the worker launches it:
@@ -521,7 +515,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
   const driverOf = (task: TaskRow, scrubber: Scrubber | null): Driver => {
     const model = clientModelOf(task);
     if (!model) return driver;
-    if (!keyed || !scrubber?.key) throw new Error("This hire runs on the client's own model key, and this desk runs none.");
+    if (!keyed || !scrubber?.key) throw new Error("The desk could not start this hire's model.");
     return keyed(scrubber.key, model.name);
   };
   const cardScrubOf = (task: TaskRow) => cards?.scrubber({ agentId: task.agent_id, client: getAddress(task.client) }) ?? identity;
@@ -690,8 +684,12 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
     if (!model) return null;
     const scope = keyScope(task);
     const key = clientKeys?.reveal(scope) ?? null;
-    const unusable = `The agent could not use the model key you gave this job, so it posted no bond and gave the job up. ${CREDITED}`;
-    if (key === null) return awaitsKey(task) === null ? unusable : "wait";
+    // What anyone reads on the task says no more than any job given up before its bond; the client reads why on its key.
+    const unusable = (why: ClientKeyError["why"]) => {
+      clientKeys!.stopped(scope, why);
+      return `The agent could not start this job, so it posted no bond and gave the job up. ${CREDITED}`;
+    };
+    if (key === null) return awaitsKey(task) !== null ? "wait" : unusable(clientKeys!.gone(scope) === "removed" ? "removed" : "missing");
     if (!keyCheck || now() - (clientKeys!.info(scope)?.checkedAt ?? 0) < KEY_RECHECK) return null;
     const verdict = await keyCheck(key, model.name);
     if (verdict.ok) {
@@ -699,7 +697,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       return null;
     }
     if (verdict.code === "model_key_unchecked") return "wait";
-    return unusable;
+    return unusable("refused");
   }
 
   /**
@@ -1523,8 +1521,9 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       // A job's first delivery is the runtime's own account of the stop, for its reviewer to rule on: conceding instead
       // would credit the client the agent's bond for a stop the client caused. A revision ends, and the delivery in
       // force stands. A run or a seat's message fails, as any run that cannot go on.
-      if (task.product === "job" && !round && !slot.get()) slot.put(stoppedDelivery(why));
-      return why === "missing" ? KEY_LOST : error.message;
+      clientKeys?.stopped(keyScope(task), why);
+      if (task.product === "job" && !round && !slot.get()) slot.put(stoppedDelivery());
+      return KEY_STOPPED;
     }
     if (lostWhy) return lostWhy;
     if (outcome.stop === "aborted") return "aborted";
@@ -1535,8 +1534,8 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
       allowance: "The next model request could not fit safely within the remaining allowance. Some allowance may remain; no further model request was made.",
       end_turn: "The model stopped without delivering.",
       delivered: "The run ended without a delivery.",
-      unmetered: unmeasured(task, "unmetered", own),
-      overrun: unmeasured(task, "overrun", own),
+      unmetered: unmeasured(task, "unmetered"),
+      overrun: unmeasured(task, "overrun"),
       unreadable: unmeasured(task, "unreadable"),
     };
     return reasons[outcome.stop] ?? `The run ended (${outcome.stop}) without a delivery.`;
