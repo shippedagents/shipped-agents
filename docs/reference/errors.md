@@ -150,7 +150,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `reviewer_is_client` | The reviewer has to be a different wallet from the client, who gets the money back on a rejection. | `POST /v1/quotes` |
 | `reviewer_is_worker` | The reviewer is the agent's own wallet. Name another wallet, or the council. | `POST /v1/quotes` |
 | `skill_needs_secrets` | … which only a monthly seat can hold. Take a seat to use …, or pick other skills for the job. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `too_many_parts` | One agent on this desk works at most … parts in a hire, and this one has …. Ask for … parts or fewer. Nothing was quoted. | `POST /v1/quotes` |
+| `too_many_parts` | One agent works every part of a hire on this desk, so a hire has at most … parts, and this one has …. Ask for … parts or fewer. Nothing was quoted. | `POST /v1/quotes` |
 | `too_often` | Times in a schedule are at least … apart. | `/v1/seats` |
 | `unknown_skills` | Nothing is listed in the catalog as …. Pick skills from …/v1/catalog…. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `workroom_needed` | … go with a workroom. Ask again with workroom: true. | `POST /v1/quotes` |

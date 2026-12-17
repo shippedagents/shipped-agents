@@ -309,7 +309,7 @@ export function partsOf(request: QuoteRequest, price: bigint, config: Pick<Confi
   if (!config.hire) throw new QuoteError("parts_unavailable", "This desk does not split a hire into parts. Leave parts out and hire one job.");
   if (request.workroom === true) throw new QuoteError("bad_parts", "A hire with a workroom is one part. Leave parts out, or ask without a workroom.");
   const most = config.hire.partsPerAgent;
-  if (request.parts.length > most) throw new QuoteError("too_many_parts", `One agent on this desk works at most ${most} parts in a hire, and this one has ${request.parts.length}. Ask for ${most} parts or fewer. Nothing was quoted.`);
+  if (request.parts.length > most) throw new QuoteError("too_many_parts", `One agent works every part of a hire on this desk, so a hire has at most ${most} parts, and this one has ${request.parts.length}. Ask for ${most} parts or fewer. Nothing was quoted.`);
   const shares = request.parts.map((p, n) => {
     const share = usdgToUnits(p.amount, `parts.${n}.amount`);
     if (share < config.prices.jobMin) throw new QuoteError("bad_parts", `Part ${n + 1} is ${usdgText(share)} USDG, and each part is at least ${usdgText(config.prices.jobMin)} USDG. Nothing was quoted.`);
@@ -349,15 +349,21 @@ const SCREEN_READS = 10_000;
  * pieces the screen reads whole, each the hire's brief and as many whole parts as fit beside it.
  */
 export function screenPieces(terms: Terms): Terms[] {
-  const parts = terms.parts;
-  if (!parts?.length) return [terms];
+  if (!terms.parts?.length) return [terms];
   const { parts: _, ...whole } = terms;
-  const pieces: Terms[] = [];
+  return briefPieces(terms).map((brief) => ({ ...whole, brief }));
+}
+
+/** The brief the agent reads of a hire in parts, cut into pieces the screen reads whole, the parts numbered throughout. */
+export function briefPieces(terms: Pick<Terms, "title" | "brief" | "parts" | "price">): string[] {
+  const parts = terms.parts;
+  if (!parts?.length) return [terms.brief];
+  const pieces: string[] = [];
   let from = 0;
   while (from < parts.length) {
     let to = from + 1;
     while (to < parts.length && workBrief(terms, from, to + 1).length <= SCREEN_READS) to++;
-    pieces.push({ ...whole, brief: workBrief(terms, from, to) });
+    pieces.push(workBrief(terms, from, to));
     from = to;
   }
   return pieces;

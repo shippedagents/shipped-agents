@@ -77,7 +77,7 @@ const parts = z
   )
   .min(2, "A hire in parts has 2 parts or more. For one part, leave parts out.")
   .optional()
-  .describe("Split the hire into parts, each with its share of amount and its own brief, or the hire's. The hire stays one job: one engagement to sign, one payment, one reviewer and one bond. The agent works each part and delivers one report with a section for each. Only on a desk that publishes hire in /v1/config.");
+  .describe("Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.");
 
 export const seatQuoteRequest = z.strictObject({
   product: z.literal("seat"),
@@ -147,7 +147,7 @@ const client = address.optional().describe("The wallet that will sign, when it i
 export const draftRequest = z.discriminatedUnion(
   "product",
   [
-    z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, amount: job.shape.amount.optional().describe("The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase."), client }),
+    z.strictObject({ product: z.literal("job"), title: job.shape.title, brief: job.shape.brief, amount: job.shape.amount.optional().describe("The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase."), parts: job.shape.parts.describe("A hire's parts, as the quote request will list them: each part's brief is read with the hire's, as the agent will read them."), client }),
     z.strictObject({ product: z.literal("run"), docsUrl: run.shape.docsUrl, brief: run.shape.brief, ownPayees: run.shape.ownPayees, client }),
     z.strictObject({ product: z.literal("seat"), brief: seat.shape.brief, client }),
   ],

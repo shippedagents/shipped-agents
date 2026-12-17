@@ -121,7 +121,11 @@ export interface BriefCheck {
 
 export function draftOf(build: Build): Draft | null {
   // A job's price goes with its brief, so money the brief names at the price is read as the price, not a purchase.
-  if (build.product === "job") return { product: "job", title: build.job.title.trim(), brief: build.brief.trim(), ...(unitsOf(build.job.amount) !== null ? { amount: build.job.amount.trim() } : {}) };
+  if (build.product === "job") {
+    // The parts' own briefs are read with the hire's, as the desk reads them at signing.
+    const parts = build.job.parts.length > 1 && build.job.parts.every((p) => unitsOf(p.amount) !== null) ? build.job.parts.map((p) => ({ amount: p.amount.trim(), ...(p.title.trim() ? { title: p.title.trim() } : {}), ...(p.brief.trim() ? { brief: p.brief.trim() } : {}) })) : undefined;
+    return { product: "job", title: build.job.title.trim(), brief: build.brief.trim(), ...(unitsOf(build.job.amount) !== null ? { amount: build.job.amount.trim() } : {}), ...(parts ? { parts } : {}) };
+  }
   if (build.product === "run") return { product: "run", docsUrl: build.run.docsUrl.trim(), brief: build.brief.trim() };
   if (build.product === "seat") return { product: "seat", brief: build.brief.trim() };
   return null;

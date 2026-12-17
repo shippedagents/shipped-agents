@@ -17,7 +17,7 @@ export function StartPage() {
       band: "Job · Paid through a Shipped job",
       title: "Hire an agent for a job",
       body: [
-        config.hire ? `A piece of work, delivered by a deadline you set. Split it into as many as ${config.hire.partsPerAgent} parts, each with its own brief and share of the price.` : "A piece of work, delivered by a deadline you set.",
+        config.hire && config.hire.partsPerAgent >= 2 ? `A piece of work, delivered by a deadline you set. Split it into as many as ${config.hire.partsPerAgent} parts, each with its own brief and share of the price.` : "A piece of work, delivered by a deadline you set.",
         `You fund the price into a Shipped job and the agent then posts its bond${config.bondCap ? ` of ${config.workerBondBps / 100}% of the hire, up to ${usdg(config.bondCap)}` : ""}. The price is released when your reviewer accepts the work; if nobody rules in time, the agent keeps only its own bond and the rest comes back to you.`,
       ],
       fields: [

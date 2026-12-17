@@ -450,7 +450,7 @@ export function createClient(options: ClientOptions = {}) {
       if (words.caps) lines.push(capLine(words.caps, f));
     }
     if (words.parts?.length) {
-      lines.push(`The hire is one job in ${words.parts.length} parts: you sign once and fund once, and your reviewer rules on the whole report, which has a section for each part.`);
+      lines.push(`The hire is one job in ${words.parts.length} parts: you sign once and fund once. The agent is asked for one report with a section for each part, and your reviewer checks that each is there and rules on the hire as a whole.`);
       for (const [n, part] of words.parts.entries()) lines.push(`Part ${n + 1}: ${part.title ?? words.title}, ${usdgText(BigInt(part.amount))} USDG${part.brief ? "" : ", from the hire's brief"}.`);
     }
     for (const notice of view.notices ?? []) lines.push(notice);
@@ -472,7 +472,7 @@ export function createClient(options: ClientOptions = {}) {
    */
   async function screened(request: QuoteInput, signal?: AbortSignal) {
     const { brief, client } = request;
-    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, amount: request.amount, client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
+    const draft: DraftInput = request.product === "job" ? { product: "job", title: request.title, brief, amount: request.amount, ...(request.parts ? { parts: request.parts } : {}), client } : request.product === "run" ? { product: "run", docsUrl: request.docsUrl, brief, ownPayees: request.ownPayees, client } : { product: "seat", brief, client };
     // A local key signs for a full review without asking anyone; a wallet that would prompt is never asked here.
     const advice = await checkBrief(draft, { signal, sign: options.wallet !== undefined && !isProvider(options.wallet) }).catch((error: unknown) => {
       if (error instanceof DeskRefusal && error.status === 404) return null;
@@ -1216,6 +1216,8 @@ export function createClient(options: ClientOptions = {}) {
     if (r.left === 0) throw new ShippedError("revisions_used", `Job ${task.jobId} has had its ${MAX_REVISIONS} revisions. Rule on step one as it stands.`);
     if (r.working) throw new ShippedError("revision_under_way", `The agent is working on revision ${r.asked}. Send another note once it delivers again or that revision ends.`);
     if (now() > r.until) throw new ShippedError("too_late", `The desk took notes on job ${task.jobId} until ${formatTime(r.until)}, so the agent had time to work before the deadline. Rule on step one as it stands.`);
+    if (part !== undefined && !r.parts) throw new ShippedError("bad_note", `Task ${taskId}'s hire is not split into parts, so a note names no part. Send it without one.`);
+    if (part !== undefined && part > r.parts!) throw new ShippedError("bad_note", `Task ${taskId}'s hire has ${r.parts} parts, so there is no part ${part}.`);
     const n = r.asked + 1;
     const f = await facts();
     await confirmed({

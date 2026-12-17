@@ -520,10 +520,11 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const retry = Number.isFinite(at) ? Math.max(1, at - now()) : null;
     const when = retry ? ` Ask again after ${new Date(at * 1000).toISOString().replace(/\.\d{3}Z$/, "Z")}.` : " Ask for a new quote later.";
     // On a desk that takes hires, the refusal says how many agents it has, so a client knows nothing is queued for it.
-    const of = config.hire ? jobAgents().length : 0;
-    const staff = config.hire ? ` None of this desk's ${plural(of, "agent")} can take it now, and nothing is queued for you.` : "";
+    const staff = config.hire ? ` ${noneOf(jobAgents().length)} can take it now, and nothing is queued for you.` : "";
     throw new DeskError(503, "agent_unavailable", `No available agent can cover this job's bond and gas right now.${staff} Nothing was signed.${when}`, retry);
   }
+
+  const noneOf = (of: number) => (of === 0 ? "No agent on this desk" : of === 1 ? "This desk's one agent" : `None of this desk's ${of} agents`);
 
   /** The agents that take jobs: free for one by kind and runtime, whatever they hold now. */
   const jobAgents = () => store.agents.list().filter((row) => freeFor(row, "job", pool.ready));
@@ -544,14 +545,17 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
     const bond = jobBond(price, config);
     const rate = `${config.workerBondBps / 100}% of the hire${config.bondCap !== null ? `, up to ${usdg(config.bondCap)}` : ""}`;
     const { agents, of } = capacity(price);
+    const able = of === 1 ? "This desk's one agent can" : `${agents} of this desk's ${of} agents can`;
     return [
       `The agent's bond on this hire is ${usdg(bond)}: ${rate}. If your reviewer rejects the work, the bond comes to you.`,
-      `${agents} of this desk's ${plural(of, "agent")} can take a hire of ${usdg(price)} now. This quote is for agent ${agentId}.`,
+      `${able} take a hire of ${usdg(price)} now. One agent works every part, so a hire has at most ${plural(config.hire.partsPerAgent, "part")}. This quote is for agent ${agentId}.`,
     ];
   }
 
+  // The least a job on this desk pays: an agent that cannot take it is not ready for a job, as /v1/capacity counts it.
+  const leastJob = config.hire && config.hire.min > config.prices.jobMin ? config.hire.min : config.prices.jobMin;
   function agentReady(row: AgentRow, product?: QuoteRequest["product"]) {
-    return pool.ready(row) && (product !== "job" || jobBlocked(row, config.prices.jobMin) === undefined);
+    return pool.ready(row) && (product !== "job" || jobBlocked(row, leastJob) === undefined);
   }
 
   /** Whether one of the agent's jobs holds its price and waits for the agent to post its bond. */

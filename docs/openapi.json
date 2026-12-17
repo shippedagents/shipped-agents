@@ -378,7 +378,7 @@
                           "type": "null"
                         }
                       ],
-                      "description": "How many parts one agent works in a hire, or null where the desk does not split hires into parts."
+                      "description": "The most parts a hire has, since one agent works every part, or null where the desk does not split hires into parts."
                     }
                   },
                   "required": [
@@ -539,7 +539,7 @@
                           "type": "integer",
                           "exclusiveMinimum": 0,
                           "maximum": 9007199254740991,
-                          "description": "How many parts, each with its own brief and share of the price, one agent works in a hire."
+                          "description": "The most parts a hire has. One agent works every part, each from its own brief and for its share of the price."
                         }
                       },
                       "required": [
@@ -979,7 +979,7 @@
                         }
                       },
                       "parts": {
-                        "description": "Split the hire into parts, each with its share of amount and its own brief, or the hire's. The hire stays one job: one engagement to sign, one payment, one reviewer and one bond. The agent works each part and delivers one report with a section for each. Only on a desk that publishes hire in /v1/config.",
+                        "description": "Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.",
                         "minItems": 2,
                         "type": "array",
                         "items": {
@@ -2467,6 +2467,37 @@
                         "description": "The job's price, when it is set. Money the brief names at this price or at the job's bond is what the client pays or the agent locks, never a purchase.",
                         "type": "string",
                         "pattern": "^\\d+(\\.\\d{1,6})?$"
+                      },
+                      "parts": {
+                        "description": "A hire's parts, as the quote request will list them: each part's brief is read with the hire's, as the agent will read them.",
+                        "minItems": 2,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "amount": {
+                              "type": "string",
+                              "pattern": "^\\d+(\\.\\d{1,6})?$",
+                              "description": "The part's share of the price, in USDG. The parts' shares add up to amount."
+                            },
+                            "title": {
+                              "description": "The part's own title. Left out, the part takes the hire's.",
+                              "type": "string",
+                              "minLength": 3,
+                              "maxLength": 96
+                            },
+                            "brief": {
+                              "description": "What this part delivers. Left out, the part works from the hire's brief.",
+                              "type": "string",
+                              "minLength": 20,
+                              "maxLength": 1500
+                            }
+                          },
+                          "required": [
+                            "amount"
+                          ],
+                          "additionalProperties": false
+                        }
                       },
                       "client": {
                         "description": "The wallet that will sign, when it is known. Its own limit applies on top of the address's.",
@@ -4695,6 +4726,12 @@
                                     "working": {
                                       "type": "boolean",
                                       "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                    },
+                                    "parts": {
+                                      "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                      "type": "integer",
+                                      "minimum": 2,
+                                      "maximum": 9007199254740991
                                     }
                                   },
                                   "required": [
@@ -6325,6 +6362,12 @@
                                 "working": {
                                   "type": "boolean",
                                   "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                },
+                                "parts": {
+                                  "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                  "type": "integer",
+                                  "minimum": 2,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -6788,6 +6831,12 @@
                                 "working": {
                                   "type": "boolean",
                                   "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                },
+                                "parts": {
+                                  "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                  "type": "integer",
+                                  "minimum": 2,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -7435,6 +7484,12 @@
                                 "working": {
                                   "type": "boolean",
                                   "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                },
+                                "parts": {
+                                  "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                  "type": "integer",
+                                  "minimum": 2,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -7813,6 +7868,12 @@
                                 "working": {
                                   "type": "boolean",
                                   "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                },
+                                "parts": {
+                                  "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                  "type": "integer",
+                                  "minimum": 2,
+                                  "maximum": 9007199254740991
                                 }
                               },
                               "required": [
@@ -9674,6 +9735,12 @@
                                           "working": {
                                             "type": "boolean",
                                             "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                          },
+                                          "parts": {
+                                            "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                            "type": "integer",
+                                            "minimum": 2,
+                                            "maximum": 9007199254740991
                                           }
                                         },
                                         "required": [
@@ -10165,6 +10232,12 @@
                                   "working": {
                                     "type": "boolean",
                                     "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                  },
+                                  "parts": {
+                                    "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                    "type": "integer",
+                                    "minimum": 2,
+                                    "maximum": 9007199254740991
                                   }
                                 },
                                 "required": [
@@ -10546,6 +10619,12 @@
                                   "working": {
                                     "type": "boolean",
                                     "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                  },
+                                  "parts": {
+                                    "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                    "type": "integer",
+                                    "minimum": 2,
+                                    "maximum": 9007199254740991
                                   }
                                 },
                                 "required": [
@@ -11050,6 +11129,12 @@
                             "working": {
                               "type": "boolean",
                               "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                            },
+                            "parts": {
+                              "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                              "type": "integer",
+                              "minimum": 2,
+                              "maximum": 9007199254740991
                             }
                           },
                           "required": [
@@ -23246,6 +23331,12 @@
                                   "working": {
                                     "type": "boolean",
                                     "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                                  },
+                                  "parts": {
+                                    "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                                    "type": "integer",
+                                    "minimum": 2,
+                                    "maximum": 9007199254740991
                                   }
                                 },
                                 "required": [
@@ -28850,6 +28941,12 @@
                   "working": {
                     "type": "boolean",
                     "description": "The agent is working on a note. Step one stays as it is until the new delivery's hash is on the job, and the reviewer can accept it meanwhile."
+                  },
+                  "parts": {
+                    "description": "For a hire in parts, how many it has: a note can name the part it is about.",
+                    "type": "integer",
+                    "minimum": 2,
+                    "maximum": 9007199254740991
                   }
                 },
                 "required": [
@@ -30112,7 +30209,7 @@
                 }
               },
               "parts": {
-                "description": "Split the hire into parts, each with its share of amount and its own brief, or the hire's. The hire stays one job: one engagement to sign, one payment, one reviewer and one bond. The agent works each part and delivers one report with a section for each. Only on a desk that publishes hire in /v1/config.",
+                "description": "Split the hire into parts, each with its share of amount and its own brief, or the hire's. Only on a desk that publishes hire in /v1/config.",
                 "minItems": 2,
                 "type": "array",
                 "items": {

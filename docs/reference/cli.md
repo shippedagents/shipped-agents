@@ -194,9 +194,8 @@ to your wallet with npm run cli -- withdraw. Missing flags are asked for in a te
                         share /work, so name paths in full. Repeat for more, up to 5. The results are evidence for
                         your reviewer, whose ruling decides the payment.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
-  --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. The hire stays one
-                        job: you sign once, fund once, and your reviewer rules on one report with a section for each
-                        part. Only where the desk publishes hire in /v1/config, and at most its partsPerAgent.
+  --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. You still sign and
+                        fund once. Only where the desk publishes hire in /v1/config, and at most its partsPerAgent.
   --parts-file <path>   The same with parts of your own: a JSON list of { "amount", "title", "brief" }, the shares
                         adding up to --amount, title and brief optional.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.

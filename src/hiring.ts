@@ -39,13 +39,16 @@ export interface Sources {
   revisions?: { list: (taskId: string) => RevisionRow[]; margin: number; first: (taskId: string) => { uri: string | null } | null };
 }
 
+/** How many parts a hire's private part lists: 0 for a hire of one part. */
+const partsIn = (part: string | null) => (part ? ((JSON.parse(part) as { parts?: unknown[] }).parts?.length ?? 0) : 0);
+
 /** What a task shows of its revisions: for a job delivered in two steps without a workroom, null otherwise. */
-function revisionsOf(task: TaskRow, terms: PublicTerms, at: string, revisions: NonNullable<Sources["revisions"]>) {
+function revisionsOf(task: TaskRow, terms: PublicTerms, at: string, revisions: NonNullable<Sources["revisions"]>, parts: number) {
   if (task.product !== "job" || !revisable(terms) || terms.deadline === null) return null;
   const posted = revisions.first(task.id);
   if (posted && !ownAddress(task.id, posted.uri)) return null;
   const list = revisions.list(task.id);
-  return { url: `${at}/revisions`, asked: list.length, left: Math.max(0, MAX_REVISIONS - list.length), until: revisableUntil(terms.deadline, revisions.margin), working: list.some((r) => OPEN_STATES.includes(r.state)) };
+  return { url: `${at}/revisions`, asked: list.length, left: Math.max(0, MAX_REVISIONS - list.length), until: revisableUntil(terms.deadline, revisions.margin), working: list.some((r) => OPEN_STATES.includes(r.state)), ...(parts > 1 ? { parts } : {}) };
 }
 
 /** What a client funds a job against. On terms whose bond follows the funding, the client funds the price alone. */
@@ -63,7 +66,8 @@ function fundOf(task: TaskRow, terms: PublicTerms): z.infer<typeof fundSchema> |
 
 export function taskView(task: TaskRow, { config, store, payments, chainNotice, revisions }: Sources): TaskView {
   const base = task.parent ? (store.tasks.get(task.parent) ?? task) : task;
-  const terms = publicTermsOf(store.quotes.get(base.quote_id)!);
+  const row = store.quotes.get(base.quote_id)!;
+  const terms = publicTermsOf(row);
   const payment = payments?.(task.id).at(-1);
   const at = `${config.publicUrl}/v1/tasks/${task.id}`;
   return {
@@ -86,7 +90,7 @@ export function taskView(task: TaskRow, { config, store, payments, chainNotice, 
     fund: task.state === "awaiting_funds" ? fundOf(task, terms) : null,
     fundedAt: task.product === "job" ? (task.funded_at ?? null) : null,
     outcome: task.product === "job" ? (task.outcome ?? null) : null,
-    ...(revisions ? { revisions: revisionsOf(task, terms, at, revisions) } : {}),
+    ...(revisions ? { revisions: revisionsOf(task, terms, at, revisions, partsIn(row.private)) } : {}),
     updatedAt: task.updated_at,
   };
 }

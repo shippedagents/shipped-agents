@@ -3,7 +3,7 @@ import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { cors } from "hono/cors";
 import { routePath } from "hono/route";
-import { getAddress, isAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
+import { formatUnits, getAddress, isAddress, keccak256, parseAbi, stringToBytes, type Address, type Hex, type PublicClient } from "viem";
 import { COUNCIL, usdgToUnits } from "@shippedcalls/sdk";
 import { decodePaymentSignatureHeader } from "@x402/core/http";
 import type { FacilitatorClient } from "@x402/core/server";
@@ -752,7 +752,8 @@ export function createApi({ config, chains, store, desk, till, views, seats, hol
   app.route("/v1/sessions", seats.sessionRoutes());
   // How many agents can take a job hire of a given price now: what a client reads before it splits a hire.
   app.get("/v1/capacity", (c) => {
-    const raw = c.req.query("amount") ?? (config.hire ? (Number(config.hire.min) / 1e6).toString() : (Number(config.prices.jobMin) / 1e6).toString());
+    const least = config.hire && config.hire.min > config.prices.jobMin ? config.hire.min : config.prices.jobMin;
+    const raw = c.req.query("amount") ?? formatUnits(least, 6);
     if (!/^\d{1,12}(\.\d{1,6})?$/.test(raw)) throw new DeskError(400, "bad_request", 'Give amount in USDG as a decimal string, such as "100" or "12.5".');
     const amount = usdgToUnits(raw, "amount");
     const { agents, of } = desk.capacity(amount);

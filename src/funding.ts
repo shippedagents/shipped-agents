@@ -7,7 +7,8 @@ import { on, USDG, type Chains } from "./chain.ts";
 import { assetOf, chainName, chainRegistry, type Registry } from "./chains.ts";
 import type { Config } from "./config.ts";
 import { DAY, type Books } from "./ledger.ts";
-import { bondRule, dayOfBonds } from "./policy.ts";
+import { dayOfBonds } from "./policy.ts";
+import { bondOf } from "./terms-shape.ts";
 import { plural } from "./plural.ts";
 import type { Store } from "./store.ts";
 import type { SeatUsage } from "./usage.ts";
@@ -47,7 +48,8 @@ export interface Need {
 export const poolGas = (bonds: bigint, fee: bigint) => bonds * (openGas(MAX_OPEN_BYTES) + JOB_GAS) * fee;
 
 export function poolFloor(config: Config) {
-  const bond = bondRule(config).most;
+  // The bond on the largest job new quotes name, at most SA_HIRE_BOND_CAP.
+  const bond = bondOf(config.prices.jobMax, config.workerBondBps, config.bondCap);
   // The bond rule bounds a day of bonds by SA_BOND_DAY, or else by the USDG day cap or one largest bond, whichever is
   // more, so the floor holds bonds on as many of the largest jobs as the agent may bond in a day. A bond is not a
   // purchase, so on a large job one bond can take all of that: the floor then also keeps one task's purchases beside

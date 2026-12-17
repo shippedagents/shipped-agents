@@ -257,7 +257,7 @@ function HireParts({ parts, title, total }: { parts: NonNullable<Shown["parts"]>
   return (
     <section class="stack-sm" aria-labelledby="hire-parts">
       <h2 id="hire-parts">The hire's {parts.length} parts</h2>
-      <p class="muted">One job, one reviewer and one bond. The agent works each part and delivers one report with a section for each, in this order.</p>
+      <p class="muted">The agent is asked for one report with a section for each part, in this order.</p>
       <ol class="stack-sm">
         {parts.map((part, i) => (
           <li key={i}>

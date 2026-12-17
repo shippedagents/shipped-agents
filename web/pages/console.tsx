@@ -826,7 +826,7 @@ function HireParts({ job, set, err, partsPerAgent }: { job: Build["job"]; set: (
     <fieldset class="stack-sm">
       <legend>Parts</legend>
       <p class="field-hint">
-        Split the work into parts when it has separate pieces. It stays one hire: you sign once, fund once, and your reviewer rules on one report with a section for each part. One agent works up to {partsPerAgent} parts.
+        Split the work into parts when it has separate pieces, up to {partsPerAgent}. You still sign and fund once, and one agent works every part.
       </p>
       <div class="presets" role="group" aria-label="Number of parts">
         {sizes.map((k) => (
@@ -1149,7 +1149,7 @@ function TermsFields({ build, update, locked, err, now }: StepProps & { now: num
           <span>USDG</span>
         </div>
       </Field>
-      {config.hire && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} partsPerAgent={config.hire.partsPerAgent} />}
+      {config.hire && config.hire.partsPerAgent >= 2 && <HireParts job={job} set={(patch) => update({ job: patch })} err={err} partsPerAgent={config.hire.partsPerAgent} />}
       <Field id="c-deadline" label="Due" hint="When the report is due. The agent wraps up in time to deliver by then. Shown in your time zone; the desk keeps time in UTC." error={err("deadline")}>
         <div class="presets" role="group" aria-label="Quick picks">
           {[1, 3, 7].map((days) => (

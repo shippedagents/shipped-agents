@@ -55,15 +55,25 @@ export interface BondRule {
   asset: Address;
   to: Address;
   most: bigint;
-  /** The day's bonds as the operator set them (SA_BOND_DAY); null for the asset's day cap or `most`, whichever is more. */
+  /** The day's bonds as the operator set them (SA_BOND_DAY); null for the asset's day cap or `quoted`, whichever is more. */
   day?: bigint | null;
+  /** The bond on the largest job new quotes name, at most SA_HIRE_BOND_CAP; `most` when absent. */
+  quoted?: bigint;
 }
 
 /**
- * The bond rule of a desk that quotes jobs up to `jobMax` and bonds `workerBondBps` of each price, at most `bondCap`, as
- * a quote does.
+ * The bond rule of a desk that quotes jobs up to `jobMax` and bonds `workerBondBps` of each price. SA_HIRE_BOND_CAP
+ * lowers the bond new quotes name and is not held here, so a job accepted before the cap was set or lowered still
+ * posts the bond its signed terms name.
  */
-export const bondRule = ({ chainId, prices, workerBondBps, bondDay = null, bondCap = null }: { chainId: number; prices: { jobMax: bigint }; workerBondBps: number; bondDay?: bigint | null; bondCap?: bigint | null }): BondRule => ({ chainId, asset: USDG, to: DEEDS, most: bondOf(prices.jobMax, workerBondBps, bondCap), day: bondDay });
+export const bondRule = ({ chainId, prices, workerBondBps, bondDay = null, bondCap = null }: { chainId: number; prices: { jobMax: bigint }; workerBondBps: number; bondDay?: bigint | null; bondCap?: bigint | null }): BondRule => ({
+  chainId,
+  asset: USDG,
+  to: DEEDS,
+  most: bondOf(prices.jobMax, workerBondBps),
+  day: bondDay,
+  ...(bondCap !== null ? { quoted: bondOf(prices.jobMax, workerBondBps, bondCap) } : {}),
+});
 
 /**
  * A desk's spending policy, built from its config as the desk builds it: the asset rules and blocked payees, the bond
@@ -306,7 +316,7 @@ export function checkBond(policy: Policy, spend: Spend, self: Address, { today =
 export function bondDay(policy: Policy): bigint {
   const rule = policy.bond;
   if (!rule) return 0n;
-  return dayOfBonds(rule.most, ruleFor(policy, rule.chainId, rule.asset)?.perDay ?? 0n, rule.day);
+  return dayOfBonds(rule.quoted ?? rule.most, ruleFor(policy, rule.chainId, rule.asset)?.perDay ?? 0n, rule.day);
 }
 
 /** The card limits' side of a card purchase. `value` and `spent` are dollars at 18 decimals. */

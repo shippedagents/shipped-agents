@@ -361,6 +361,7 @@ async function hire(product: "job" | "run" | "seat", argv: string[], ctx: Contex
   const { values, positionals } = parse(argv, { ...HIRE_FLAGS, title: { type: "string" }, amount: { type: "string" }, deadline: { type: "string" }, reviewer: { type: "string" }, docs: { type: "string" }, skill: { type: "string", multiple: true }, renew: { type: "string" }, "model-cap": { type: "string" }, "spend-cap": { type: "string" }, "all-seats-cap": { type: "string" }, seats: { type: "string" }, parts: { type: "string" }, "parts-file": { type: "string" } });
   if (values.help) return help(io, `hire ${product}`);
   if (positionals.length) throw new Usage(`hire ${product} takes flags only; ${positionals[0]} is not one.`);
+  if (product !== "job" && (values.parts !== undefined || values["parts-file"] !== undefined)) throw new Usage(`--parts goes with hire job. A ${product === "run" ? "run" : "seat"} is not split into parts.`);
   const prior = resumed(io, values.resume);
   const files = inputFiles(list(values, "input"));
   const checks = checksOf(values);
@@ -1044,9 +1045,8 @@ to your wallet with ${CLI} withdraw. Missing flags are asked for in a terminal.
                         share /work, so name paths in full. Repeat for more, up to 5. The results are evidence for
                         your reviewer, whose ruling decides the payment.
   --check-seconds <n>   How long each check may run, 1 to 600 seconds. 300 by default.
-  --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. The hire stays one
-                        job: you sign once, fund once, and your reviewer rules on one report with a section for each
-                        part. Only where the desk publishes hire in /v1/config, and at most its partsPerAgent.
+  --parts <n>           Split the hire into n parts of equal shares, each worked from the brief. You still sign and
+                        fund once. Only where the desk publishes hire in /v1/config, and at most its partsPerAgent.
   --parts-file <path>   The same with parts of your own: a JSON list of { "amount", "title", "brief" }, the shares
                         adding up to --amount, title and brief optional.
   --agent <id>          The agent you choose, from GET /v1/agents; the desk picks one without it.

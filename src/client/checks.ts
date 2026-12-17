@@ -185,10 +185,13 @@ export function checkQuote(quote: QuoteView, { request, document, signer, facts,
     if (fee !== (reviewer === "council" ? COUNCIL_MIN_FEE : 0n)) fail("review", `The quote sets a reviewer fee of ${usdg(fee)} USDG, which is not the published fee. Nothing was signed.`);
     const bond = units(review.workerBond, "review", "The worker bond");
     if (facts.config.workerBondBps > MAX_BOND_BPS) fail("review", `The desk publishes a bond of ${facts.config.workerBondBps / 100}% of the price, and this client takes at most ${MAX_BOND_BPS / 100}%. Nothing was signed.`);
+    // A hire signed before the desk set or changed its bond cap or minimum is held to the terms it signed: the bond is
+    // at most the published share of the price, and the minimum is not asked again.
     const cap = facts.config.bondCap === undefined ? null : BigInt(facts.config.bondCap);
-    if (bond !== bondOf(price, facts.config.workerBondBps, cap)) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
+    const share = bondOf(price, facts.config.workerBondBps);
+    if (signed ? bond <= 0n || bond > share : bond !== bondOf(price, facts.config.workerBondBps, cap)) fail("review", `The agent's bond in the quote (${usdg(bond)} USDG) is not the desk's published ${facts.config.workerBondBps / 100}% of the price${cap === null || signed ? "" : `, up to ${usdg(cap)} USDG`}. Nothing was signed.`);
     const hire = facts.config.hire;
-    if (hire && price < BigInt(hire.min)) fail("price", `The quote's price (${usdg(price)} USDG) is under the desk's published minimum for a hire, ${usdg(BigInt(hire.min))} USDG. Nothing was signed.`);
+    if (hire && !signed && price < BigInt(hire.min)) fail("price", `The quote's price (${usdg(price)} USDG) is under the desk's published minimum for a hire, ${usdg(BigInt(hire.min))} USDG. Nothing was signed.`);
     // The quote holds each share in base units, the request in USDG.
     const parts = (list: readonly { amount: string; title?: string | null; brief?: string | null }[] | undefined, toUnits: (amount: string) => bigint) => canonical((list ?? []).map((p) => ({ amount: toUnits(p.amount).toString(), title: p.title ?? null, brief: p.brief ?? null })));
     const quoted = parts(words.parts, (amount) => units(amount, "request", "A part's share"));

@@ -236,7 +236,10 @@ function bondDay(env: NodeJS.ProcessEnv, { jobMax }: Config["prices"], bps: numb
   return day;
 }
 
-/** How many parts one agent works in a single hire when SA_HIRE_PARTS_PER_AGENT is not set. */
+/**
+ * The most parts one agent works in a hire. Every part's brief is screened before the hire is recorded, and the
+ * reviewer's outline of step one shows the first twelve headings, so more parts wait for subagents to work them.
+ */
 export const PARTS_PER_AGENT = 10;
 
 /**
@@ -253,9 +256,10 @@ function hire(env: NodeJS.ProcessEnv, { jobMin, jobMax }: Config["prices"]): Con
   const say = (units: bigint) => `${Number(units) / 1e6} USDG`;
   if (min <= 0n) throw new Error("SA_HIRE_MIN is more than 0 USDG.");
   if (min > jobMax) throw new Error(`SA_HIRE_MIN is ${say(min)}, above SA_PRICE_JOB_MAX of ${say(jobMax)}, so no hire could reach it. Raise SA_PRICE_JOB_MAX to at least ${say(min)}.`);
-  // Unset, as many parts as fit in the largest job at the job minimum, up to the default.
+  // Unset, as many parts as fit in the largest job at the job minimum, up to the most one agent works.
   const fit = Number(jobMax / (jobMin > 0n ? jobMin : 1n));
-  const parts = int(env, "SA_HIRE_PARTS_PER_AGENT", Math.max(1, Math.min(PARTS_PER_AGENT, fit)), 1, 1_000);
+  if (!env.SA_HIRE_PARTS_PER_AGENT && fit < 2) throw new Error(`SA_HIRE_MIN takes hires in parts, and SA_PRICE_JOB_MAX of ${say(jobMax)} holds only ${fit} part at the ${say(jobMin)} SA_PRICE_JOB_MIN. Set SA_PRICE_JOB_MIN to the least a part pays, and SA_PRICE_JOB_MAX to at least twice that and at least SA_HIRE_MIN.`);
+  const parts = int(env, "SA_HIRE_PARTS_PER_AGENT", Math.min(PARTS_PER_AGENT, fit), 2, PARTS_PER_AGENT);
   if (BigInt(parts) * jobMin > jobMax) throw new Error(`SA_HIRE_PARTS_PER_AGENT is ${parts}, and ${parts} parts at the ${say(jobMin)} job minimum come to more than SA_PRICE_JOB_MAX of ${say(jobMax)}. Lower it to at most ${jobMax / jobMin}.`);
   return { min, partsPerAgent: parts };
 }
