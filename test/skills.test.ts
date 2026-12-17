@@ -8,8 +8,8 @@ import { dirname, join } from "node:path";
 import { keccak256, stringToBytes, type Address } from "viem";
 import { MAX_FILE, MAX_FILES, checkSkill, fromBundle, readDir, type Entry } from "../src/skills/check.ts";
 import { skillsMain } from "../src/skills/cli.ts";
-import { RUNTIME_TOOLS } from "../src/skills/manifest.ts";
-import { BUILTIN_DIR, SkillError, installSkill, loadSkills } from "../src/skills/load.ts";
+import { MANDATE_FIELDS, RUNTIME_TOOLS } from "../src/skills/manifest.ts";
+import { ATTACHED, BUILTIN_DIR, SkillError, installSkill, loadSkills } from "../src/skills/load.ts";
 import { policyOf } from "../src/policy.ts";
 import { reseal, sealer } from "../src/seal.ts";
 
@@ -294,14 +294,14 @@ const BUILTINS = ["buy", "deliver", "email", "notes", "pay", "research", "shippe
 const TOOLS = new Set<string>(RUNTIME_TOOLS);
 // Cards need a card seller, mail a seat with an inbox, skill_read a skill with files to open.
 const SOMETIMES = new Set(["buy_card", "card_status", "email_send", "email_reply", "email_threads", "email_read", "skill_read", "shell"]);
-const RUNTIME_SOURCE = ["tools.ts", "policy.ts", "email.ts", "buy.ts", "payments.ts", "model.ts", "skills/limits.ts", "skills/read.ts", "workroom/tool.ts"].map((f) => readFileSync(join(BUILTIN_DIR, "..", "src", f), "utf8")).join("\n");
+const RUNTIME_SOURCE = ["tools.ts", "policy.ts", "email.ts", "buy.ts", "payments.ts", "model.ts", "skills/limits.ts", "skills/read.ts", "workroom/tool.ts", "trading/tools.ts"].map((f) => readFileSync(join(BUILTIN_DIR, "..", "src", f), "utf8")).join("\n");
 const CODES = new Set([...RUNTIME_SOURCE.matchAll(/(?:PolicyError|ToolError|SendRefused|CardError|PaymentError)\("([a-z_]+)"/g)].map((m) => m[1]!));
 const spend = [{ chainId: 4663, asset: USDG, perCall: "1000000", perJob: "5000000" }];
 const lookup = (...extra: Entry[]) => [file("SKILL.md", SKILL), file("shipped.json", manifest({ payees: [PAYEE], spend })), ...extra];
 const seatSkills = (data: string, agentId = "7") => join(data, "seats", agentId, "skills");
 
 test("every built-in skill passes the checker without warnings and declares no hosts, spend or publisher", () => {
-  assert.deepEqual(readdirSync(BUILTIN_DIR).sort(), BUILTINS);
+  assert.deepEqual(readdirSync(BUILTIN_DIR).filter((name) => !ATTACHED.includes(name)).sort(), BUILTINS);
   for (const name of BUILTINS) {
     const result = checkSkill(readDir(join(BUILTIN_DIR, name)));
     assert.equal(result.ok, true, `${name}: ${JSON.stringify(result.problems)}`);
@@ -309,6 +309,26 @@ test("every built-in skill passes the checker without warnings and declares no h
     assert.equal(result.name, name);
     assert.deepEqual(result.manifest, { schema: 2, name, version: result.manifest!.version, hosts: [], spend: [], payees: [], publisher: null, secrets: [], mcp: [], limits: { requests: null } });
     assert.match(result.manifest!.version, /^\d+\.\d+\.\d+$/);
+  }
+});
+
+test("the trade skill ships beside the built-ins, passes the checker, declares trade and nothing it could call or pay", () => {
+  assert.deepEqual([...ATTACHED], ["trade"]);
+  const result = checkSkill(readDir(join(BUILTIN_DIR, "trade")));
+  assert.equal(result.ok, true, JSON.stringify(result.problems));
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(result.manifest, {
+    schema: 2, name: "trade", version: result.manifest!.version, hosts: [], spend: [], payees: [], publisher: null, secrets: [], mcp: [], limits: { requests: null },
+    trade: { venues: [{ name: "hyperliquid", networks: ["testnet", "mainnet"], markets: ["perp", "spot", "outcome"] }], mandate: [...MANDATE_FIELDS] },
+  });
+  // It names only the trading tools and the guard's refusal codes.
+  const text = readFileSync(join(BUILTIN_DIR, "trade", "SKILL.md"), "utf8");
+  const guard = readFileSync(join(BUILTIN_DIR, "..", "src", "trading", "guard.ts"), "utf8");
+  const codes = new Set([...guard.matchAll(/(?:refuse\([a-z]+, |TradeRefused\()"([a-z_]+)"/g)].map((m) => m[1]!));
+  for (const [, word] of text.matchAll(/`([a-z0-9_]+)`/g)) {
+    if (!word!.includes("_")) continue;
+    // post_only is a value of trade_order's type.
+    assert.ok(TOOLS.has(word!) || codes.has(word!) || word === "post_only", `trade names ${word}, which is neither a tool nor a refusal code of the guard`);
   }
 });
 
