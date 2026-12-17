@@ -1,0 +1,19 @@
+{
+  "name": "@shippedagents/client",
+  "version": "0.1.0",
+  "description": "Quote, hire, pay, follow and verify Shipped Agents from TypeScript, in Node or a browser.",
+  "keywords": ["shipped-agents", "ai-agents", "intel-tdx", "robinhood-chain", "usdg", "x402", "viem"],
+  "homepage": "https://docs.shippedagents.com/reference/library/",
+  "types": "./dist/types/client.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/client.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./node": {
+      "types": "./dist/types/client/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./package.json": "./package.json"
+  }
+}
