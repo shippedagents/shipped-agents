@@ -115,7 +115,7 @@ export async function prove({ account, key, market: wanted, probe = false, fetch
   const entry = Array.isArray(agents) ? agents.find((a) => a.address?.toLowerCase() === key.address.toLowerCase()) : undefined;
   say(`Approved${entry?.name ? ` as "${entry.name}"` : ""}${entry?.validUntil ? `, valid until ${new Date(entry.validUntil).toISOString()}` : ""}`);
 
-  const markets = await venue.markets();
+  const markets = await venue.markets([wanted, "BTC"]);
   let market = markets.find((m) => m.name === wanted && m.mark !== null);
   if (market?.name.includes(":")) {
     const dex = market.name.slice(0, market.name.indexOf(":"));

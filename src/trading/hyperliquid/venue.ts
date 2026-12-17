@@ -39,7 +39,7 @@ const spotMeta = z.object({
   universe: z.array(z.object({ name: z.string().min(1), tokens: z.tuple([z.number().int(), z.number().int()]), index: z.number().int().min(0) })),
 });
 const outcomeMeta = z.object({
-  outcomes: z.array(z.object({ outcome: z.number().int().min(0), name: z.string(), description: z.string(), sideSpecs: z.array(z.object({ name: z.string() })) })),
+  outcomes: z.array(z.object({ outcome: z.number().int().min(0), name: z.string(), description: z.string(), sideSpecs: z.array(z.object({ name: z.string() })), quoteToken: z.string().optional() })),
 });
 const mids = z.record(z.string(), dec);
 const clearinghouse = z.object({
@@ -130,21 +130,24 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
   }
 
   async function readCatalog(): Promise<Catalog> {
-    const [main, dexes, spot, outcomes] = await Promise.all([
-      info({ type: "meta" }, perpMeta),
+    // One read of every dex's metadata: the testnet lists hundreds of dexes, and a read for each is rate limited.
+    const [dexes, metas, spot, outcomes] = await Promise.all([
       info({ type: "perpDexs" }, perpDexs),
+      info({ type: "allPerpMetas" }, z.array(perpMeta)),
       info({ type: "spotMeta" }, spotMeta),
       info({ type: "outcomeMeta" }, outcomeMeta),
     ]);
     const usdc = spot.tokens.find((t) => t.name === "USDC")?.index;
     if (usdc === undefined) throw unreadable("Hyperliquid's spot tokens list no USDC.");
-    const builders = await Promise.all(dexes.map(async (dex, i) => {
-      if (i === 0 || dex === null) return [];
-      const meta = await info({ type: "meta", dex: dex.name }, perpMeta);
+    if (metas.length !== dexes.length || dexes[0] !== null) throw unreadable(`Hyperliquid lists ${dexes.length} perp dexes and ${metas.length} sets of their markets, which do not line up.`);
+    const markets = perps(metas[0]!, 0);
+    for (const [i, dex] of dexes.entries()) {
+      const meta = metas[i]!;
+      if (i === 0 || dex === null) continue;
+      if (meta.universe.some((u) => !u.name.startsWith(`${dex.name}:`))) throw unreadable(`Hyperliquid's markets for the ${dex.name} dex are not all named ${dex.name}:, so the lists do not line up.`);
       // A dex margined in another token values its positions in that token, and every limit is in USDC.
-      return meta.collateralToken === usdc ? perps(meta, DEX_BASE + i * 10_000) : [];
-    }));
-    const markets = [...perps(main, 0), ...builders.flat()];
+      if (meta.collateralToken === usdc) markets.push(...perps(meta, DEX_BASE + i * 10_000));
+    }
     const tokens = new Map(spot.tokens.map((t) => [t.index, t]));
     const pairOf = new Map<number, string>();
     for (const pair of spot.universe) {
@@ -168,6 +171,7 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
       });
     }
     for (const o of outcomes.outcomes) {
+      if (o.quoteToken !== undefined && o.quoteToken !== "USDC") continue;
       const fields = new Map(o.description.split("|").map((part) => [part.slice(0, part.indexOf(":")), part.slice(part.indexOf(":") + 1)]));
       for (const side of [0, 1]) {
         const encoding = 10 * o.outcome + side;
@@ -190,10 +194,15 @@ export function createHyperliquid({ network, fetch: send = (url, init) => fetch(
     return { markets, dexes: [...new Set(markets.filter((m) => m.name.includes(":")).map((m) => m.name.slice(0, m.name.indexOf(":"))))], pairOf, usdc };
   }
 
-  /** The markets with their prices read now: the list is kept for MARKETS_MS, a price never. */
-  async function markets(): Promise<Market[]> {
+  /**
+   * The markets with their prices read now: the list is kept for MARKETS_MS, a price never. Prices come for the main
+   * dex, spot and outcomes, and for the builder dexes `scope` names, such as xyz for xyz:TSLA; other dexes' markets
+   * are listed without a price.
+   */
+  async function markets(scope: readonly string[] = []): Promise<Market[]> {
     const { markets, dexes } = await catalog();
-    const read = await Promise.all(["", ...dexes].map((dex) => info({ type: "allMids", ...(dex ? { dex } : {}) }, mids)));
+    const named = dexes.filter((dex) => scope.some((m) => m.startsWith(`${dex}:`)));
+    const read = await Promise.all(["", ...named].map((dex) => info({ type: "allMids", ...(dex ? { dex } : {}) }, mids)));
     const marks: Record<string, string> = Object.assign({}, ...read);
     return markets.map((m) => ({ ...m, mark: marks[m.name] ?? null }));
   }

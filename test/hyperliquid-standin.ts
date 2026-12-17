@@ -32,7 +32,7 @@ export const USER_SIGNED: Record<string, { primaryType: string; fields: { name: 
 
 export interface PerpSpec { name: string; szDecimals: number; maxLeverage: number; onlyIsolated?: boolean; isDelisted?: boolean }
 export interface DexSpec { name: string; collateralToken: number; universe: PerpSpec[] }
-export interface OutcomeSpec { outcome: number; name: string; description: string; sides: [string, string] }
+export interface OutcomeSpec { outcome: number; name: string; description: string; sides: [string, string]; quoteToken?: string }
 
 interface Position { szi: bigint; entry: bigint }
 interface Resting { user: string; coin: string; asset: number; oid: number; buy: boolean; sz: bigint; px: bigint; reduceOnly: boolean; tif: string; at: number }
@@ -125,12 +125,14 @@ export function hyperliquidStandIn({
         const d = dexes.find((x) => x.name === dex);
         return d ? { universe: d.universe.map((p) => ({ ...p })), marginTables: [], collateralToken: d.collateralToken } : null;
       }
+      case "allPerpMetas":
+        return [{ universe: perps.map((p) => ({ ...p })), marginTables: [], collateralToken: 0 }, ...dexes.map((d) => ({ universe: d.universe.map((p) => ({ ...p })), marginTables: [], collateralToken: d.collateralToken }))];
       case "perpDexs":
         return [null, ...dexes.map((d) => ({ name: d.name, fullName: `${d.name} dex`, deployer: zeroAddress, oracleUpdater: null }))];
       case "spotMeta":
         return { tokens: tokens.map((t) => ({ ...t, weiDecimals: 8, tokenId: hashOf(t.index).slice(0, 34), isCanonical: true, evmContract: null, fullName: null })), universe: pairs.map((p) => ({ ...p, isCanonical: true })) };
       case "outcomeMeta":
-        return { outcomes: outcomes.map((o) => ({ outcome: o.outcome, name: o.name, description: o.description, sideSpecs: o.sides.map((name) => ({ name })) })) };
+        return { outcomes: outcomes.map((o) => ({ outcome: o.outcome, name: o.name, description: o.description, sideSpecs: o.sides.map((name) => ({ name })), quoteToken: o.quoteToken ?? "USDC" })), questions: [], deployers: [] };
       case "allMids": {
         const out: Record<string, string> = {};
         for (const [coin, px] of marks) {

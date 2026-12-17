@@ -2,18 +2,18 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { recoverTypedDataAddress, toHex, type Hex, type LocalAccount } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
-import { createHyperliquid } from "../src/trading/hyperliquid/venue.ts";
+import { createHyperliquid, type Fetch } from "../src/trading/hyperliquid/venue.ts";
 import { pack } from "../src/trading/hyperliquid/msgpack.ts";
 import { actionHash, l1TypedData, signL1, splitSignature, wire, wireAction } from "../src/trading/hyperliquid/signing.ts";
 import { VenueError, type Action, type Market, type Venue } from "../src/trading/venue.ts";
-import { hyperliquidStandIn, USER_SIGNED } from "./hyperliquid-standin.ts";
+import { hyperliquidStandIn, USER_SIGNED, type OutcomeSpec } from "./hyperliquid-standin.ts";
 
 const START = Date.UTC(2026, 11, 17, 12, 0, 0);
 
-function setup() {
+function setup({ fetch, outcomes }: { fetch?: (inner: Fetch) => Fetch; outcomes?: OutcomeSpec[] } = {}) {
   let clock = START;
-  const hl = hyperliquidStandIn({ now: () => clock });
-  const venue = createHyperliquid({ network: "testnet", fetch: hl.fetch, url: hl.url, now: () => clock });
+  const hl = hyperliquidStandIn({ now: () => clock, ...(outcomes ? { outcomes } : {}) });
+  const venue = createHyperliquid({ network: "testnet", fetch: fetch ? fetch(hl.fetch) : hl.fetch, url: hl.url, now: () => clock });
   const client = privateKeyToAccount(generatePrivateKey());
   const agent = privateKeyToAccount(generatePrivateKey());
   return { hl, venue, client, agent, tick: (ms: number) => (clock += ms), now: () => clock };
@@ -47,7 +47,7 @@ function watched(account: LocalAccount) {
   return { signer, calls };
 }
 
-const market = async (venue: Venue, name: string) => (await venue.markets()).find((m) => m.name === name)!;
+const market = async (venue: Venue, name: string) => (await venue.markets([name])).find((m) => m.name === name)!;
 
 test("msgpack packs actions byte for byte as Python's packb does, and refuses what Python would pack differently", () => {
   const hex = (v: Parameters<typeof pack>[0]) => toHex(pack(v));
@@ -106,8 +106,11 @@ test("wire writes decimals as the SDK's float_to_wire does", () => {
 });
 
 test("markets: perps by their index counting delisted ones, builder dexes margined in USDC, USDC spot pairs and both sides of each outcome", async () => {
-  const { venue } = setup();
-  const markets = await venue.markets();
+  const { venue, hl } = setup();
+  const before = hl.sent.length;
+  const markets = await venue.markets(["BTC", "xyz:TSLA"]);
+  assert.deepEqual(hl.sent.slice(before).map((s) => `${s.body.type}${s.body.dex ? `:${s.body.dex}` : ""}`).sort(), ["allMids", "allMids:xyz", "allPerpMetas", "outcomeMeta", "perpDexs", "spotMeta"], "one read of every dex's markets, and prices only for the dexes the mandate names");
+  assert.equal((await venue.markets()).find((m) => m.name === "xyz:TSLA")!.mark, null, "a dex no market names gets no price read");
   const by = (name: string) => markets.find((m) => m.name === name);
   assert.deepEqual(by("BTC"), { name: "BTC", kind: "perp", asset: 0, szDecimals: 5, pxDecimals: 1, maxLeverage: 40, isolated: false, mark: "97123.5" });
   assert.equal(by("OLD"), undefined, "a delisted perp is not offered");
@@ -121,6 +124,18 @@ test("markets: perps by their index counting delisted ones, builder dexes margin
   const no = by("#6734701")!;
   assert.deepEqual([yes.asset, yes.kind, yes.maxLeverage, yes.underlying, yes.description], [106734700, "outcome", 1, "BTC", "BTC above 97000 at 2026-12-18 06:00 UTC, Yes"]);
   assert.deepEqual([no.asset, no.description], [106734701, "BTC above 97000 at 2026-12-18 06:00 UTC, No"]);
+});
+
+test("markets refuse dex lists that do not line up, and leave out outcomes quoted in another token", async () => {
+  const shifted = setup({ fetch: (inner) => async (url, init) => {
+    const res = await inner(url, init);
+    if (JSON.parse(String(init.body)).type !== "allPerpMetas") return res;
+    const metas = (await res.json()) as unknown[];
+    return new Response(JSON.stringify([metas[0], ...metas.slice(2), metas[1]]), { headers: { "content-type": "application/json" } });
+  } });
+  await assert.rejects(shifted.venue.markets(), (e: VenueError) => e.code === "venue_unreadable" && /do not line up/.test(e.message));
+  const other = setup({ outcomes: [{ outcome: 1, name: "In USDH", description: "class:priceBinary|underlying:BTC|expiry:20261218-0600|targetPrice:97000", sides: ["Yes", "No"], quoteToken: "USDH" }] });
+  assert.equal((await other.venue.markets()).filter((m) => m.kind === "outcome").length, 0);
 });
 
 test("prices and sizes are held to Hyperliquid's tick and lot rules before anything is signed", async () => {

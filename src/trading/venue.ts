@@ -117,7 +117,8 @@ export interface Venue {
   network: Network;
   /** Where a client sees an account or a transaction in the venue's explorer. */
   links: { account: (address: Address) => string; tx: (hash: Hex) => string };
-  markets(): Promise<Market[]>;
+  /** Every market, with a price for those on the venue's main market and in the builder dexes `scope`'s names fall in. */
+  markets(scope?: readonly string[]): Promise<Market[]>;
   book(market: Market, depth?: number): Promise<{ bids: { price: string; size: string }[]; asks: { price: string; size: string }[] }>;
   /** The account as the venue reports it now: every position and resting order on its main market and on the markets named. */
   account(user: Address, markets: readonly string[]): Promise<Account>;
