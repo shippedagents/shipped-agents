@@ -215,10 +215,10 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | --- | --- | --- |
 | `agent_unavailable` | … Nothing was signed. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `already_paying` | This quote is already paid for. Nothing more was charged. Follow the task at …/v1/tasks/…. (and 2 more) | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `board_hold` | Could not verify the sign-in identity. (and 10 more) | `POST /v1/ops/board`; `/v1/ops` |
+| `board_hold` | The board names, bond or reward exceed the agreed terms. (and 13 more) | `POST /v1/ops/board`; `/v1/ops` |
 | `bundle_changed` | The bundle's total is … USDG units and its seats come to …. Nothing was charged. Ask for a new bundle. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
-| `busy` | Another restore check is in progress. (and 4 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
-| `changed` | The stored bundle does not match its hash. | `/v1/catalog` |
+| `busy` | Another restore check is in progress. (and 6 more) | `POST /v1/ops/backup/verify`; `POST /v1/ops/restore` on a desk waiting for a backup; `/v1/seats`, renewal quotes, `/v1/ops`; `/v1/ops` |
+| `changed` | The stored bundle does not match its hash. (and 1 more) | `/v1/catalog`; `/v1/ops` |
 | `conflict` | The task moved on while this request ran. Read it again. | Any route |
 | `finished` | The task is already …. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `hash_mismatch` | The files staged are not the ones the terms name. Nothing was installed. Send the files the terms name. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
@@ -229,7 +229,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `name_taken` | This seat uses the catalog skill …. Remove it first, or give your skill another name. (and 2 more) | `/v1/seats/{agentId}/skills` |
 | `needs_gas` | Varies. | `/v1/ops` |
 | `no_renewal` | This seat has no paid renewal to take back. Nothing renews by itself: a seat continues only when you pay a renewal quote. | `/v1/seats`, renewal quotes, `/v1/ops` |
-| `no_treasury` | No Safe is set: SA_TREASURY names the Safe that funds the desk's wallets, and each batch is built for it. | `/v1/ops` |
+| `no_treasury` | No Safe is set: SA_TREASURY names the Safe that receives the surplus. (and 1 more) | `/v1/ops` |
 | `nonce_used` | That signature was already used on chain. Ask for a new quote. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_delivered` | Step one is not on the job yet. Send a note once it is: the agent revises work it has delivered. | `/v1/tasks/{taskId}/report`, `/v1/tasks/{taskId}/envelope`, `/v1/tasks/{taskId}/delivery`, `POST /v1/tasks/{taskId}/revisions` |
 | `not_empty` | This desk runs from its own data. A backup is restored only by a desk started with SA_RESTORE=1 on an empty data directory. | `POST /v1/ops/restore` on a running desk |
@@ -238,12 +238,14 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `not_held` | The payment is …; only money still in the till can be refunded. | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `not_in_terms` | The quote names no skill of your own with these files: its terms list each by its name and its files' hash. Nothing was staged. Check the folder against the one you named when you asked for the quote, or ask for a new quote that lists it. | `POST /v1/quotes/{id}/skills`, `GET /v1/seats/{agentId}/skills/status` |
 | `not_lower` | Your seats together are capped at …, and a cap here only goes lower. Raise it with a top-up on one of your seats, or in the terms of your next seat or renewal. Nothing was changed. (and 1 more) | `/v1/seats/{agentId}/topups` |
-| `not_paused` | Sending from this seat is not paused. | `/v1/ops` |
+| `not_paused` | Pause the desk first, so no new job counts on this balance. (and 1 more) | `/v1/ops` |
 | `not_pending` | This submission is …. | `/v1/catalog` |
+| `not_pool` | Only a pool agent's surplus moves to the Safe this way. | `/v1/ops` |
 | `not_releasing` | This seat is …, not being released. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `not_revisable` | Varies. | `/v1/tasks/{taskId}/revisions` |
 | `not_started` | This seat's next month starts on …. | `/v1/seats`, renewal quotes, `/v1/ops` |
 | `note_unreadable` | This note's stored copy can no longer be opened. Remove it to clear it; the agent can write it again. | `/v1/seats` |
+| `nothing_to_move` | The agent holds … USDG, no more than its … USDG floor. | `/v1/ops` |
 | `nothing_to_retry` | Nothing to retry: the task is ….… | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `past_deadline` | The deadline, …, has passed, and the agent works only before it. Rule on step one as it stands. | `POST /v1/tasks/{taskId}/revisions` |
 | `payee_taken` | Payments to … count toward …. Sign its release from … with that wallet first. | `/v1/catalog` |
@@ -320,6 +322,7 @@ A request whose body is over its limit is refused with `413 too_large` before th
 | `concede_failed` | The job could not be conceded: … | `/v1/quotes` (quote, accept, pay), `/v1/ops` |
 | `provider_failed` | Varies. | `POST /v1/inbound/email` |
 | `rotation_incomplete` | The rotation stopped: … Run it again: it carries on from the step it reached. | `/v1/ops` |
+| `transfer_unconfirmed` | … Read the agent's balance before running it again. | `/v1/ops` |
 
 ### 503 Unavailable
 

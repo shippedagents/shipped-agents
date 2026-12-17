@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { BaseError, ContractFunctionRevertedError, erc20Abi, formatUnits, getAddress, keccak256, parseAbi, parseAbiItem, stringToBytes, zeroAddress, zeroHash, type Address, type Hash, type Hex, type PublicClient } from "viem";
 import { CallsError, canonical, hashJson, jobMilestone } from "@shippedcalls/sdk";
 import { signedEngagement } from "./access.ts";
-import { gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
+import { byLoad, gasFee, JOB_GAS, openGas, type Agent, type AgentPool } from "./agents.ts";
 import { DEEDS, LOG_SPAN, USDG, type Chains } from "./chain.ts";
 import { spending, type GasPurpose } from "./gas.ts";
 import type { Config } from "./config.ts";
@@ -222,8 +222,9 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
   }
 
   /**
-   * Jobs and runs go to the pool agent. A seat goes to the idle seat agent with the fewest open quotes on it. A client
-   * that chose an agent gets that one if it is free for the product, and is told which are otherwise.
+   * Jobs and runs go to the least busy pool agent free for them. A seat goes to the idle seat agent with the fewest
+   * open quotes on it. A client that chose an agent gets that one if it is free for the product, and is told which are
+   * otherwise.
    */
   function agentFor(request: QuoteRequest): Agent {
     const price = request.product === "job" ? priceOf(request, config) : null;
@@ -259,7 +260,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       if (!agent) throw new DeskError(503, "no_agent", "No seat is free right now. Ask again in a few minutes.", 300);
       return agent;
     }
-    const row = price !== null && store.agents.list().find(available);
+    const row = price !== null && byLoad(store, store.agents.list().filter(available))[0];
     if (!row && blocked.length) refuseJob(blocked);
     const agent = price === null ? pool.pick("pool") : row && pool.get(row.agent_id);
     if (!agent) throw new DeskError(503, "no_agent", "No agent is free for this right now. Ask again in a few minutes.", 300);

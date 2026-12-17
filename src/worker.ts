@@ -802,7 +802,7 @@ export function createWorker({ config, chains, store, pool, books, policy, encla
         const at = now();
         if (remaining() < cost) return null;
         const settle = usage.reserve(task.id, task.agent_id, cost, at);
-        return (turn: number, used: TurnUsage) => store.tx(() => settle(turn, used));
+        return Object.assign((turn: number, used: TurnUsage) => store.tx(() => settle(turn, used)), { release: () => store.tx(() => settle.release()) });
       },
     };
     return { turns: config.model.maxIterations, inputTokens: model.taskInputTokens, outputTokens: model.taskOutputTokens, startedAt, cutoff, wrapUpAt: wrapUpAt(startedAt, cutoff, reserve), deadline, ...(budget ? { budget } : {}), ...(checked ? { finalAt: deliverBy(cutoff, reportChecks) } : {}) };

@@ -539,6 +539,9 @@ Commands:
   board <status|enroll|inspect|draft|accept|deliver|revoke> <request.json>
   retire <agentId> <reason>
   attest <agentId>
+  sweep <agentId> [--send <amount>]
+                               What a pool agent holds in USDG above its floors, and the Safe in SA_TREASURY it would
+                               go to. With --send and the amount printed, it moves exactly that. The desk must be paused.
   funding [--batch <file>]
   alerts
   accounts [--month YYYY-MM | --day YYYY-MM-DD | --from t --to t] [--task taskId] [--agent id] [--product p]

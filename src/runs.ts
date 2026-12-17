@@ -329,10 +329,18 @@ export function openUsage(db: DatabaseSync) {
       const id = randomUUID();
       db.prepare("insert into model_reservations (id, task_id, agent_id, at, cost_nanos) values (?, ?, ?, ?, ?)").run(id, taskId, agentId, at, costNanos);
       // Settle in the month that granted the request, even if the response crosses a renewal.
-      return (turn: number, used: TurnUsage) => {
+      let released = false;
+      const settle = (turn: number, used: TurnUsage) => {
+        if (released) throw new Error("The model reservation was already settled.");
         if (!record(taskId, agentId, turn, used, at)) throw new Error("The reserved turn was already metered.");
         if (!db.prepare("delete from model_reservations where id = ?").run(id).changes) throw new Error("The model reservation was already settled.");
       };
+      // A request the service refused before it started was never charged, so its hold goes without a usage row.
+      const release = () => {
+        if (!db.prepare("delete from model_reservations where id = ?").run(id).changes) throw new Error("The model reservation was already settled.");
+        released = true;
+      };
+      return Object.assign(settle, { release });
     },
     consumedFor: (taskId: string) => consumed(total("task_id = ?", taskId)) + reserved("task_id = ?", taskId) + (db.prepare("select coalesce(sum(cost_nanos), 0) as cost from check_usage where task_id = ?").get(taskId) as { cost: number }).cost,
     /** Cap consumption includes failed-use estimates and unfinished requests; invoice usage remains measured only. */
