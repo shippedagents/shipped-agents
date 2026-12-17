@@ -56,7 +56,7 @@ test("with the bond pool on, an agent without USDG takes a hire, and the pool's 
   await refused({ code: "day", left: 0n, bond: 1_000_000n, at }, null, new RegExp(`^Shipped has posted all the bonds it posts in a day\\. Nothing was signed\\. Ask again after ${iso}\\.$`));
   await refused({ code: "stale" }, "300", /^Shipped cannot post a bond for this hire right now\. Nothing was signed\. Ask again in a few minutes\.$/);
   await refused({ code: "gas" }, "300", /cannot post a bond/);
-  await refused({ code: "client_open" }, null, /^Shipped is already posting bonds for this wallet's hires in progress, and takes on no more for it until one of them settles\. Nothing was signed\.$/, 429, "too_many_open_hires");
+  await refused({ code: "client_open" }, null, /^This wallet has no accepted hire yet, so Shipped takes on no more for it until one in progress settles\. Nothing was signed\. The limit ends with its first accepted hire\.$/, 429, "too_many_open_hires");
   // This desk offers the council, so a wallet with no accepted hire is sent to it; one that does not can only say when.
   d.config.councilReadsStepOne = true;
   await refused({ code: "council_only", at }, null, new RegExp(`^Until ${iso}, a wallet with no accepted hire yet names Shipped's council as its reviewer\\. Nothing was signed\\. Ask for a quote with the council as the reviewer, or ask again after that\\.$`), 409, "council_required");

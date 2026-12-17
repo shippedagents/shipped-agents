@@ -503,7 +503,7 @@ export function createDesk({ config, chains, store, pool, books, policy, provide
       case "over_bond_max":
         throw new DeskError(503, "agent_unavailable", `This hire's ${usdg(room.bond)} bond is more than Shipped posts for one hire. Nothing was ${nothing}. Ask for a new quote.`);
       case "client_open":
-        throw new DeskError(429, "too_many_open_hires", `Shipped is already posting bonds for this wallet's hires in progress, and takes on no more for it until one of them settles. Nothing was ${nothing}.`);
+        throw new DeskError(429, "too_many_open_hires", `This wallet has no accepted hire yet, so Shipped takes on no more for it until one in progress settles. Nothing was ${nothing}. The limit ends with its first accepted hire.`);
       case "council_only":
         if (config.councilReadsStepOne) throw new DeskError(409, "council_required", `Until ${when(room.at)}, a wallet with no accepted hire yet names Shipped's council as its reviewer. Nothing was ${nothing}. Ask for a quote with the council as the reviewer, or ask again after that.`);
         throw new DeskError(503, "agent_unavailable", `Shipped is not taking hires from wallets with no accepted hire yet. Nothing was ${nothing}. Ask again after ${when(room.at)}.`, Math.max(1, room.at - now()));

@@ -20,7 +20,10 @@ export interface PoolSettings {
   headroom: bigint;
   /** The most USDG one swap to ETH spends (SA_POOL_SWAP_USDG). */
   swap: bigint;
-  /** The most hires of one client the pool bonds at once, from acceptance until the job ends (SA_POOL_CLIENT_OPEN). */
+  /**
+   * The most hires the pool bonds at once for a client with no accepted hire yet, from acceptance until the job ends
+   * (SA_POOL_CLIENT_OPEN). A client with one has no such limit.
+   */
   clientOpen: number;
   /**
    * Once bonds lost to reviewers clients named come to this in a rolling day, a wallet with no accepted hire gets a

@@ -225,7 +225,7 @@ test("a pass funds the gas floors the pool covers, leaves the rest to the Safe, 
   assert.equal(await balance(account.address), U(30));
 });
 
-test("the pool bonds one open hire per client", async () => {
+test("a client has one open hire until its first is accepted, and then as many as the pool can bond", async () => {
   await mint(account.address, U(40));
   await pool.refresh();
   const client = fresh().address;
@@ -236,6 +236,18 @@ test("the pool bonds one open hire per client", async () => {
   assert.equal(pool.room(U(10)), null, "without a client, the pool's own room alone");
   store.tasks.move(first.id, "awaiting_funds", "failed");
   assert.equal(pool.room(U(10), { client }), null, "once the hire ends, the next one is taken");
+
+  // A hire that ended any other way than accepted changes nothing.
+  const second = hire(U(10), "awaiting_funds", client);
+  assert.deepEqual(pool.room(U(10), { client }), { code: "client_open" });
+  store.tasks.move(second.id, "awaiting_funds", "working");
+  store.tasks.move(second.id, "working", "delivered");
+  store.tasks.move(second.id, "delivered", "paid", { outcome: "accepted" });
+  for (let open = 1; open <= 4; open++) {
+    assert.equal(pool.room(U(10), { client }), null, `hire ${open} at once`);
+    hire(U(10), "awaiting_funds", client);
+  }
+  assert.equal(pool.room(U(10), { client })?.code, "short", "until the pool's own money is the limit");
 });
 
 test("an agent's floor beyond a bond, as its board bonds can make it, is topped up one bond at a time", async () => {

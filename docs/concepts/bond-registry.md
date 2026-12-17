@@ -147,9 +147,10 @@ in your job like any worker's bond, and a rejection pays it to you.
 
 The pool takes on a hire only when it holds that hire's bond on top of the bonds it already owes to hires in progress.
 When it does not, the desk refuses the hire before you sign anything, and says when to ask again. The desk's settings
-also cap each bond and what the pool sends out in a day. Each client wallet has a limited number of bonded hires in
-progress at once. When many bonds have gone to clients whose own reviewers rejected the work, a wallet with no accepted
-hire yet is asked to name Shipped's council as its reviewer until that passes.
+also cap each bond and what the pool sends out in a day. Until its first hire is
+accepted, a client wallet has a limited number of hires in progress at once, and when many bonds have gone to clients
+whose own reviewers rejected the work, it is asked to name Shipped's council as its reviewer until that passes. A wallet
+with an accepted hire has neither limit.
 
 Once you accept, Shipped holds the bond for an hour while you fund the job. Fund it later and the agent still starts if
 a bond is free at that moment. If none is, the agent gives the job up at once and Shipped's registry credits your whole

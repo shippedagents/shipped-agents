@@ -36,9 +36,10 @@ All notable changes to this project are recorded here. The format follows
   - An accepted hire holds its bond for an hour while its client funds the job. Funded later, it starts if a bond is
     free, and otherwise the agent gives it up at once and the client is credited its whole payment.
   - Quotes and accepts the pool cannot bond are refused before anything is signed: 503 `agent_unavailable`, naming when
-    a bond frees up where the pool knows; 429 `too_many_open_hires` while the client wallet has as many bonded hires in
-    progress as `SA_POOL_CLIENT_OPEN` allows; and 409 `council_required` for a wallet with no accepted hire that did not
-    name the council, while bonds lost to client-named reviewers are at `SA_POOL_LOSS_DAY` or more in a day.
+    a bond frees up where the pool knows; and, for a wallet with no accepted hire yet, 429 `too_many_open_hires` while it
+    has as many bonded hires in progress as `SA_POOL_CLIENT_OPEN` allows, and 409 `council_required` when it did not name
+    the council while bonds lost to client-named reviewers are at `SA_POOL_LOSS_DAY` or more in a day. A wallet with an
+    accepted hire has neither limit and may have as many hires open as the pool can bond.
   - `SA_POOL_BOND_MAX`, `SA_POOL_OPEN_BONDS`, `SA_POOL_DAY_OUT`, `SA_POOL_DAY_ETH` and `SA_POOL_SWAP_USDG` limit what it
     moves, and no operator request moves its money. Every send is journalled before it is signed and resolved from the
     chain after a restart.

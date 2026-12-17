@@ -307,12 +307,13 @@ export function bondPool({ config, settings, chains, store, books, agents, accou
    * when the desk asks which agents could take a hire, only the pool's own room is read.
    */
   function room(bond: bigint, { client, council = false, gas: lacking = 0n }: Hire = {}): Room | null {
-    if (client !== undefined) {
+    // A wallet with an accepted hire has paid for work, and only what the pool can bond limits it. One without has so
+    // many hires open at a time, and once the day's losses to client-named reviewers reach the limit, a bond only for a
+    // hire the council reviews.
+    if (client !== undefined && !store.tasks.paidBefore(client)) {
       const mine = holds().filter((h) => store.tasks.get(h.task)?.client.toLowerCase() === client.toLowerCase()).length;
       if (mine >= settings.clientOpen) return { code: "client_open" };
-      // Once the day's losses to client-named reviewers reach the limit, a wallet that never paid for a job gets a bond
-      // only for a hire the council reviews. Wallets with an accepted job carry on.
-      const until = council || store.tasks.paidBefore(client) ? null : lossesUntil();
+      const until = council ? null : lossesUntil();
       if (until !== null) return { code: "council_only", at: until };
     }
     const v = view();

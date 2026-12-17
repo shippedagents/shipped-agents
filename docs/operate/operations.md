@@ -356,12 +356,14 @@ A quote or an accept that the pool cannot bond is refused before anything is sig
 - 503 `agent_unavailable` when every bond it can post is promised or out, its rolling day is used up, its gas is short,
   or its balance could not be read on two chain readers. The refusal names when a bond frees up where the pool knows,
   and says so when the pool has none left to come back;
-- 429 `too_many_open_hires` when the client wallet already has `SA_POOL_CLIENT_OPEN` hires the pool bonds, from
-  acceptance until each job ends;
+- 429 `too_many_open_hires` when a client wallet with no accepted hire yet already has `SA_POOL_CLIENT_OPEN` hires the
+  pool bonds, from acceptance until each job ends;
 - 409 `council_required` when bonds lost to reviewers clients named reached `SA_POOL_LOSS_DAY` in the last 24 hours, and
   this wallet has no accepted hire and did not name the council as its reviewer. On a desk that does not offer the
-  council, the refusal is 503 `agent_unavailable` with the time the losses fall below the limit. Wallets with an
-  accepted hire carry on, and the council's own rulings do not count.
+  council, the refusal is 503 `agent_unavailable` with the time the losses fall below the limit. The
+  council's own rulings do not count.
+
+A wallet with an accepted hire has neither of the last two limits: it may have as many hires open as the pool can bond.
 
 Every send is written to the pool's journal
 (`<SA_DATA_DIR>/pool/journal.jsonl`) before it is signed, so a restart resolves it from the chain and never sends it
@@ -375,7 +377,7 @@ twice. No operator request moves the pool's money; its limits are measured setti
 | `SA_POOL_DAY_ETH` | The most ETH out in a rolling day: gas sent to the desk and its agents, and what the pool's own transactions cost, approvals and failed swaps included |
 | `SA_POOL_SWAP_USDG` | The most one swap spends. At most 4 tries a day, an hour apart, failed ones included, never from the promised bonds or the next one |
 | `SA_POOL_HEADROOM` | What the pool keeps beyond the bonds of hires accepted and not yet bonded |
-| `SA_POOL_CLIENT_OPEN` | The most hires of one client wallet the pool bonds at once |
+| `SA_POOL_CLIENT_OPEN` | The most hires the pool bonds at once for a client wallet with no accepted hire yet |
 | `SA_POOL_LOSS_DAY` | The bonds lost to client-named reviewers in a rolling day from which a wallet with no accepted hire needs the council |
 
 Unset, they are 10 USDG per bond, 10 bonds open, 100 USDG and 0.001 ETH a day, 30 USDG of headroom and swaps of up
