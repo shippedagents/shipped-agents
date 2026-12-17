@@ -116,8 +116,9 @@ export function openTrading({ settings, store, keys, venues, builtinDir, now = (
       await guard.sync(h.agent_id).catch(() => 0);
       const view = await guard.view(h.agent_id);
       const value = usdc(fixed(view.state.value));
-      const day = await guard.pnl(seat, view.venue, value, `day:${new Date(seconds() * 1000).toISOString().slice(0, 10)}`);
-      const month = await guard.pnl(seat, view.venue, value, `month:${seat.month.start}`);
+      const at = seconds();
+      const day = await guard.pnl(seat, view.venue, value, `day:${new Date(at * 1000).toISOString().slice(0, 10)}`, at - (at % 86_400));
+      const month = await guard.pnl(seat, view.venue, value, `month:${seat.month.start}`, seat.month.start);
       const pnl = (p: Awaited<ReturnType<typeof guard.pnl>>) => (p ? { from: p.from, start: usdcText(p.start), movedIn: usdcText(p.moved), change: usdcText(p.change) } : null);
       const closed = trades.fills(h.id, seat.month.start * 1000).reduce((sum, f) => sum + usdc(fixed(f.closed_pnl)) - usdc(fixed(f.fee)), 0n);
       return { ...base, live: { approved: view.approved, value: view.state.value, positions: view.state.positions, orders: view.state.orders, room: view.room, pnl: { day: pnl(day), month: pnl(month), closedOnAgentFills: usdcText(closed) } }, error: null };

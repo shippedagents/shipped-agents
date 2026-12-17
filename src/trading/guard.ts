@@ -4,7 +4,7 @@ import type { Keystore } from "../keystore.ts";
 import { abs, fixed, notional, ONE, text, usdc } from "./decimal.ts";
 import { allows, usdcText, type Mandate, type Network } from "./mandate.ts";
 import type { Source, TradeStore } from "./store.ts";
-import { VenueError, type Account, type Action, type Market, type Sent, type Status, type Tif, type Venue } from "./venue.ts";
+import { VenueError, type Account, type Action, type Market, type Sent, type Status, type Tif, type Transfer, type Venue } from "./venue.ts";
 
 /**
  * The guard: the one place an order is signed. Every order, cancel and leverage change the agent or the client asks for
@@ -199,10 +199,24 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
    * value now. Positive is a loss. The mark is the value at the period's first read, kept.
    */
   async function lossOf(seat: SeatMandate, venue: Venue, period: string, from: number, value: bigint): Promise<bigint> {
-    const mark = trades.mark(seat.holdingId, period, seconds(), value);
-    const at = trades.markOf(seat.holdingId, period)!.at;
-    const moved = (await venue.transfers(getAddress(seat.mandate.account), Math.max(from, at) * 1000)).reduce((sum, t) => sum + usdc(fixed(t.amount)), 0n);
-    return mark + moved - value;
+    const ledger = await venue.transfers(getAddress(seat.mandate.account), from * 1000);
+    const mark = trades.markOf(seat.holdingId, period) ?? (await markNow(seat, venue, period, from, ledger.length));
+    return BigInt(mark.value) + movedOf(ledger, mark.seen) - value;
+  }
+
+  /** What the ledger entries after the first `seen` moved into the account, less what they moved out. */
+  const movedOf = (ledger: Transfer[], seen: number) => ledger.slice(seen).reduce((sum, t) => sum + usdc(fixed(t.amount)), 0n);
+
+  /**
+   * A period's first mark: the value read between two reads of the period's ledger, so a transfer is counted once,
+   * either in the value or as moved after it. Ledger times are the venue's and the read's time is the desk's, so
+   * neither clock decides; a ledger that changes during the read refuses until the next read.
+   */
+  async function markNow(seat: SeatMandate, venue: Venue, period: string, from: number, before: number) {
+    const value = usdc(fixed((await read(venue, seat)).value));
+    const after = await venue.transfers(getAddress(seat.mandate.account), from * 1000);
+    if (after.length !== before) throw new Error("the account's ledger changed while its value was read");
+    return trades.mark(seat.holdingId, period, seconds(), value, after.length);
   }
 
   async function losses(seat: SeatMandate, venue: Venue, value: bigint) {
@@ -499,13 +513,13 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
   }
 
   /**
-   * The account's profit or loss over a period: its value now, less its value at the period's mark, less what the
-   * client moved in since, plus what it moved out. Null before the period's first mark.
+   * The account's profit or loss over a period that starts at `from`: its value now, less its value at the period's
+   * mark, less what the client moved in since, plus what it moved out. Null before the period's first mark.
    */
-  async function pnl(seat: SeatMandate, venue: Venue, value: bigint, period: string) {
+  async function pnl(seat: SeatMandate, venue: Venue, value: bigint, period: string, from: number) {
     const mark = trades.markOf(seat.holdingId, period);
     if (!mark) return null;
-    const moved = (await venue.transfers(getAddress(seat.mandate.account), mark.at * 1000)).reduce((sum, t) => sum + usdc(fixed(t.amount)), 0n);
+    const moved = movedOf(await venue.transfers(getAddress(seat.mandate.account), from * 1000), mark.seen);
     return { from: mark.at, start: BigInt(mark.value), moved, change: value - BigInt(mark.value) - moved };
   }
 

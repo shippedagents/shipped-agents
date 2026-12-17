@@ -17,6 +17,8 @@ create table if not exists trade_fills (
 );
 create table if not exists trade_marks (
   holding_id text not null, period text not null, at integer not null, value text not null,
+  -- How many of the period's ledger entries the value already includes: only the ones after them count as moved.
+  seen integer not null,
   primary key (holding_id, period)
 );
 create table if not exists trade_stops (
@@ -108,12 +110,15 @@ export function tradeStore(db: DatabaseSync) {
     fills: (holdingId: string, fromMs = 0) => all<FillRow>("select * from trade_fills where holding_id = ? and time >= ? order by time, id", holdingId, fromMs),
     lastFill: (holdingId: string) => one<{ t: number | null }>("select max(time) as t from trade_fills where holding_id = ?", holdingId)!.t,
 
-    /** The account's value at the first read of a period, kept: the period's losses are measured from it. */
-    mark(holdingId: string, period: string, at: number, value: bigint): bigint {
-      run("insert or ignore into trade_marks (holding_id, period, at, value) values (?, ?, ?, ?)", holdingId, period, at, value.toString());
-      return BigInt(one<{ value: string }>("select value from trade_marks where holding_id = ? and period = ?", holdingId, period)!.value);
+    /**
+     * The account's value at the first read of a period, kept, with how many of the period's ledger entries it already
+     * includes: the period's losses are measured from it. A second mark for the period keeps the first.
+     */
+    mark(holdingId: string, period: string, at: number, value: bigint, seen: number) {
+      run("insert or ignore into trade_marks (holding_id, period, at, value, seen) values (?, ?, ?, ?, ?)", holdingId, period, at, value.toString(), seen);
+      return one<{ at: number; value: string; seen: number }>("select at, value, seen from trade_marks where holding_id = ? and period = ?", holdingId, period)!;
     },
-    markOf: (holdingId: string, period: string) => one<{ at: number; value: string }>("select at, value from trade_marks where holding_id = ? and period = ?", holdingId, period) ?? null,
+    markOf: (holdingId: string, period: string) => one<{ at: number; value: string; seen: number }>("select at, value, seen from trade_marks where holding_id = ? and period = ?", holdingId, period) ?? null,
 
     stop(holdingId: string, termsHash: string, at: number, by: Source) {
       run("insert or ignore into trade_stops (holding_id, terms_hash, at, by) values (?, ?, ?, ?)", holdingId, termsHash, at, by);

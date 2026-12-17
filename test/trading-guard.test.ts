@@ -203,6 +203,20 @@ test("money the client moves is not a loss; a fall in value is, and at a loss li
   assert.equal((await w.order("BTC", false, "0.01", "90000", { reduceOnly: true, tif: "Ioc" })).status?.state, "filled");
 });
 
+test("a transfer at the moment of the period's first read is counted once: a deposit is no loss, and a withdrawal hides none", async () => {
+  const deposit = await world();
+  deposit.hl.deposit(deposit.client.address, "1000", START);
+  assert.equal((await deposit.order("BTC", true, "0.01", "90000")).status?.state, "resting");
+  assert.equal((await deposit.guard.view("7")).room.lossToday, "0");
+
+  const withdrawal = await world();
+  withdrawal.hl.withdraw(withdrawal.client.address, "3000", START);
+  await withdrawal.order("BTC", true, "0.01", "90000");
+  withdrawal.hl.setPosition(withdrawal.client.address, "BTC", "0.04", "105000");
+  await withdrawal.refused(withdrawal.order("BTC", true, "0.001", "90100"), "day_loss_limit");
+  assert.match(withdrawal.trades.actions("holding-1").at(-1)!.reason!, /down 315\.06 USDC today/);
+});
+
 test("a ledger entry the desk cannot read stops new positions and leaves reduce-only orders and cancels", async () => {
   const w = await world();
   const resting = await w.order("BTC", true, "0.01", "90000");
