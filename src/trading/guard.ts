@@ -159,7 +159,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
     opening: 0,
   });
 
-  type Base = ReturnType<typeof base> & { kind: "order" | "cancel" | "set_leverage" };
+  type Base = ReturnType<typeof base> & { kind: "order" | "cancel" | "margin" };
 
   /** Logs the refusal with what was asked, then throws it. */
   function refuse(row: Base, code: string, message: string): never {
@@ -177,7 +177,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
       sent = await venue.send(key, action, nonce);
     } catch (error) {
       trades.settle(id, "unknown", { error: (error as Error).message.slice(0, 300) });
-      throw new TradeRefused("outcome_unknown", `The ${row.kind === "set_leverage" ? "leverage change" : row.kind} was signed and sent, and the venue's answer could not be read (${(error as Error).message.slice(0, 160)}). Read the account before trying again.`);
+      throw new TradeRefused("outcome_unknown", `The ${row.kind === "margin" ? "margin setting" : row.kind} was signed and sent, and the venue's answer could not be read (${(error as Error).message.slice(0, 160)}). Read the account before trying again.`);
     }
     const first = sent.statuses[0];
     const state = !sent.ok ? "error" : first ? stateOf(first) : "done";
@@ -287,7 +287,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
       refuse(row, (error as TradeRefused).code, (error as Error).message);
     }
     const { mandate } = seat;
-    const markets = await venue.markets().catch((e: Error) => refuse(row, "venue_unreadable", `The venue's markets could not be read (${e.message.slice(0, 120)}). Nothing was signed.`));
+    const markets = await venue.markets(seat.mandate.markets).catch((e: Error) => refuse(row, "venue_unreadable", `The venue's markets could not be read (${e.message.slice(0, 120)}). Nothing was signed.`));
     const market = markets.find((m) => m.name === input.market) ?? refuse(row, "unknown_market", `${input.market} is not a market on ${venue.name} now.`);
     if (!allows(mandate.markets, market)) refuse(row, "market_not_allowed", `${input.market} is not one of the mandate's markets: ${mandate.markets.join(", ")}.`);
     let size: string;
@@ -368,9 +368,9 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
   /** Sets a perp's leverage on the venue to the mandate's, at most the market's, before the first opening order in it. */
   async function leverage(seat: SeatMandate, venue: Venue, origin: Origin, market: Market) {
     const target = Math.min(seat.mandate.maxLeverage, market.maxLeverage);
-    const done = trades.actions(seat.holdingId).some((a) => a.kind === "set_leverage" && a.market === market.name && a.leverage === target && a.state === "done");
+    const done = trades.actions(seat.holdingId).some((a) => a.kind === "margin" && a.market === market.name && a.leverage === target && a.state === "done");
     if (done) return;
-    const row: Base = { ...base(seat, origin), kind: "set_leverage", market: market.name, leverage: target };
+    const row: Base = { ...base(seat, origin), kind: "margin", market: market.name, leverage: target };
     const { sent } = await sign(seat, venue, row, { kind: "leverage", market, leverage: target, cross: !market.isolated });
     if (!sent.ok) throw new TradeRefused("venue_refused", `${venue.name} refused to set ${market.name}'s leverage to ${target}x (${sent.error}), so the order was not sent.`);
   }
@@ -390,7 +390,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
       refuse(row, (error as TradeRefused).code, (error as Error).message);
     }
     if (!trades.oids(seat.holdingId).has(input.oid)) refuse(row, "not_agent_order", `Order ${input.oid} was not placed by this agent, so it does not cancel it.`);
-    const markets = await venue.markets().catch((e: Error) => refuse(row, "venue_unreadable", `The venue's markets could not be read (${e.message.slice(0, 120)}).`));
+    const markets = await venue.markets(seat.mandate.markets).catch((e: Error) => refuse(row, "venue_unreadable", `The venue's markets could not be read (${e.message.slice(0, 120)}).`));
     const market = markets.find((m) => m.name === input.market) ?? refuse(row, "unknown_market", `${input.market} is not a market on ${venue.name} now.`);
     const { id, sent } = await sign(seat, venue, row, { kind: "cancel", cancels: [{ market, oid: input.oid }] });
     return { id, status: sent.statuses[0] ?? null, error: sent.ok ? null : sent.error };
@@ -408,7 +408,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
   async function closeNow(seat: SeatMandate, origin: Origin) {
     const venue = venueOf(seat);
     const state = await read(venue, seat);
-    const markets = await venue.markets();
+    const markets = await venue.markets(seat.mandate.markets);
     const mine = trades.oids(seat.holdingId);
     const cancelled: { market: string; oid: number; ok: boolean; error: string | null }[] = [];
     for (const o of state.orders.filter((o) => mine.has(o.oid))) {
@@ -457,7 +457,7 @@ export function createGuard({ trades, keys, venues, settings, seatOf, now = () =
   async function view(agentId: string) {
     const seat = live(agentId);
     const venue = venueOf(seat);
-    const [state, markets, approved] = await Promise.all([read(venue, seat), venue.markets(), principal(seat, venue)]);
+    const [state, markets, approved] = await Promise.all([read(venue, seat), venue.markets(seat.mandate.markets), principal(seat, venue)]);
     return { seat, venue, state, markets: markets.filter((m) => allows(seat.mandate.markets, m)), approved, room: await roomOf(seat, venue, state, markets) };
   }
 

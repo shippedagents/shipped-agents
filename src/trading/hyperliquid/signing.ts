@@ -132,7 +132,7 @@ function orderWire(o: OrderIntent) {
 
 function refuse(action: never): never {
   const kind = (action as { kind?: unknown } | null)?.kind;
-  throw new VenueError("action_not_allowed", `${JSON.stringify(kind ?? null)} is not an action the desk signs: it signs orders, cancels and leverage changes only.`);
+  throw new VenueError("action_not_allowed", `${JSON.stringify(kind ?? null)} is not an action the desk signs: it signs orders, cancels and margin settings only.`);
 }
 
 /**

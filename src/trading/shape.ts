@@ -29,7 +29,7 @@ export const roomSchema = z.strictObject({
 export const actionSchema = z.strictObject({
   at,
   by: z.enum(["agent", "client"]).describe("agent: the agent's own tools; client: Stop trading."),
-  kind: z.enum(["order", "cancel", "set_leverage"]),
+  kind: z.enum(["order", "cancel", "margin"]).describe("margin: the market's margin setting, set to the mandate's multiple of the account's value before the agent's first position there."),
   market: nullable(text),
   side: nullable(z.enum(["buy", "sell"])),
   size: nullable(text),

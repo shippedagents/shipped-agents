@@ -52,7 +52,7 @@ test("a seat quoted with a mandate trades the client's account through the desk'
   const read = async (account: PrivateKeyAccount) => d.request(`/v1/seats/${agentId}/trading`, { headers: await signSeatRead(account, agentId, d.config.publicUrl) });
   const record = (await (await read(client)).json()) as { mandate: { words: { label: string }[] }; stopped: unknown; actions: { kind: string; decision: string; refusal: { code: string } | null }[]; live: { approved: boolean; orders: unknown[] } };
   assert.deepEqual(record.mandate.words.map((w) => w.label), ["Account", "Agent key", "Markets", "Largest position", "Leverage", "Loss limits", "Orders", "Ends", "To stop"]);
-  assert.deepEqual(record.actions.map((a) => [a.kind, a.decision, a.refusal?.code ?? null]), [["order", "refused", "not_approved"], ["set_leverage", "signed", null], ["order", "signed", null], ["order", "refused", "market_not_allowed"]]);
+  assert.deepEqual(record.actions.map((a) => [a.kind, a.decision, a.refusal?.code ?? null]), [["order", "refused", "not_approved"], ["margin", "signed", null], ["order", "signed", null], ["order", "refused", "market_not_allowed"]]);
   assert.deepEqual([record.stopped, record.live.approved, record.live.orders.length], [null, true, 1]);
   const stranger = await d.client();
   assert.notEqual((await read(stranger)).status, 200, "only the holder reads the record");

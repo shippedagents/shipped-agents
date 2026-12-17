@@ -109,7 +109,7 @@ test("an opening order inside the mandate sets the market's leverage to the mand
   assert.deepEqual(w.hl.leverageOf(w.client.address, 0), { value: 2, cross: true });
   assert.equal(w.hl.resting(w.client.address).length, 1);
   const [lev, placed] = w.trades.actions("holding-1");
-  assert.deepEqual([lev!.kind, lev!.decision, lev!.state, lev!.signer], ["set_leverage", "signed", "done", w.key]);
+  assert.deepEqual([lev!.kind, lev!.decision, lev!.state, lev!.signer], ["margin", "signed", "done", w.key]);
   assert.deepEqual([placed!.kind, placed!.decision, placed!.state, placed!.opening, placed!.oid], ["order", "signed", "resting", 1, (out.status as { oid: number }).oid]);
 
   await w.order("BTC", true, "0.01", "94000");
