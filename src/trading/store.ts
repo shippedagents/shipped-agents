@@ -40,7 +40,7 @@ export interface ActionRow {
   at: number;
   source: Source;
   task_id: string | null;
-  kind: "order" | "cancel" | "leverage";
+  kind: "order" | "cancel" | "set_leverage";
   market: string | null;
   buy: number | null;
   size: string | null;
