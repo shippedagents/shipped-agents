@@ -11,7 +11,7 @@ import { boardFloor, boardRequest, boardWorker, enrollmentWorker, openBoard } fr
 import type { Gateway } from "../src/board/gateway.ts";
 import { CHAIN_ID } from "../src/chain.ts";
 import { boundedUsage, MIN_OUTPUT, PRICED_MODELS } from "../src/prices.ts";
-import { reportExtra, reportReserve } from "../src/board/write.ts";
+import { reportExtra, reportReserve, SCREEN_MODEL, screenReserve } from "../src/board/write.ts";
 import { sealer } from "../src/seal.ts";
 import { opsMain, opsRoutes } from "../src/operator.ts";
 import { DEV_PRICES, jobModelBudget, loadConfig } from "../src/config.ts";
@@ -40,7 +40,7 @@ function setup(t: TestContext, reservedOnly = false, reward = 1_000_000) {
   const state = {
     now: 1_800_000_000, paused: true, ready: true, verified: true, approved: 0n, calls: [] as string[],
     held: false, hold: 300, ticketDelay: 0, withdraw: false, reorg: "",
-    failed: "", gas: 10n, reverted: false, other: false, paid: false, kind: "pool",
+    failed: "", gas: 10n, reverted: false, other: false, paid: false, kind: "pool", asks: "report",
   };
   const row = {
     block: "101", job: 1, paramsHash, created: state.now, deadline: state.now + 200_000, worker: zeroAddress as Address,
@@ -116,11 +116,18 @@ function setup(t: TestContext, reservedOnly = false, reward = 1_000_000) {
       };
     },
   };
-  const api = { stream: () => ({ finalMessage: async () => {
+  const api = { stream: (p: { messages: { content: string }[] }) => ({ finalMessage: async () => {
+    const usage = { input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 };
+    if ("job" in JSON.parse(p.messages[0]!.content)) {
+      state.calls.push("screen");
+      if (state.failed === "screen") throw new Error(source);
+      return { model: SCREEN_MODEL, usage, stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ asks: state.asks, reason: "", allowed: state.asks === "report" }) }] };
+    }
     state.calls.push("model");
     if (state.failed === "model") throw new Error(source);
+    if (state.failed === "declined") return { model, usage, stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ status: "unsupported", text: "", evidence: "" }) }] };
     return {
-      model, usage: { input_tokens: 300, output_tokens: 80, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+      model, usage,
       stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ status: "complete", text, evidence: source }) }],
     };
   } }) };
@@ -342,7 +349,7 @@ test("a sealed identity carries its exact original enrollment into one terms jou
   await assert.rejects(enrollment().run(enroll), /existing board journal/);
   await assert.rejects(open({ poster: "0x" + "34".repeat(20) }).run(enroll), /stopped/);
   await assert.rejects(open().run(draft), /reservation/);
-  assert.deepEqual(state.calls, ["login", "model"]);
+  assert.deepEqual(state.calls, ["login", "screen", "model"]);
   rmSync(join(dataDir, "board.sealed"));
   await assert.rejects(enrollment().run(enroll), /receipt/);
   await assert.rejects(open().run(enroll), /receipt/);
@@ -405,7 +412,7 @@ test("enroll once, inspect without a ticket, review before bonding, recover afte
   const reviewHash = digest(JSON.stringify(Reflect.get(result, "statement")));
   assert.equal(Reflect.get(result, "proof").quote, reviewHash);
   assert.ok(!readFileSync(join(dataDir, "board.sealed")).includes(text));
-  assert.deepEqual(state.calls, ["login", "model"]);
+  assert.deepEqual(state.calls, ["login", "screen", "model"]);
   const accept = { action: "accept", job: 1, reviewHash } as const;
   await assert.rejects(run({ ...accept, reviewHash: zeroHash }), /digest/);
   await assert.rejects(run({ ...accept, job: 2 }), /digest/);
@@ -423,20 +430,20 @@ test("enroll once, inspect without a ticket, review before bonding, recover afte
   row.status = 3;
   const status = await open().run({ action: "status" });
   assert.equal(Reflect.get(status, "paymentConfirmed"), true);
-  assert.deepEqual(state.calls, ["login", "model", "login", "ticket", "approve", "accept", "login", "upload", "deliver"]);
+  assert.deepEqual(state.calls, ["login", "screen", "model", "login", "ticket", "approve", "accept", "login", "upload", "deliver"]);
 });
 
 test("a draft whose text counts past modelNanos is refused before the job is reserved, and drafts on a modelNanos that covers it", async (t) => {
   const wide = `${source} ${"서울의 반도체 수출은 지난해 같은 달보다 늘었고 재고는 줄었다. ".repeat(130).trim()}`;
   assert.ok(reportExtra("", wide) > 0);
   const { state, config, open } = setup(t);
-  const least = Number(reportReserve(config.model.name));
+  const least = Number(screenReserve() + reportReserve(config.model.name));
   const small = open({ modelNanos: least }).run;
   await small(enroll);
   await assert.rejects(small({ ...draft, source: wide }), /larger model reserve than modelNanos/);
   assert.deepEqual(state.calls, ["login"], "no model call");
   await small(draft);
-  assert.deepEqual(state.calls, ["login", "model"], "the job was not reserved, so a reference that fits drafts");
+  assert.deepEqual(state.calls, ["login", "screen", "model"], "the job was not reserved, so a reference that fits drafts");
   const ample = setup(t);
   await ample.run(enroll);
   assert.equal(Reflect.get(await ample.run({ ...draft, source: wide }), "text"), text);
@@ -456,7 +463,7 @@ test("a 5 USDG board job drafts with a job model share and cap set, which do not
   await run(enroll);
   const result = await run(draft);
   assert.equal(Reflect.get(result, "text"), text);
-  assert.deepEqual(state.calls, ["login", "model"]);
+  assert.deepEqual(state.calls, ["login", "screen", "model"]);
 });
 
 test("refuse unsafe releases, roles, missing holds, duplicate drafts and concurrent use", async (t) => {
@@ -483,7 +490,7 @@ test("refuse unsafe releases, roles, missing holds, duplicate drafts and concurr
   const results = await Promise.allSettled([run(draft), run(draft)]);
   assert.deepEqual(results.map(r => r.status), ["fulfilled", "rejected"]);
   await assert.rejects(open().run(draft), /reservation/);
-  assert.deepEqual(state.calls, ["login", "model"]);
+  assert.deepEqual(state.calls, ["login", "screen", "model"]);
 });
 
 test("failed generation consumes the reservation without echoing private data", async t => {
@@ -492,7 +499,32 @@ test("failed generation consumes the reservation without echoing private data", 
   state.failed = "model";
   await assert.rejects(run(draft), /Board operation stopped/);
   await assert.rejects(open().run(draft), /reservation/);
-  assert.deepEqual(state.calls, ["login", "model"]);
+  assert.deepEqual(state.calls, ["login", "screen", "model"]);
+});
+
+test("a job the screen refuses, or cannot read, never claims the agent, and a declined draft frees it for its next job", async t => {
+  const { run, open, state } = setup(t);
+  await run(enroll);
+  const reservation = async () => Reflect.get(await open().run({ action: "status" }), "reservation");
+  state.asks = "money";
+  await assert.rejects(run(draft), /more than writing \(money\), so the job is not claimed/);
+  state.asks = "report";
+  state.failed = "screen";
+  await assert.rejects(run(draft), /gave no clear answer, so the job is not claimed/);
+  assert.equal(await reservation(), undefined);
+  assert.ok(!state.calls.includes("model"), "no draft is paid for");
+
+  state.failed = "declined";
+  await assert.rejects(run(draft), /cannot support this report\. The model spend counts\. The job is not claimed, and the agent is free/);
+  assert.equal(await reservation(), undefined);
+  state.failed = "";
+  const calls = state.calls.length;
+  await assert.rejects(open().run(draft), /declined this job with this reference/);
+  assert.equal(state.calls.length, calls, "the same request is not paid for twice");
+  // Another reference may do, and so may another job.
+  const other = `${source} Orders were counted weekly.`;
+  assert.equal(Reflect.get(await run({ ...draft, source: other }), "text"), text);
+  assert.equal((await reservation() as { job: number }).job, 1);
 });
 
 test("a missed acceptance leaves a zero-only revocation path despite stale evidence", async t => {
@@ -529,7 +561,7 @@ test("recheck funds after drafting and leave gas for recovery", async t => {
   const pin = await prepare();
   state.failed = "funds";
   await assert.rejects(run({ ...pin, action: "accept" }), /stopped/);
-  assert.deepEqual(state.calls, ["login", "model"]);
+  assert.deepEqual(state.calls, ["login", "screen", "model"]);
   state.failed = "";
   state.gas = 9_000_000n;
   await assert.rejects(run({ ...pin, action: "accept" }), /gas budget/);
@@ -599,12 +631,12 @@ test("a fresh reservation can proceed immediately only with the board's ticket",
   state.failed = "ticket";
   await assert.rejects(run(accept), { code: "board_hold" });
   assert.equal(state.approved, 0n);
-  assert.deepEqual(state.calls, ["login", "model", "login", "ticket"]);
+  assert.deepEqual(state.calls, ["login", "screen", "model", "login", "ticket"]);
   state.failed = "";
   await run(accept);
   assert.equal(row.status, 1);
   assert.equal(state.now, row.created);
-  assert.deepEqual(state.calls.slice(4), ["login", "ticket", "approve", "accept"]);
+  assert.deepEqual(state.calls.slice(5), ["login", "ticket", "approve", "accept"]);
 });
 
 test("a reserved job cannot predate enrollment or have a future posting time", async (t) => {
@@ -623,7 +655,7 @@ test("a reserved job cannot predate enrollment or have a future posting time", a
   assert.ok("reviewHash" in report && typeof report.reviewHash === "string");
   row.created--;
   await assert.rejects(run({ action: "accept", job: 1, reviewHash: report.reviewHash }), /posting time/);
-  assert.deepEqual(state.calls, ["login", "model"]);
+  assert.deepEqual(state.calls, ["login", "screen", "model"]);
 });
 
 test("a reserved job must still belong to this agent before model use and bond approval", async (t) => {

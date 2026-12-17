@@ -2,8 +2,8 @@ import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { shown } from "../hostile.ts";
 import { busyWait, type MessagesApi } from "../model.ts";
-import { boundedUsageOf, priceOf, promptBytes, STANDARD_REQUEST } from "../prices.ts";
-import { intentOf } from "./intent.ts";
+import { boundedUsageOf, priceOf, promptBytes, ratesOf, STANDARD_REQUEST } from "../prices.ts";
+import { intentOf, unjoined } from "./intent.ts";
 
 const REQUEST_BYTES = 24_576;
 const INPUT = REQUEST_BYTES + 8_192;
@@ -31,13 +31,13 @@ export const CODE = /[\x60{}\\]|\p{Cf}|<\s*[!/?\p{L}]|^#!|\$\(|\]\s*\(|=>|\b(?:e
 
 function plain(text: string, limit: number): boolean {
   if (typeof text !== "string" || Buffer.byteLength(text) > limit || shown(text) !== text) return false;
-  const normalized = text.normalize("NFKC");
+  const normalized = unjoined(text).normalize("NFKC");
   return !!normalized.trim() && !CONTACT.test(normalized) && !DOMAIN.test(normalized) && !SECRET.test(normalized) && !CODE.test(normalized);
 }
 
 export function validateReportBrief(brief: string): void {
   if (!plain(brief, 4_096)) throw new Error("Supply a plain report brief without links, contact details, credentials or code.");
-  if (intentOf(brief)) throw new Error("Only written reports from the supplied reference are supported.");
+  if (intentOf(unjoined(brief))) throw new Error("Only written reports from the supplied reference are supported.");
 }
 
 export function validateReportInput(brief: string, source: string): void {
@@ -103,6 +103,13 @@ const schemaOf = (type: z.ZodType) => {
 
 /** The model refused the request before it started, so nothing was charged. */
 export class ReportRefused extends Error {}
+/** The connection was lost or timed out before the answer was whole, so the request may have been charged. */
+export class ReportLost extends Error {}
+/** The writer answered with no report to deliver: it declined the job, or its text failed the checks. */
+export class ReportDeclined extends Error {}
+
+/** Provider, parser and metering errors can hold private job data, so each ends in this. */
+const FAILED = "The model failed to return one complete, metered report.";
 
 /** How long a request refused for load is tried again by default, in seconds of waiting. */
 const BUSY_FOR = 600;
@@ -127,7 +134,7 @@ interface Ask<T> {
 /**
  * One metered, structured request: the answer and what it cost, or an error that names neither. A request the provider
  * refused with a status never started: it is tried again after a wait while it is refused for load, and then ends in
- * ReportRefused, which charged nothing.
+ * ReportRefused, which charged nothing. One whose connection is lost ends in ReportLost.
  */
 async function ask<T>({ api, model, system, content, type, bytes, input, output, reserve, wait, busyFor, effort = "low" }: Ask<T>): Promise<{ value: T; costNanos: bigint }> {
   const params: Parameters<MessagesApi["stream"]>[0] = {
@@ -156,8 +163,10 @@ async function ask<T>({ api, model, system, content, type, bytes, input, output,
     }
   };
 
+  const message = await send().catch((error: unknown) => {
+    throw error instanceof ReportRefused ? error : new ReportLost(FAILED);
+  });
   try {
-    const message = await send();
     const used = boundedUsageOf(message, model, output);
     const costNanos = BigInt(used.costNanos);
     if (!used.input || !used.output || used.input > input || used.cacheRead || used.write5m || costNanos > reserve) {
@@ -166,10 +175,8 @@ async function ask<T>({ api, model, system, content, type, bytes, input, output,
     const parts = message.content.filter((part) => part.type !== "thinking" && part.type !== "redacted_thinking");
     if (message.stop_reason !== "end_turn" || parts.length !== 1 || parts[0]?.type !== "text") throw new Error("Incomplete report.");
     return { value: type.parse(JSON.parse(parts[0].text)), costNanos };
-  } catch (error) {
-    if (error instanceof ReportRefused) throw error;
-    // Provider, parser and metering errors can contain private job data. Keep the reservation on failure.
-    throw new Error("The model failed to return one complete, metered report.");
+  } catch {
+    throw new Error(FAILED);
   }
 }
 
@@ -193,11 +200,11 @@ export async function writeReport({ brief, source, model, api, budgetNanos, wait
     api, model, system: SYSTEM, content: JSON.stringify({ brief, source }), type: response,
     bytes: REQUEST_BYTES + extra, input: INPUT + extra, output: OUTPUT, reserve, wait, busyFor,
   });
-  if (report.status !== "complete") throw new Error("The reference cannot support this report.");
+  if (report.status !== "complete") throw new ReportDeclined("The reference cannot support this report.");
   const evidence = report.evidence.trim();
-  if (evidence.length < 8 || evidence.length > 240 || !source.includes(evidence)) throw new Error("The report lacks matching evidence.");
+  if (evidence.length < 8 || evidence.length > 240 || !source.includes(evidence)) throw new ReportDeclined("The report lacks matching evidence.");
   if (!plain(report.text, TEXT_BYTES) || report.text.trim().length < 8 || !/\p{L}/u.test(report.text)) {
-    throw new Error("The report failed plain text screening.");
+    throw new ReportDeclined("The report failed plain text screening.");
   }
   return { text: report.text.trim(), costNanos };
 }
@@ -234,9 +241,9 @@ const SCREEN_OUTPUT = 4_096;
 /** What a job's text adds to its screen's reserve, in tokens, as `reportExtra` counts a draft's. */
 export const screenExtra = (brief: string) => Math.max(0, promptBytes(JSON.stringify({ job: brief })) + 4_096 - SCREEN_BYTES);
 
-/** The most one screen of a job can cost, priced as `reportReserve` prices a draft. */
+/** The most one screen of a job can cost, priced as `reportReserve` prices a draft, at the rate for its short prompt. */
 export function screenReserve(extra = 0): bigint {
-  const price = priceOf(SCREEN_MODEL)!;
+  const price = ratesOf(SCREEN_MODEL, SCREEN_INPUT + extra)!;
   return BigInt(Math.ceil(((SCREEN_INPUT + extra) * Math.max(price.input, price.write5m) + SCREEN_OUTPUT * price.output) * 1_000));
 }
 

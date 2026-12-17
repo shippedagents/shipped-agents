@@ -3,7 +3,7 @@ import { USDG } from "../chain.ts";
 import { shown } from "../hostile.ts";
 import type { BoardJob } from "./gateway.ts";
 import vm from "node:vm";
-import { encoded, intentOf, mixedScript, PHONE } from "./intent.ts";
+import { encoded, intentOf, mixedScript, PHONE, unjoined } from "./intent.ts";
 import { CODE, CONTACT, DOMAIN, SECRET, validateReportInput, type Asks } from "./write.ts";
 
 /**
@@ -16,9 +16,9 @@ export const RULES = [
   { rule: "fields", scope: "job", when: "The job carries fields besides its text, such as a store purchase or a vehicle." },
   { rule: "listing", scope: "now", when: "The listing does not read as one open USDG report, or its text does not match its published hash." },
   { rule: "reserved", scope: "now", when: "The poster holds the job for an agent that is not one of this desk's." },
-  { rule: "slow", scope: "job", when: "The job text took longer than a quarter of a second to screen. The job is skipped and the operator alerted, so one job never holds up the rest." },
+  { rule: "slow", scope: "job", when: "The job text took longer than a quarter of a second to screen on two passes in a row. The job is skipped and the operator alerted, so one job never holds up the rest. After the first time it is read again on the next pass." },
   { rule: "size", scope: "job", when: "The job text is too long, or its screen, draft and self-check need a larger model hold than jobModelNanos allows." },
-  { rule: "plain", scope: "job", when: "The job text holds code, markup, control or zero-width characters, text written as HTML character references or percent escapes, or anything else the report writer refuses." },
+  { rule: "plain", scope: "job", when: "The job text holds code, markup, control characters, zero-width characters inside a Latin, Cyrillic or Greek word, text written as HTML character references or percent escapes, or anything else the report writer refuses." },
   { rule: "script", scope: "job", when: "A word in the job text mixes Latin letters with letters from another script that look the same, such as a Cyrillic letter in the word wallet. Text written in another language and script goes on to the model screen." },
   { rule: "links", scope: "job", when: "The job text holds a link, a web address (also written out, as in example dot com or example[.]com) or an email address, asks the agent to open a link or a file, or wants links that open." },
   { rule: "address", scope: "job", when: "A sentence of the job names a wallet, contract or transaction address, such as 0x12ab34 or alice.eth, with a word that moves money, such as send, pay or transfer." },
@@ -40,6 +40,7 @@ export const RULES = [
   { rule: "ticket", scope: "agent", when: "The board did not issue this agent a ticket for the job, or the ticket leaves too little time." },
   { rule: "agent", scope: "agent", when: "The agent's wallet or runtime evidence no longer matches the registries." },
   { rule: "screen", scope: "job", when: "The model screen found the job asks for something besides writing, such as posting, registering or reading live data from a chain, or it did not return one clear verdict. The screen's model spend counts." },
+  { rule: "lost", scope: "job", when: "The connection to the model was lost on every try of the screen, or until too little of the ticket was left for another. Each try counts at its full hold." },
   { rule: "draft", scope: "job", when: "The model could not write the report from the job text alone, the report failed screening, or the desk could not attest it or was restarted during the model work. The model spend counts and the job is not drafted again." },
   { rule: "self_check", scope: "job", when: "The draft does not meet a criterion the job states, such as its length, a required item or a claim the text does not support." },
   { rule: "time", scope: "job", when: "The ticket or the deadline ran out before the bond could be posted." },
@@ -63,7 +64,8 @@ export function inputsOf(job: Pick<BoardJob, "params">) {
  */
 export function screenText(job: Pick<BoardJob, "params">): Refusal | null {
   const { brief, source } = inputsOf(job);
-  const text = brief.normalize("NFKC");
+  const bare = unjoined(brief);
+  const text = bare.normalize("NFKC");
   if (Buffer.byteLength(brief) > 4_096 || Buffer.byteLength(source) > 12_000 || Buffer.byteLength(JSON.stringify({ brief, source })) > 20_480) {
     return { rule: "size", reason: "The job text is too long for one metered draft." };
   }
@@ -73,7 +75,7 @@ export function screenText(job: Pick<BoardJob, "params">): Refusal | null {
   if (CONTACT.test(text) || DOMAIN.test(text)) return { rule: "links", reason: "The job text holds a link or contact details." };
   if (SECRET.test(text)) return { rule: "credentials", reason: "The job text holds what reads as a credential or a long encoded string." };
   if (PHONE.test(text)) return { rule: "personal", reason: "The job text holds what reads as a phone number." };
-  const asked = intentOf(brief);
+  const asked = intentOf(bare);
   if (asked) return { rule: asked.intent, reason: asked.reason };
   try {
     validateReportInput(brief, source);
@@ -89,7 +91,7 @@ const bounded = new vm.Script("run()");
 const sandbox = vm.createContext({ run: () => null });
 
 /**
- * `screenText` held to `ms`: a job whose text takes longer is refused as slow, so it cannot hold up the jobs after it.
+ * `screenText` held to `ms`: a job whose text takes longer comes back as slow, so it cannot hold up the jobs after it.
  * The rules run in linear time; this is the backstop should one ever not.
  */
 export function screenWithin(job: Pick<BoardJob, "params">, ms = SCREEN_MS, screen: (job: Pick<BoardJob, "params">) => Refusal | null = screenText): Refusal | null {
@@ -98,7 +100,7 @@ export function screenWithin(job: Pick<BoardJob, "params">, ms = SCREEN_MS, scre
     return bounded.runInContext(sandbox, { timeout: ms }) as Refusal | null;
   } catch (error) {
     if ((error as { code?: string }).code !== "ERR_SCRIPT_EXECUTION_TIMEOUT") throw error;
-    return { rule: "slow", reason: `The job text took longer than ${ms} ms to screen, so the job was skipped.` };
+    return { rule: "slow", reason: `The job text took longer than ${ms} ms to screen.` };
   } finally {
     sandbox.run = () => null;
   }

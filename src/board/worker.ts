@@ -17,7 +17,7 @@ import { readBoardState } from "./file.ts";
 import { boardFleet, type BoardFleet } from "./fleet.ts";
 import { createGateway, type Gateway } from "./gateway.ts";
 import { refusedSend, SETTLED, takeStep, type Step, type StepTx } from "./settle.ts";
-import { ReportRefused, reportExtra, reportReserve, validateReportInput, writeReport } from "./write.ts";
+import { ReportDeclined, ReportRefused, reportExtra, reportReserve, screenBrief, screenExtra, screenReserve, validateReportInput, writeReport } from "./write.ts";
 
 const digest = (text: string) => keccak256(stringToBytes(text));
 const hash = z.string().regex(/^0x[0-9a-f]{64}$/);
@@ -52,8 +52,12 @@ interface Journal {
   report?: Report;
   transactions: (StepTx & { operation: Operation })[];
   uploaded?: { hash: Hash; confirmed: boolean };
-  /** A pool agent's earlier jobs, kept once nothing of the agent's was at stake on them any more. */
-  done?: { job: number; status: number; reportHash: Hash | null; transactions: Journal["transactions"] }[];
+  /** The agent's earlier jobs, kept once nothing of the agent's was at stake on them any more. */
+  done?: {
+    job: number; status: number; reportHash: Hash | null; transactions: Journal["transactions"];
+    /** The reference the writer declined the job with: the same request is not paid for again. */
+    declined?: Hash;
+  }[];
 }
 
 type Context = { config: Config; enclave: Enclave; pool: AgentPool; store: Store; pause: Pause };
@@ -415,7 +419,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
         && row.paramsHash === journal.report?.statement.paramsHash && row.deliverable === journal.report?.statement.reportHash;
       return {
         ...journal, enrolled, row, verified, paymentConfirmed, allowance: String(await chain.allowance()),
-        settings: s, model, reserve: Number(reserve),
+        settings: s, model, reserve: Number(screenReserve() + reserve),
         ...(invalidTime && { enrollmentError: "Check the sealed enrollment time." }),
       };
     }
@@ -517,7 +521,7 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
     requireBoard(info.paramsHash === row.paramsHash && info.deadline === row.deadline && info.reward === BigInt(s.rewardMicro),
       "The published brief and the on-chain job differ.");
     const fields = JSON.parse(info.params) as Record<string, string>;
-    if (req.action === "inspect") return { row, untrusted: fields, enrolled, settings: s, model, reserve: Number(reserve) };
+    if (req.action === "inspect") return { row, untrusted: fields, enrolled, settings: s, model, reserve: Number(screenReserve() + reserve) };
     requireBoard(enrolled !== null, "Confirm board enrollment before drafting or accepting work.");
     if (s.reservedOnly) {
       requireBoard(row.created >= enrolled && row.created <= now(), "Check the reserved job posting time against enrollment.");
@@ -536,14 +540,26 @@ export function boardWorker(ctx: Context, s: BoardSettings, chain: BoardChain,
       requireBoard(!journal.reservation && req.paramsHash === row.paramsHash, "Check the brief hash and the one-report reservation.");
       const brief = [fields.t, fields.d, fields.brief, fields.s].filter(Boolean).join("\n");
       validateReportInput(brief, req.source);
+      requireBoard(!journal.done?.some((d) => d.job === req.job && d.declined === digest(req.source)), "The writer declined this job with this reference. Supply another reference.");
+      const screen = screenReserve(screenExtra(brief));
       const held = reportReserve(model, reportExtra(brief, req.source));
-      requireBoard(held <= BigInt(s.modelNanos), "This brief and reference need a larger model reserve than modelNanos. Shorten the reference.");
-      journal.reservation = { job: req.job, paramsHash: row.paramsHash, modelNanos: Number(held) };
+      requireBoard(screen + held <= BigInt(s.modelNanos), "This brief and reference need a larger model reserve than modelNanos. Shorten the reference.");
+      const verdict = await screenBrief({ brief, api, budgetNanos: screen, wait: own?.wait, busyFor: 60 }).catch(() => null);
+      if (!verdict) throw new DeskError(409, "board_hold", "The model screen gave no clear answer, so the job is not claimed. Draft it again later.");
+      if (!verdict.allowed) throw new DeskError(409, "board_hold", `The model screen found the job asks for more than writing (${verdict.asks}), so the job is not claimed.`);
+      journal.reservation = { job: req.job, paramsHash: row.paramsHash, modelNanos: Number(held + verdict.costNanos) };
       save(journal);
       let written: Awaited<ReturnType<typeof writeReport>>;
       try {
         written = await writeReport({ brief, source: req.source, api, model, budgetNanos: held, wait: own?.wait });
       } catch (error) {
+        if (error instanceof ReportDeclined) {
+          // No report exists and nothing of the agent's is at stake, so it is free for its next job.
+          journal.done = [...journal.done ?? [], { job: req.job, status: row.status, reportHash: null, transactions: [], declined: digest(req.source) }];
+          delete journal.reservation;
+          save(journal);
+          throw new DeskError(409, "board_hold", `${error.message} The model spend counts. The job is not claimed, and the agent is free for another.`);
+        }
         // Refused before it started, nothing was charged: the claim goes, so the draft can be asked for again.
         if (!(error instanceof ReportRefused)) throw error;
         delete journal.reservation;
