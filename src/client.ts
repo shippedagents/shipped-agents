@@ -253,6 +253,35 @@ const units = (value: string, name: string) => {
   }
 };
 
+export interface HireOptions {
+  resume?: Hire;
+  onProgress?: (p: Progress) => void;
+  signal?: AbortSignal;
+  /** A workroom hire's files, by the names the request lists them under: sent once the engagement is signed. */
+  files?: Record<string, Uint8Array | Blob>;
+}
+
+export interface PayOptions extends HireOptions {
+  /** The most this payment may be, in USDG, such as "20". Needed unless the client has a limit. */
+  maxPrice?: string;
+  /**
+   * Runs after the engagement is signed and before anything is paid, such as staging a seat's own skills against
+   * the quote. When it throws, nothing is paid; the hire resumes from the signature.
+   */
+  beforePay?: (hire: Hire) => Promise<void>;
+}
+
+export interface WaitOptions {
+  /** Stop when this holds. By default at delivery or any end: delivered, paid, refunded, ended, failed. */
+  until?: (task: TaskView) => boolean;
+  /** Milliseconds between reads. 4,000 by default, slowing to 15,000 while nothing changes. */
+  interval?: number;
+  /** Give up after this many seconds. No limit by default. */
+  timeout?: number;
+  onProgress?: (p: Progress) => void;
+  signal?: AbortSignal;
+}
+
 export function createClient(options: ClientOptions = {}) {
   const desk = (options.desk ?? DEFAULT_DESK).replace(/\/+$/, "");
   const now = options.now ?? (() => Math.floor(Date.now() / 1000));
@@ -481,14 +510,6 @@ export function createClient(options: ClientOptions = {}) {
     return hire.signature;
   }
 
-  interface HireOptions {
-    resume?: Hire;
-    onProgress?: (p: Progress) => void;
-    signal?: AbortSignal;
-    /** A workroom hire's files, by the names the request lists them under: sent once the engagement is signed. */
-    files?: Record<string, Uint8Array | Blob>;
-  }
-
   /**
    * Which of a workroom quote's files the desk holds, asked with the signature made over the quote: a hire picked up
    * again needs only the rest.
@@ -640,16 +661,6 @@ export function createClient(options: ClientOptions = {}) {
         throw jobError(error, { step, address: s.address, ...about, refusal: own?.take() });
       }
     };
-  }
-
-  interface PayOptions extends HireOptions {
-    /** The most this payment may be, in USDG, such as "20". Needed unless the client has a limit. */
-    maxPrice?: string;
-    /**
-     * Runs after the engagement is signed and before anything is paid, such as staging a seat's own skills against
-     * the quote. When it throws, nothing is paid; the hire resumes from the signature.
-     */
-    beforePay?: (hire: Hire) => Promise<void>;
   }
 
   /** Commissions a run: check the brief, quote, check the quote, sign, and pay over x402 into the desk's till. */
@@ -812,17 +823,6 @@ export function createClient(options: ClientOptions = {}) {
     payer.setSpendControls({ maxAmountPerPayment: false, allowedAssets: [{ network: option.network as `${string}:${string}`, asset: option.asset, maxAmountPerPayment: option.amount }] });
     const payload = await payer.createPaymentPayload({ ...required, accepts: [option as never] });
     return encodePaymentSignatureHeader(payload);
-  }
-
-  interface WaitOptions {
-    /** Stop when this holds. By default at delivery or any end: delivered, paid, refunded, ended, failed. */
-    until?: (task: TaskView) => boolean;
-    /** Milliseconds between reads. 4,000 by default, slowing to 15,000 while nothing changes. */
-    interval?: number;
-    /** Give up after this many seconds. No limit by default. */
-    timeout?: number;
-    onProgress?: (p: Progress) => void;
-    signal?: AbortSignal;
   }
 
   /** Follows a task until it reaches a state worth acting on. A desk that restarts meanwhile is waited out. */
